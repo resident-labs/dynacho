@@ -1,14 +1,16 @@
 use dyna_accounts_contracts::ModelOption;
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::ui::{
-    ButtonVariant, DropdownItem, DropdownSearch, Justify, TextSize, UiActionTarget, UiNode, UiTone,
+    Align, Axis, ButtonVariant, DropdownItem, DropdownSearch, Justify, NodeStyle, TextSize,
+    UiActionTarget, UiNode, UiTone,
 };
 use serde_json::json;
 
 use super::nodes::{self, Action, Dropdown, MenuItem};
 use super::{
-    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_MODEL,
-    ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, Field, field_id,
+    ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
+    ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, EditorStatus, Field,
+    field_id, is_native_completion_provider,
 };
 use crate::manifest::{ID, SERVICE};
 use crate::models::Profile;
@@ -61,12 +63,17 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     children.push(provider_field(editor, data, error(Field::Provider)));
     children.push(model_field(editor, data, error(Field::Model)));
     children.push(thinking_field(editor));
+    if is_native_completion_provider(editor.provider.as_deref(), &data.account_providers) {
+        children.push(codemode_only_field(editor));
+    }
     children.push(ratings_field(editor, profile, error(Field::Ratings)));
     if let Some(message) = error(Field::Form) {
         children.push(nodes::text(message, TextSize::Xs, UiTone::Danger));
     }
     children.push(match profile {
-        Some(profile) if editor.confirming => confirm_delete(editor, profile),
+        Some(profile) if editor.status == EditorStatus::ConfirmingDelete => {
+            confirm_delete(editor, profile)
+        }
         _ => footer(editor),
     });
     nodes::panel(children)
@@ -213,6 +220,45 @@ fn thinking_field(editor: &Editor) -> UiNode {
     )
 }
 
+fn codemode_only_field(editor: &Editor) -> UiNode {
+    let g = editor.generation;
+    let copy = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::bold("Codemode only", TextSize::Xs, UiTone::Default),
+            nodes::text(
+                "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.",
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+        ],
+    );
+    let toggle = UiNode::ToggleSwitch {
+        id: format!("profile-codemode-only-{g}"),
+        label: None,
+        checked: editor.codemode_only,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: ACTION_CODEMODE_ONLY.to_owned(),
+        payload: json!({ "generation": g, "checked": !editor.codemode_only }),
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            gap: Some(12),
+            ..NodeStyle::default()
+        },
+        vec![copy, toggle],
+    )
+}
+
 fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>) -> UiNode {
     let g = editor.generation;
     let ratings = profile.map(|p| p.ratings).unwrap_or_default();
@@ -286,7 +332,7 @@ fn footer(editor: &Editor) -> UiNode {
         .variant(ButtonVariant::Ghost)
         .build();
     let mut left = vec![save, cancel];
-    if editor.saved {
+    if editor.status == EditorStatus::Saved {
         left.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
     }
     let mut items = vec![nodes::row(8, left)];

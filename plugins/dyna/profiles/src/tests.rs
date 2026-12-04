@@ -7,7 +7,7 @@ use dyna_accounts_contracts::{
 };
 use dyna_session_contracts::{
     GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
-    SessionTreeNode,
+    SessionTreeNode, TOPIC_CODEMODE_ADMISSION,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -39,6 +39,7 @@ struct FakeHost {
     catalog_window: Option<u32>,
     storage_failure: Option<&'static str>,
     op_state: &'static str,
+    codemode_tool: Option<&'static str>,
 }
 
 impl FakeHost {
@@ -69,6 +70,7 @@ impl FakeHost {
             catalog_window: Some(200_000),
             storage_failure: None,
             op_state: "done",
+            codemode_tool: None,
         }
     }
 
@@ -304,6 +306,13 @@ impl Host for FakeHost {
             .unwrap()
             .push((topic.to_owned(), data.clone()));
         Box::pin(async move {
+            if topic == TOPIC_CODEMODE_ADMISSION
+                && let Some(tool) = self.codemode_tool
+            {
+                let mut reply = data;
+                reply["direct_tool"] = json!(tool);
+                return Ok(reply);
+            }
             if topic != TOPIC_APPROVAL_CHECK || self.op_state.is_empty() {
                 return Ok(data);
             }

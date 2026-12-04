@@ -15,7 +15,7 @@ use crate::store;
 const TOOL_NAME: &str = "profile";
 const ACTIONS: [&str; 5] = ["list", "get", "create", "update", "remove"];
 
-const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (an account provider from Settings > Accounts such as claude-code, openai or opencode-go), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, max_concurrent and an optional context_budget in tokens. list and get read them. create and update take a whole profile; remove takes name, and refuses while an open session runs on that profile, naming them. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
+const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (an account provider from Settings > Accounts such as claude-code, openai or opencode-go), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, max_concurrent and an optional context_budget in tokens. list and get read them. create and update take a whole profile; start an update from get so unchanged settings carry over. remove takes name, and refuses while an open session runs on that profile, naming them. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
 
 #[derive(Deserialize)]
 struct ToolArgs {
@@ -61,7 +61,8 @@ pub(crate) fn tool_def() -> ToolDef {
                             }
                         },
                         "max_concurrent": { "type": "integer", "minimum": 0, "description": "Caps concurrent sessions; 0 means unset" },
-                        "context_budget": { "type": "integer", "minimum": 0, "description": "Caps the resolved context window in tokens; 0 means unset" }
+                        "context_budget": { "type": "integer", "minimum": 0, "description": "Caps the resolved context window in tokens; 0 means unset" },
+                        "codemode_only": { "type": "boolean", "description": "Default false. For native turns with boxed tools available, expose only code_exec directly. Keep the current value from get when editing another field." }
                     },
                     "required": ["name", "provider", "model"]
                 }

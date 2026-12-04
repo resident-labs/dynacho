@@ -95,6 +95,26 @@ fn tool_update_preserves_positive_limits() {
 }
 
 #[test]
+fn tool_get_and_whole_profile_update_preserve_codemode_only() {
+    let host = FakeHost::new();
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    create(&host, sol);
+    host.add_session("ses_root", "room_1", "sol");
+    let schema = crate::tools::tool_def().parameters;
+    assert_eq!(
+        schema["properties"]["profile"]["properties"]["codemode_only"]["type"],
+        "boolean"
+    );
+    let read = invoke(&host, json!({"action": "get", "name": "sol"}));
+    assert_eq!(read["ok"], true);
+    let mut update: Value = serde_json::from_str(read["output"].as_str().unwrap()).unwrap();
+    assert_eq!(update["codemode_only"], true);
+    update["description"] = json!("new description");
+    assert_eq!(update_through_tool(&host, update.clone()), update);
+}
+
+#[test]
 fn tool_update_with_zero_budget_clears_the_existing_budget() {
     let host = FakeHost::new();
     let mut sol = profile("sol", "openai", "gpt-5-codex");

@@ -28,6 +28,8 @@ use super::{
 
 #[path = "http_boxed_mounted_tests/lifecycle.rs"]
 mod lifecycle;
+#[path = "http_boxed_mounted_tests/profiles.rs"]
+mod profiles;
 #[path = "http_boxed_mounted_tests/requests.rs"]
 mod requests;
 
@@ -68,6 +70,7 @@ struct Fixture {
     model_calls: AtomicUsize,
     script: &'static str,
     lifecycle: Option<lifecycle::Control>,
+    profile: Option<profiles::Control>,
 }
 
 async fn capture_bearer(State(fixture): State<Arc<Fixture>>, req: Request, next: Next) -> Response {
@@ -169,8 +172,12 @@ impl Fixture {
         })
     }
 
-    fn complete(&self, input: Payload) -> Result<Payload, KernelError> {
+    async fn complete(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: CompleteReq = input.parse_json()?;
+        let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(profile) = &self.profile {
+            return profile.complete(req, call).await;
+        }
         let code = req
             .tools
             .iter()
@@ -178,7 +185,6 @@ impl Fixture {
             .ok_or_else(|| fixture_error("missing code_exec declaration"))?;
         assert!(code.description.contains("- history:"));
         assert!(code.description.contains("tools.describe"));
-        let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
         let (tool_calls, content, finish_reason) = if call == 0 {
             (
                 vec![ToolCall {
@@ -220,7 +226,7 @@ impl PluginInstance for Fixture {
         Box::pin(async move {
             ctx.provide_service(MODEL)?;
             ctx.provide_service(SANDBOX)?;
-            if self.lifecycle.is_some() {
+            if self.lifecycle.is_some() || self.profile.is_some() {
                 ctx.subscribe(dyna_rooms::TOPIC_SESSION_TURN_SETTLED)?;
             }
             Ok(())
@@ -235,15 +241,22 @@ impl PluginInstance for Fixture {
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             match (service, method) {
-                (MODEL, "complete") => self.complete(input),
+                (MODEL, "complete") => self.complete(input).await,
                 (SANDBOX, METHOD_SANDBOX_LIST_TOOLS) => Payload::json(&json!({"tools": []})),
                 (SANDBOX, METHOD_SANDBOX_ENSURE) => {
                     let req: SandboxEnsureReq = input.parse_json()?;
+                    if let Some(profile) = &self.profile {
+                        profile.ensures.fetch_add(1, Ordering::SeqCst);
+                    }
                     Payload::json(&SandboxEnsureRes {
                         session_id: req.session_id,
                         runtime_id: RUNTIME.to_owned(),
                         ready: true,
-                        instance_id: Some("fixture-linux-box".to_owned()),
+                        instance_id: self
+                            .profile
+                            .as_ref()
+                            .is_none_or(|profile| profile.has_box)
+                            .then(|| "fixture-linux-box".to_owned()),
                         detail: None,
                     })
                 }
@@ -260,6 +273,9 @@ impl PluginInstance for Fixture {
         Box::pin(async move {
             if let Some(control) = &self.lifecycle {
                 control.on_settled(data.parse_json()?);
+            }
+            if let Some(profile) = &self.profile {
+                profile.on_settled(data.parse_json()?);
             }
             Ok(())
         })
@@ -470,6 +486,14 @@ async fn mount(
     script: &'static str,
     control: Option<lifecycle::Control>,
 ) -> Result<Mounted, Box<dyn std::error::Error>> {
+    mount_fixture(script, control, None).await
+}
+
+async fn mount_fixture(
+    script: &'static str,
+    control: Option<lifecycle::Control>,
+    profile: Option<profiles::Control>,
+) -> Result<Mounted, Box<dyn std::error::Error>> {
     let data = tempfile::tempdir()?;
     let workspace = data.path().join("sandbox");
     std::fs::create_dir(&workspace)?;
@@ -482,7 +506,9 @@ async fn mount(
     };
     let mut file = HostFileConfig::default();
     file.host.git_bind = Some(address.to_string());
-    file.plugins.agent_cli.boxed_mcp_base_url = Some(format!("http://{address}"));
+    if profile.as_ref().is_none_or(|profile| profile.bridge) {
+        file.plugins.agent_cli.boxed_mcp_base_url = Some(format!("http://{address}"));
+    }
     let config = ResolvedConfig::resolve(&args, file, None)?;
     let host = DynachoHost::boot(&config).await?;
     let fixture = Arc::new(Fixture {
@@ -493,6 +519,7 @@ async fn mount(
         model_calls: AtomicUsize::new(0),
         script,
         lifecycle: control,
+        profile,
     });
     let router = build_box_router(&host).layer(middleware::from_fn_with_state(
         Arc::clone(&fixture),

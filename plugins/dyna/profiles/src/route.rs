@@ -90,6 +90,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
                 provider_id: profile.provider,
                 model: profile.model,
                 reasoning_effort: profile.thinking,
+                codemode_only: profile.codemode_only,
             }),
         )
     };
@@ -272,14 +273,16 @@ async fn dispatch<H: Host + ?Sized>(
         max_tokens: req.config.max_tokens,
         reasoning_effort: profile.thinking,
     };
-    forward_complete(host, &target_service, CompleteReq { config, ..req }).await
+    forward_complete(host, &target_service, CompleteReq { config, ..req }, None).await
 }
 
 pub(crate) async fn forward_complete<H: Host + ?Sized>(
     host: &H,
     target_service: &str,
     mut req: CompleteReq,
+    direct_tool: Option<&str>,
 ) -> Result<CompleteRes, HostError> {
+    let direct_tool = direct_tool.filter(|_| req.stream_session_id.is_some());
     if let Some(session_id) = req.stream_session_id.as_ref()
         && !req.tools.is_empty()
     {
@@ -292,7 +295,25 @@ pub(crate) async fn forward_complete<H: Host + ?Sized>(
             .await?;
         req.tools = decode::<ToolDeclarations>(output)?.tools;
     }
-    call_json(host, target_service, "complete", &req).await
+    if let Some(tool) = direct_tool {
+        req.tools.retain(|def| def.name == tool);
+        if req.tools.is_empty() {
+            return Err(HostError::new(
+                "tool_unavailable",
+                "The admitted direct tool is no longer available.",
+            ));
+        }
+    }
+    let response: CompleteRes = call_json(host, target_service, "complete", &req).await?;
+    if let Some(tool) = direct_tool
+        && response.tool_calls.iter().any(|call| call.name != tool)
+    {
+        return Err(HostError::new(
+            "tool_not_declared",
+            "The model requested a tool that was not declared for this turn.",
+        ));
+    }
+    Ok(response)
 }
 
 pub(crate) async fn on_pre_turn<H: Host + ?Sized>(

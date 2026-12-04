@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use super::editor::RATINGS;
 use super::{
-    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_MODEL, ACTION_NEW,
-    ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Editor, Field, Ui,
-    UiState, field_id, outcome,
+    ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
+    ACTION_MODEL, ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH,
+    ACTION_THINKING, Editor, EditorStatus, Field, Ui, UiState, field_id, outcome,
 };
 use crate::edit::apply_edit;
 use crate::host::{Host, HostError};
@@ -39,6 +39,12 @@ struct PickThinking {
     generation: u64,
     #[serde(default)]
     thinking: Option<ReasoningEffort>,
+}
+
+#[derive(Deserialize)]
+struct SetCodemodeOnly {
+    generation: u64,
+    checked: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,14 +104,19 @@ async fn apply<H: Host + ?Sized>(
                 editor.thinking = pick.thinking
             })
         }
+        ACTION_CODEMODE_ONLY => set_codemode_only(state, payload),
         ACTION_SAVE => save(host, state, &payload).await,
         ACTION_DELETE_ASK => {
             let at: Generation = parse(payload)?;
-            edit_current(state, at.generation, |editor| editor.confirming = true)
+            edit_current(state, at.generation, |editor| {
+                editor.status = EditorStatus::ConfirmingDelete;
+            })
         }
         ACTION_DELETE_KEEP => {
-            if let Some(editor) = state.editor.as_mut() {
-                editor.confirming = false;
+            if let Some(editor) = state.editor.as_mut()
+                && editor.status == EditorStatus::ConfirmingDelete
+            {
+                editor.status = EditorStatus::Editing;
             }
             Ok(())
         }
@@ -168,6 +179,16 @@ fn pick_model(state: &mut UiState, payload: Value) -> Result<(), String> {
     })
 }
 
+fn set_codemode_only(state: &mut UiState, payload: Value) -> Result<(), String> {
+    let toggle: SetCodemodeOnly = parse(payload)?;
+    edit_current(state, toggle.generation, |editor| {
+        editor.codemode_only = toggle.checked;
+        if editor.status == EditorStatus::Saved {
+            editor.status = EditorStatus::Editing;
+        }
+    })
+}
+
 fn edit_current(
     state: &mut UiState,
     generation: u64,
@@ -195,7 +216,7 @@ async fn save<H: Host + ?Sized>(
     else {
         return Err("That form was closed.".to_owned());
     };
-    editor.saved = false;
+    editor.status = EditorStatus::Editing;
     let fields = payload.get("fields").cloned().unwrap_or(Value::Null);
     let profile = match read_form(editor, &fields) {
         Ok(profile) => profile,
@@ -236,7 +257,7 @@ async fn save<H: Host + ?Sized>(
         state.notice = Some(format!("Created {name}."));
     } else {
         editor.error = None;
-        editor.saved = true;
+        editor.status = EditorStatus::Saved;
     }
     Ok(())
 }
@@ -295,6 +316,7 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
         },
         max_concurrent: None,
         context_budget: None,
+        codemode_only: editor.codemode_only,
     })
 }
 
@@ -367,7 +389,7 @@ async fn delete<H: Host + ?Sized>(
         }
         Err(error) => {
             let message = format!("Not deleted: {}", error.message);
-            editor.confirming = false;
+            editor.status = EditorStatus::Editing;
             editor.error = Some((Field::Form, message.clone()));
             Err(message)
         }

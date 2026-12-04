@@ -87,19 +87,23 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
     let resumed = matches!(&action, WakeAction::Resume { .. });
-    if let Err(error) =
-        crate::workspace::ensure_workspace_ready(state, host, room_id, session_id).await
+    let has_box = match crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
+        .await
     {
-        let mut pending = PendingSettlement::failed(error.message);
-        pending.input_recorded = resumed;
-        return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending).await;
-    }
+        Ok(has_box) => has_box,
+        Err(error) => {
+            let mut pending = PendingSettlement::failed(error.message);
+            pending.input_recorded = resumed;
+            return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending)
+                .await;
+        }
+    };
     let direct_steers = match &mut action {
         WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
         WakeAction::Resume { .. } => Vec::new(),
     };
     let (turn_id, step_budget, initial, deferred_pre_dispatch) =
-        run_initial_slice(host, session_id, action).await;
+        run_initial_slice(host, session_id, action, has_box).await;
     let input_recorded = resumed || initial.is_ok();
     let ids = (room_id, session_id);
     let Some(mut pending) =

@@ -28,6 +28,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     action: WakeAction,
+    has_box: bool,
 ) -> (String, Option<u32>, Result<TurnRes, HostError>, bool) {
     match action {
         WakeAction::Start {
@@ -47,6 +48,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
                     images,
                     attachments,
                     step_budget,
+                    has_box,
                 },
             )
             .await;
@@ -81,6 +83,7 @@ struct TurnInput {
     images: Vec<ImageAttachment>,
     attachments: Vec<AttachmentRef>,
     step_budget: Option<u32>,
+    has_box: bool,
 }
 
 async fn prepare_input<H: Host + ?Sized>(
@@ -90,7 +93,10 @@ async fn prepare_input<H: Host + ?Sized>(
     input: TurnInput,
 ) -> Result<RunTurnReq, HostError> {
     handoff_log::reconcile(host, session_id).await?;
-    let model = profile::turn_model(host, session_id).await?;
+    let mut model = profile::turn_model(host, session_id).await?;
+    if let Some(binding) = model.api_binding.as_mut() {
+        binding.codemode_only &= input.has_box;
+    }
     let mut request = RunTurnReq {
         session_id: session_id.to_owned(),
         prompt: input.prompt,

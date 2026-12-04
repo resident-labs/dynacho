@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_session_contracts::{JobWait, TOPIC_JOB_WAIT, TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
+use dyna_session_contracts::{
+    CodemodeAdmission, JobWait, TOPIC_CODEMODE_ADMISSION, TOPIC_JOB_WAIT, TOPIC_TOOL_DECLARATIONS,
+    ToolDeclarations,
+};
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -120,6 +123,7 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.intercept(TOPIC_TOOL_DECLARATIONS, 0)?;
+            let _ = ctx.intercept(TOPIC_CODEMODE_ADMISSION, 0)?;
             let host = self.host(ctx.clone());
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             tools::mounted(&host).await;
@@ -163,17 +167,25 @@ impl PluginInstance for DynaJobsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_TOOL_DECLARATIONS {
-                return Ok(InterceptOutcome::Pass(data));
-            }
             let Ok(ctx) = self.context() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
-            let mut payload: ToolDeclarations = data.parse_json()?;
-            if declaration::contribute(&self.host(ctx), &mut payload).await {
-                Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
-            } else {
-                Ok(InterceptOutcome::Pass(data))
+            let host = self.host(ctx);
+            match topic {
+                TOPIC_CODEMODE_ADMISSION if crate::boxed_tools::available(&host).await => {
+                    let mut payload: CodemodeAdmission = data.parse_json()?;
+                    payload.direct_tool = Some(crate::code::CODE_EXEC.to_owned());
+                    Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
+                }
+                TOPIC_TOOL_DECLARATIONS => {
+                    let mut payload: ToolDeclarations = data.parse_json()?;
+                    if declaration::contribute(&host, &mut payload).await {
+                        Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
+                    } else {
+                        Ok(InterceptOutcome::Pass(data))
+                    }
+                }
+                _ => Ok(InterceptOutcome::Pass(data)),
             }
         })
     }

@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
+use dyna_session_contracts::{
+    ApiProfileBinding, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
+};
 use nacho_contracts::agent::{
     LoopCheckpoint,
     LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
@@ -70,6 +73,7 @@ struct FakeHost {
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
     profile_providers: Mutex<BTreeMap<String, String>>,
+    profile_api_bindings: Mutex<BTreeMap<String, ApiProfileBinding>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
     thread_sandboxes: Mutex<Vec<(String, String)>>,
     runtime_steers: Mutex<Vec<Value>>,
@@ -191,12 +195,7 @@ impl FakeHost {
                 .unwrap()
                 .clone()
                 .unwrap_or_else(|| json!({"unusable":false,"in_flight":false}))),
-            (
-                dyna_session_contracts::PROFILES_SERVICE,
-                dyna_session_contracts::METHOD_STAGE_API_TURN,
-            ) => Ok(
-                json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
-            ),
+            (PROFILES_SERVICE, METHOD_STAGE_API_TURN) => self.profiles_call(method, input),
             (services::SESSION, "append_event") => {
                 if self.fail_activity && input["kind"] == "activity" {
                     return Err(HostError::new("unavailable", "activity append failed"));
@@ -299,7 +298,18 @@ impl FakeHost {
                 if let Some(runtime_id) = runtime_id {
                     res["runtime_id"] = json!(runtime_id);
                 }
+                if let Some(binding) = self.profile_api_bindings.lock().unwrap().get(name) {
+                    res["api_binding"] = encode(binding)?;
+                }
                 Ok(res)
+            }
+            METHOD_STAGE_API_TURN => {
+                let req: StageApiTurnReq = decode(input)?;
+                Ok(json!({"model_config": {
+                    "provider": PROFILES_SERVICE,
+                    "model": format!("turn:{}:{}", req.session_id, req.turn_id),
+                    "account_id": req.account_id
+                }}))
             }
             "get" if input["name"] == "missing" => {
                 Err(HostError::new("profile_not_found", "no profile named 'missing'"))

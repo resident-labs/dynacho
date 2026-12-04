@@ -7,8 +7,9 @@ use super::{FakeHost, call, seed};
 use crate::host::block_on;
 use crate::manifest::{ID, SERVICE};
 use crate::settings::{
-    self, ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_MODEL, ACTION_NEW, ACTION_OPEN,
-    ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Ui, field_id,
+    self, ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_MODEL,
+    ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING,
+    EditorStatus, Ui, field_id,
 };
 
 fn act(host: &FakeHost, ui: &Ui, action_id: &str, payload: Value) -> bool {
@@ -243,8 +244,29 @@ fn saving_an_open_profile_updates_it_and_says_saved() {
     assert_eq!(got["ratings"]["taste"], 10);
     assert_eq!(got["max_concurrent"], 2);
     assert_eq!(got["context_budget"], 160_000);
-    assert!(ui.get().editor.unwrap().saved);
+    assert_eq!(ui.get().editor.unwrap().status, EditorStatus::Saved);
     assert!(texts(&render(&host, &ui)).iter().any(|t| t == "Saved."));
+}
+
+#[test]
+fn codemode_switch_saves_and_is_idempotent_when_the_same_action_is_repeated() {
+    let host = FakeHost::new();
+    seed(&host);
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({"name": "sol"})));
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], false);
+    let turn_on = toggle["payload"].clone();
+    assert!(act(&host, &ui, ACTION_CODEMODE_ONLY, turn_on.clone()));
+    assert!(act(&host, &ui, ACTION_CODEMODE_ONLY, turn_on));
+    assert!(save(&host, &ui, &[("description", "use codemode")]));
+    let stored = call(&host, "get", json!({"name": "sol"})).unwrap();
+    assert_eq!(stored["profile"]["codemode_only"], true);
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], true);
+    assert_eq!(toggle["payload"]["checked"], false);
 }
 
 #[test]
