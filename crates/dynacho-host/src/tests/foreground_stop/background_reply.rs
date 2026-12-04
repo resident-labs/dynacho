@@ -126,7 +126,7 @@ async fn owner_dm_waits_on_a_real_background_job_and_gets_its_final_in_dm() {
 }
 
 #[tokio::test]
-async fn cancelling_an_idle_background_job_replies_in_dm_then_leaves_the_feed_independent() {
+async fn idle_cancellation_uses_the_owed_dm_route_once() {
     let (host, fixture, sid, id) = start_waiting_job().await;
     let kernel = &host.kernel;
     let cancel = json!(InvokeToolReq {
@@ -143,6 +143,7 @@ async fn cancelling_an_idle_background_job_replies_in_dm_then_leaves_the_feed_in
     let rejected: InvokeToolRes = call(kernel, services::TOOLS, "invoke", cancel).await;
     assert!(!rejected.ok, "an already terminal job cannot cancel again");
 
+    // Post after cancellation settles: this answer must not inherit stale DM debt.
     let _: Value = call(
         kernel,
         ROOMS,
