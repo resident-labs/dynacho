@@ -108,7 +108,17 @@ pub(crate) async fn account<H: Host + ?Sized>(
             "account_cooldown",
             format!("All eligible accounts are cooling down (retry after {retry_after_ms} ms)."),
         )),
-        AcquireAccountRes::Unavailable { code, message, .. } => Err(HostError::new(&code, message)),
+        AcquireAccountRes::Unavailable { code, message, .. } => {
+            let message = if code == "no_accounts" {
+                let name = &request.provider.name;
+                format!(
+                    "No eligible account for {name}. Connect or resume an account for {name} in Settings > Accounts, then resend your message."
+                )
+            } else {
+                message
+            };
+            Err(HostError::new(&code, message))
+        }
     }
 }
 
