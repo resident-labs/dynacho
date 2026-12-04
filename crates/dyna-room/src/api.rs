@@ -287,6 +287,8 @@ pub struct ReadFeedReq {
     pub limit: Option<usize>,
 }
 
+pub const MAX_FEED_TAIL_LIMIT: usize = 2000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadFeedTailReq {
     pub room_id: String,

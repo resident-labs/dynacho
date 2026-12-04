@@ -1,4 +1,4 @@
-use dyna_room::api::ReadFeedTailRes;
+use dyna_room::api::{MAX_FEED_TAIL_LIMIT, ReadFeedTailRes};
 use dyna_room::types::{Conversation, PostCreated};
 
 use super::*;
@@ -76,6 +76,7 @@ async fn append_dms<H: Host>(host: &H, room_id: &str, session_id: &str, count: u
 #[derive(Default)]
 struct SpyHost {
     inner: FakeHost,
+    storage_calls: Mutex<usize>,
     log_reads: Mutex<Vec<u64>>,
     max_page: Mutex<Option<usize>>,
     stalled_cursor: Mutex<bool>,
@@ -88,6 +89,9 @@ impl Host for SpyHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == services::STORAGE {
+            *self.storage_calls.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        }
         if service == services::STORAGE && method == "log_read" {
             let after_seq = input["after_seq"].as_u64().unwrap_or(0);
             self.log_reads
@@ -279,4 +283,30 @@ async fn read_feed_tail_avoids_full_scan_with_healthy_hint_pages_short_reads_and
         .await
         .unwrap_err();
     assert_eq!(err.code, "feed_cursor");
+}
+
+#[tokio::test]
+async fn read_feed_tail_rejects_limit_above_max_before_scanning() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = SpyHost::default();
+    let created = setup_room(&state, &host.inner).await;
+    let room_id = &created.room.id;
+    append_visible(&host.inner, room_id, 4, "post").await;
+
+    let err = tail_call(&state, &host, room_id, MAX_FEED_TAIL_LIMIT + 1, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_args");
+    assert_eq!(*host.storage_calls.lock().unwrap(), 0);
+    assert!(host.log_reads.lock().unwrap().is_empty());
+
+    let at_max = tail_call(&state, &host, room_id, MAX_FEED_TAIL_LIMIT, false)
+        .await
+        .unwrap();
+    assert_eq!(at_max.head_seq, 4);
+    assert_eq!(entry_seqs(&at_max.entries), vec![1, 2, 3, 4]);
+
+    let zero = tail_call(&state, &host, room_id, 0, false).await.unwrap();
+    assert_eq!(zero.head_seq, 4);
+    assert!(zero.entries.is_empty());
 }

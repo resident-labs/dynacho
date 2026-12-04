@@ -39,6 +39,10 @@ Incus `sandbox_invoke_tool` checks readiness before file operations even when th
 
 Keep `plugins/dyna/jobs/src/shell.rs`'s probe using a shell builtin `kill` without `--`: BusyBox ash rejects the delimiter, and external procps 4.0.2 misparses a bare negative group.
 
+### `service.dyna_rooms` `read_feed_tail`
+
+`ReadFeedTailReq` accepts `room_id`, `limit` (default `0`, maximum `2000`; larger limits fail with `invalid_args` before scanning), and `feed_only` (default `false`). Returns the true last raw sequence `head_seq` (including hidden entries) and up to `limit` matching entries in ascending sequence order (`limit: 0` returns `head_seq` with an empty list), using any stored `feed_head` only as a read hint without repair writes.
+
 ### `service.session_inbox` `deliver`
 
 `DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-adapter` ignores `immediate` because it has no batching.

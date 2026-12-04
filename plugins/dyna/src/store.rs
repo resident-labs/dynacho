@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use dyna_room::api::ReadFeedTailRes;
+use dyna_room::api::{MAX_FEED_TAIL_LIMIT, ReadFeedTailRes};
 use dyna_room::types::Principal;
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -241,11 +241,6 @@ struct TailSpec {
 }
 
 struct TailScan {
-    head_seq: Option<u64>,
-    entries: VecDeque<FeedEntry>,
-}
-
-struct RangeScan {
     last_raw_seq: Option<u64>,
     entries: VecDeque<FeedEntry>,
 }
@@ -256,20 +251,26 @@ pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
     limit: usize,
     feed_only: bool,
 ) -> Result<ReadFeedTailRes, HostError> {
+    if limit > MAX_FEED_TAIL_LIMIT {
+        return Err(HostError::new(
+            "invalid_args",
+            format!("read_feed_tail limit cannot exceed {MAX_FEED_TAIL_LIMIT}"),
+        ));
+    }
     let hint = feed_head(host, room_id).await?.unwrap_or_default();
     let lookback = u64::try_from(limit).unwrap_or(u64::MAX).max(1);
     let start = hint.saturating_sub(lookback);
-    let mut scan = scan_forward(host, room_id, start, TailSpec { limit, feed_only }).await?;
+    let mut scan = scan_tail(host, room_id, (start, None), TailSpec { limit, feed_only }).await?;
     let mut upper = start;
     let mut step = FEED_TAIL_PAGE as u64;
-    while upper > 0 && (scan.head_seq.is_none() || scan.entries.len() < limit) {
+    while upper > 0 && (scan.last_raw_seq.is_none() || scan.entries.len() < limit) {
         let lower = upper.saturating_sub(step);
         let spec = TailSpec {
             limit: limit.saturating_sub(scan.entries.len()),
             feed_only,
         };
-        let chunk = scan_range(host, room_id, (lower, upper), spec).await?;
-        scan.head_seq = scan.head_seq.or(chunk.last_raw_seq);
+        let chunk = scan_tail(host, room_id, (lower, Some(upper)), spec).await?;
+        scan.last_raw_seq = scan.last_raw_seq.or(chunk.last_raw_seq);
         step = if chunk.last_raw_seq.is_none() {
             step.saturating_mul(2)
         } else {
@@ -281,46 +282,18 @@ pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
         upper = lower;
     }
     Ok(ReadFeedTailRes {
-        head_seq: scan.head_seq.unwrap_or(0),
+        head_seq: scan.last_raw_seq.unwrap_or(0),
         entries: scan.entries.into_iter().collect(),
     })
 }
 
-async fn scan_forward<H: Host + ?Sized>(
+async fn scan_tail<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    start: u64,
+    bounds: (u64, Option<u64>),
     spec: TailSpec,
 ) -> Result<TailScan, HostError> {
-    let mut after = start;
-    let mut head_seq = None;
-    let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_TAIL_PAGE));
-    loop {
-        let page = read_feed(host, room_id, after, Some(FEED_TAIL_PAGE)).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        if last.seq <= after {
-            return Err(HostError::new(
-                "feed_cursor",
-                "Room feed cursor did not advance",
-            ));
-        }
-        after = last.seq;
-        head_seq = Some(after);
-        push_tail(&mut entries, page, spec);
-    }
-    Ok(TailScan { head_seq, entries })
-}
-
-async fn scan_range<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    range: (u64, u64),
-    spec: TailSpec,
-) -> Result<RangeScan, HostError> {
-    let (lower, upper) = range;
-    let mut after = lower;
+    let (mut after, upper) = bounds;
     let mut last_raw_seq = None;
     let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_TAIL_PAGE));
     loop {
@@ -335,18 +308,21 @@ async fn scan_range<H: Host + ?Sized>(
             ));
         }
         let page_last_seq = last.seq;
-        let bounded: Vec<FeedEntry> = page
-            .into_iter()
-            .take_while(|entry| entry.seq <= upper)
-            .collect();
+        let bounded: Vec<FeedEntry> = match upper {
+            Some(max_seq) => page
+                .into_iter()
+                .take_while(|entry| entry.seq <= max_seq)
+                .collect(),
+            None => page,
+        };
         last_raw_seq = bounded.last().map(|entry| entry.seq).or(last_raw_seq);
         push_tail(&mut entries, bounded, spec);
-        if page_last_seq >= upper {
+        if upper.is_some_and(|max_seq| page_last_seq >= max_seq) {
             break;
         }
         after = page_last_seq;
     }
-    Ok(RangeScan {
+    Ok(TailScan {
         last_raw_seq,
         entries,
     })
