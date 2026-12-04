@@ -1,0 +1,192 @@
+use std::borrow::Cow;
+use std::num::NonZeroU64;
+
+use nacho_contracts::services;
+use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
+use nacho_contracts::tools::InvokeToolRes;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::host::{Host, HostError, call_json, decode};
+use crate::tools::ok_tool;
+
+const SOURCE_PAGE: usize = 64;
+const RESPONSE_CAP: usize = 8 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Read,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    #[serde(rename = "action")]
+    _action: Action,
+    after_seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemArgs {
+    #[serde(rename = "action")]
+    _action: Action,
+    seq: NonZeroU64,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HistoryArgs {
+    List(ListArgs),
+    Item(ItemArgs),
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum VisibleKind {
+    UserMessage,
+    AssistantMessage,
+    ToolCall,
+    ToolResult,
+    Error,
+    Cancelled,
+}
+
+impl VisibleKind {
+    fn from_event(event: &SessionEvent) -> Option<Self> {
+        Some(match event.kind.as_str() {
+            "user_message" => Self::UserMessage,
+            "assistant_message" => Self::AssistantMessage,
+            "tool_call" => Self::ToolCall,
+            "tool_result" => Self::ToolResult,
+            "error" => Self::Error,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
+
+    fn text(self, payload: &Value) -> Cow<'_, str> {
+        match self {
+            Self::UserMessage | Self::AssistantMessage | Self::Error => {
+                Cow::Borrowed(payload["content"].as_str().unwrap_or_default())
+            }
+            Self::Cancelled => Cow::Borrowed("Stopped."),
+            Self::ToolCall => Cow::Owned(
+                json!({"name": payload["name"], "arguments": payload["arguments"]}).to_string(),
+            ),
+            Self::ToolResult => {
+                let result = &payload["result"];
+                Cow::Borrowed(
+                    result["output"]
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .or_else(|| result["summary"].as_str())
+                        .unwrap_or_default(),
+                )
+            }
+        }
+    }
+}
+
+pub(crate) async fn read<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, HostError> {
+    let args: HistoryArgs = decode(arguments)?;
+    let (after_seq, limit) = match &args {
+        HistoryArgs::List(args) => (args.after_seq, SOURCE_PAGE),
+        HistoryArgs::Item(args) => (args.seq.get() - 1, 1),
+    };
+    let req = GetEventsReq {
+        session_id: session_id.to_owned(),
+        after_seq,
+        limit: Some(limit),
+    };
+    let page: GetEventsRes = call_json(host, services::SESSION, "get_events", &req).await?;
+    match args {
+        HistoryArgs::List(_) => list(&page.events),
+        HistoryArgs::Item(args) => exact(&page.events, args),
+    }
+}
+
+fn list(events: &[SessionEvent]) -> Result<InvokeToolRes, HostError> {
+    let next_after_seq = events
+        .last()
+        .filter(|_| events.len() == SOURCE_PAGE)
+        .map(|event| event.seq);
+    let items: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            VisibleKind::from_event(event).map(|kind| json!({"seq": event.seq, "kind": kind}))
+        })
+        .collect();
+    bounded(ok_tool(
+        "history page",
+        json!({"items": items, "next_after_seq": next_after_seq}).to_string(),
+    ))
+}
+
+fn exact(events: &[SessionEvent], args: ItemArgs) -> Result<InvokeToolRes, HostError> {
+    let seq = args.seq.get();
+    let Some((event, kind)) = events
+        .first()
+        .filter(|event| event.seq == seq)
+        .and_then(|event| VisibleKind::from_event(event).map(|kind| (event, kind)))
+    else {
+        return Err(HostError::new(
+            "history_not_found",
+            "no visible history item at that sequence",
+        ));
+    };
+    let text = kind.text(&event.payload);
+    let Some(remaining) = text.get(args.offset..) else {
+        return Err(HostError::new(
+            "invalid_offset",
+            "offset must be a UTF-8 byte boundary within the item",
+        ));
+    };
+    let render = |end| {
+        let next_offset = (end < remaining.len()).then_some(args.offset + end);
+        let item = json!({
+            "seq": seq, "kind": kind, "text": &remaining[..end], "next_offset": next_offset
+        });
+        ok_tool("history item", item.to_string())
+    };
+    let end = remaining.floor_char_boundary(RESPONSE_CAP.min(remaining.len()));
+    let candidate = render(end);
+    if fits(&candidate)? {
+        return Ok(candidate);
+    }
+    let mut low = 0;
+    let mut high = end;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(&render(remaining.floor_char_boundary(mid)))? {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    bounded(render(remaining.floor_char_boundary(low)))
+}
+
+fn fits(response: &InvokeToolRes) -> Result<bool, HostError> {
+    let bytes = serde_json::to_vec(response)
+        .map_err(|error| HostError::new("serialize", error.to_string()))?;
+    Ok(bytes.len() <= RESPONSE_CAP)
+}
+
+fn bounded(response: InvokeToolRes) -> Result<InvokeToolRes, HostError> {
+    if fits(&response)? {
+        Ok(response)
+    } else {
+        Err(HostError::new(
+            "history_size",
+            "history response exceeds the byte limit",
+        ))
+    }
+}

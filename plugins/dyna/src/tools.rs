@@ -90,6 +90,9 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             run_post_tool(state, host, target.room_id, target.session_id, decode(arguments)?).await
         }
         "session" => run_session_tool(state, host, target.room_id, caller, decode(arguments)?).await,
+        dyna_room::tools::HISTORY_TOOL => {
+            crate::history::read(host, target.session_id, arguments).await
+        }
         other => Err(HostError::new(
             "unknown_tool",
             format!("unsupported tool '{other}'"),
@@ -230,7 +233,7 @@ fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSessionReq, Ho
     })
 }
 
-fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
+pub(crate) fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
     InvokeToolRes {
         ok: true,
         summary: summary.to_owned(),

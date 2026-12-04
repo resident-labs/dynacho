@@ -7,6 +7,7 @@ mod claim;
 mod commands;
 mod fold;
 mod forward;
+mod history;
 mod host;
 mod interrupt;
 mod job_wait;
