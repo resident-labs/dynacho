@@ -53,7 +53,7 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
          && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
-         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\" && mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while {{ [ ! -f \"$d/pid\" ] || [ ! -s \"$d/pid\" ]; }} && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          test -f \"$d/pid\" && test -s \"$d/pid\""
@@ -78,15 +78,17 @@ fn read_command(dir: &str, from: usize) -> String {
 
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
+    // Do not signal on the strength of a stale PGID when an exit file exists.
     let signal = if stopping {
-        "kill -KILL \"-$pid\" 2>/dev/null || :; "
+        "if [ \"$has_exit\" = no ]; then kill -KILL \"-$pid\" 2>/dev/null || :; fi; "
     } else {
         ""
     };
     // A failed write (for example, on a full disk) can leave an empty exit file.
     // Only a usable exit code takes precedence over probing the process group.
     format!(
-        "d={dir}; code=; ended=; if [ -f \"$d/exit\" ]; then read -r code ended rest <\"$d/exit\" || :; fi; \
+        "d={dir}; has_exit=no; code=; ended=; \
+         if [ -f \"$d/exit\" ]; then has_exit=yes; read -r code ended rest 2>/dev/null <\"$d/exit\" || :; fi; \
          if [ \"$code\" -ge -2147483648 ] 2>/dev/null && [ \"$code\" -le 2147483647 ] 2>/dev/null; then \
            printf 'exit %s %s\\n' \"$code\" \"$ended\"; \
          elif [ ! -s \"$d/pid\" ]; then echo pending; \

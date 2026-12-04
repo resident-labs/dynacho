@@ -49,9 +49,12 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
         let exit = format!("{dir}/exit");
         fs::write(&exit, "")?;
         assert_eq!(
-            shell_output(shell, &probe_command(dir, false)).await?,
+            shell_output(shell, &probe_command(dir, true)).await?,
             "alive\n"
         );
+        assert!(leader.try_wait()?.is_none());
+        assert!(member.try_wait()?.is_none());
+        fs::remove_file(&exit)?;
         assert_eq!(
             shell_output(shell, &probe_command(dir, true)).await?,
             "alive\n"

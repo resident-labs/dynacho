@@ -397,7 +397,9 @@ impl MockHost {
             format!("exit {exit}")
         } else if let Some(pgid) = s.pgids.get(id).copied() {
             if s.alive.contains(&pgid) {
-                if command.contains("kill -KILL") {
+                if command.contains("kill -KILL")
+                    && !s.files.contains_key(&format!("{dir}/exit"))
+                {
                     s.kills.push(pgid);
                     s.alive.remove(&pgid);
                 }
