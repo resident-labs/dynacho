@@ -42,8 +42,8 @@ async fn engine_notice_without_an_owed_reply_explains_why_final_text_is_not_post
     assert_eq!(settled["final_text"], "The build needs a fix.");
     assert!(llm.recorded()[0].messages.iter().any(|message| {
         message.content == concat!(
-            "[Dyna] From the Dyna engine, as a system notice. No reply is delivered. ",
-            "Your final text is not posted; use `post` to send a result someone is waiting for.\n\n",
+            "[Dyna] From the Dyna engine, as a system notice. This input has no automatic reply. ",
+            "Use `post` if someone is waiting for a result from it.\n\n",
             "CI failed"
         )
     }));

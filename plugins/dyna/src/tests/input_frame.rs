@@ -64,7 +64,7 @@ async fn wake_prompt_frames_parent_brief_and_child_result() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[1].prompt,
-        "[Dyna] From your child \"chat-buddy\", as a session brief or result. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nhi back"
+        "[Dyna] From your child \"chat-buddy\", as a session brief or result. This input has no automatic reply. Use `post` if someone is waiting for a result from it.\n\nhi back"
     );
 }
 
@@ -104,7 +104,7 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[0].prompt,
-        "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nfeed note"
+        "[Dyna] From your child \"chat-buddy\", in the room feed. This input has no automatic reply. Use `post` if someone is waiting for a result from it.\n\nfeed note"
     );
 
     owner_call(
