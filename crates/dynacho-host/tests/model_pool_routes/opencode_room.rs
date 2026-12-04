@@ -124,28 +124,13 @@ async fn infer(
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> (StatusCode, [(header::HeaderName, &'static str); 1], Body) {
-    if matches!(upstream.reply, Reply::QuotaOnFollowup)
-        && req["messages"].as_array().is_some_and(|messages| {
-            messages
-                .iter()
-                .any(|message| message["role"] == "user" && message["content"] == REFUSAL_PROMPT)
-        })
-    {
-        upstream
-            .received
-            .send(Received {
-                headers,
-                req,
-                held: None,
-            })
-            .unwrap();
-        return (
+    let (status, mime, body, held) = match upstream.reply {
+        Reply::QuotaOnFollowup if quota_prompt(&req) => (
             StatusCode::TOO_MANY_REQUESTS,
-            [(header::CONTENT_TYPE, "application/json")],
+            "application/json",
             Body::from(r#"{"error":{"message":"local fixture quota exhausted"}}"#),
-        );
-    }
-    let (body, held) = match upstream.reply {
+            None,
+        ),
         Reply::HoldHeaders => {
             upstream
                 .received
@@ -160,6 +145,8 @@ async fn infer(
         Reply::Complete | Reply::QuotaOnFollowup => {
             let finish = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
             (
+                StatusCode::OK,
+                "text/event-stream",
                 Body::from(format!(
                     "{}data: {finish}\n\ndata: [DONE]\n\n",
                     delta(ANSWER)
@@ -179,18 +166,27 @@ async fn infer(
                     .await
                     .map(|bytes| (Ok::<_, Infallible>(bytes), rx))
             });
-            (Body::from_stream(bytes), Some(tx))
+            (
+                StatusCode::OK,
+                "text/event-stream",
+                Body::from_stream(bytes),
+                Some(tx),
+            )
         }
     };
     upstream
         .received
         .send(Received { headers, req, held })
         .unwrap();
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/event-stream")],
-        body,
-    )
+    (status, [(header::CONTENT_TYPE, mime)], body)
+}
+
+fn quota_prompt(req: &Value) -> bool {
+    req["messages"].as_array().is_some_and(|messages| {
+        messages
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == REFUSAL_PROMPT)
+    })
 }
 
 fn delta(text: &str) -> String {
@@ -329,84 +325,7 @@ async fn room_glm_works_with_no_stock_provider_services() {
     fixture.shutdown().await;
 }
 
-#[tokio::test]
-async fn continuing_loop_quota_refusal_limits_the_account_and_queues_a_switch() {
-    let mut fixture = RoomHost::boot(Reply::QuotaOnFollowup).await;
-    let kernel = &fixture.host.kernel;
-    let (sid, pin) = room(kernel).await;
-    let run = |prompt: &str| {
-        call::<TurnRes>(
-            kernel,
-            services::LOOP,
-            "run_turn",
-            json!({
-                "session_id": sid, "prompt": prompt,
-                "model_config": { "provider": dyna_profiles::SERVICE, "model": PROFILE, "account_id": pin.id },
-            }),
-        )
-    };
-
-    let first = timeout(LIMIT, run(super::PROMPT)).await.unwrap();
-    assert_eq!(first.turn_id, 1);
-    assert_eq!(
-        first.phase,
-        LoopPhase::Completed {
-            answer: ANSWER.to_owned()
-        }
-    );
-    assert_pinned_request(&fixture.requests.try_recv().unwrap(), &sid, &pin);
-    assert_account_ready(kernel, &pin.id).await;
-
-    let refusal = timeout(LIMIT, run(REFUSAL_PROMPT)).await.unwrap();
-    assert_eq!(refusal.turn_id, 2);
-    assert!(
-        matches!(&refusal.phase, LoopPhase::Failed { error } if error.contains("HTTP 429")),
-        "expected the loop to fail with the vendor 429, got {:?}",
-        refusal.phase
-    );
-    assert_pinned_request(&fixture.requests.try_recv().unwrap(), &sid, &pin);
-    assert!(
-        fixture.requests.try_recv().is_err(),
-        "refusal unexpectedly retried the vendor"
-    );
-
-    let snapshot: RoutingSnapshotRes = call(
-        kernel,
-        ACCOUNTS_SERVICE,
-        ROUTING_SNAPSHOT,
-        json!({"provider_id": PROVIDER, "model": MODEL}),
-    )
-    .await;
-    let marker: KvGetRes = call(
-        kernel,
-        services::STORAGE,
-        "kv_get",
-        json!({"namespace": "dyna_rooms_sess", "key": format!("fresh/{sid}")}),
-    )
-    .await;
-    let refused = snapshot
-        .accounts
-        .iter()
-        .find(|account| account.account_id == pin.id)
-        .unwrap();
-    assert!(
-        refused.state == "spent" && refused.rank.is_none() && refused.deadline.is_some(),
-        "vendor 429 did not reach Accounts: {refused:?}; Rooms switch marker: {:?}",
-        marker.value
-    );
-    assert!(
-        snapshot
-            .accounts
-            .iter()
-            .any(|account| account.account_id != pin.id && account.rank.is_some())
-    );
-    let switch = marker
-        .value
-        .expect("continuing vendor refusal should queue an Accounts switch in Rooms");
-    assert_eq!(switch["provider_id"], PROVIDER);
-    assert_eq!(switch["from_account_id"], pin.id);
-    fixture.shutdown().await;
-}
+mod quota;
 
 async fn wait_for_draft(kernel: &Kernel, sid: &str) {
     let mut tick = interval(Duration::from_millis(10));
