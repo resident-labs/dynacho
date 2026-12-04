@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use dyna_room::types::Principal;
 use dyna_session_contracts::{
@@ -24,10 +24,12 @@ type ExecFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
+    fail_op_write: AtomicBool,
     now: AtomicI64,
     sessions: Mutex<Vec<Value>>,
     holds: Mutex<Vec<Value>>,
     notices: Mutex<Vec<Value>>,
+    activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
     logs: Mutex<Vec<String>>,
@@ -37,10 +39,12 @@ impl Default for FakeHost {
     fn default() -> Self {
         Self {
             kv: Mutex::new(BTreeMap::new()),
+            fail_op_write: AtomicBool::new(false),
             now: AtomicI64::new(1_000_000),
             sessions: Mutex::new(default_tree_sessions()),
             holds: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
+            activity: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
@@ -132,6 +136,10 @@ impl FakeHost {
                     woke: wake,
                 })
             }
+            (services::SESSION, "append_event") => {
+                self.activity.lock().unwrap().push(input);
+                Ok(Value::Null)
+            }
             (SESSION_TREE, METHOD_GET_NODE) => self.get_node(&input),
             (RESP_SERVICE, "hold") => {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
@@ -165,6 +173,9 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
+        if req.namespace == NS_ROOM_OPS && self.fail_op_write.load(Ordering::SeqCst) {
+            return Err(HostError::new("storage_error", "failed to write op bucket"));
+        }
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert((req.namespace, req.key), req.value);
         Ok(Value::Null)

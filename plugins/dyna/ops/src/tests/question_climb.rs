@@ -1,4 +1,4 @@
-use super::climb::notices_to;
+use super::climb::{named_host, notices_to};
 use super::*;
 use crate::models::QuestionRecord;
 
@@ -52,7 +52,7 @@ fn a_workers_question_waits_on_its_lead_and_not_on_root_or_the_owner() {
 
 #[test]
 fn the_lead_answers_and_the_asker_is_released_and_told_who_answered() {
-    let host = FakeHost::default();
+    let host = named_host();
     let id = ask(&host, "worker", "deploy now?").question.id;
     let answer = json!({"action": "answer", "id": id, "text": "yes"});
     assert_eq!(
@@ -67,26 +67,28 @@ fn the_lead_answers_and_the_asker_is_released_and_told_who_answered() {
     assert!(host.holds.lock().unwrap().is_empty());
     assert_eq!(
         notices_to(&host, Some("worker")),
-        vec![format!("lead answered question {id}: yes")]
+        vec![format!("Lead One answered question {id}: yes")]
     );
+    assert!(host.activity.lock().unwrap().is_empty());
 }
 
 #[test]
 fn a_forward_moves_the_question_up_and_tells_the_asker_and_the_next_session() {
-    let host = FakeHost::default();
+    let host = named_host();
     let id = ask(&host, "worker", "deploy now?").question.id;
     let forward = json!({"action": "forward", "id": id, "reason": "not mine"});
     let moved: QuestionAskRes =
         decode(link(&host, "link_question", "lead", forward).unwrap()).unwrap();
-    assert_eq!(moved.waiting_on, "root");
+    assert_eq!(moved.waiting_on, "Boss");
     assert_eq!(moved.question.chain.len(), 1);
-    assert_eq!(waiting_on(&host, &id), "root");
-    assert!(notices_to(&host, Some("root"))[0].contains("forwarded by lead: not mine"));
+    assert_eq!(waiting_on(&host, &id), "Boss");
+    assert!(notices_to(&host, Some("root"))[0].contains("forwarded by Lead One: not mine"));
     assert_eq!(
         notices_to(&host, Some("worker")),
-        vec!["lead forwarded your question to root".to_owned()]
+        vec!["Lead One forwarded your question to Boss".to_owned()]
     );
-    assert!(last_hold_label(&host).starts_with("Waiting on root:"));
+    assert!(host.activity.lock().unwrap().is_empty());
+    assert!(last_hold_label(&host).starts_with("Waiting on Boss:"));
     assert!(!status_text(&host).contains("Needs you"));
 }
 
