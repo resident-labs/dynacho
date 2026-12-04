@@ -189,9 +189,8 @@ fn tabs_bar(
         row_items.push(
             Action::new(ID, "marketplace-refresh", SERVICE, ACTION_REFRESH)
                 .icon("refresh-cw")
-                .label("Refresh")
-                .tooltip("Fetch official signed catalog")
-                .variant(ButtonVariant::Secondary)
+                .tooltip("Refresh official catalog")
+                .variant(ButtonVariant::Icon)
                 .build(),
         );
     }

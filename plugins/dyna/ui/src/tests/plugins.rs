@@ -245,6 +245,7 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
         &after,
         &[
             "Browse (3)",
+            "Refresh official catalog",
             "Starter Pack",
             "1/2 installed",
             "Dyna UI",
@@ -257,6 +258,7 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
         &[
             "\"type\":\"grid\"",
             "#1c1732",
+            "\"sparkles\"",
             "install_repo_plugin",
             "install_repo_bundle",
             "remove_repo_bundle",

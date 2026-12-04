@@ -302,10 +302,8 @@ fn storefront_banner(state: &CatalogState) -> UiNode {
     };
     nodes::boxed(
         NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(14),
+            axis: Axis::Vertical,
+            gap: Some(5),
             padding_x: Some(16),
             padding_y: Some(14),
             radius: Some(12),
@@ -314,19 +312,8 @@ fn storefront_banner(state: &CatalogState) -> UiNode {
             ..NodeStyle::default()
         },
         vec![
-            nodes::boxed(
-                NodeStyle {
-                    axis: Axis::Vertical,
-                    gap: Some(5),
-                    flex_grow: Some(1),
-                    ..NodeStyle::default()
-                },
-                vec![
-                    nodes::row(8, vec![title, badge]),
-                    nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
-                ],
-            ),
-            nodes::icon_tile("sparkles", false),
+            nodes::row(8, vec![title, badge]),
+            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
         ],
     )
 }
