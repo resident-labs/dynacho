@@ -14,7 +14,7 @@ use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
-    End, Job, JobState, begin_background, finish, get_job, insert_job, prune_finished,
+    End, Job, JobState, LaunchSpec, begin_background, finish, get_job, insert_job, prune_finished,
     session_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
@@ -136,6 +136,11 @@ pub(crate) async fn run_job(
         script,
     } = spec;
     check_capacity(host, session_id).await?;
+    let spec = LaunchSpec {
+        require_sandbox,
+        cwd: args.cwd,
+        script,
+    };
     let started_ms = host.now_ms();
     let mut job = Job {
         id: state.next_id(started_ms),
@@ -155,17 +160,13 @@ pub(crate) async fn run_job(
         read_offset: 0,
         polls: 0,
         sandbox_service: None,
+        launch: Some(spec.clone()),
+        error: None,
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
     let deadline = foreground_deadline(&job);
-    let work = launch(
-        host,
-        &mut job,
-        require_sandbox,
-        args.cwd.as_deref(),
-        script.as_deref(),
-    );
+    let work = launch(host, &mut job, &spec, false);
     let mut response = match wait_work(host, &id, session_id, deadline, work).await {
         Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
         Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
@@ -180,27 +181,30 @@ pub(crate) async fn run_job(
     Ok(response)
 }
 
-enum Launch {
+pub(crate) enum Launch {
     Running(String),
     Completed(String, Completion),
     Unconfirmed,
     Cancelled,
 }
 
-async fn launch(
+/// Submits the command. `resumed` is true when the poll timer finishes a launch the foreground
+/// call handed off, and false while the foreground call still owns it.
+pub(crate) async fn launch(
     host: &dyn Host,
     job: &mut Job,
-    require_sandbox: bool,
-    cwd: Option<&str>,
-    script: Option<&str>,
+    spec: &LaunchSpec,
+    resumed: bool,
 ) -> Result<Launch, HostError> {
+    let cwd = spec.cwd.as_deref();
+    let script = spec.script.as_deref();
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
-    if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
+    if spec.require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
         job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
     }
     #[cfg(not(any(feature = "native", test)))]
-    let _ = require_sandbox;
+    let _ = spec.require_sandbox;
     let root;
     let place = if let Some(service) = job.sandbox_service.as_deref() {
         Place::Sandbox {
@@ -214,8 +218,9 @@ async fn launch(
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     if update(host, &job.id, |row| {
-        (row.state == JobState::Launching && !row.wake_on_completion).then(|| {
+        (row.state == JobState::Launching && row.wake_on_completion == resumed).then(|| {
             row.dir = Some(dir.clone());
+            row.launch = None;
             row.sandbox_service.clone_from(&job.sandbox_service);
         })
     })
@@ -238,7 +243,7 @@ async fn launch(
         Start::Acknowledged(None) => {}
     }
     Ok(update(host, &job.id, |row| {
-        (row.state == JobState::Launching && !row.wake_on_completion)
+        (row.state == JobState::Launching && row.wake_on_completion == resumed)
             .then(|| row.state = JobState::Running)
     })
     .await?
@@ -250,31 +255,38 @@ async fn fail_launch(
     id: &str,
     error: HostError,
 ) -> Result<InvokeToolRes, HostError> {
-    let Some(row) = get_job(host, id).await? else {
-        return Ok(cancelled_result());
-    };
-    let failed = if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
-        request_stop(host, id, true, "launch").await?
-    } else {
-        finish(
-            host,
-            id,
-            End {
-                state: JobState::Failed,
-                code: None,
-                cause: Some("launch"),
-                stop_note: None,
-                ended_ms: None,
-            },
-        )
-        .await?
-        .is_some()
-    };
-    if failed {
+    if launch_failed(host, id, &error).await? {
         Err(error)
     } else {
         Ok(cancelled_result())
     }
+}
+
+/// Ends a launch that failed; false when the job was already stopped or removed.
+pub(crate) async fn launch_failed(
+    host: &dyn Host,
+    id: &str,
+    error: &HostError,
+) -> Result<bool, HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(false);
+    };
+    if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
+        return request_stop(host, id, true, "launch").await;
+    }
+    Ok(finish(
+        host,
+        id,
+        End {
+            state: JobState::Failed,
+            code: None,
+            cause: Some("launch"),
+            stop_note: None,
+            ended_ms: None,
+        },
+    )
+    .await?
+    .is_some())
 }
 
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {

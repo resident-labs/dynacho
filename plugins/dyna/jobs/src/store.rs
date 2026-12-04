@@ -56,6 +56,15 @@ impl JobState {
     }
 }
 
+/// What a launch still needs to run; kept on the row until the command is submitted so a
+/// handed-off launch can be finished from the poll timer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LaunchSpec {
+    pub require_sandbox: bool,
+    pub cwd: Option<String>,
+    pub script: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Job {
     pub id: String,
@@ -78,6 +87,10 @@ pub(crate) struct Job {
     pub polls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl Job {

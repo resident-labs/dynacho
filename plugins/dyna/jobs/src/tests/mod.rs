@@ -1,6 +1,7 @@
 mod activity;
 mod background;
 mod code;
+mod handoff;
 mod manage;
 mod mock_host;
 mod mount;
