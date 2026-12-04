@@ -93,8 +93,7 @@ fn toolbar(
     );
     nodes::boxed(
         NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
+            axis: Axis::Vertical,
             gap: Some(10),
             ..NodeStyle::default()
         },

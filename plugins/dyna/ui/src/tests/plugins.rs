@@ -1,15 +1,15 @@
 use super::*;
 
-use nacho_contracts::ui::UiSurface;
+use nacho_contracts::ui::{Axis, UiNode, UiSurface};
 
 use crate::plugins::model::CatalogState;
 
-fn render_plugins(host: &FakeHost) -> String {
+fn render_plugins_surface(host: &FakeHost) -> UiSurface {
     let meta = CallMeta {
         service: SERVICE,
         method: "render_ui",
     };
-    let surface: UiSurface = decode(
+    decode(
         block_on(api::dispatch(
             host,
             meta,
@@ -17,8 +17,30 @@ fn render_plugins(host: &FakeHost) -> String {
         ))
         .unwrap(),
     )
-    .unwrap();
-    serde_json::to_string(&surface).unwrap()
+    .unwrap()
+}
+
+fn render_plugins(host: &FakeHost) -> String {
+    serde_json::to_string(&render_plugins_surface(host)).unwrap()
+}
+
+fn has_vertical_installed_toolbar(node: &UiNode) -> bool {
+    match node {
+        UiNode::Box { style, children } => {
+            if style.axis == Axis::Vertical && children.len() == 2 {
+                let first = serde_json::to_string(&children[0]).unwrap();
+                let second = serde_json::to_string(&children[1]).unwrap();
+                if first.contains("plugins_search") && second.contains("plugins-filter-all") {
+                    return true;
+                }
+            }
+            children.iter().any(has_vertical_installed_toolbar)
+        }
+        UiNode::Scroll { children, .. } | UiNode::Row { children, .. } => {
+            children.iter().any(has_vertical_installed_toolbar)
+        }
+        _ => false,
+    }
 }
 
 fn dispatch_action(host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
@@ -155,6 +177,7 @@ fn installed_tab_renders_kernel_status_readonly() {
             "Sign in",
         ],
     );
+    assert!(has_vertical_installed_toolbar(&render_plugins_surface(&host).root));
     assert_eq!(*host.marketplace_calls.lock().unwrap(), 0);
 }
 
