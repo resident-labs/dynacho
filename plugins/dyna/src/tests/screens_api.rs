@@ -99,6 +99,13 @@ async fn the_owner_methods_the_screens_use_never_call_a_ui_service() {
     let _ = call(&state, &host, "list_rooms", Value::Null).await;
     let _ = call(&state, &host, "list_sessions", json!({"room_id": room_id})).await;
     let _ = feed(&state, &host, &room_id).await;
+    let _ = call(
+        &state,
+        &host,
+        "read_feed_tail",
+        json!({"room_id": room_id, "limit": 100, "feed_only": true}),
+    )
+    .await;
     let _ = call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"})).await;
     let _ = call(
         &state,

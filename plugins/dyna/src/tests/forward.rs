@@ -316,3 +316,99 @@ async fn session_forwards_a_recent_post_after_the_first_page_without_a_feed_head
     assert!(res.ok, "{}: {}", res.summary, res.output);
     assert!(last_text(&host, room_id).await.contains("> recent update"));
 }
+
+#[tokio::test]
+async fn session_forward_enforces_exact_2000_sequence_window() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let session_id = &created.root_session.id;
+    owner_says(&state, &host, room_id, json!({"text": "too old"})).await;
+    let mut entry = store::read_feed(&host, room_id, 0, None)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let too_old_id = entry.id.clone();
+    entry.id = "evt_edge".to_owned();
+    entry.post.text = "edge post".to_owned();
+    store::append_post(&host, room_id, &entry).await.unwrap();
+    for i in 0..1999 {
+        entry.id = format!("evt_fill_{i}");
+        entry.post.text = "filler".to_owned();
+        store::append_post(&host, room_id, &entry).await.unwrap();
+    }
+
+    let excluded = tool_call(
+        &state,
+        &host,
+        session_id,
+        "post",
+        json!({"forward": too_old_id}),
+    )
+    .await;
+    assert!(!excluded.ok);
+    assert!(excluded.summary.contains("not_found"));
+
+    let included = tool_call(
+        &state,
+        &host,
+        session_id,
+        "post",
+        json!({"forward": "evt_edge"}),
+    )
+    .await;
+    assert!(included.ok, "{}: {}", included.summary, included.output);
+    assert!(last_text(&host, room_id).await.contains("> edge post"));
+}
+
+#[tokio::test]
+async fn session_forward_restricts_by_sequence_across_gaps() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let session_id = &created.root_session.id;
+    owner_says(&state, &host, room_id, json!({"text": "ancient"})).await;
+    let old = store::read_feed(&host, room_id, 0, None)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut latest = old.clone();
+    latest.id = "evt_latest".to_owned();
+    latest.post.text = "latest".to_owned();
+    host.logs
+        .lock()
+        .unwrap()
+        .entry(store::feed_stream(room_id))
+        .or_default()
+        .push(LogEntry {
+            seq: 2001,
+            data: encode(&latest).unwrap(),
+        });
+    store::put_kv(
+        &host,
+        store::NS_INDEX,
+        &store::feed_head_key(room_id),
+        &2001u64,
+    )
+    .await
+    .unwrap();
+
+    let excluded = tool_call(&state, &host, session_id, "post", json!({"forward": old.id})).await;
+    assert!(!excluded.ok);
+    assert!(excluded.summary.contains("not_found"));
+
+    let included = tool_call(
+        &state,
+        &host,
+        session_id,
+        "post",
+        json!({"forward": "evt_latest"}),
+    )
+    .await;
+    assert!(included.ok, "{}: {}", included.summary, included.output);
+    assert!(last_text(&host, room_id).await.contains("> latest"));
+}

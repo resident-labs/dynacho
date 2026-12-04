@@ -1649,6 +1649,7 @@ mod commands;
 mod dm_home;
 mod escalate_replies;
 mod failed_turn_wake;
+mod feed_tail;
 mod fold;
 mod forward;
 mod input_batching;

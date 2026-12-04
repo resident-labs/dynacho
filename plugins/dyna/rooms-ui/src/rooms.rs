@@ -1,6 +1,6 @@
 use dyna_room::api::{
     FeedEntry, ListRoomsRes, ListSessionsRes, OwnerDmReq, OwnerPendingReq, OwnerPostReq, PostRes,
-    ReadFeedReq, SetPausedReq,
+    ReadFeedReq, ReadFeedTailReq, ReadFeedTailRes, SetPausedReq,
 };
 use dyna_room::handoff::{HandoffMarkersReq, HandoffMarkersRes};
 use nacho_contracts::commands::RunCommandRes;
@@ -38,6 +38,20 @@ pub(crate) async fn read_feed<H: Host + ?Sized>(
         limit,
     };
     call_json(host, ROOMS_SERVICE, "read_feed", &req).await
+}
+
+pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    limit: usize,
+    feed_only: bool,
+) -> Result<ReadFeedTailRes, HostError> {
+    let req = ReadFeedTailReq {
+        room_id: room_id.to_owned(),
+        limit,
+        feed_only,
+    };
+    call_json(host, ROOMS_SERVICE, "read_feed_tail", &req).await
 }
 
 pub(crate) async fn owner_pending<H: Host + ?Sized>(

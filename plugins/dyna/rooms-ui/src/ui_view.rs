@@ -31,7 +31,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         return Ok(ui::surface(PROVIDER_ID, ui::empty_box()));
     };
     let sessions = rooms::list_sessions(host, &active.id).await?.sessions;
-    let entries = ui_feed::window(host, active).await?;
+    let entries = ui_feed::window(host, &active.id).await?;
     let owner: Result<OwnerClock, HostError> =
         call_json(host, CONTEXT_SERVICE, "owner_clock", &Value::Null).await;
     let clock = Clock {

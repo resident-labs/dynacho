@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+
+use dyna_room::api::ReadFeedTailRes;
 use dyna_room::types::Principal;
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -227,4 +230,139 @@ pub(crate) async fn read_feed<H: Host + ?Sized>(
         entries.push(entry);
     }
     Ok(entries)
+}
+
+const FEED_TAIL_PAGE: usize = 256;
+
+#[derive(Clone, Copy)]
+struct TailSpec {
+    limit: usize,
+    feed_only: bool,
+}
+
+struct TailScan {
+    head_seq: Option<u64>,
+    entries: VecDeque<FeedEntry>,
+}
+
+struct RangeScan {
+    last_raw_seq: Option<u64>,
+    entries: VecDeque<FeedEntry>,
+}
+
+pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    limit: usize,
+    feed_only: bool,
+) -> Result<ReadFeedTailRes, HostError> {
+    let hint = feed_head(host, room_id).await?.unwrap_or_default();
+    let lookback = u64::try_from(limit).unwrap_or(u64::MAX).max(1);
+    let start = hint.saturating_sub(lookback);
+    let mut scan = scan_forward(host, room_id, start, TailSpec { limit, feed_only }).await?;
+    let mut upper = start;
+    let mut step = FEED_TAIL_PAGE as u64;
+    while upper > 0 && (scan.head_seq.is_none() || scan.entries.len() < limit) {
+        let lower = upper.saturating_sub(step);
+        let spec = TailSpec {
+            limit: limit.saturating_sub(scan.entries.len()),
+            feed_only,
+        };
+        let chunk = scan_range(host, room_id, (lower, upper), spec).await?;
+        scan.head_seq = scan.head_seq.or(chunk.last_raw_seq);
+        step = if chunk.last_raw_seq.is_none() {
+            step.saturating_mul(2)
+        } else {
+            FEED_TAIL_PAGE as u64
+        };
+        for entry in chunk.entries.into_iter().rev() {
+            scan.entries.push_front(entry);
+        }
+        upper = lower;
+    }
+    Ok(ReadFeedTailRes {
+        head_seq: scan.head_seq.unwrap_or(0),
+        entries: scan.entries.into_iter().collect(),
+    })
+}
+
+async fn scan_forward<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    start: u64,
+    spec: TailSpec,
+) -> Result<TailScan, HostError> {
+    let mut after = start;
+    let mut head_seq = None;
+    let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_TAIL_PAGE));
+    loop {
+        let page = read_feed(host, room_id, after, Some(FEED_TAIL_PAGE)).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        if last.seq <= after {
+            return Err(HostError::new(
+                "feed_cursor",
+                "Room feed cursor did not advance",
+            ));
+        }
+        after = last.seq;
+        head_seq = Some(after);
+        push_tail(&mut entries, page, spec);
+    }
+    Ok(TailScan { head_seq, entries })
+}
+
+async fn scan_range<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    range: (u64, u64),
+    spec: TailSpec,
+) -> Result<RangeScan, HostError> {
+    let (lower, upper) = range;
+    let mut after = lower;
+    let mut last_raw_seq = None;
+    let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_TAIL_PAGE));
+    loop {
+        let page = read_feed(host, room_id, after, Some(FEED_TAIL_PAGE)).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        if last.seq <= after {
+            return Err(HostError::new(
+                "feed_cursor",
+                "Room feed cursor did not advance",
+            ));
+        }
+        let page_last_seq = last.seq;
+        let bounded: Vec<FeedEntry> = page
+            .into_iter()
+            .take_while(|entry| entry.seq <= upper)
+            .collect();
+        last_raw_seq = bounded.last().map(|entry| entry.seq).or(last_raw_seq);
+        push_tail(&mut entries, bounded, spec);
+        if page_last_seq >= upper {
+            break;
+        }
+        after = page_last_seq;
+    }
+    Ok(RangeScan {
+        last_raw_seq,
+        entries,
+    })
+}
+
+fn push_tail(kept: &mut VecDeque<FeedEntry>, page: Vec<FeedEntry>, spec: TailSpec) {
+    if spec.limit == 0 {
+        return;
+    }
+    for entry in page {
+        if spec.feed_only && !entry.is_room_feed() {
+            continue;
+        }
+        if kept.len() == spec.limit {
+            kept.pop_front();
+        }
+        kept.push_back(entry);
+    }
 }

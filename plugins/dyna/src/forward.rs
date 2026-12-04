@@ -8,7 +8,6 @@ use crate::models::FeedEntry;
 use crate::store::{self, get_tree};
 
 const FORWARD_LOOKBACK: u64 = 2000;
-const FORWARD_PAGE: usize = 256;
 
 pub(crate) async fn find<H: Host + ?Sized>(
     host: &H,
@@ -26,35 +25,13 @@ pub(crate) async fn find_by_id<H: Host + ?Sized>(
     room_id: &str,
     event_id: &str,
 ) -> Result<FeedEntry, HostError> {
-    let head = latest_feed_seq(host, room_id).await?;
-    let floor = head.saturating_sub(FORWARD_LOOKBACK);
-    let mut end = head;
-    while end > floor {
-        let after = end.saturating_sub(FORWARD_PAGE as u64).max(floor);
-        let batch = store::read_feed(host, room_id, after, Some(FORWARD_PAGE)).await?;
-        if let Some(found) = batch.into_iter().rev().find(|e| e.id == event_id) {
-            return Ok(found);
-        }
-        end = after;
-    }
-    Err(HostError::new("not_found", format!("no post {event_id}")))
-}
-
-async fn latest_feed_seq<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<u64, HostError> {
-    let mut cursor = store::feed_head(host, room_id).await?.unwrap_or_default();
-    loop {
-        let page = store::read_feed(host, room_id, cursor, Some(FORWARD_PAGE)).await?;
-        let Some(last) = page.last() else {
-            return Ok(cursor);
-        };
-        if last.seq <= cursor {
-            return Err(HostError::new(
-                "feed_cursor",
-                "Room feed cursor did not advance",
-            ));
-        }
-        cursor = last.seq;
-    }
+    let tail = store::read_feed_tail(host, room_id, FORWARD_LOOKBACK as usize, false).await?;
+    let floor = tail.head_seq.saturating_sub(FORWARD_LOOKBACK);
+    tail.entries
+        .into_iter()
+        .rev()
+        .find(|e| e.seq > floor && e.id == event_id)
+        .ok_or_else(|| HostError::new("not_found", format!("no post {event_id}")))
 }
 
 pub(crate) async fn author<H: Host + ?Sized>(
