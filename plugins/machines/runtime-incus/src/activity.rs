@@ -8,6 +8,12 @@ pub(crate) enum Activity {
     Replaced,
 }
 
+pub(crate) async fn record_start<H: Host>(host: &H, session_id: &str, started: bool) {
+    if started {
+        append(host, session_id, Activity::Started).await;
+    }
+}
+
 #[cfg(feature = "native")]
 pub(crate) async fn append<H: Host>(host: &H, session_id: &str, activity: Activity) {
     use nacho_contracts::services::SESSION;
