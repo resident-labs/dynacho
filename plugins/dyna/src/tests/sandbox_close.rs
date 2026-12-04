@@ -239,7 +239,7 @@ async fn close_reports_a_missing_registry_only_after_finding_a_binding() {
         let result = ops::close_session(&state, &close_host, Principal::Owner, req)
             .await
             .unwrap();
-        assert_eq!(result.closed, [id.clone()]);
+        assert_eq!(result.closed.as_slice(), std::slice::from_ref(&id));
         assert!(close_host.clear_calls.lock().unwrap().is_empty());
         let notices = cleanup_notices(&host, room_id).await;
         if method == "list" {
