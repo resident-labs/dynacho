@@ -646,3 +646,157 @@ async fn equal_seq_across_two_sessions_produces_distinct_group_ids() {
     assert!(find_collapsible(&surf_a.root, &id_a).is_some());
     assert!(find_collapsible(&surf_b.root, &id_b).is_some());
 }
+
+fn single_quiet_fold<'a>(
+    surface: &'a UiSurface,
+    expected_id: &str,
+    expected_title: &str,
+    expected_len: usize,
+) -> &'a [UiNode] {
+    let top = stream_children(surface);
+    assert_eq!(top.len(), 1);
+    let UiNode::Box {
+        children: turn_items,
+        ..
+    } = &top[0]
+    else {
+        panic!("expected single turn box");
+    };
+    assert_eq!(turn_items.len(), 1);
+    let UiNode::Box {
+        children: wrapped, ..
+    } = &turn_items[0]
+    else {
+        panic!("expected event run wrapper");
+    };
+    assert_eq!(wrapped.len(), 1);
+    let UiNode::Collapsible {
+        id,
+        title,
+        children,
+        ..
+    } = &wrapped[0]
+    else {
+        panic!("expected folded collapsible");
+    };
+    assert_eq!(id, expected_id);
+    assert_eq!(title, expected_title);
+    assert_eq!(children.len(), expected_len);
+    children.as_slice()
+}
+
+#[tokio::test]
+async fn work_only_user_messages_grow_one_quiet_fold_with_stable_id_and_order() {
+    let host = FakeHost::default();
+    let (_, sid) = setup_lead(&host).await;
+    let group_id = format!("session-events-{sid}-1");
+    let notices = [
+        "Notice 1",
+        "Notice 2",
+        "Notice 3",
+        "Notice 4",
+        "Box started",
+    ];
+    let initial = notices
+        .into_iter()
+        .map(engine_frame)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    *host.session_events.lock().unwrap() = vec![event(
+        1,
+        &sid,
+        "user_message",
+        json!({ "content": initial }),
+    )];
+
+    let (five, _) = render_session(&host).await;
+    single_quiet_fold(&five, &group_id, "5 events · Box started", 5);
+
+    host.session_events.lock().unwrap().push(event(
+        2,
+        &sid,
+        "user_message",
+        json!({ "content": engine_frame("turn ended; it is waiting for 2 jobs.") }),
+    ));
+    host.ui_state.session_events().clear();
+    let (six, _) = render_session(&host).await;
+    single_quiet_fold(
+        &six,
+        &group_id,
+        "6 events · turn ended; it is waiting for 2 jobs.",
+        6,
+    );
+
+    host.session_events.lock().unwrap().push(event(
+        3,
+        &sid,
+        "user_message",
+        json!({ "content": engine_frame("Context update") }),
+    ));
+    host.ui_state.session_events().clear();
+    let (seven, _) = render_session(&host).await;
+    let rows = single_quiet_fold(&seven, &group_id, "7 events · Context update", 7);
+    let expected = [
+        "Notice 1",
+        "Notice 2",
+        "Notice 3",
+        "Notice 4",
+        "Box started",
+        "turn ended; it is waiting for 2 jobs.",
+        "Context update",
+    ];
+    for (row, text) in rows.iter().zip(expected) {
+        assert!(serde_json::to_string(row).unwrap().contains(text));
+    }
+}
+
+#[tokio::test]
+async fn tool_runs_stay_split_with_separate_timing_across_quiet_wake_user_message() {
+    let host = FakeHost::default();
+    let (_, sid) = setup_lead(&host).await;
+    *host.session_events.lock().unwrap() = vec![
+        cmd_call(1, &sid, "c1", "build"),
+        cmd_result(2, &sid, "c1", true, Some((1_000, 2_500))),
+        cmd_call(3, &sid, "c2", "test"),
+        cmd_result(4, &sid, "c2", true, Some((2_500, 4_000))),
+        event(
+            5,
+            &sid,
+            "user_message",
+            json!({ "content": engine_frame("Wake notice") }),
+        ),
+        cmd_call(6, &sid, "c3", "verify"),
+        cmd_result(7, &sid, "c3", true, Some((100_000, 101_200))),
+    ];
+
+    let (surface, _) = render_session(&host).await;
+    let UiNode::Collapsible {
+        title: first_title,
+        children: first_rows,
+        ..
+    } = find_collapsible(&surface.root, &format!("session-events-{sid}-1")).unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(first_title, "2 tool calls · 3.0s");
+    assert_eq!(first_rows.len(), 2);
+    assert!(contains_id(&first_rows[0], "tool-c1"));
+    assert!(contains_id(&first_rows[1], "tool-c2"));
+
+    let UiNode::Collapsible {
+        title: second_title,
+        children: second_rows,
+        ..
+    } = find_collapsible(&surface.root, &format!("session-events-{sid}-5")).unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(second_title, "1 tool call · 1.2s");
+    assert_eq!(second_rows.len(), 2);
+    assert!(
+        serde_json::to_string(&second_rows[0])
+            .unwrap()
+            .contains("Wake notice")
+    );
+    assert!(contains_id(&second_rows[1], "tool-c3"));
+}
