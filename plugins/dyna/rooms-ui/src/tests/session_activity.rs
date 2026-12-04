@@ -420,3 +420,200 @@ async fn malformed_payloads_and_unknown_kinds_are_skipped_and_room_feed_is_unaff
     assert!(!feed_raw.contains("Conversation compacted"));
     assert!(!feed_raw.contains("Context update"));
 }
+
+fn collect_rich_texts<'a>(node: &'a UiNode, out: &mut Vec<&'a str>) {
+    match node {
+        UiNode::RichText { value, .. } => out.push(value.as_str()),
+        UiNode::Box { children, .. }
+        | UiNode::Row { children, .. }
+        | UiNode::Column { children, .. }
+        | UiNode::Scroll { children, .. }
+        | UiNode::Overlay { children, .. }
+        | UiNode::Card { children, .. }
+        | UiNode::Clickable { children, .. }
+        | UiNode::Collapsible { children, .. } => {
+            for child in children {
+                collect_rich_texts(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn activity_events_render_producer_text_verbatim_as_plain_info_rows() {
+    let short_label = "Job cargo-test-42 started";
+    let literal_markdown = "Job lint-7 finished with **bold** and [literal](https://example.test)";
+    let long_label = "Job build-release-20261204 exited 0 for https://example.test/runs/0123456789abcdef0123456789abcdef/artifacts/dyna_rooms_ui.wasm with long wrapping text";
+    let (_, surface, raw) = render_surface(|sid| {
+        vec![
+            event(
+                1,
+                sid,
+                "activity",
+                json!({ "text": short_label, "extra": "SECRET_ACTIVITY_EXTRA" }),
+            ),
+            event(2, sid, "activity", json!({ "text": literal_markdown })),
+            event(3, sid, "activity", json!({ "text": long_label })),
+        ]
+    })
+    .await;
+
+    let mut texts = Vec::new();
+    collect_rich_texts(&surface.root, &mut texts);
+    assert!(texts.contains(&short_label));
+    assert!(texts.contains(&literal_markdown));
+    assert!(texts.contains(&long_label));
+    assert_eq!(raw.matches("\"width\":14").count(), 3);
+    assert_eq!(raw.matches("\"name\":\"info\"").count(), 3);
+    assert!(!raw.contains("\"type\":\"markdown\""));
+    assert!(!raw.contains("\"type\":\"collapsible\""));
+    assert!(!raw.contains("SECRET_ACTIVITY_EXTRA"));
+    let pos = [short_label, literal_markdown, long_label].map(|s| raw.find(s).unwrap());
+    assert!(pos[0] < pos[1] && pos[1] < pos[2]);
+}
+
+#[tokio::test]
+async fn interleaved_activity_after_assistant_preserves_order_and_copy_action() {
+    let before_tools = "Job build-42 started";
+    let before_assistant = "Job build-42 running (12s)";
+    let after_assistant = "Job build-42 exited 0";
+    let (_, _, raw) = render_surface(|sid| {
+        vec![
+            event(1, sid, "user_message", json!({ "content": "run checks" })),
+            event(2, sid, "activity", json!({ "text": before_tools })),
+            event(
+                3,
+                sid,
+                "tool_call",
+                json!({ "call_id": "c1", "name": "run_command", "arguments": { "command": "ls" } }),
+            ),
+            event(
+                4,
+                sid,
+                "tool_result",
+                json!({ "call_id": "c1", "result": { "ok": true, "output": "ok" } }),
+            ),
+            event(5, sid, "activity", json!({ "text": before_assistant })),
+            event(
+                6,
+                sid,
+                "assistant_message",
+                json!({ "content": "Waiting on the background check." }),
+            ),
+            event(7, sid, "activity", json!({ "text": after_assistant })),
+        ]
+    })
+    .await;
+
+    let positions = [
+        raw.find("\"id\":\"user-1\"").unwrap(),
+        raw.find(before_tools).unwrap(),
+        raw.find("\"id\":\"tool-c1\"").unwrap(),
+        raw.find(before_assistant).unwrap(),
+        raw.find("\"id\":\"assistant-6\"").unwrap(),
+        raw.find(after_assistant).unwrap(),
+    ];
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(raw.contains("\"id\":\"msg-copy-6\""));
+}
+
+#[tokio::test]
+async fn activity_events_isolate_two_sessions() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let first = start_child(&host, room_id, "alpha", &created.root_session.id).await;
+    let second = start_child(&host, room_id, "beta", &created.root_session.id).await;
+    let sid_a = &first.session.id;
+    let sid_b = &second.session.id;
+    assert_ne!(sid_a, sid_b);
+    *host.session_events.lock().unwrap() = vec![
+        event(
+            1,
+            sid_a,
+            "activity",
+            json!({ "text": "Job alpha-1 started" }),
+        ),
+        event(
+            1,
+            sid_b,
+            "activity",
+            json!({ "text": "Job beta-2 exited 1" }),
+        ),
+    ];
+
+    host.set_selection(Some(room_id.as_str()), Some(sid_a.as_str()));
+    let rendered_a = page(&host).await;
+    host.set_selection(Some(room_id.as_str()), Some(sid_b.as_str()));
+    let rendered_b = page(&host).await;
+
+    assert!(rendered_a.contains("Job alpha-1 started"));
+    assert!(!rendered_a.contains("Job beta-2 exited 1"));
+    assert!(rendered_b.contains("Job beta-2 exited 1"));
+    assert!(!rendered_b.contains("Job alpha-1 started"));
+}
+
+#[tokio::test]
+async fn malformed_blank_and_forged_activity_payloads_are_skipped_and_room_feed_is_unchanged() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    let sid = &lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+    *host.session_events.lock().unwrap() = vec![
+        event(1, sid, "activity", json!({})),
+        event(2, sid, "activity", Value::Null),
+        event(3, sid, "activity", json!("forged-raw-string")),
+        event(4, sid, "activity", json!({ "text": null })),
+        event(5, sid, "activity", json!({ "text": 42 })),
+        event(6, sid, "activity", json!({ "text": ["forged-array"] })),
+        event(
+            7,
+            sid,
+            "activity",
+            json!({ "text": { "nested": "forged-object" } }),
+        ),
+        event(
+            8,
+            sid,
+            "activity",
+            json!({ "content": "forged-wrong-field" }),
+        ),
+        event(9, sid, "activity", json!({ "text": "" })),
+        event(10, sid, "activity", json!({ "text": "   \n\t " })),
+        event(
+            11,
+            sid,
+            "job_started",
+            json!({ "text": "forged-unknown-kind" }),
+        ),
+        event(
+            12,
+            sid,
+            "activity",
+            json!({ "text": "Job check-9 finished" }),
+        ),
+    ];
+
+    let session_raw = page(&host).await;
+    assert!(session_raw.contains("Job check-9 finished"));
+    assert_eq!(session_raw.matches("\"width\":14").count(), 1);
+    for forged in [
+        "forged-raw-string",
+        "forged-array",
+        "forged-object",
+        "forged-wrong-field",
+        "forged-unknown-kind",
+    ] {
+        assert!(!session_raw.contains(forged), "leaked {forged}");
+    }
+
+    let feed_val = owner_call(&host, "render_ui", json!({ "slot": crate::ui_view::SLOT }))
+        .await
+        .unwrap();
+    let feed_raw = serde_json::to_string(&feed_val).unwrap();
+    assert!(!feed_raw.contains("Job check-9 finished"));
+    assert!(!feed_raw.contains("forged-"));
+}
