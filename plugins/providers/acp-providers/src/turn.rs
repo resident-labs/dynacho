@@ -26,8 +26,8 @@ use crate::manifest::NS;
 use crate::mcp::{McpRegistry, SessionMcpAuth};
 use crate::sandbox;
 use crate::supervisor::{
-    DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, acp_sid_key, persisted_acp_session,
-    save_acp_session,
+    DEFAULT_CANCEL_TIMEOUT, ManagedSession, PersistedAcpSession, Supervisor, acp_sid_key,
+    check_owner, persisted_acp_session, save_acp_session,
 };
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
 
@@ -347,12 +347,31 @@ async fn ensure_live_session<H: Host + ?Sized>(
     launch: &LaunchInputs<'_>,
     mcp_bearer: String,
 ) -> Result<(ManagedSession, bool), HostError> {
-    if let Some(existing) = state.supervisor.get(launch.session_id)
-        && existing.account_id == launch.account_id
-        && existing.provider_id == launch.provider_id
-    {
+    if let Some(existing) = state.supervisor.get(launch.session_id) {
+        check_owner(
+            &existing.provider_id,
+            &existing.account_id,
+            launch.provider_id,
+            launch.account_id,
+        )?;
         sync_model(&existing, launch.model).await;
         return Ok((existing, false));
+    }
+    let persisted = persisted_acp_session(host, launch.session_id).await?;
+    if let Some(existing) = &persisted {
+        existing
+            .check_owner(host, None, launch.provider_id, launch.account_id)
+            .await?;
+        if existing.provider_id.is_none() {
+            save_acp_session(
+                host,
+                launch.session_id,
+                launch.provider_id,
+                launch.account_id,
+                &existing.acp_session_id,
+            )
+            .await?;
+        }
     }
     let acct_dir = state.account_dir(launch.provider_id, launch.account_id);
     let cwd = state.session_cwd(launch.session_id);
@@ -371,15 +390,27 @@ async fn ensure_live_session<H: Host + ?Sized>(
     );
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
-            let (client, sid, is_new) =
-                spawn_acp_session(state, host, vendor, launch, (&acct_dir, &cwd, mcp_servers))
-                    .await?;
+            let (client, sid, is_new) = spawn_acp_session(
+                state,
+                host,
+                vendor,
+                launch,
+                (&acct_dir, &cwd, mcp_servers),
+                persisted,
+            )
+            .await?;
             (client, sid, is_new, String::new())
         }
         VendorTransport::ClaudeStream => {
-            let (client, sid, is_new) =
-                open_or_resume_claude(state, host, vendor, launch, (&acct_dir, &cwd, &mcp_servers))
-                    .await?;
+            let (client, sid, is_new) = open_or_resume_claude(
+                state,
+                host,
+                vendor,
+                launch,
+                (&acct_dir, &cwd, &mcp_servers),
+                persisted,
+            )
+            .await?;
             (client, sid, is_new, launch.model.to_owned())
         }
     };
@@ -401,7 +432,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         .supervisor
         .insert(launch.session_id.to_owned(), managed.clone())
     {
-        old.client.kill().await;
+        let _ = old.client.kill().await;
     }
     Ok((managed, is_new))
 }
@@ -412,6 +443,7 @@ async fn spawn_acp_session<H: Host + ?Sized>(
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
     paths: (&Path, &Path, Vec<Value>),
+    persisted: Option<PersistedAcpSession>,
 ) -> Result<(Arc<SessionClient>, String, bool), HostError> {
     let (acct_dir, cwd, mcp_servers) = paths;
     let ctx = LaunchContext {
@@ -429,7 +461,8 @@ async fn spawn_acp_session<H: Host + ?Sized>(
     client.initialize().await?;
     let (sid, is_new) = match &*client {
         SessionClient::Acp(acp) => {
-            let (sid, is_new) = open_or_resume_acp(host, acp, launch, cwd, mcp_servers).await?;
+            let (sid, is_new) =
+                open_or_resume_acp(host, acp, launch, cwd, mcp_servers, persisted).await?;
             if let Some(agent) = vendor.session_agent(launch.session_id) {
                 let _ = acp
                     .session_set_config_option(&sid, "agent", json!(agent))
@@ -448,12 +481,10 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
     paths: (&Path, &Path, &[Value]),
+    persisted: Option<PersistedAcpSession>,
 ) -> Result<(Arc<SessionClient>, String, bool), HostError> {
     let (acct_dir, cwd, mcp_servers) = paths;
     let allowed = crate::mcp::allowed_mcp_server_names(mcp_servers);
-    let persisted = persisted_acp_session(host, launch.session_id)
-        .await?
-        .filter(|existing| existing.account_id == launch.account_id);
     if let Some(existing) = persisted {
         let ctx = LaunchContext {
             account_dir: acct_dir,
@@ -474,7 +505,7 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
         if client.initialize().await.is_ok() {
             return Ok((client, existing.acp_session_id, false));
         }
-        client.kill().await;
+        let _ = client.kill().await;
         let _ = kv_delete(host, NS, &acp_sid_key(launch.session_id)).await;
     }
     let ctx = LaunchContext {
@@ -491,7 +522,14 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
         .unwrap_or_else(|| format!("claude_{}", launch.session_id));
     let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)?);
     client.initialize().await?;
-    save_acp_session(host, launch.session_id, launch.account_id, &fresh_sid).await?;
+    save_acp_session(
+        host,
+        launch.session_id,
+        launch.provider_id,
+        launch.account_id,
+        &fresh_sid,
+    )
+    .await?;
     Ok((client, fresh_sid, true))
 }
 
@@ -548,9 +586,9 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
     launch: &LaunchInputs<'_>,
     cwd: &Path,
     mcp_servers: Vec<Value>,
+    persisted: Option<PersistedAcpSession>,
 ) -> Result<(String, bool), HostError> {
-    if let Some(existing) = persisted_acp_session(host, launch.session_id).await?
-        && existing.account_id == launch.account_id
+    if let Some(existing) = persisted
         && client
             .session_resume(
                 &existing.acp_session_id,
@@ -566,7 +604,14 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
     let fresh = client
         .session_new(cwd, mcp_servers, launch.prompt_meta.clone())
         .await?;
-    save_acp_session(host, launch.session_id, launch.account_id, &fresh).await?;
+    save_acp_session(
+        host,
+        launch.session_id,
+        launch.provider_id,
+        launch.account_id,
+        &fresh,
+    )
+    .await?;
     Ok((fresh, true))
 }
 

@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use dyna_accounts_contracts::AccountSwitchEvent;
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountSwitchEvent, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes,
+    RESET_ACCOUNT_CONVERSATION, ResetAccountConversationReq,
+};
 use dyna_room::settle::settle_turn;
 use dyna_room::time::civil_from_days;
 use nacho_contracts::agent::{ClearReq, ClearRes};
@@ -13,8 +16,8 @@ use serde_json::Value;
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::models::{SessionRecord, SteerItem};
-use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
+use crate::models::{SessionRecord, SessionRuntime, SteerItem};
+use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv, sess_key};
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
@@ -23,7 +26,8 @@ pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
 pub(crate) struct FreshSwitchRecord {
     pub provider_id: String,
     pub from_account_id: String,
-    pub at: i64,
+    #[serde(default)]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,10 +49,15 @@ pub(crate) async fn on_account_switch<H: Host + ?Sized>(
     if event.session_id.trim().is_empty() {
         return Ok(());
     }
+    let runtime: Option<SessionRuntime> =
+        get_kv(host, NS_SESS, &sess_key(&event.session_id)).await?;
+    let Some(active) = runtime.and_then(|rt| rt.active_turn) else {
+        return Ok(());
+    };
     let record = FreshSwitchRecord {
         provider_id: event.provider_id,
         from_account_id: event.from_account_id,
-        at: host.now_ms(),
+        turn_id: Some(active.turn_id),
     };
     put_kv(host, NS_SESS, &fresh_key(&event.session_id), &record).await
 }
@@ -65,17 +74,6 @@ pub(crate) async fn on_session_closed<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn has_fresh<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<bool, HostError> {
-    Ok(
-        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(session_id))
-            .await?
-            .is_some(),
-    )
-}
-
 pub(crate) async fn clear_fresh<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -87,21 +85,37 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
-) -> Result<SettleCommit, HostError> {
+) -> Result<Option<SettleCommit>, HostError> {
+    let Some(fresh) =
+        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?
+    else {
+        return Ok(None);
+    };
+    if fresh.turn_id.as_deref() != Some(req.turn_id.as_str()) {
+        return Ok(None);
+    }
+    let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
+    if !rt
+        .value
+        .active_turn
+        .as_ref()
+        .is_some_and(|turn| turn.turn_id == req.turn_id)
+    {
+        return Ok(None);
+    }
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
     let tree = get_tree_for_room(host, &meta)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
-    let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
     let active = rt.value.active_turn.take();
     let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
     let path = export_transcript(host, &req.session_id).await?;
-    clear_conversation(host, &req.session_id).await;
+    clear_conversation(host, &req.session_id, fresh).await?;
     clear_fresh(host, &req.session_id).await?;
     rt.value.queued_steers.insert(
         0,
@@ -127,12 +141,12 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
         .sessions
         .get(&req.session_id)
         .and_then(|s| s.parent.clone());
-    Ok(SettleCommit {
+    Ok(Some(SettleCommit {
         out,
         paused: meta.paused,
         targets,
         parent,
-    })
+    }))
 }
 
 pub(crate) fn handoff_prompt(path: &str) -> String {
@@ -180,11 +194,39 @@ async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> O
     res.project.map(|p| p.root_path)
 }
 
-async fn clear_conversation<H: Host + ?Sized>(host: &H, session_id: &str) {
+async fn clear_conversation<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    fresh: FreshSwitchRecord,
+) -> Result<(), HostError> {
+    let registry: ListAccountProvidersRes =
+        call_json(host, ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, &Value::Null).await?;
+    let provider = registry
+        .providers
+        .into_iter()
+        .find(|provider| provider.id == fresh.provider_id)
+        .ok_or_else(|| {
+            HostError::new(
+                "provider_not_found",
+                format!(
+                    "Outgoing provider '{}' is no longer registered",
+                    fresh.provider_id
+                ),
+            )
+        })?;
     let req = ClearReq {
         session_id: session_id.to_owned(),
     };
-    let _ = call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await;
+    call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await?;
+    if provider.runtime_id.is_some() {
+        let req = ResetAccountConversationReq {
+            session_id: req.session_id,
+            provider_id: fresh.provider_id,
+            account_id: fresh.from_account_id,
+        };
+        call_void(host, &provider.service, RESET_ACCOUNT_CONVERSATION, &req).await?;
+    }
+    Ok(())
 }
 
 async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Vec<SessionEvent> {

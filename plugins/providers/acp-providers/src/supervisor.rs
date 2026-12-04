@@ -3,14 +3,17 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dyna_accounts_contracts::{CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq};
+use dyna_accounts_contracts::{
+    CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq, LIST_ACCOUNTS, ListAccountsReq,
+    ListAccountsRes, ResetAccountConversationReq,
+};
 use nacho_contracts::agent::ClearRes;
 use nacho_contracts::tools::TurnStatusRes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::client::SessionClient;
-use crate::host::{Host, HostError, call_void, kv_delete, kv_get, kv_put};
+use crate::host::{Host, HostError, call_json, call_void, kv_delete, kv_get, kv_put};
 use crate::manifest::{ACCOUNTS_SERVICE, NS};
 
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -131,7 +134,7 @@ impl Supervisor {
         };
         let mut reaped = Vec::with_capacity(doomed.len());
         for (sid, managed) in doomed {
-            managed.client.kill().await;
+            let _ = managed.client.kill().await;
             reaped.push(sid);
         }
         reaped
@@ -154,7 +157,7 @@ impl Supervisor {
         if managed.in_flight_prompts.load(Ordering::SeqCst) > 0
             && let Some(removed) = self.remove(session_id)
         {
-            removed.client.kill().await;
+            let _ = removed.client.kill().await;
         }
         Ok(())
     }
@@ -179,12 +182,52 @@ impl Supervisor {
         let removed = self.remove(session_id);
         let cleared = had_persisted || removed.is_some();
         if let Some(managed) = removed {
-            managed.client.kill().await;
+            let _ = managed.client.kill().await;
         }
         Ok(ClearRes {
             session_id: session_id.to_owned(),
             cleared,
         })
+    }
+
+    pub(crate) async fn reset_account_conversation<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        req: ResetAccountConversationReq,
+    ) -> Result<(), HostError> {
+        let live = self.get(&req.session_id);
+        if let Some(live) = &live {
+            check_owner(
+                &live.provider_id,
+                &live.account_id,
+                &req.provider_id,
+                &req.account_id,
+            )?;
+        }
+        let persisted = persisted_acp_session(host, &req.session_id).await?;
+        if let Some(record) = &persisted {
+            record
+                .check_owner(host, live.as_ref(), &req.provider_id, &req.account_id)
+                .await?;
+        }
+        call_void(
+            host,
+            ACCOUNTS_SERVICE,
+            CLEAR_SESSION_AFFINITY,
+            &ClearSessionAffinityReq {
+                session_id: req.session_id.clone(),
+                provider_id: Some(req.provider_id),
+            },
+        )
+        .await?;
+        if let Some(live) = live {
+            live.client.kill().await?;
+            self.remove(&req.session_id);
+        }
+        if persisted.is_some() {
+            kv_delete(host, NS, &acp_sid_key(&req.session_id)).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn stop_all(&self) {
@@ -193,7 +236,7 @@ impl Supervisor {
             guard.drain().map(|(_, m)| m).collect()
         };
         for managed in all {
-            managed.client.kill().await;
+            let _ = managed.client.kill().await;
         }
     }
 }
@@ -220,8 +263,67 @@ pub(crate) fn spawn_reaper(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PersistedAcpSession {
+    #[serde(default)]
+    pub provider_id: Option<String>,
     pub account_id: String,
     pub acp_session_id: String,
+}
+
+pub(crate) fn check_owner(
+    owned_provider: &str,
+    owned_account: &str,
+    provider_id: &str,
+    account_id: &str,
+) -> Result<(), HostError> {
+    if owned_provider != provider_id || owned_account != account_id {
+        return Err(HostError::new(
+            "conversation_owner_mismatch",
+            "The existing CLI conversation belongs to a different provider or account and must be reset first.",
+        ));
+    }
+    Ok(())
+}
+
+impl PersistedAcpSession {
+    pub(crate) async fn check_owner<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        live: Option<&ManagedSession>,
+        provider_id: &str,
+        account_id: &str,
+    ) -> Result<(), HostError> {
+        if let Some(owner) = self.provider_id.as_deref() {
+            return check_owner(owner, &self.account_id, provider_id, account_id);
+        }
+        if let Some(live) = live.filter(|live| {
+            live.acp_session_id == self.acp_session_id && live.account_id == self.account_id
+        }) {
+            return check_owner(&live.provider_id, &self.account_id, provider_id, account_id);
+        }
+        let accounts: ListAccountsRes = call_json(
+            host,
+            ACCOUNTS_SERVICE,
+            LIST_ACCOUNTS,
+            &ListAccountsReq::default(),
+        )
+        .await?;
+        let owner = accounts
+            .accounts
+            .into_iter()
+            .find(|account| account.id == self.account_id)
+            .ok_or_else(|| {
+                HostError::new(
+                    "conversation_owner_unknown",
+                    "The legacy CLI conversation has no verifiable provider ownership.",
+                )
+            })?;
+        check_owner(
+            &owner.provider_id,
+            &self.account_id,
+            provider_id,
+            account_id,
+        )
+    }
 }
 
 pub(crate) fn acp_sid_key(session_id: &str) -> String {
@@ -238,10 +340,12 @@ pub(crate) async fn persisted_acp_session<H: Host + ?Sized>(
 pub(crate) async fn save_acp_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
+    provider_id: &str,
     account_id: &str,
     acp_session_id: &str,
 ) -> Result<(), HostError> {
     let record = PersistedAcpSession {
+        provider_id: Some(provider_id.to_owned()),
         account_id: account_id.to_owned(),
         acp_session_id: acp_session_id.to_owned(),
     };

@@ -27,6 +27,8 @@ use crate::client::SessionClient;
 use crate::installer::{CLAUDE_CHECK_ARGS, InstallSpec};
 use crate::vendor::{LaunchContext, TurnErrorKind, VendorTransport};
 
+mod account_switch;
+
 #[derive(Default)]
 struct FakeClaudeLog {
     spawn_args: Mutex<Vec<Vec<String>>>,

@@ -226,7 +226,7 @@ async fn system_prompt_forwards_meta_and_prepends_when_vendor_returns_no_meta() 
 }
 
 #[tokio::test]
-async fn warm_session_updates_model_on_profile_switch_and_skips_cross_account_resume() {
+async fn warm_session_updates_model_on_profile_switch_and_refuses_cross_account_resume() {
     let host = FakeHost::new();
     seed_account(&host, "a1", "fake-agy", true).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -250,14 +250,20 @@ async fn warm_session_updates_model_on_profile_switch_and_skips_cross_account_re
     assert_eq!(cfg_models, ["model-fast", "model-deep"]);
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
-    crate::supervisor::save_acp_session(&host, "ses_m", "other_acct", "stale_sid")
+    crate::supervisor::save_acp_session(&host, "ses_m", "fake-agy", "other_acct", "stale_sid")
         .await
         .unwrap();
-    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_m", "fake-agy", "model-deep", "t4"))
-        .await
-        .unwrap();
+    let err = api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        external_turn_input("ses_m", "fake-agy", "model-deep", "t4"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "conversation_owner_mismatch");
     assert!(log.params_for("session/resume").is_empty());
-    assert_eq!(log.params_for("session/new").len(), 2);
+    assert_eq!(log.params_for("session/new").len(), 1);
 }
 
 #[tokio::test]

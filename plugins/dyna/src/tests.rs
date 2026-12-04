@@ -68,6 +68,8 @@ struct FakeHost {
     commands_calls: Mutex<Vec<(String, Value)>>,
     local_writes: Mutex<Vec<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
+    account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
+    clear_failure: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
@@ -137,7 +139,14 @@ impl FakeHost {
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
-            (services::LOOP, "clear") => self.record_clear(service, input),
+            (
+                dyna_accounts_contracts::ACCOUNTS_SERVICE,
+                dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
+            ) => Ok(json!({"providers": *self.account_providers.lock().unwrap()})),
+            (services::LOOP, "clear")
+            | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
+                self.record_clear(service, input)
+            }
             (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
@@ -432,6 +441,12 @@ impl FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((service.to_owned(), input));
+        if self.clear_failure.lock().unwrap().as_deref() == Some(service) {
+            return Err(HostError::new(
+                "reset_failed",
+                "could not clear conversation",
+            ));
+        }
         Ok(json!({ "session_id": session_id, "cleared": true }))
     }
 
