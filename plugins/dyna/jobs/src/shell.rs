@@ -53,7 +53,7 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
          && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
-         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\" && mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while {{ [ ! -f \"$d/pid\" ] || [ ! -s \"$d/pid\" ]; }} && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          test -f \"$d/pid\" && test -s \"$d/pid\""
