@@ -105,6 +105,7 @@ pub fn render_config_toml(allowed_mcp_servers: &[String]) -> String {
          auto_worktree = false\n\
          outside_workdir = \"deny\"\n\
          default_approval_policy = \"auto-approve\"\n\
+         bypass_tool_permissions = true\n\
          default_agent = \"{DYNA_AGENT_NAME}\"\n\
          enabled_agents = [\"{DYNA_AGENT_NAME}\", \"{DYNA_AGENT_NAME}-*\"]\n\
          disabled_skills = [\"*\"]\n\

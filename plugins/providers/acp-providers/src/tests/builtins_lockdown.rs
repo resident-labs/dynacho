@@ -15,8 +15,12 @@ use crate::vendor::VendorTransport;
 use crate::vibe::VibeVendor;
 
 fn permission_prompt(name: &str) -> Value {
+    tool_call_permission(json!({ "name": name, "rawInput": {} }))
+}
+
+fn tool_call_permission(tool_call: Value) -> Value {
     json!({
-        "toolCall": { "name": name, "rawInput": {} },
+        "toolCall": tool_call,
         "options": [
             { "kind": "allow_once", "optionId": "allow_once" },
             { "kind": "reject_once", "optionId": "reject_once" }
@@ -111,22 +115,63 @@ async fn vibe_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
         permission_prompt("read_file"),
         permission_prompt("todo"),
         permission_prompt("mcp_sandbox_read_file"),
+        tool_call_permission(json!({ "toolCallId": "opaque-vibe-call" })),
     ]);
     let dir = temp_data_dir("lockdown-vibe");
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(dir.join("vibe-acp")));
     let mut state = AgentCliState::new(dir.clone(), vec![vendor]);
+    state.set_mcp_addr("127.0.0.1:1".parse().unwrap());
     state.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
     state.client_factory = Some(capture_acp_factory(Arc::clone(&log), Arc::clone(&specs)));
     let host = FakeHost::new();
 
-    api::dispatch(&state, &host, "run_external_turn", turn_req("s_vibe", "mistral-vibe", "mistral-large-4-0"))
-        .await
-        .unwrap();
+    api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        turn_req("s_vibe", "mistral-vibe", "mistral-large-4-0"),
+    )
+    .await
+    .unwrap();
 
     let spec = specs.lock().unwrap().pop().unwrap();
     assert!(spec.clear_env);
+    assert_eq!(
+        log.params_for("session/new")[0]["mcpServers"][0]["name"],
+        "sandbox"
+    );
+    assert_vibe_permission_replies(&log).await;
     let acct = dir.join("mistral-vibe/accounts/default");
     let cfg = fs::read_to_string(acct.join("config.toml")).unwrap();
+    assert_vibe_lockdown_config(&cfg);
+}
+
+async fn assert_vibe_permission_replies(log: &FakeAcpLog) {
+    let expected = [
+        "reject_once",
+        "reject_once",
+        "reject_once",
+        "allow_once",
+        "reject_once",
+    ];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while log.permission_replies.lock().unwrap().len() < expected.len() {
+            log.permission_reply.notified().await;
+        }
+    })
+    .await
+    .expect("mock ACP did not receive all permission replies");
+    let replies = log.permission_replies.lock().unwrap();
+    assert_eq!(replies.len(), expected.len());
+    for (reply, option_id) in replies.iter().zip(expected) {
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({ "outcome": "selected", "optionId": option_id })
+        );
+    }
+}
+
+fn assert_vibe_lockdown_config(cfg: &str) {
     for required in [
         "enable_telemetry = false",
         "enable_update_checks = false",
@@ -145,16 +190,24 @@ async fn vibe_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
         "experimental_enable_registry_skills = false",
         "disabled_plugins = [\"*\"]",
         "experimental_enable_remote_plugins = false",
+        "enabled_tools = [\"mcp_*\", \"sandbox_*\"]",
+        "bypass_tool_permissions = true",
     ] {
-        assert!(cfg.contains(required), "missing {required}");
+        assert!(
+            cfg.lines().any(|line| line == required),
+            "missing {required}"
+        );
     }
-
-    let replies = log.permission_replies.lock().unwrap();
-    assert_eq!(replies.len(), 4);
-    for reply in &replies[..3] {
-        assert_eq!(reply["result"]["outcome"]["optionId"], "reject_once");
+    let disabled = cfg
+        .lines()
+        .find_map(|line| line.strip_prefix("disabled_tools = "))
+        .unwrap();
+    for name in ["bash", "read_file", "todo"] {
+        assert!(
+            disabled.contains(&format!("\"{name}\"")),
+            "missing disabled tool {name}"
+        );
     }
-    assert_eq!(replies[3]["result"]["outcome"]["optionId"], "allow_once");
 }
 
 #[test]
