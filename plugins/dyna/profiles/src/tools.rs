@@ -60,8 +60,8 @@ pub(crate) fn tool_def() -> ToolDef {
                                 "cost": { "type": "integer" }
                             }
                         },
-                        "max_concurrent": { "type": "integer" },
-                        "context_budget": { "type": "integer", "minimum": 1, "description": "Caps the resolved context window in tokens" }
+                        "max_concurrent": { "type": "integer", "minimum": 0, "description": "Caps concurrent sessions; 0 means unset" },
+                        "context_budget": { "type": "integer", "minimum": 0, "description": "Caps the resolved context window in tokens; 0 means unset" }
                     },
                     "required": ["name", "provider", "model"]
                 }
@@ -205,7 +205,12 @@ fn needed_name(name: Option<&str>) -> Result<String, HostError> {
 }
 
 fn needed_profile(profile: Option<Profile>) -> Result<Profile, HostError> {
-    profile.ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))
+    let mut profile =
+        profile.ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))?;
+    // Some tool callers must supply a value even for optional integer arguments.
+    profile.max_concurrent = profile.max_concurrent.filter(|&cap| cap != 0);
+    profile.context_budget = profile.context_budget.filter(|&budget| budget != 0);
+    Ok(profile)
 }
 
 fn tool_result(ok: bool, summary: String, output: String) -> InvokeToolRes {
