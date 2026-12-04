@@ -451,3 +451,89 @@ fn model_picker_handles_custom_value_empty_list_and_provider_switch() {
             .any(|t| t == "No list from this provider; type the model ID")
     );
 }
+
+fn find_box_with_first_label<'a>(node: &'a Value, label: &str) -> Option<&'a Value> {
+    match node {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("box")
+                && let Some(first) = map
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|children| children.first())
+                && first.get("value").and_then(Value::as_str) == Some(label)
+                && first.get("bold").and_then(Value::as_bool) == Some(true)
+            {
+                return Some(node);
+            }
+            map.values()
+                .find_map(|child| find_box_with_first_label(child, label))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_box_with_first_label(child, label)),
+        _ => None,
+    }
+}
+
+fn find_row_with_action<'a>(node: &'a Value, action_id: &str) -> Option<&'a Value> {
+    match node {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("row")
+                && let Some(children) = map.get("children").and_then(Value::as_array)
+                && children
+                    .iter()
+                    .any(|child| child.get("action_id").and_then(Value::as_str) == Some(action_id))
+            {
+                return Some(node);
+            }
+            map.values()
+                .find_map(|child| find_row_with_action(child, action_id))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_row_with_action(child, action_id)),
+        _ => None,
+    }
+}
+
+#[test]
+fn editor_layout_stacks_field_hints_uses_two_column_ratings_and_wraps_footer() {
+    let host = FakeHost::new();
+    seed(&host);
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" })));
+    let g = generation(&ui);
+    let root = render(&host, &ui);
+    for (label, hint) in [
+        ("Description", "Optional"),
+        ("Provider", "Runs on your Claude account"),
+        ("Model", "No list from this provider; type the model ID"),
+    ] {
+        let header = find_box_with_first_label(&root, label).unwrap();
+        assert_eq!(header["style"]["axis"], "vertical");
+        assert_eq!(header["children"][1]["value"], hint);
+    }
+    let grid = find(&root, "type", "grid").unwrap();
+    assert_eq!(grid["columns"], 2);
+    assert_eq!(grid["children"].as_array().unwrap().len(), 4);
+    for kind in ["taste", "diagnostics", "intelligence", "cost"] {
+        assert!(find(grid, "field_id", &field_id(kind, g)).is_some());
+    }
+    let footer = find_row_with_action(&root, ACTION_SAVE).unwrap();
+    let footer_children = footer["children"].as_array().unwrap();
+    assert_eq!(footer_children.len(), 4);
+    assert_eq!(footer_children[0]["action_id"], ACTION_SAVE);
+    assert_eq!(footer_children[1]["action_id"], ACTION_CLOSE);
+    assert_eq!(footer_children[2]["type"], "spacer");
+    assert_eq!(footer_children[3]["action_id"], ACTION_DELETE_ASK);
+    assert!(act(&host, &ui, ACTION_NEW, json!({})));
+    let new_root = render(&host, &ui);
+    let name_header = find_box_with_first_label(&new_root, "Name").unwrap();
+    assert_eq!(name_header["style"]["axis"], "vertical");
+    assert_eq!(
+        name_header["children"][1]["value"],
+        "Letters, digits, '-', '_' or '.'"
+    );
+    let new_footer = find_row_with_action(&new_root, ACTION_SAVE).unwrap();
+    assert_eq!(new_footer["children"].as_array().unwrap().len(), 2);
+}
