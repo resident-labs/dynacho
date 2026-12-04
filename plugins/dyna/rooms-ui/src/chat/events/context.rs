@@ -8,13 +8,7 @@ use crate::chat::nodes;
 
 const PROMPT_DIFF_HEADER: &str = "[System context updated]";
 const PROMPT_REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
-const MAX_PREVIEW_CHARS: usize = 26;
-
-struct DisclosureHeader {
-    title: String,
-    subtitle: Option<String>,
-    icon: &'static str,
-}
+const MAX_PREVIEW_CHARS: usize = 96;
 
 struct PromptDiff {
     additions: u32,
@@ -30,41 +24,37 @@ pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<
     if text.lines().next() == Some(PROMPT_REPLACEMENT_HEADER) {
         return Some(plain_row("file-diff", "System prompt updated"));
     }
-    let (header, body) = match parse_prompt_diff(text) {
-        Some(diff) => {
-            let header = DisclosureHeader {
-                title: format!(
-                    "System prompt update · +{} \u{2212}{}",
-                    diff.additions, diff.deletions
-                ),
-                subtitle: None,
-                icon: "file-diff",
-            };
-            (header, diff_body(diff))
-        }
+    let (title, icon, body) = match parse_prompt_diff(text) {
+        Some(diff) => (
+            format!(
+                "System prompt update · +{} \u{2212}{}",
+                diff.additions, diff.deletions
+            ),
+            "file-diff",
+            diff_body(diff),
+        ),
         None => {
-            let header = DisclosureHeader {
-                title: "Context update".to_owned(),
-                subtitle: context_preview(text),
-                icon: "info",
+            let title = match context_preview(text) {
+                Some(preview) => format!("Context update · {preview}"),
+                None => "Context update".to_owned(),
             };
-            (header, context_body(session_id, event.seq, text))
+            (title, "info", context_body(session_id, event.seq, text))
         }
     };
-    Some(disclosure(session_id, event.seq, header, body))
+    Some(disclosure(session_id, event.seq, title, icon, body))
 }
 
 pub(super) fn compacted() -> UiNode {
     plain_row("info", "Conversation compacted")
 }
 
-fn disclosure(session_id: &str, seq: u64, header: DisclosureHeader, body: UiNode) -> UiNode {
+fn disclosure(session_id: &str, seq: u64, title: String, icon: &str, body: UiNode) -> UiNode {
     UiNode::Collapsible {
         id: format!("context-message-{session_id}-{seq}"),
-        title: header.title,
-        subtitle: header.subtitle,
+        title,
+        subtitle: None,
         trailing: None,
-        icon: Some(header.icon.to_owned()),
+        icon: Some(icon.to_owned()),
         tone: UiTone::Default,
         default_open: false,
         live: false,
@@ -144,32 +134,15 @@ fn context_preview(text: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let excerpt = turn_time_excerpt(&parts).unwrap_or_else(|| {
-        if parts.len() > 1 && parts[0].starts_with("Contacts:") {
-            parts[1..].join(" · ")
-        } else {
-            parts.join(" · ")
-        }
-    });
-    let full = format!("· {excerpt}");
-    if full.chars().count() <= MAX_PREVIEW_CHARS {
-        return Some(full);
+    let joined = parts.join(" · ");
+    if joined.chars().count() <= MAX_PREVIEW_CHARS {
+        return Some(joined);
     }
-    let prefix: String = full
+    let prefix: String = joined
         .chars()
         .take(MAX_PREVIEW_CHARS.saturating_sub(1))
         .collect();
     Some(format!("{}…", prefix.trim_end()))
-}
-
-fn turn_time_excerpt(lines: &[String]) -> Option<String> {
-    let rest = lines
-        .iter()
-        .find_map(|line| line.strip_prefix("Turn started: "))?;
-    if let Some((before, _)) = rest.split_once(" UTC") {
-        return Some(format!("{before} UTC"));
-    }
-    Some(rest.trim_end_matches('.').to_owned())
 }
 
 fn parse_prompt_diff(text: &str) -> Option<PromptDiff> {

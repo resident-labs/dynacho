@@ -129,26 +129,30 @@ async fn prompt_diff_uses_diff_view_with_hunks_exact_counts_and_unmodified_prose
 }
 
 #[tokio::test]
-async fn other_context_messages_show_compact_distinguishing_preview_and_exact_prose() {
-    let live = "\n  Contacts:   you=lead, parent=root\n\tHolds: g123\nTurn started: 2026-12-04 13:53 UTC (07:53 owner time).  ";
-    let holds_only = "Contacts: you=lead, parent=root\nHolds: g123";
-    let long = format!("Note: {}", "x".repeat(140));
+async fn other_context_messages_show_single_title_preview_and_exact_prose() {
+    let live = "\n  Holds:   g123\n\tWaiting: none  ";
+    let bullets = "[System context updated]\n- bullet one\n- bullet two";
+    let long = format!("Contacts: you=lead\n{}", "x".repeat(140));
     let (sid, surface, raw) = render_surface(|sid| {
         vec![
             event(1, sid, "context_message", json!({ "content": live })),
-            event(2, sid, "context_message", json!({ "content": holds_only })),
+            event(2, sid, "context_message", json!({ "content": bullets })),
             event(3, sid, "context_message", json!({ "content": long })),
         ]
     })
     .await;
 
-    let long_preview = format!("· Note: {}…", "x".repeat(17));
+    let long_title = format!("Context update · Contacts: you=lead · {}…", "x".repeat(74));
     let cases = [
-        (1, live, "· 2026-12-04 13:53 UTC"),
-        (2, holds_only, "· Holds: g123"),
-        (3, long.as_str(), long_preview.as_str()),
+        (1, live, "Context update · Holds: g123 · Waiting: none"),
+        (
+            2,
+            bullets,
+            "Context update · [System context updated] · - bullet one · - bullet two",
+        ),
+        (3, long.as_str(), long_title.as_str()),
     ];
-    for (seq, expected, preview) in cases {
+    for (seq, expected, expected_title) in cases {
         let id = format!("context-message-{sid}-{seq}");
         let body_id = format!("context-message-body-{sid}-{seq}");
         let node = find_collapsible(&surface.root, &id).unwrap();
@@ -162,9 +166,8 @@ async fn other_context_messages_show_compact_distinguishing_preview_and_exact_pr
         else {
             panic!("expected collapsible node");
         };
-        assert_eq!(title, "Context update");
-        assert_eq!(subtitle.as_deref(), Some(preview));
-        assert!(subtitle.as_deref().unwrap().chars().count() <= 26);
+        assert_eq!(title, expected_title);
+        assert_eq!(subtitle, &None);
         assert_eq!(icon.as_deref(), Some("info"));
         assert!(!default_open);
         assert_eq!(find_selectable(node, &body_id), Some(expected));
