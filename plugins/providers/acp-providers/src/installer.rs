@@ -171,10 +171,11 @@ pub async fn is_binary_supported(
     };
     drop(proc.stdin);
     let mut stdout = proc.stdout;
+    let mut sink = tokio::io::sink();
     let waited = tokio::time::timeout(VERSION_CHECK_TIMEOUT, async {
         tokio::select! {
             res = proc.guard.wait() => res,
-            _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()) => proc.guard.wait().await,
+            _ = tokio::io::copy(&mut stdout, &mut sink) => proc.guard.wait().await,
         }
     })
     .await;
