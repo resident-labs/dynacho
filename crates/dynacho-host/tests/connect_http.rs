@@ -30,6 +30,8 @@ use tower::ServiceExt;
 
 #[path = "connect_http/allowlist.rs"]
 mod allowlist;
+#[path = "connect_http/handoff.rs"]
+mod handoff;
 #[path = "connect_http/renewal.rs"]
 mod renewal;
 #[path = "connect_http/revocation.rs"]
@@ -37,6 +39,7 @@ mod revocation;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
 const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
+const TEST_TS_HOST: &str = "box.tail.ts.net";
 const TEST_TS_ORIGIN: &str = "https://box.tail.ts.net";
 const TEST_OWNER_ID: &str = "usr_1";
 const TEST_MACHINE_ID: &str = "mach_1";
@@ -330,7 +333,11 @@ async fn run_mint_and_exchange(
 }
 
 async fn run_mint(router: &Router, relay: &FakeRelay, browser: &TestBrowserKey) -> String {
-    let jws = relay.sign_relay_jws(&mint_claims(relay, &browser.jkt));
+    run_mint_claims(router, relay, &mint_claims(relay, &browser.jkt)).await
+}
+
+async fn run_mint_claims(router: &Router, relay: &FakeRelay, claims: &RelayClaims) -> String {
+    let jws = relay.sign_relay_jws(claims);
     let (wrong_status, _, _) = send(
         router,
         Request::builder()
@@ -378,7 +385,11 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     )
     .await;
     assert_eq!(ex_status, StatusCode::OK, "exchange failed: {ex_body}");
-    let cookie_hdr = ex_headers
+    issued_credentials(&ex_headers, &ex_body)
+}
+
+fn issued_credentials(headers: &HeaderMap, body: &Value) -> (String, String) {
+    let cookie_hdr = headers
         .get(header::SET_COOKIE)
         .unwrap()
         .to_str()
@@ -387,7 +398,7 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     assert!(cookie_hdr.starts_with("__Host-dyna_connect="));
     assert!(cookie_hdr.contains("HttpOnly"));
     assert!(cookie_hdr.contains("Secure"));
-    let access_token = ex_body["access_token"].as_str().unwrap().to_owned();
+    let access_token = body["access_token"].as_str().unwrap().to_owned();
     let cookie_pair = cookie_hdr.split(';').next().unwrap().to_owned();
     (access_token, cookie_pair)
 }
@@ -477,27 +488,14 @@ async fn verify_dpop_renew_and_handoff(
     let new_token = rn_body["access_token"].as_str().unwrap().to_owned();
     assert_ne!(new_token, access_token);
 
-    let ho_proof = browser.proof(
-        "POST",
-        &format!("{TEST_ORIGIN}/api/connect/handoff"),
-        "jti_handoff_1234567",
-        Some(&new_token),
-    );
-    let (ho_status, _, ho_body) = send(
+    handoff::issue_handoff(
         router,
-        Request::builder()
-            .method("POST")
-            .uri("/api/connect/handoff")
-            .header(header::HOST, TEST_HOST)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, format!("DPoP {new_token}"))
-            .header("dpop", ho_proof)
-            .body(Body::from(json!({ "target": TEST_TS_ORIGIN }).to_string()))
-            .unwrap(),
+        browser,
+        (TEST_HOST, TEST_TS_HOST),
+        &new_token,
+        "jti_handoff_1234567",
     )
     .await;
-    assert_eq!(ho_status, StatusCode::OK, "handoff failed: {ho_body}");
-    assert!(!ho_body["code"].as_str().unwrap().is_empty());
     new_token
 }
 
