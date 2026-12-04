@@ -2,7 +2,9 @@ use dyna_accounts_contracts::{
     AccountProvider, RESET_ACCOUNT_CONVERSATION, ResetAccountConversationReq, SessionBindingRes,
 };
 use dyna_handoff::{AdmittedTarget, ModelChange, OwnerMatch, Transition, decide_transition};
+use dyna_session_contracts::PROFILES_SERVICE;
 use nacho_contracts::agent::{ClearReq, ClearRes, LoopCheckpoint};
+use nacho_contracts::providers::non_default_account_id;
 use nacho_contracts::services;
 
 use crate::handoff_state::{AdmittedTurn, BoundModel, Delivery};
@@ -15,7 +17,21 @@ pub(crate) fn needs_fresh(
     target: &BoundModel,
 ) -> bool {
     let Some(previous) = previous else {
-        return true;
+        if target.runtime.is_some() {
+            return native.in_flight
+                || native.unusable
+                || native.owner.as_ref().is_none_or(|owner| {
+                    owner.provider_id != target.provider || owner.account_id != target.account
+                });
+        }
+        return native.owner.is_some()
+            || native.in_flight
+            || checkpoint.is_none_or(|cp| {
+                cp.messages.is_empty()
+                    || cp.model_config.provider != PROFILES_SERVICE
+                    || non_default_account_id(cp.model_config.account_id.as_deref()).as_deref()
+                        != Some(target.account.as_str())
+            });
     };
     let source = &previous.binding;
     let confirmed = if source.runtime.is_some() {
@@ -49,7 +65,7 @@ pub(crate) fn reason(
     native: &SessionBindingRes,
 ) -> &'static str {
     let Some(previous) = previous else {
-        return "Dynacho was updated; earlier conversation carried over as a handoff.";
+        return "Earlier conversation could not be reused safely.";
     };
     if previous.binding.runtime.is_some() && previous.delivery == Delivery::Pending {
         "Previous delivery could not be confirmed. The request was not resent."

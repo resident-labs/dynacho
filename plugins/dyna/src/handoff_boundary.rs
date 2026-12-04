@@ -127,7 +127,12 @@ pub(crate) async fn ensure<H: Host + ?Sized>(host: &H, session_id: &str) -> Resu
             Ok(seq)
         }
         Some(Boundary::Applied(seq)) => Ok(seq),
-        None => Ok(0),
+        None => {
+            let events = history::read_all_after(host, session_id, 0).await?;
+            let seq = events.last().map_or(0, |event| event.seq);
+            put_kv(host, NS_SESS, &key, &Boundary::Applied(seq)).await?;
+            Ok(seq)
+        }
     }
 }
 

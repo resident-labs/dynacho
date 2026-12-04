@@ -34,6 +34,21 @@ fn log(host: &FakeHost, sid: &str, seq: u64, content: &str) {
 }
 
 #[tokio::test]
+async fn first_admission_seals_the_existing_log_tail_even_when_it_is_empty() {
+    for tail in [0, 17] {
+        let host = FakeHost::default();
+        let sid = "upgrade";
+        if tail > 0 {
+            log(&host, sid, tail, "prior history");
+        }
+        assert_eq!(handoff_boundary::ensure(&host, sid).await.unwrap(), tail);
+        assert_eq!(boundary(&host, sid), Some(json!({"state":"applied", "seq":tail})));
+        log(&host, sid, 18, "post-upgrade history");
+        assert_eq!(handoff_boundary::ensure(&host, sid).await.unwrap(), tail);
+    }
+}
+
+#[tokio::test]
 async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inputs() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
@@ -238,7 +253,6 @@ async fn stale_checkpoint_does_not_advance_context_even_when_loop_reports_idle()
         assert!(response.found && response.banner.is_none());
         assert!(response.error.unwrap().contains("OlaHulleberg/nacho#91"));
         assert!(boundary(&host, &sid).is_none());
-        assert_eq!(handoff_boundary::ensure(&host, &sid).await.unwrap(), 0);
         assert!(host.clears.lock().unwrap().is_empty());
     }
 }
