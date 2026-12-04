@@ -113,33 +113,15 @@ async fn the_page_renders_without_dyna_ui_available() {
 }
 
 #[test]
-fn user_display_text_strips_dyna_envelopes_and_preserves_images() {
+fn user_display_text_converts_image_mentions_without_stripping_raw_text() {
     use crate::chat::events::format_user_display_text;
 
     assert_eq!(
-        format_user_display_text(
-            "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nhello"
-        ),
-        "hello"
-    );
-    assert_eq!(
-        format_user_display_text(
-            "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nhi"
-        ),
-        "hi"
-    );
-    assert_eq!(
-        format_user_display_text(
-            "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nfirst\n\n[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nsecond"
-        ),
-        "first\n\nsecond"
-    );
-    assert_eq!(
-        format_user_display_text(
-            "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nsee [Image: shot.png; ref=img_1]"
-        ),
+        format_user_display_text("see [Image: shot.png; ref=img_1]"),
         "see [shot.png]"
     );
+    let draft = "[Dyna] From the engine, as a system notice. No reply is delivered.\n\npasted";
+    assert_eq!(format_user_display_text(draft), draft);
     assert_eq!(format_user_display_text("plain message"), "plain message");
 }
 

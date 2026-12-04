@@ -34,6 +34,7 @@ mod room_feed;
 mod session_activity;
 mod session_chat;
 mod session_handoff;
+mod session_notices;
 mod session_page;
 mod session_panel;
 mod session_post;
