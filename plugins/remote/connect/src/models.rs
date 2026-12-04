@@ -392,8 +392,6 @@ pub struct SessionSummary {
     pub created: i64,
     pub access_until: i64,
     pub end: i64,
-    #[serde(default)]
-    pub revoked: bool,
 }
 
 impl From<&ConnectSession> for SessionSummary {
@@ -408,7 +406,6 @@ impl From<&ConnectSession> for SessionSummary {
             created: s.created,
             access_until: s.access_until,
             end: s.end,
-            revoked: false,
         }
     }
 }

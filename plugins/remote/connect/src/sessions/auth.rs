@@ -9,7 +9,7 @@ use crate::store;
 
 use super::SessionManager;
 
-enum Admission {
+pub(super) enum Admission {
     Access,
     Renew,
 }
@@ -297,7 +297,7 @@ pub(crate) async fn is_session_valid(host: &dyn Host, id: &str) -> bool {
     )
 }
 
-async fn admit(
+pub(super) async fn admit(
     host: &dyn Host,
     session: ConnectSession,
     now: i64,

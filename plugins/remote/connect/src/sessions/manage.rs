@@ -1,13 +1,14 @@
 use crate::crypto::{device_verification_code, is_valid_jkt};
 use crate::host::Host;
 use crate::models::{
-    ApproveDeviceReq, ConnectError, ConnectSession, ConnectSettings, ListDevicesRes,
+    ApproveDeviceReq, AuthOutcome, ConnectError, ConnectSession, ConnectSettings, ListDevicesRes,
     ListSessionsRes, ReportedEndpoint, RevokeDeviceReq, RoutesRes, SessionSummary, SetSettingsReq,
     TrustedDevice,
 };
 use crate::store;
 
 use super::SessionManager;
+use super::auth::{Admission, admit};
 
 impl SessionManager {
     pub async fn approve_device(
@@ -36,8 +37,8 @@ impl SessionManager {
         host: &dyn Host,
         req: RevokeDeviceReq,
     ) -> Result<(), ConnectError> {
-        store::delete_device(host, &req.jkt).await?;
         store::revoke_sessions_for_jkt(host, &req.jkt).await?;
+        store::delete_device(host, &req.jkt).await?;
         let mut rt = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
         rt.codes.retain(|_, code| code.jkt != req.jkt);
         rt.handoffs.retain(|_, h| h.session.jkt != req.jkt);
@@ -61,14 +62,10 @@ impl SessionManager {
     pub async fn list_sessions(&self, host: &dyn Host) -> Result<ListSessionsRes, ConnectError> {
         let now = host.now_secs();
         let mut sessions = Vec::new();
-        for session in store::list_sessions(host)
-            .await?
-            .iter()
-            .filter(|s| s.end > now)
-        {
-            let mut summary = SessionSummary::from(session);
-            summary.revoked = store::is_session_revoked(host, &session.id).await?;
-            sessions.push(summary);
+        for session in store::list_sessions(host).await? {
+            if let AuthOutcome::Session(session) = admit(host, session, now, Admission::Renew).await? {
+                sessions.push(SessionSummary::from(session.as_ref()));
+            }
         }
         Ok(ListSessionsRes { sessions })
     }

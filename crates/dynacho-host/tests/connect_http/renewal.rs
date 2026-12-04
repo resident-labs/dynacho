@@ -14,13 +14,6 @@ use super::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
-async fn assert_owner_session_revoked(router: &Router, id: &str) {
-    for session in owner_connect_sessions(router).await {
-        assert_eq!(session["id"], id, "unexpected session: {session}");
-        assert_eq!(session["revoked"], true, "revocation lost: {session}");
-    }
-}
-
 async fn cookie_status(router: &Router, cookie: &str) -> StatusCode {
     let (status, _, _) = send(
         router,
@@ -101,7 +94,7 @@ async fn owner_revoke_outlasts_an_already_admitted_renewal() {
         let response =
             owner_connect_call(&owner, "revoke_session", json!({ "session_id": id })).await;
         assert_eq!(response, json!({ "ok": true }));
-        assert_owner_session_revoked(&owner, id).await;
+        assert!(owner_connect_sessions(&owner).await.is_empty());
         assert_eq!(
             cookie_status(&router, &cookie).await,
             StatusCode::UNAUTHORIZED
@@ -117,7 +110,7 @@ async fn owner_revoke_outlasts_an_already_admitted_renewal() {
     .expect("renewal and owner revoke did not finish");
 
     assert_renewal_cannot_authenticate(&router, &browser, response, &token).await;
-    assert_owner_session_revoked(&owner, id).await;
+    assert!(owner_connect_sessions(&owner).await.is_empty());
     assert_eq!(
         cookie_status(&router, &cookie).await,
         StatusCode::UNAUTHORIZED
