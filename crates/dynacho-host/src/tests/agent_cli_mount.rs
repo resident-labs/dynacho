@@ -11,6 +11,7 @@ use nacho_kernel::Payload;
 use super::*;
 
 mod pinned;
+mod restriction;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {

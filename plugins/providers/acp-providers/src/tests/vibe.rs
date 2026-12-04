@@ -389,6 +389,44 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
     assert_eq!(prompt_calls[0]["prompt"][0]["text"], "say hi");
 }
 
+#[tokio::test]
+async fn refused_vibe_agent_selection_never_submits_a_prompt() {
+    use nacho_contracts::agent::ExternalTurnRes;
+
+    for (code, expected) in [(-32601, "acp_-32601"), (403, "account_restricted")] {
+        let host = FakeHost::new();
+        let log = Arc::new(FakeAcpLog {
+            agent_rpc_error: Some(json!({"code":code,"message":"Selection refused"})),
+            ..Default::default()
+        });
+        let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(PathBuf::from("vibe-acp")));
+        let state = test_state("vibe-agent-refused", vec![vendor], Arc::clone(&log));
+        let res: ExternalTurnRes = decode(api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            json!({
+                "session_id": "ses_v1",
+                "turn_id": 1,
+                "prompt": "say hi",
+                "system_prompt": "Required instructions",
+                "model_config": {"provider": "mistral-vibe", "model": "devstral-2", "account_id": "vibe_acct_1"}
+            }),
+        ).await.unwrap()).unwrap();
+        assert_eq!(res.error_code.as_deref(), Some(expected));
+        let config = log.params_for("session/set_config_option");
+        assert_eq!(config.len(), 1);
+        assert_eq!(config[0]["configId"], "agent");
+        assert!(log.params_for("session/prompt").is_empty());
+        assert!(
+            crate::supervisor::persisted_acp_session(&host, "ses_v1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
 #[test]
 fn mistral_vibe_uses_the_mistral_svg_icon() {
     let vendor = crate::vibe::VibeVendor::new(PathBuf::from("vibe-acp"));

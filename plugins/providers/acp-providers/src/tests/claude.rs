@@ -405,15 +405,18 @@ async fn claude_resume_failure_keeps_the_handle_without_prompt_and_clear_removes
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
     *log.fail_resume_init.lock().unwrap() = true;
-    let error = api::dispatch(
-        &state,
-        &host,
-        "run_external_turn",
-        claude_turn_input("ses_r", "sonnet", "t2"),
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            claude_turn_input("ses_r", "sonnet", "t2"),
+        )
+        .await
+        .unwrap(),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, "claude_control");
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("claude_control"));
 
     let spawns = log.spawn_args.lock().unwrap().clone();
     assert_eq!(spawns.len(), 2);

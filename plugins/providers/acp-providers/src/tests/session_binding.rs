@@ -124,8 +124,12 @@ async fn ambiguous_resume_and_restriction_never_open_a_replacement_or_submit() {
         });
         let state = fake_state(&log);
         assert_eq!(
-            turn(&state, &host, "a", "small", 4).await.unwrap_err().code,
-            expected
+            turn(&state, &host, "a", "small", 4)
+                .await
+                .unwrap()
+                .error_code
+                .as_deref(),
+            Some(expected)
         );
         assert_eq!(log.params_for("session/resume")[0]["sessionId"], "prior");
         assert!(log.params_for("session/new").is_empty());
@@ -138,6 +142,57 @@ async fn ambiguous_resume_and_restriction_never_open_a_replacement_or_submit() {
             binding.last_prompt,
             delivery(4, PromptOutcome::RefusedBeforePrompt)
         );
+    }
+}
+
+#[tokio::test]
+async fn restriction_is_reported_even_if_the_refusal_fact_cannot_be_saved() {
+    let host = FakeHost {
+        fail_refusal_write: true,
+        ..FakeHost::new()
+    };
+    save_acp_session(&host, SESSION, PROVIDER, "a", "prior")
+        .await
+        .unwrap();
+    let log = Arc::new(FakeAcpLog {
+        resume_rpc_error: Some(json!({"code":403,"message":"RESTRICTED_403"})),
+        ..Default::default()
+    });
+    let state = fake_state(&log);
+    let res = turn(&state, &host, "a", "small", 3).await.unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    assert_eq!(
+        facts(&state, &host).await.unwrap().last_prompt,
+        delivery(3, PromptOutcome::Uncertain)
+    );
+    assert!(log.params_for("session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn cold_model_selection_refusal_never_sends_a_prompt_or_creates_an_owner() {
+    for (prior, expected) in [
+        (None, "acp_-32601"),
+        (Some("prior"), "model_switch_unsupported"),
+    ] {
+        let host = FakeHost::new();
+        if let Some(native) = prior {
+            save_acp_session(&host, SESSION, PROVIDER, "a", native)
+                .await
+                .unwrap();
+        }
+        let log = Arc::new(FakeAcpLog {
+            model_rpc_error: Mutex::new(Some(json!({"code":-32601,"message":"no such method"}))),
+            ..Default::default()
+        });
+        let state = fake_state(&log);
+        let res = turn(&state, &host, "a", "small", 1).await.unwrap();
+        assert_eq!(res.error_code.as_deref(), Some(expected));
+        let binding = facts(&state, &host).await.unwrap();
+        assert_eq!(binding.owner, prior.map(|native| owner("a", native)));
+        assert_eq!(binding.abandoned_native, binding.owner);
+        assert_eq!(binding.unusable, prior.is_some());
+        assert_eq!(log.params_for("session/set_config_option").len(), 1);
+        assert!(log.params_for("session/prompt").is_empty());
     }
 }
 
@@ -164,15 +219,26 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
         ..Default::default()
     });
     let restarted = fake_state(&broken);
-    assert!(turn(&restarted, &host, "a", "small", 1).await.is_err());
+    assert_eq!(
+        turn(&restarted, &host, "a", "small", 1)
+            .await
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("acp_-32000")
+    );
     assert_eq!(
         facts(&restarted, &host).await.unwrap().abandoned_native,
         expected
     );
     assert!(broken.params_for("session/prompt").is_empty());
     assert_eq!(
-        turn(&state, &host, "a", "small", 1).await.unwrap_err().code,
-        "same_native_id_returned"
+        turn(&state, &host, "a", "small", 1)
+            .await
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("same_native_id_returned")
     );
     let same_id = facts(&state, &host).await.unwrap();
     assert_eq!(
@@ -205,8 +271,11 @@ async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without
     let state = fake_state(&log);
     turn(&state, &host, "a", "small", 1).await.unwrap();
     *log.model_rpc_error.lock().unwrap() = Some(json!({"code":-32601,"message":"no such method"}));
-    let error = turn(&state, &host, "a", "large", 2).await.unwrap_err();
-    assert_eq!(error.code, "model_switch_unsupported");
+    let refused = turn(&state, &host, "a", "large", 2).await.unwrap();
+    assert_eq!(
+        refused.error_code.as_deref(),
+        Some("model_switch_unsupported")
+    );
     let binding = facts(&state, &host).await.unwrap();
     assert_eq!(binding.owner, Some(owner("a", "acp_1")));
     assert_eq!(binding.abandoned_native, binding.owner);

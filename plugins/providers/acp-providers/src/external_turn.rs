@@ -14,7 +14,8 @@ use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::SERVICE;
 use crate::session_binding;
 use crate::turn::{
-    AgentCliState, TurnContext, TurnLaunchInput, classify_terminal_error, prepare_turn, vendor_for,
+    AgentCliState, PrepareTurnError, TurnContext, TurnLaunchInput, classify_terminal_error,
+    prepare_turn, vendor_for,
 };
 use crate::vendor::AcpVendor;
 
@@ -54,25 +55,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     .await?;
     let ctx = match prepare_turn(state, host, input).await {
         Ok(ctx) => ctx,
-        Err(err) => {
-            let refusal_reason = match err.code.as_str() {
-                "native_session_lost" => Some(PromptRefusalReason::NativeSessionLost),
-                "model_switch_unsupported" => Some(PromptRefusalReason::ModelSwitchUnsupported),
-                "same_native_id_returned" => Some(PromptRefusalReason::SameNativeIdReturned),
-                _ => None,
-            };
-            session_binding::record_prompt(
-                host,
-                &req.session_id,
-                PromptDelivery {
-                    turn_id: req.turn_id,
-                    outcome: PromptOutcome::RefusedBeforePrompt,
-                    refusal_reason,
-                },
-            )
-            .await?;
-            return Err(err);
-        }
+        Err(error) => return setup_failure(host, &req, error).await,
     };
     let vendor = vendor_for(state, &ctx.provider_id)?;
     let res = execute_external_prompt(state, host, &vendor, &ctx, &req).await;
@@ -80,6 +63,42 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         crate::usage_sync::sync_claude_account(state, host, &ctx.account_id).await;
     }
     res
+}
+
+async fn setup_failure<H: Host + ?Sized>(
+    host: &H,
+    req: &ExternalTurnReq,
+    error: PrepareTurnError,
+) -> Result<ExternalTurnRes, HostError> {
+    let (err, refused) = match error {
+        PrepareTurnError::Local(err) => (err, false),
+        PrepareTurnError::Refused(err) => (err, true),
+    };
+    let refusal_reason = match err.code.as_str() {
+        "native_session_lost" => Some(PromptRefusalReason::NativeSessionLost),
+        "model_switch_unsupported" => Some(PromptRefusalReason::ModelSwitchUnsupported),
+        "same_native_id_returned" => Some(PromptRefusalReason::SameNativeIdReturned),
+        _ => None,
+    };
+    let recorded = session_binding::record_prompt(
+        host,
+        &req.session_id,
+        PromptDelivery {
+            turn_id: req.turn_id,
+            outcome: PromptOutcome::RefusedBeforePrompt,
+            refusal_reason,
+        },
+    )
+    .await;
+    if refused && err.code == "account_restricted" {
+        return Ok(error_result(err.code, err.message));
+    }
+    recorded?;
+    if refused {
+        Ok(error_result(err.code, err.message))
+    } else {
+        Err(err)
+    }
 }
 
 pub(crate) async fn cancel_external_turn<H: Host + ?Sized>(

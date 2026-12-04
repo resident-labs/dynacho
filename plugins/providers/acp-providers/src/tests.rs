@@ -55,6 +55,7 @@ struct FakeHost {
     fail_accounts_list: Mutex<bool>,
     fail_kv_get: Mutex<Option<String>>,
     fail_kv_put: Mutex<Option<String>>,
+    fail_refusal_write: bool,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -78,6 +79,7 @@ impl FakeHost {
             fail_accounts_list: Mutex::new(false),
             fail_kv_get: Mutex::new(None),
             fail_kv_put: Mutex::new(None),
+            fail_refusal_write: false,
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -336,7 +338,9 @@ impl FakeHost {
             }
             "kv_put" => {
                 let req: KvPutReq = decode(input)?;
-                if self.fail_kv_put.lock().unwrap().as_deref() == Some(req.key.as_str()) {
+                if self.fail_kv_put.lock().unwrap().as_deref() == Some(req.key.as_str())
+                    || (self.fail_refusal_write && req.value["outcome"] == "refused_before_prompt")
+                {
                     return Err(HostError::new(
                         "storage_error",
                         "could not save provider state",
@@ -552,6 +556,7 @@ struct FakeAcpLog {
     new_rpc_error: Option<Value>,
     resume_rpc_error: Option<Value>,
     model_rpc_error: Mutex<Option<Value>>,
+    agent_rpc_error: Option<Value>,
     prompt_rpc_error: Option<Value>,
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
@@ -642,7 +647,11 @@ async fn run_fake_acp(
                 .await
             }
             "session/set_config_option" => {
-                let error = log.model_rpc_error.lock().unwrap().clone();
+                let error = if params["configId"] == "agent" {
+                    log.agent_rpc_error.clone()
+                } else {
+                    log.model_rpc_error.lock().unwrap().clone()
+                };
                 fake_response(&mut writer, id, json!({"ok":true}), error.as_ref()).await;
             }
             "session/cancel" => {}
