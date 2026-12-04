@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::chat::attachments::{self, AttachmentMeta};
 use crate::chat::header::clean_title;
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
+use crate::chat::notice;
 use crate::host::{Host, HostError};
 use crate::manifest::SERVICE;
 use crate::rooms;
@@ -95,7 +96,14 @@ impl Feed<'_> {
                 let mentions = &first.post.mentions;
                 let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
                 let to = named.then(|| format!("→ {}", self.recipients(mentions)));
-                return Some(event_row("info", to, text));
+                let id = format!("feed-notice-{}", first.id);
+                return Some(nodes::boxed(
+                    NodeStyle {
+                        animation: Some(nodes::slide_up()),
+                        ..NodeStyle::default()
+                    },
+                    vec![notice::engine_notice(id, to, text)],
+                ));
             }
             Principal::Service { name } => {
                 let icon = if name == "github" { "github" } else { "info" };
