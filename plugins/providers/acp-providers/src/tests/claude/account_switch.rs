@@ -153,7 +153,7 @@ async fn failed_replacement_handle_read_keeps_the_warm_clients_mcp_authorization
     let log = Arc::new(FakeClaudeLog::default());
     let (mut state, dir) = claude_test_state("claude-warm-mcp-auth", Arc::clone(&log));
     let server = spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&state.mcp_registry)).await;
-    state.mcp_base_url = Some(format!("http://{}", server.addr));
+    state.mcp_addr = Some(server.addr);
     turn_for(&state, &host, "a", "old prompt").await.unwrap();
     let path = dir.join("sessions").join(SESSION).join(MCP_CONFIG_FILE);
     let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();

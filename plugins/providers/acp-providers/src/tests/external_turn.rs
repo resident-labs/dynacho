@@ -168,7 +168,7 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
         vec![FakeVendor::arc("fake-agy", true)],
         Arc::clone(&log),
     );
-    state.mcp_base_url = Some("http://127.0.0.1:1".to_owned());
+    state.mcp_addr = Some("127.0.0.1:1".parse().unwrap());
     let sid = "ses_timing";
     let (res, ()) = tokio::join!(
         api::dispatch(

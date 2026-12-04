@@ -126,7 +126,7 @@ async fn vibe_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(dir.join("vibe-acp")));
     let mut state =
         AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
-    state.mcp_base_url = Some("http://127.0.0.1:1".to_owned());
+    state.mcp_addr = Some("127.0.0.1:1".parse().unwrap());
     state.client_factory = Some(capture_acp_factory(Arc::clone(&log), Arc::clone(&specs)));
     let host = FakeHost::new();
 

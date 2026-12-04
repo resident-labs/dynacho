@@ -148,15 +148,28 @@ async fn boxed_mcp_uses_the_current_plugin_mount_without_rebuilding_the_router()
 }
 
 #[tokio::test]
-async fn sandbox_mcp_listener_rejects_non_loopback_bind_addr() {
-    let mut plugins = crate::config::PluginsConfig::default();
-    plugins.agent_cli.bind_addr = Some("0.0.0.0:0".to_owned());
-    let err = DynachoHost::boot_in_memory(&plugins, true)
-        .await
-        .err()
-        .expect("non-loopback sandbox MCP bind address must fail");
-    assert!(
-        err.to_string().contains("loopback"),
-        "expected loopback rejection, got: {err}"
-    );
+async fn sandbox_mcp_bind_failure_fails_only_acp_plugin_and_keeps_rooms_up() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_addr = occupied.local_addr().unwrap().to_string();
+    for bind_addr in [occupied_addr, "0.0.0.0:0".to_owned()] {
+        let mut plugins = crate::config::PluginsConfig::default();
+        plugins.agent_cli.bind_addr = Some(bind_addr.clone());
+        let host = DynachoHost::boot_in_memory(&plugins, true)
+            .await
+            .unwrap_or_else(|err| panic!("host boot must survive ACP bind failure ({bind_addr}): {err}"));
+        assert_eq!(host.sandbox_mcp_addr(), None);
+        assert!(
+            host.kernel
+                .call_service(dyna_acp_providers::SERVICE, "list_providers", Payload::empty())
+                .await
+                .is_err(),
+            "dyna.acp-agent must be inactive after bind failure ({bind_addr})"
+        );
+        host.kernel
+            .call_service("service.dyna_rooms", "list_rooms", Payload::empty())
+            .await
+            .expect("Rooms must still be available when ACP bind fails");
+        host.shutdown().await;
+    }
+    drop(occupied);
 }

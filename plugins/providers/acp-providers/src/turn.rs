@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ pub struct AgentCliState {
     pub vendors: HashMap<String, Arc<dyn AcpVendor>>,
     pub(crate) supervisor: Arc<Supervisor>,
     pub(crate) mcp_registry: Arc<McpRegistry>,
-    pub(crate) mcp_base_url: Option<String>,
+    pub(crate) mcp_addr: Option<SocketAddr>,
     pub(crate) boxed_mcp_base_url: Option<String>,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
@@ -60,7 +61,7 @@ impl AgentCliState {
             vendors,
             supervisor: Arc::new(Supervisor::default()),
             mcp_registry: Arc::new(McpRegistry::default()),
-            mcp_base_url: None,
+            mcp_addr: None,
             boxed_mcp_base_url: None,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
@@ -720,11 +721,11 @@ async fn mcp_server_specs<H: Host + ?Sized>(
     bearer: &str,
 ) -> (Vec<Value>, Vec<String>, bool) {
     let mut servers = Vec::new();
-    if let Some(base_url) = state.mcp_base_url.as_deref() {
+    if let Some(addr) = state.mcp_addr {
         servers.push(json!({
             "name": "sandbox",
             "type": "http",
-            "url": format!("{base_url}/mcp/{session_id}/sandbox"),
+            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
             "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
         }));
     }

@@ -229,6 +229,77 @@ async fn boot_with_fake_clis(dir: &Path, cli: &str, claude: Option<&str>) -> Dyn
     DynachoHost::boot(&config).await.unwrap()
 }
 
+const SANDBOX_MCP_PING_CLI: &str = r#"#!/bin/sh
+root=${0%/*}
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$root/acp-wire.jsonl"
+    id=${line#*\"id\":}
+    id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) result='{"protocolVersion":1}' ;;
+        *'"method":"session/new"'*) result='{"sessionId":"s_mcp"}' ;;
+        *'"method":"session/set_config_option"'*) result='{}' ;;
+        *'"method":"session/prompt"'*)
+            printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s_mcp","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+            result='{"stopReason":"end_turn"}' ;;
+        *) continue ;;
+    esac
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_owned_sandbox_mcp_listener_serves_without_git_bind() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = boot_with_fake_cli(dir.path(), SANDBOX_MCP_PING_CLI).await;
+    assert!(host.git_bind.is_none());
+    let addr = host.sandbox_mcp_addr().expect("sandbox MCP addr must be bound");
+    assert!(addr.ip().is_loopback());
+    upsert_account(&host, "agy-mcp-fixture", "antigravity").await;
+
+    let turn_req = json!({
+        "session_id": "ses_mcp_host",
+        "turn_id": 1,
+        "input": "hello",
+        "system_prompt": "",
+        "model_config": { "provider": "antigravity", "model": "gemini-3-pro", "account_id": "agy-mcp-fixture" },
+    });
+    host.kernel
+        .call_service(
+            dyna_acp_providers::SERVICE,
+            "run_external_turn",
+            Payload::json(&turn_req).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let frames = wire_requests(dir.path());
+    let new_session = frames
+        .iter()
+        .find(|f| f["method"] == "session/new")
+        .expect("missing session/new wire frame");
+    let server = &new_session["params"]["mcpServers"][0];
+    let url = server["url"].as_str().unwrap();
+    let auth = server["headers"][0]["value"].as_str().unwrap();
+    assert_eq!(url, format!("http://{addr}/mcp/ses_mcp_host/sandbox"));
+
+    let client = wreq::Client::new();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    let unauth = client.post(url).json(&ping).send().await.unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+    let authed = client
+        .post(url)
+        .header("authorization", auth)
+        .json(&ping)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authed.status().as_u16(), 200);
+    let body: Value = authed.json().await.unwrap();
+    assert_eq!(body["id"], 1);
+    host.shutdown().await;
+}
+
 fn wire_requests(dir: &Path) -> Vec<Value> {
     fs::read_to_string(dir.join("acp-wire.jsonl"))
         .unwrap()

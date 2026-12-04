@@ -365,7 +365,7 @@ async fn boxed_availability_and_expiry_do_not_require_a_vendor() {
 }
 
 #[tokio::test]
-async fn boxed_body_is_limited_and_cli_binding_rejects_non_loopback() {
+async fn boxed_body_is_limited() {
     let rig = rig().await;
     let response = wreq::Client::builder()
         .build()
