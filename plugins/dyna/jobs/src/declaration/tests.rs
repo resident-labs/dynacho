@@ -28,8 +28,11 @@ fn discovery_changes_only_code_description_and_uses_bounded_authored_text()
     let description = &tools[1].description;
     assert!(description.starts_with(original_description.as_str()));
     assert!(description.contains("`tools.*` requires a supported, provisioned Linux box."));
-    assert!(description.contains("`tools.search`"));
-    assert!(description.contains("`tools.describe`"));
+    assert!(description.contains("`await tools.search({ query: 'post' })`"));
+    assert!(
+        description.contains("`await tools.search()` lists all tools available to this script")
+    );
+    assert!(description.contains("`await tools.describe({ name: 'post' })`"));
     assert!(description.contains("\n- history: Read past v1.2 turns.\n"));
     assert!(description.ends_with(&format!("- other: {}", "é".repeat(SUMMARY_CHARS))));
     assert!(!description.contains("\n- code_exec"));

@@ -55,10 +55,16 @@ globalThis.fetch = async (url, options) => {
   const { method, params } = JSON.parse(options.body);
   let payload;
   if (method === 'tools/list') {
-    payload = { result: { tools: [{
-      name: 'read_file', description: 'Read a workspace file',
-      inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-    }] } };
+    assert.deepEqual(params, {});
+    payload = globalThis.mockListError
+      ? { error: { message: 'Could not list tools', data: { code: 'storage_error' } } }
+      : { result: { tools: [{
+          name: 'read_file', description: 'Read a workspace file',
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+        }, {
+          name: 'post', description: 'Send a message',
+          inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        }] } };
   } else {
     assert.equal(method, 'tools/call');
     assert.deepEqual(params.arguments, { path: 'README.md' });
@@ -78,14 +84,46 @@ const assert = require('node:assert/strict');
 assert.equal(process.env.DYNA_BOXED_TOOLS_URL, undefined);
 assert.equal(process.env.DYNA_BOXED_TOOLS_BEARER, undefined);
 assert.equal(process.env.DYNA_BOXED_TOOLS_SOCKET, undefined);
-assert.equal((await tools.search('WORKSPACE'))[0].name, 'read_file');
-assert.equal((await tools.describe('read_file')).inputSchema.properties.path.type, 'string');
-assert.equal((await tools.describe('missing')).code, 'tool_unavailable');
+const names = (results) => results.map(({ name }) => name);
+assert.deepEqual(names(await tools.search('WORKSPACE')), ['read_file']);
+assert.deepEqual(names(await tools.search({ query: 'POST' })), ['post']);
+assert.deepEqual(names(await tools.search('')), ['read_file', 'post']);
+assert.deepEqual(names(await tools.search({ query: '' })), ['read_file', 'post']);
+assert.deepEqual(names(await tools.search()), ['read_file', 'post']);
+const post = {
+  name: 'post', description: 'Send a message',
+  inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+};
+assert.deepEqual(await tools.describe('post'), post);
+assert.deepEqual(await tools.describe({ name: 'post' }), post);
+assert.equal((await tools.describe({ name: 'POST' })).code, 'tool_unavailable');
+assert.deepEqual(await tools.search({ query: 'code_exec' }), []);
+assert.deepEqual(await tools.describe({ name: 'code_exec' }), {
+  ok: false, code: 'tool_unavailable', summary: 'Tool code_exec is not available in this session.',
+});
 assert.equal((await tools.read_file({ path: 'README.md' })).output, 'hello');
 assert.equal((await tools.call('search', { path: 'README.md' })).output, 'registered search tool');
 assert.equal((await tools.call('then', { path: 'README.md' })).output, 'registered then tool');
 assert.deepEqual(await tools.run_command({ path: 'README.md' }), { ok: false, exit_code: 7, output: 'failed' });
-assert.equal((await tools.code_exec({ path: 'README.md' })).code, 'tool_excluded');
+assert.deepEqual(await tools.code_exec({ path: 'README.md' }), {
+  ok: false, code: 'tool_excluded', summary: 'Recursive scripts are not allowed',
+});
+globalThis.mockListError = true;
+const listError = { ok: false, code: 'storage_error', summary: 'Could not list tools' };
+assert.deepEqual(await tools.search({ query: 'post' }), listError);
+assert.deepEqual(await tools.describe({ name: 'post' }), listError);
+const badQuery = {
+  ok: false, code: 'invalid_params', summary: 'tools.search expects a query string or { query: string }.',
+};
+for (const input of [null, 1, [], {}, { query: 1 }]) {
+  assert.deepEqual(await tools.search(input), badQuery);
+}
+const badName = {
+  ok: false, code: 'invalid_params', summary: 'tools.describe expects a non-empty tool name or { name: string }.',
+};
+for (const input of [undefined, null, '', ' ', [], {}, { name: 1 }]) {
+  assert.deepEqual(await tools.describe(input), badName);
+}
 return 'done';
 "#;
     let dir = fixture_dir("valid");

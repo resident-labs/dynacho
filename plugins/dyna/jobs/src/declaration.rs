@@ -30,7 +30,7 @@ fn enrich(tools: &mut [ToolDef], index: usize) {
     let (code, after) = from_code.split_at_mut(1);
     let description = &mut code[0].description;
     description.push_str(
-        "\n\n`tools.*` requires a supported, provisioned Linux box. In that box's JavaScript, call the tools below with `await tools.<name>(args)`. Use `tools.search` to find tools and `tools.describe` for full descriptions and argument schemas. Use `tools.call(name, args)` for a tool whose name is also a helper or a JavaScript property. `tools.code_exec` and `tools.run_command` are unavailable; run JavaScript directly or use the bare `run_command` helper. A gated tool returns its usual request receipt; use `await tools.waitForRequest(id)` to read its eventual outcome without reissuing it.\n",
+        "\n\n`tools.*` requires a supported, provisioned Linux box. In that box's JavaScript, call the tools below with `await tools.<name>(args)`.\n`await tools.search({ query: 'post' })` finds tools by name or description; `await tools.search()` lists all tools available to this script.\n`await tools.describe({ name: 'post' })` returns the full description and `inputSchema` for that exact name.\nUse `tools.call(name, args)` for a tool whose name is also a helper or a JavaScript property. `tools.code_exec` and `tools.run_command` are unavailable; run JavaScript directly or use the bare `run_command` helper. A gated tool returns its usual request receipt; use `await tools.waitForRequest(id)` to read its eventual outcome without reissuing it.\n",
     );
     for tool in before
         .iter()
