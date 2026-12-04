@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use nacho_contracts::llm::ToolDef;
 use serde::{Deserialize, Serialize};
 
 mod profiles;
@@ -8,6 +9,23 @@ pub use profiles::*;
 pub const SESSION_INBOX: &str = "service.session_inbox";
 pub const SESSION_TREE: &str = "service.session_tree";
 pub const TOPIC_JOB_WAIT: &str = "dyna.jobs.wait";
+pub const TOPIC_TOOL_DECLARATIONS: &str = "dyna.tools.declarations";
+pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ToolDeclarations {
+    pub session_id: String,
+    pub tools: Vec<ToolDef>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BoxedToolCall {
+    pub session_id: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denial: Option<String>,
+}
 
 pub const METHOD_DELIVER: &str = "deliver";
 pub const METHOD_INTERRUPT_PENDING: &str = "interrupt_pending";

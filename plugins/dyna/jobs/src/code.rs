@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::run::{RunArgs, RunSpec, result, run_job};
 use crate::state::JobsState;
+use crate::store::JobKind;
 
 pub(crate) const CODE_EXEC: &str = "code_exec";
 
@@ -66,9 +67,22 @@ pub(crate) async fn invoke(
             "the detached runner requires a Linux sandbox, not an isolate",
         ));
     }
-    let script = match args.language.as_deref().unwrap_or("js") {
-        "js" | "javascript" => Some(node_script(&args.code)),
-        "sh" | "shell" | "bash" => None,
+    let (script, kind) = match args.language.as_deref().unwrap_or("js") {
+        "js" | "javascript" => {
+            let (source, kind) = if crate::boxed_tools::available(host).await {
+                (
+                    sandbox_codemode::node_source_with_tools(&args.code),
+                    JobKind::BoxedScript,
+                )
+            } else {
+                (
+                    sandbox_codemode::node_source(&args.code),
+                    JobKind::Workspace,
+                )
+            };
+            (Some(node_script(&source)), kind)
+        }
+        "sh" | "shell" | "bash" => (None, JobKind::Workspace),
         language => {
             return Err(HostError::new(
                 "invalid",
@@ -76,29 +90,29 @@ pub(crate) async fn invoke(
             ));
         }
     };
-    let run = RunArgs {
-        command: args.code,
-        cwd: args.cwd,
-        description: args.description,
-        timeout_ms: args
-            .timeout_ms
-            .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
-    };
     run_job(
         state,
         host,
         RunSpec {
             session_id,
             require_sandbox: true,
-            args: run,
+            args: RunArgs {
+                command: args.code,
+                cwd: args.cwd,
+                description: args.description,
+                timeout_ms: args
+                    .timeout_ms
+                    .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+            },
             script,
+            kind,
         },
     )
     .await
 }
 
-fn node_script(code: &str) -> String {
-    let source = STANDARD.encode(sandbox_codemode::node_source(code));
+fn node_script(source: &str) -> String {
+    let source = STANDARD.encode(source);
     format!(
         "command -v node >/dev/null || {{ echo 'Sandbox JavaScript requires Node.js'; exit 127; }}; printf %s {source} | base64 -d >\"$d/code.cjs\" && exec node \"$d/code.cjs\""
     )

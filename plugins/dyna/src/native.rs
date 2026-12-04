@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
-use dyna_session_contracts::{JobWait, TOPIC_JOB_WAIT};
+use dyna_session_contracts::{BoxedToolCall, JobWait, TOPIC_BOXED_TOOL_CALL, TOPIC_JOB_WAIT};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::topics;
 use nacho_kernel::{
@@ -137,6 +137,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
+            let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
@@ -247,6 +248,14 @@ impl PluginInstance for DynaRoomsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
+            if topic == TOPIC_BOXED_TOOL_CALL {
+                let mut call: BoxedToolCall = data.parse_json()?;
+                if call.tool_name == "post" && call.arguments["end_turn"].as_bool() == Some(true) {
+                    call.denial = Some("post cannot end the enclosing script's turn".to_owned());
+                    return Ok(InterceptOutcome::Halt(Payload::json(&call)?));
+                }
+                return Ok(InterceptOutcome::Pass(data));
+            }
             let Ok((ctx, state)) = self.mounted_pair() else {
                 return Ok(InterceptOutcome::Pass(data));
             };

@@ -14,8 +14,8 @@ use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
-    End, Job, JobState, LaunchSpec, begin_background, finish, get_job, insert_job, prune_finished,
-    session_jobs, update,
+    End, Job, JobKind, JobState, LaunchSpec, begin_background, finish, finish_if, get_job,
+    insert_job, prune_finished, put_job, session_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -35,6 +35,7 @@ pub(crate) struct RunSpec<'a> {
     pub(crate) require_sandbox: bool,
     pub(crate) args: RunArgs,
     pub(crate) script: Option<String>,
+    pub(crate) kind: JobKind,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +120,7 @@ pub(crate) async fn run_command(
             require_sandbox: false,
             args,
             script: None,
+            kind: JobKind::Workspace,
         },
     )
     .await
@@ -134,6 +136,7 @@ pub(crate) async fn run_job(
         require_sandbox,
         args,
         script,
+        kind,
     } = spec;
     check_capacity(host, session_id).await?;
     let spec = LaunchSpec {
@@ -163,6 +166,7 @@ pub(crate) async fn run_job(
         launch: Some(spec.clone()),
         error: None,
         launch_ms: None,
+        kind,
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
@@ -174,7 +178,7 @@ pub(crate) async fn run_job(
         Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
         Ok(Ok(Launch::Cancelled)) => return Ok(cancelled_result()),
         Ok(Ok(Launch::TimedOut)) => return timed_out(host, &job).await,
-        Ok(Err(error)) => return fail_launch(host, &id, error).await,
+        Ok(Err(error)) => return fail_launch(host, &job, error).await,
         Err(reason) => return step_aside(host, &job, reason).await,
     };
     if job.sandbox_service.is_some() {
@@ -198,7 +202,7 @@ pub(crate) async fn launch(
     resumed: bool,
 ) -> Result<Launch, HostError> {
     let cwd = spec.cwd.as_deref();
-    let script = spec.script.as_deref();
+    let script = spec.script.as_deref().unwrap_or(&job.command);
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if spec.require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
@@ -221,21 +225,66 @@ pub(crate) async fn launch(
         Place::Local(&root)
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
+    #[cfg(any(feature = "native", test))]
+    let attempt = if job.kind == JobKind::BoxedScript {
+        let now = host.now_ms();
+        let expires_at = now.saturating_add(crate::manifest::LAUNCH_WINDOW_MS);
+        let deadline = job.timeout_ms.map(|ms| job.started_ms.saturating_add(ms));
+        let until = deadline.map_or(expires_at, |deadline| expires_at.min(deadline));
+        let wait = std::time::Duration::from_millis(u64::try_from(until - now).unwrap_or(0));
+        let bootstrap = crate::boxed_tools::bootstrap(host, place, &dir, until);
+        match tokio::time::timeout(wait, bootstrap).await {
+            Ok(out) => Some((out?, until)),
+            Err(_) if deadline == Some(until) => return Ok(Launch::TimedOut),
+            Err(_) => return Err(crate::boxed_tools::bootstrap_error()),
+        }
+    } else {
+        None
+    };
     let claimed_ms = host.now_ms();
-    match claim_launch(host, job, &dir, resumed, claimed_ms).await? {
-        None => return Ok(Launch::Cancelled),
-        Some(false) => return Ok(Launch::TimedOut),
-        Some(true) => job.launch_ms = Some(claimed_ms),
-    }
-    match shell::start(
-        host,
-        place,
-        &dir,
-        script.unwrap_or(&job.command),
-        job.launch_expiry_ms(),
-    )
-    .await?
+    #[cfg(any(feature = "native", test))]
+    let boxed_script;
     {
+        // Bootstrap may outlive an abandoned call. Only the owner still at the
+        // persisted submit fence may publish a grant and submit the command.
+        let _hold = host.gate().hold().await;
+        let Some(mut row) = get_job(host, &job.id).await? else {
+            return Ok(Launch::Cancelled);
+        };
+        if !row.can_launch(resumed) {
+            return Ok(Launch::Cancelled);
+        }
+        if resumed && row.timed_out(claimed_ms) {
+            return Ok(Launch::TimedOut);
+        }
+        #[cfg(any(feature = "native", test))]
+        {
+            boxed_script = if let Some((attempt, until)) = attempt {
+                let now = host.now_ms();
+                if row.timed_out(now) {
+                    return Ok(Launch::TimedOut);
+                }
+                if now >= until {
+                    return Err(crate::boxed_tools::bootstrap_error());
+                }
+                Some(crate::boxed_tools::issue(host, job, attempt, script).await?)
+            } else {
+                None
+            };
+        }
+        row.dir = Some(dir.clone());
+        row.launch = None;
+        row.launch_ms = Some(claimed_ms);
+        row.sandbox_service.clone_from(&job.sandbox_service);
+        // Record local ownership before the storage await: even on an ambiguous
+        // write failure, no other attempt can be blamed for this one's marker.
+        job.dir.clone_from(&row.dir);
+        job.launch_ms = row.launch_ms;
+        put_job(host, &row).await?;
+    }
+    #[cfg(any(feature = "native", test))]
+    let script = boxed_script.as_deref().unwrap_or(script);
+    match shell::start(host, place, &dir, script, job.launch_expiry_ms()).await? {
         Start::Unconfirmed => return Ok(Launch::Unconfirmed),
         Start::Acknowledged(Some(completion)) => return Ok(Launch::Completed(dir, completion)),
         Start::Acknowledged(None) => {}
@@ -254,7 +303,7 @@ async fn ready_sandbox(
     job: &Job,
     resumed: bool,
 ) -> Result<Option<String>, HostError> {
-    let ready = crate::sandbox::ensure(host, &job.session_id);
+    let ready = crate::sandbox::ensure(host, &job.session_id, job.kind == JobKind::BoxedScript);
     let (true, Some(limit)) = (resumed, job.timeout_ms) else {
         return ready.await.map(Some);
     };
@@ -266,38 +315,12 @@ async fn ready_sandbox(
     }
 }
 
-async fn claim_launch(
-    host: &dyn Host,
-    job: &Job,
-    dir: &str,
-    resumed: bool,
-    claimed_ms: i64,
-) -> Result<Option<bool>, HostError> {
-    update(host, &job.id, |row| {
-        if row.state != JobState::Launching
-            || row.wake_on_completion != resumed
-            || (resumed && row.launch.is_none())
-        {
-            return None;
-        }
-        if resumed && row.timed_out(claimed_ms) {
-            return Some(false);
-        }
-        row.dir = Some(dir.to_owned());
-        row.launch = None;
-        row.launch_ms = Some(claimed_ms);
-        row.sandbox_service.clone_from(&job.sandbox_service);
-        Some(true)
-    })
-    .await
-}
-
 async fn fail_launch(
     host: &dyn Host,
-    id: &str,
+    job: &Job,
     error: HostError,
 ) -> Result<InvokeToolRes, HostError> {
-    if launch_failed(host, id, &error, true).await? {
+    if launch_failed(host, job, &error, false).await? {
         Err(error)
     } else {
         Ok(cancelled_result())
@@ -306,25 +329,39 @@ async fn fail_launch(
 
 pub(crate) async fn launch_failed(
     host: &dyn Host,
-    id: &str,
+    job: &Job,
     error: &HostError,
-    foreground_only: bool,
+    resumed: bool,
 ) -> Result<bool, HostError> {
-    let Some(row) = get_job(host, id).await? else {
-        return Ok(false);
-    };
-    if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
-        return request_stop(host, id, foreground_only, "launch").await;
+    let claimed = job.dir.is_some();
+    if claimed && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
+        if resumed {
+            let _ = update(host, &job.id, |row| {
+                row.state
+                    .in_flight()
+                    .then(|| row.error = Some(error.message.clone()))
+            })
+            .await?;
+        }
+        return request_stop(host, &job.id, !resumed, "launch").await;
     }
-    Ok(finish(
+    Ok(finish_if(
         host,
-        id,
+        &job.id,
         End {
             state: JobState::Failed,
             code: None,
             cause: Some("launch"),
             stop_note: None,
             ended_ms: None,
+            error: resumed.then_some(error.message.as_str()),
+        },
+        |row| {
+            if claimed {
+                row.state.in_flight() && row.wake_on_completion == resumed
+            } else {
+                row.can_launch(resumed)
+            }
         },
     )
     .await?
@@ -477,6 +514,7 @@ async fn exited(
             cause: None,
             stop_note: None,
             ended_ms: info.ended_ms,
+            error: None,
         },
     )
     .await?;

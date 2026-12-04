@@ -40,7 +40,7 @@ pub(crate) struct Completion {
     pub output: Vec<u8>,
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -193,6 +193,38 @@ async fn run_in(
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
     run_in(host, place, command, None).await
+}
+
+#[cfg(any(feature = "native", test))]
+pub(crate) struct BoxedBootstrap {
+    pub(crate) socket_name: String,
+    pub(crate) digest: String,
+}
+
+#[cfg(any(feature = "native", test))]
+pub(crate) async fn boxed_tools_bootstrap(
+    host: &dyn Host,
+    place: Place<'_>,
+    command: String,
+) -> Result<BoxedBootstrap, HostError> {
+    let lower_hex =
+        |s: &str, len| s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if matches!(place, Place::Sandbox { .. })
+        && let Ok(out) = run(host, place, command).await
+        && out.exit_code == 0
+        && let Some((socket_name, digest)) = out.stdout.trim().split_once(' ')
+        && socket_name
+            .strip_prefix("tools-")
+            .and_then(|name| name.strip_suffix(".sock"))
+            .is_some_and(|suffix| lower_hex(suffix, 12))
+        && lower_hex(digest, 64)
+    {
+        return Ok(BoxedBootstrap {
+            socket_name: socket_name.to_owned(),
+            digest: digest.to_owned(),
+        });
+    }
+    Err(crate::boxed_tools::bootstrap_error())
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]

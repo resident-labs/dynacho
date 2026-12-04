@@ -996,6 +996,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "dyna-accounts-contracts",
+ "dyna-session-contracts",
  "getrandom 0.3.4",
  "nacho-contracts",
  "nacho-kernel",
@@ -1365,6 +1366,7 @@ version = "0.1.0"
 dependencies = [
  "nacho-contracts",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

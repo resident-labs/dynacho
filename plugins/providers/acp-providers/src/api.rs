@@ -8,6 +8,7 @@ use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
 
 use crate::accounts;
+use crate::boxed_mcp;
 use crate::external_turn;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE};
@@ -63,6 +64,17 @@ pub async fn dispatch<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
+        boxed_mcp::AVAILABLE => encode(&state.boxed_mcp_base_url.is_some()),
+        boxed_mcp::ISSUE => {
+            let base_url = state.boxed_mcp_base_url.as_deref().ok_or_else(|| {
+                HostError::new("boxed_mcp_unavailable", "boxed MCP is not configured")
+            })?;
+            encode(&state.mcp_registry.issue_boxed(base_url, decode(input)?)?)
+        }
+        boxed_mcp::REVOKE => {
+            state.mcp_registry.boxed.revoke(&decode(input)?);
+            Ok(Value::Null)
+        }
         "run_external_turn" => {
             encode(&external_turn::run_external_turn(state, host, decode(input)?).await?)
         }

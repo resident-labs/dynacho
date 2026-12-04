@@ -13,7 +13,11 @@ pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, 
     .is_some())
 }
 
-pub(crate) async fn ensure(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
+pub(crate) async fn ensure(
+    host: &dyn Host,
+    session_id: &str,
+    require_box: bool,
+) -> Result<String, HostError> {
     let sandbox: SandboxEnsureRes = call_json(
         host,
         RUNTIMES,
@@ -27,6 +31,12 @@ pub(crate) async fn ensure(host: &dyn Host, session_id: &str) -> Result<String, 
         return Err(HostError::new(
             "sandbox_unavailable",
             "the sandbox is not ready",
+        ));
+    }
+    if require_box && sandbox.instance_id.as_deref().is_none_or(str::is_empty) {
+        return Err(HostError::new(
+            "boxed_tools_need_box",
+            "JavaScript tools require a provisioned Linux session box, not host fallback or an isolate.",
         ));
     }
     registered_runtime_service(

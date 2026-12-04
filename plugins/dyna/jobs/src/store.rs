@@ -56,6 +56,14 @@ impl JobState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JobKind {
+    #[default]
+    Workspace,
+    BoxedScript,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LaunchSpec {
     pub require_sandbox: bool,
@@ -91,6 +99,8 @@ pub(crate) struct Job {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_ms: Option<i64>,
+    #[serde(default)]
+    pub kind: JobKind,
 }
 
 impl Job {
@@ -140,6 +150,13 @@ impl Job {
                 .saturating_add(crate::manifest::LAUNCH_CLOCK_SKEW_MS)
     }
 
+    pub(crate) fn can_launch(&self, resumed: bool) -> bool {
+        self.state == JobState::Launching
+            && self.wake_on_completion == resumed
+            && self.dir.is_none()
+            && self.launch.is_some()
+    }
+
     pub(crate) fn timed_out(&self, now_ms: i64) -> bool {
         self.timeout_ms
             .is_some_and(|limit| now_ms - self.started_ms >= limit)
@@ -160,7 +177,7 @@ pub(crate) async fn get_job(host: &dyn Host, id: &str) -> Result<Option<Job>, Ho
     }
 }
 
-async fn put_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+pub(crate) async fn put_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let value = serde_json::to_value(job)
         .map_err(|error| HostError::new("serialize", error.to_string()))?;
     call_void(
@@ -205,6 +222,10 @@ pub(crate) async fn begin_background(
         return Ok(None);
     }
     if !job.wake_on_completion {
+        #[cfg(any(feature = "native", test))]
+        if job.dir.is_none() {
+            crate::boxed_tools::revoke(host, &job).await;
+        }
         job.wake_on_completion = true;
         put_job(host, &job).await?;
         #[cfg(any(feature = "native", test))]
@@ -227,6 +248,7 @@ pub(crate) struct End<'a> {
     pub cause: Option<&'a str>,
     pub stop_note: Option<StopNote>,
     pub ended_ms: Option<i64>,
+    pub error: Option<&'a str>,
 }
 
 pub(crate) async fn finish(
@@ -244,7 +266,7 @@ pub(crate) async fn finish_if(
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
-    update(host, id, |job| {
+    let finished = update(host, id, |job| {
         if !job.state.active() || !applies(job) {
             return None;
         }
@@ -252,10 +274,18 @@ pub(crate) async fn finish_if(
         job.exit_code = end.code;
         job.cause = end.cause.map(str::to_owned);
         job.stop_note = end.stop_note;
+        if let Some(error) = end.error {
+            job.error = Some(error.to_owned());
+        }
         job.ended_ms = Some(end.ended_ms.unwrap_or(now).max(job.started_ms));
         Some(job.clone())
     })
-    .await
+    .await?;
+    #[cfg(any(feature = "native", test))]
+    if let Some(job) = &finished {
+        crate::boxed_tools::revoke(host, job).await;
+    }
+    Ok(finished)
 }
 
 pub(crate) async fn list_jobs(host: &dyn Host) -> Result<Vec<Job>, HostError> {

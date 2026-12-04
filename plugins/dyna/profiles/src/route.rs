@@ -7,7 +7,7 @@ use dyna_accounts_contracts::{
 };
 use dyna_session_contracts::{
     ApiProfileBinding, GetNodeReq, METHOD_GET_NODE, ResolveProfileRes, SESSION_TREE,
-    SessionTreeNode,
+    SessionTreeNode, TOPIC_TOOL_DECLARATIONS, ToolDeclarations,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
@@ -272,8 +272,27 @@ async fn dispatch<H: Host + ?Sized>(
         max_tokens: req.config.max_tokens,
         reasoning_effort: profile.thinking,
     };
-    let forwarded = CompleteReq { config, ..req };
-    call_json(host, &target_service, "complete", &forwarded).await
+    forward_complete(host, &target_service, CompleteReq { config, ..req }).await
+}
+
+pub(crate) async fn forward_complete<H: Host + ?Sized>(
+    host: &H,
+    target_service: &str,
+    mut req: CompleteReq,
+) -> Result<CompleteRes, HostError> {
+    if let Some(session_id) = req.stream_session_id.as_ref()
+        && !req.tools.is_empty()
+    {
+        let declarations = ToolDeclarations {
+            session_id: session_id.clone(),
+            tools: std::mem::take(&mut req.tools),
+        };
+        let output = host
+            .emit_intercept(TOPIC_TOOL_DECLARATIONS, encode(&declarations)?)
+            .await?;
+        req.tools = decode::<ToolDeclarations>(output)?.tools;
+    }
+    call_json(host, target_service, "complete", &req).await
 }
 
 pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
