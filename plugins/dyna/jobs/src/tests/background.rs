@@ -126,12 +126,63 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
     )));
 }
 
+async fn cancel_after_invalid_exit(record: &str) -> (Arc<MockHost>, String) {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
+    host.lose(&id);
+    host.write_exit_record(&id, record);
+    let result = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({"action": "cancel", "id": id}),
+    )
+    .await;
+    assert!(result.ok);
+    assert_eq!(host.row(&id)["state"], "stopping");
+    (host, id)
+}
+
+async fn assert_cancelled_once(host: &Arc<MockHost>, id: &str) {
+    assert_eq!(host.row(id)["state"], "cancelled");
+    assert!(host.kills().is_empty());
+    assert_eq!(host.notices().len(), 1);
+    assert_eq!(
+        host.notices()[0]["job_completion"],
+        json!({"id": id, "status": "cancelled"})
+    );
+    poll(host, id).await;
+    assert_eq!(host.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn invalid_exit_record_does_not_keep_a_dead_job_stopping_on_tick() {
+    let (host, id) = cancel_after_invalid_exit("").await;
+    poll(&host, &id).await;
+    assert_cancelled_once(&host, &id).await;
+}
+
+#[tokio::test]
+async fn invalid_exit_record_does_not_keep_a_dead_job_stopping_on_mount() {
+    let (host, id) = cancel_after_invalid_exit("corrupt\n").await;
+    let before = host.timers().len();
+    mounted(host.as_ref()).await;
+    let timers = host.timers();
+    let timer = &timers[before];
+    assert_eq!(timer["input"]["delay_ms"], 0);
+    assert_eq!(timer["input"]["payload"]["job_id"], id);
+    on_event(host.as_ref(), TOPIC_POLL, timer["input"]["payload"].clone()).await;
+    assert_cancelled_once(&host, &id).await;
+}
+
 #[tokio::test]
 async fn a_recovered_row_whose_process_is_gone_becomes_lost_and_wakes_once() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
     host.write_out(&id, "partial\n");
     host.lose(&id);
+    host.write_exit_record(&id, "");
     mounted(host.as_ref()).await;
     assert!(host.notices().is_empty());
     poll(&host, &id).await;
@@ -290,7 +341,7 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
     for cancel_wins in [true, false] {
         let id = slow(&state, &host, "s1").await;
         host.finish_job(&id, 0, "built");
-        let pause = host.pause_next("printf 'exit '");
+        let pause = host.pause_next("kill -0");
         let racing = async {
             pause.entered.notified().await;
             if !cancel_wins {

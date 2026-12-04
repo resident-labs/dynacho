@@ -79,12 +79,15 @@ fn read_command(dir: &str, from: usize) -> String {
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
     let signal = if stopping {
-        "kill -KILL \"-$pid\" 2>/dev/null || :; "
+        "if [ \"$has_exit\" = no ]; then kill -KILL \"-$pid\" 2>/dev/null || :; fi; "
     } else {
         ""
     };
     format!(
-        "d={dir}; if [ -f \"$d/exit\" ]; then printf 'exit '; cat \"$d/exit\"; \
+        "d={dir}; has_exit=no; code=; ended=; \
+         if [ -f \"$d/exit\" ]; then has_exit=yes; read -r code ended rest 2>/dev/null <\"$d/exit\" || :; fi; \
+         if [ \"$code\" -ge -2147483648 ] 2>/dev/null && [ \"$code\" -le 2147483647 ] 2>/dev/null; then \
+           printf 'exit %s %s\\n' \"$code\" \"$ended\"; \
          elif [ ! -s \"$d/pid\" ]; then echo pending; \
          elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
            if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
