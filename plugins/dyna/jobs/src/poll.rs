@@ -90,12 +90,22 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             job.label()
         ),
     };
-    let Some(dir) = &job.dir else {
-        return head;
+    let mut text = if let Some(dir) = &job.dir {
+        let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
+        let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
+        format!("{head}\n{tail}\nfull output: {dir}/out")
+    } else {
+        head
     };
-    let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
-    let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
-    format!("{head}\n{tail}\nfull output: {dir}/out")
+    if matches!(job.state, JobState::Failed | JobState::Lost)
+        && job.cause.as_deref() != Some("cancelled")
+        && let Some(place) = job.workspace()
+        && let Some(kib) = shell::free_space_kib(host, place).await
+    {
+        use std::fmt::Write;
+        let _ = write!(text, "\nWorkspace free space: {kib} KiB");
+    }
+    text
 }
 
 pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> {

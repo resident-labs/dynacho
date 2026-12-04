@@ -68,6 +68,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
         "{text}"
     );
     assert!(text.contains("built\n"));
+    assert!(space_probe_cwds(&host).is_empty());
     assert!(text.ends_with(&format!("full output: /tmp/dyna-jobs/{id}/out")));
     assert_eq!(host.row(&id)["state"], "done");
     assert_eq!(host.row(&id)["woken"], true);
@@ -377,5 +378,97 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
             json!({"id": id, "status": status})
         );
         assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
+    }
+}
+
+fn space_probe_cwds(host: &MockHost) -> Vec<String> {
+    host.shells()
+        .iter()
+        .zip(host.cwds())
+        .filter(|(cmd, _)| cmd.contains("df -k --output=avail -- ."))
+        .map(|(_, cwd)| cwd)
+        .collect()
+}
+
+async fn disk_notice(lost: bool, space: Option<u64>) -> (String, Vec<String>) {
+    let (state, host) = rig();
+    host.set_free_space_kib(space);
+    let id = slow(&state, &host, "s1").await;
+    if lost {
+        host.write_out(&id, "last build output\n");
+        host.lose(&id);
+    } else {
+        host.finish_job(&id, 17, "last build output\n");
+    }
+    host.set_project(Some("/other-project"));
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    (
+        notices[0]["text"].as_str().unwrap().to_owned(),
+        space_probe_cwds(&host),
+    )
+}
+
+#[tokio::test]
+async fn failed_job_notice_keeps_status_and_tail_and_reports_measurable_space() {
+    for space in [Some(4096), None] {
+        let (text, probes) = disk_notice(false, space).await;
+        assert!(text.contains("ended, exit 17,"));
+        assert_space_notice(&text, &probes, space);
+    }
+}
+
+#[tokio::test]
+async fn lost_job_notice_keeps_status_and_tail_and_reports_measurable_space() {
+    for space in [Some(0), None] {
+        let (text, probes) = disk_notice(true, space).await;
+        assert!(text.contains("lost: the process is gone"));
+        assert_space_notice(&text, &probes, space);
+    }
+}
+
+#[tokio::test]
+async fn sandbox_notice_probes_the_launch_workspace_on_the_original_backend() {
+    for cwd in [None, Some("/workspace/project")] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        host.set_free_space_kib(Some(123));
+        tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({"command": "make all", "cwd": cwd}),
+        )
+        .await;
+        let id = &host.started()[0];
+        host.finish_job(id, 1, "failed");
+        host.set_sandbox("box-b");
+        let before = host.sandbox_calls().len();
+        poll(&host, id).await;
+        assert_eq!(space_probe_cwds(&host), [cwd.unwrap_or_default()]);
+        assert_eq!(host.sandbox_calls().len() - before, 3);
+        assert_eq!(host.sandbox_calls().last().unwrap().0, "service.fake.box-a");
+        assert!(
+            host.notices()[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Workspace free space: 123 KiB")
+        );
+    }
+}
+
+fn assert_space_notice(text: &str, probes: &[String], space: Option<u64>) {
+    assert!(text.contains("last build output\n"));
+    assert!(text.contains("full output: /tmp/dyna-jobs/"));
+    assert_eq!(probes, ["/work"]);
+    if let Some(kib) = space {
+        assert!(
+            text.contains(&format!("Workspace free space: {kib} KiB")),
+            "{text}"
+        );
+    } else {
+        assert!(!text.contains("Workspace free space"), "{text}");
     }
 }

@@ -157,6 +157,30 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
     run_in(host, place, command, None).await
 }
 
+pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>) -> Option<u64> {
+    let probe = run(
+        host,
+        place,
+        "LC_ALL=C timeout -k 1s 1s df -k --output=avail -- . 2>/dev/null".to_owned(),
+    );
+    #[cfg(any(feature = "native", test))]
+    let out = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
+        .await
+        .ok()?
+        .ok()?;
+    #[cfg(not(any(feature = "native", test)))]
+    let out = probe.await.ok()?;
+    if out.exit_code != 0 || out.stdout.len() > 128 {
+        return None;
+    }
+    let mut lines = out.stdout.lines();
+    if lines.next()?.trim() != "Avail" {
+        return None;
+    }
+    let available = lines.next()?.trim().parse().ok()?;
+    lines.next().is_none().then_some(available)
+}
+
 pub(crate) enum Slice {
     Exited(Completion),
     Waiting,

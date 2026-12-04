@@ -43,6 +43,7 @@ struct MockState {
     room_waits: bool,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
+    free_space_kib: Option<u64>,
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
@@ -104,6 +105,7 @@ impl MockHost {
                 room_waits: true,
                 interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
+                free_space_kib: None,
                 next_pid: 4000,
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
@@ -142,6 +144,10 @@ impl MockHost {
 
     pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().sandbox_calls.clone()
+    }
+
+    pub(crate) fn set_free_space_kib(&self, value: Option<u64>) {
+        self.state.lock().unwrap().free_space_kib = value;
     }
 
     pub(crate) fn set_project(&self, root: Option<&str>) {
@@ -458,6 +464,12 @@ impl MockHost {
             .push(input["session_id"].as_str().map(str::to_owned));
         if s.fail_exit_checks && (command.contains("kill -0") || command.starts_with("timeout ")) {
             return Err(HostError::new("unavailable", "shell is down"));
+        }
+        if command.contains("df -k --output=avail -- .") {
+            return Ok(match s.free_space_kib {
+                Some(kib) => json!({ "stdout": format!("Avail\n{kib}\n"), "exit_code": 0 }),
+                None => json!({ "stdout": "", "exit_code": 1 }),
+            });
         }
         if command.starts_with("timeout ") {
             return Ok(Self::slice(&mut s, &command));
