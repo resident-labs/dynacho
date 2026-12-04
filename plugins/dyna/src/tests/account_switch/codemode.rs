@@ -9,30 +9,8 @@ const INPUT: &str = "Work until the account runs out.";
 
 #[tokio::test]
 async fn account_continuation_stages_the_edited_codemode_preference_on_a_new_turn() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = switch_test_room(&state, &host).await;
+    let (state, host, created) = codemode_switch_fixture().await;
     let (room, sid) = (created.room.id, created.root_session.id);
-    *host.account_providers.lock().unwrap() = serde_json::from_value(json!([{
-        "id": "codex", "name": "Codex fixture", "icon": "", "service": "service.mock.api",
-        "capabilities": ["quota_handoff"]
-    }]))
-    .unwrap();
-    host.profile_providers
-        .lock()
-        .unwrap()
-        .insert("test".into(), PROFILES_SERVICE.into());
-    host.profile_api_bindings.lock().unwrap().insert(
-        "test".into(),
-        ApiProfileBinding {
-            provider_id: "codex".into(),
-            model: "mock".into(),
-            reasoning_effort: None,
-            codemode_only: false,
-        },
-    );
-    *host.sandbox_instance_id.lock().unwrap() = Some("fixture-box".into());
-    *host.selected_account.lock().unwrap() = Some("acc-a".into());
 
     let first = failed_api_turn(&state, &host, (&room, &sid)).await;
     account_switch::on_account_switch(
@@ -86,6 +64,33 @@ async fn account_continuation_stages_the_edited_codemode_preference_on_a_new_tur
         .await
         .unwrap();
     assert_re_admitted(&host, &sid, &first).await;
+}
+
+async fn codemode_switch_fixture() -> (RoomsState, FakeHost, CreateRoomRes) {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room(&state, &host).await;
+    *host.account_providers.lock().unwrap() = serde_json::from_value(json!([{
+        "id": "codex", "name": "Codex fixture", "icon": "", "service": "service.mock.api",
+        "capabilities": ["quota_handoff"]
+    }]))
+    .unwrap();
+    host.profile_providers
+        .lock()
+        .unwrap()
+        .insert("test".into(), PROFILES_SERVICE.into());
+    host.profile_api_bindings.lock().unwrap().insert(
+        "test".into(),
+        ApiProfileBinding {
+            provider_id: "codex".into(),
+            model: "mock".into(),
+            reasoning_effort: None,
+            codemode_only: false,
+        },
+    );
+    *host.sandbox_instance_id.lock().unwrap() = Some("fixture-box".into());
+    *host.selected_account.lock().unwrap() = Some("acc-a".into());
+    (state, host, created)
 }
 
 async fn failed_api_turn(
@@ -144,19 +149,8 @@ async fn assert_re_admitted(host: &FakeHost, sid: &str, first: &AdmittedTurn) {
     assert_ne!(first.route_model, next.route_model);
     let staged = host.profiles_calls_to(METHOD_STAGE_API_TURN);
     assert_eq!(staged.len(), 2);
-    for (request, turn, account, preference) in [
-        (&staged[0], first, "acc-a", false),
-        (&staged[1], &next, "acc-b", true),
-    ] {
-        assert_eq!(request["session_id"], sid);
-        assert_eq!(request["turn_id"], turn.room_turn_id);
-        assert_eq!(request["account_id"], account);
-        assert_eq!(request["binding"]["codemode_only"], preference);
-        assert_eq!(
-            turn.route_model,
-            format!("turn:{sid}:{}", turn.room_turn_id)
-        );
-    }
+    assert_staged(&staged[0], sid, first, "acc-a", false);
+    assert_staged(&staged[1], sid, &next, "acc-b", true);
     let turns = host.turn_reqs.lock().unwrap();
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1].model_config.model, next.route_model);
@@ -165,4 +159,15 @@ async fn assert_re_admitted(host: &FakeHost, sid: &str, first: &AdmittedTurn) {
     let accounts = host.acquire_requests.lock().unwrap();
     assert_eq!(accounts.len(), 2);
     assert_eq!(accounts[1]["tried"], json!(["acc-a"]));
+}
+
+fn assert_staged(request: &Value, sid: &str, turn: &AdmittedTurn, account: &str, codemode: bool) {
+    assert_eq!(request["session_id"], sid);
+    assert_eq!(request["turn_id"], turn.room_turn_id);
+    assert_eq!(request["account_id"], account);
+    assert_eq!(request["binding"]["codemode_only"], codemode);
+    assert_eq!(
+        turn.route_model,
+        format!("turn:{sid}:{}", turn.room_turn_id)
+    );
 }
