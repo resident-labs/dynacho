@@ -24,11 +24,14 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature as P256Sig, SigningKey as P256SigningKey, VerifyingKey as P256Vk};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 #[path = "connect_http/allowlist.rs"]
 mod allowlist;
+#[path = "connect_http/renewal.rs"]
+mod renewal;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
 const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
@@ -79,11 +82,17 @@ impl TestBrowserKey {
     }
 }
 
+struct GrantPause {
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 struct FakeRelayState {
     base_url: String,
     signing_key: SigningKey,
     kid: String,
     machine_pubkey: Option<String>,
+    grant_pause: Option<GrantPause>,
 }
 
 struct FakeRelay {
@@ -102,6 +111,7 @@ impl FakeRelay {
             signing_key: SigningKey::from_bytes(&[7u8; 32]),
             kid: "relay-k1".to_owned(),
             machine_pubkey: None,
+            grant_pause: None,
         }));
         let app = Router::new()
             .route("/v1/link/start", post(relay_link_start))
@@ -120,6 +130,15 @@ impl FakeRelay {
             state,
             handle,
         }
+    }
+
+    fn pause_next_grant(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, arrival) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        let mut guard = self.state.lock().unwrap();
+        assert!(guard.grant_pause.is_none());
+        guard.grant_pause = Some(GrantPause { entered, release });
+        (arrival, resume)
     }
 
     fn sign_relay_jws(&self, claims: &RelayClaims) -> String {
@@ -185,7 +204,12 @@ async fn relay_tunnel_token() -> Json<Value> {
     Json(json!({ "token": "fake-cf-tunnel-token-xyz" }))
 }
 
-async fn relay_grant() -> Json<Value> {
+async fn relay_grant(State(state): State<Arc<Mutex<FakeRelayState>>>) -> Json<Value> {
+    let pause = state.lock().unwrap().grant_pause.take();
+    if let Some(pause) = pause {
+        let _ = pause.entered.send(());
+        let _ = pause.release.await;
+    }
     Json(json!({ "active": true, "epoch": 1 }))
 }
 
@@ -396,18 +420,18 @@ async fn verify_dpop_ui_and_routes(router: &Router, browser: &TestBrowserKey, ac
     );
 }
 
-async fn verify_dpop_renew_and_handoff(
+async fn send_renewal(
     router: &Router,
     browser: &TestBrowserKey,
     access_token: &str,
-) -> String {
+) -> (StatusCode, HeaderMap, Value) {
     let renew_proof = browser.proof(
         "POST",
         &format!("{TEST_ORIGIN}/api/connect/renew"),
         "jti_renew_123456789",
         None,
     );
-    let (rn_status, rn_headers, rn_body) = send(
+    send(
         router,
         Request::builder()
             .method("POST")
@@ -418,7 +442,15 @@ async fn verify_dpop_renew_and_handoff(
             .body(Body::empty())
             .unwrap(),
     )
-    .await;
+    .await
+}
+
+async fn verify_dpop_renew_and_handoff(
+    router: &Router,
+    browser: &TestBrowserKey,
+    access_token: &str,
+) -> String {
+    let (rn_status, rn_headers, rn_body) = send_renewal(router, browser, access_token).await;
     assert_eq!(rn_status, StatusCode::OK, "renew failed: {rn_body}");
     assert!(rn_headers.contains_key(header::SET_COOKIE));
     let new_token = rn_body["access_token"].as_str().unwrap().to_owned();
