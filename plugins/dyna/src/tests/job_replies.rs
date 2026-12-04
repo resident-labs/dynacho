@@ -182,6 +182,10 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
         "Only the first job is accounted for.",
     )
     .await;
+    assert_eq!(
+        host.session_events.lock().unwrap().last(),
+        Some(&json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}}))
+    );
     let rt = load_session(&state, &host, room, sid).await.unwrap().value;
     assert_eq!(rt.replies_owed.len(), 1);
     let feed = store::read_feed(&host, room, 0, None).await.unwrap();

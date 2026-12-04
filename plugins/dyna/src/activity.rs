@@ -66,8 +66,8 @@ pub(crate) async fn append<H: Host + ?Sized>(host: &H, session_id: &str, text: S
 
 pub(crate) fn wait_text(wait: &SessionWaiting) -> Option<String> {
     let label = match wait.kind {
-        WaitKind::Jobs if wait.count == 1 => "1 background job".to_owned(),
-        WaitKind::Jobs => format!("{} background jobs", wait.count),
+        WaitKind::Jobs if wait.count == 1 => "1 background job result".to_owned(),
+        WaitKind::Jobs => format!("{} background job results", wait.count),
         WaitKind::Children => frame_field(&wait.label()),
         WaitKind::Owner | WaitKind::Handler => return None,
     };

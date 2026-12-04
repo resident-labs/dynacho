@@ -209,7 +209,7 @@ async fn settlement_logs_one_wait_row_without_adding_a_feed_notice() {
     assert_eq!(
         activities(&host),
         [
-            json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job"}})
+            json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}})
         ]
     );
     let feed = store::read_feed(&host, room, 0, None).await.unwrap();
