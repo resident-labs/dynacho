@@ -118,7 +118,7 @@ pub(crate) async fn fetch_claude_usage(
             args,
             env,
             clear_env: true,
-            cwd: account_dir.to_path_buf(),
+            cwd: None,
         })
         .await
         .map_err(|err| {

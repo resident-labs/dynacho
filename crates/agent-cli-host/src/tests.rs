@@ -11,7 +11,7 @@ fn spec(program: &str, args: &[&str], cwd: &std::path::Path) -> ProcessSpawnSpec
         args: args.iter().map(|s| (*s).to_owned()).collect(),
         env: Vec::new(),
         clear_env: false,
-        cwd: cwd.to_path_buf(),
+        cwd: Some(cwd.to_path_buf()),
     }
 }
 

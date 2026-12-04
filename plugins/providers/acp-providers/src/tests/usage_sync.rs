@@ -519,3 +519,45 @@ async fn usage_probe_timeout_calls_process_guard_kill() {
     assert_eq!(vibe_err, VibeBudgetError::TimedOut);
     assert!(vibe_killed.load(Ordering::SeqCst));
 }
+
+#[cfg(unix)]
+fn relative_to_cwd(target: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let cwd_parts: Vec<_> = cwd.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    let common = cwd_parts
+        .iter()
+        .zip(target_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut rel = PathBuf::new();
+    for _ in common..cwd_parts.len() {
+        rel.push("..");
+    }
+    for part in &target_parts[common..] {
+        rel.push(part.as_os_str());
+    }
+    if rel.as_os_str().is_empty() {
+        rel.push(".");
+    }
+    assert!(rel.is_relative());
+    rel
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_probes_preserve_inherited_cwd_for_relative_binaries() {
+    let data_dir = temp_data_dir("usage-relative-binaries");
+    let runtime = AgentCliHost::new();
+    let rel_claude = relative_to_cwd(Path::new(CLAUDE_USAGE_FIXTURE));
+    let claude = fetch_claude_usage(&runtime, &rel_claude, &data_dir, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(claude.plan.as_deref(), Some("Claude Max"));
+
+    let rel_vibe = relative_to_cwd(Path::new(VIBE_APP_SERVER_FIXTURE));
+    let vibe = fetch_vibe_budget(&runtime, &rel_vibe, &data_dir, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(vibe.plan.as_deref(), Some("Pro"));
+}

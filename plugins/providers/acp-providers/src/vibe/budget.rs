@@ -74,7 +74,7 @@ pub(crate) async fn fetch_vibe_budget(
             args: Vec::new(),
             env,
             clear_env: true,
-            cwd: account_dir.to_path_buf(),
+            cwd: None,
         })
         .await
         .map_err(|err| {
