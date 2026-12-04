@@ -78,7 +78,6 @@ fn read_command(dir: &str, from: usize) -> String {
 
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
-    // Keep kill a shell builtin without `--`: BusyBox ash rejects it, and external procps 4.0.2 misparses a bare negative group.
     let signal = if stopping {
         "kill -KILL \"-$pid\" 2>/dev/null || :; "
     } else {

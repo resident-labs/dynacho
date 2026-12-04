@@ -34,6 +34,10 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 
 Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
 
+### Job process-group probes
+
+Keep `plugins/dyna/jobs/src/shell.rs`'s probe using a shell builtin `kill` without `--`: BusyBox ash rejects the delimiter, and external procps 4.0.2 misparses a bare negative group.
+
 ### `service.session_inbox` `deliver`
 
 `DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-adapter` ignores `immediate` because it has no batching.
