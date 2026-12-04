@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +30,11 @@ const SILENT_USAGE_PROBE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/testdata/silent-usage-probe.sh"
 );
+
+#[cfg(unix)]
+const VIBE_APP_SERVER_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/vibe-app-server");
+#[cfg(unix)]
+const CLAUDE_USAGE_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/claude-usage.sh");
 
 struct SyncMockHost {
     accounts: Vec<AccountSummary>,
@@ -108,13 +112,6 @@ fn sample_claude_account() -> AccountSummary {
     }
 }
 
-#[cfg(unix)]
-fn write_executable_script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 #[tokio::test]
 async fn vibe_usage_sync_falls_back_to_unsupported_when_binary_missing_and_removes_on_delete() {
     let data_dir = temp_data_dir("vibe-missing-bin");
@@ -159,31 +156,7 @@ async fn vibe_usage_sync_falls_back_to_unsupported_when_binary_missing_and_remov
 #[tokio::test]
 async fn vibe_app_server_pushes_live_budget_snapshot_and_handles_null_budget() {
     let data_dir = temp_data_dir("vibe-live-budget");
-    let bin_dir = data_dir.join("bin");
-    fs::create_dir_all(&bin_dir).unwrap();
-    let acp_bin = bin_dir.join("vibe-acp");
-    let server_bin = bin_dir.join("vibe-app-server");
-    fs::write(&acp_bin, "").unwrap();
-    let script = r#"#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"vibe"}}}\n'
-      ;;
-    *'"method":"session/start"'*)
-      printf '{"jsonrpc":"2.0","id":2,"result":{"state":{"session":{"id":"sid-42"}}}}\n'
-      ;;
-    *'"method":"account/read"'*)
-      if [ -z "$VIBE_HOME" ] || [ "$VIBE_HOME" != "$HOME" ] || [ "$VIBE_TEST_DISABLE_KEYRING" != "1" ]; then
-        printf '{"jsonrpc":"2.0","id":3,"error":{"code":-1,"message":"bad env"}}\n'
-      else
-        printf '{"jsonrpc":"2.0","id":3,"result":{"account":{"status":"ready","plan":{"kind":"chat","name":"INDIVIDUAL","title":"Pro"},"budget":{"usagePercentage":0.004797,"resetAt":"2027-01-01T00:00:00Z","paygEnabled":false}}}}\n'
-      fi
-      ;;
-  esac
-done
-"#;
-    write_executable_script(&server_bin, script);
+    let acp_bin = Path::new(VIBE_APP_SERVER_FIXTURE).with_file_name("vibe-acp");
 
     let host = SyncMockHost {
         accounts: vec![sample_vibe_account()],
@@ -202,8 +175,8 @@ done
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].0, "report_snapshot");
     let acct = &calls[1].1["accounts"][0];
+    assert!(acct["unavailable"].is_null(), "{acct:#}");
     assert_eq!(acct["plan"], "Pro");
-    assert!(acct["unavailable"].is_null());
     assert_eq!(acct["windows"][0]["id"], "vibe_budget");
     assert_eq!(acct["windows"][0]["kind"], "monthly");
     assert_eq!(acct["windows"][0]["label"], "Vibe budget");
@@ -239,26 +212,7 @@ async fn vibe_app_server_times_out_cleanly() {
 #[tokio::test]
 async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
     let data_dir = temp_data_dir("claude-stdio-usage");
-    let bin_dir = data_dir.join("bin");
-    fs::create_dir_all(&bin_dir).unwrap();
-    let claude_bin = bin_dir.join("claude");
-    let script = r#"#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'"subtype":"initialize"'*)
-      printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}}\n'
-      ;;
-    *'"subtype":"get_usage"'*)
-      if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$DISABLE_AUTOUPDATER" != "1" ] || [ "$DISABLE_TELEMETRY" != "1" ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; then
-        printf '{"type":"control_response","response":{"subtype":"error","request_id":"req_usage","error":"bad env"}}\n'
-      else
-        printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":22,"resets_at":"2026-12-07T15:00:00Z"},"seven_day":{"utilization":40,"utilization_precise":40.5,"resets_at":"2026-12-07T21:59:59.814979+00:00"},"seven_day_opus":{"utilization":15,"resets_at":"2026-12-07T21:59:59Z"},"seven_day_sonnet":null,"extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":2500,"utilization":25}}}}}\n'
-      fi
-      ;;
-  esac
-done
-"#;
-    write_executable_script(&claude_bin, script);
+    let claude_bin = Path::new(CLAUDE_USAGE_FIXTURE);
 
     let host = SyncMockHost {
         accounts: vec![sample_claude_account()],
@@ -268,7 +222,7 @@ done
     sync_claude_summary(
         &host,
         &data_dir,
-        Some(claude_bin.as_path()),
+        Some(claude_bin),
         Duration::from_secs(5),
         &sample_claude_account(),
     )
@@ -283,8 +237,8 @@ done
 
     assert_eq!(calls[1].0, "report_snapshot");
     let acct = &calls[1].1["accounts"][0];
+    assert!(acct["unavailable"].is_null(), "{acct:#}");
     assert_eq!(acct["plan"], "Claude Max");
-    assert!(acct["unavailable"].is_null());
     let windows = acct["windows"].as_array().unwrap();
     assert_eq!(windows.len(), 4);
     assert_eq!(windows[0]["id"], "five_hour");
