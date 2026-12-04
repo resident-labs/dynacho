@@ -175,6 +175,25 @@ async fn registered_native_and_link_tools_read_the_bound_session() {
 }
 
 #[tokio::test]
+async fn strict_schema_read_ignores_the_unused_cursor_from_the_live_call() {
+    let (kernel, _) = history_kernel().await;
+    let (_, root) = create_room_ids(&kernel).await.unwrap();
+    for _ in 0..38 {
+        append(&kernel, &root, "context_message", json!({"content":"hidden"})).await;
+    }
+    let seq = append(&kernel, &root, "assistant_message", json!({"content":"item thirty-nine"})).await;
+    assert_eq!(seq, 39);
+    let result = native(
+        &kernel,
+        &root,
+        json!({"action":"read","after_seq":34,"seq":39,"offset":0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body(&result)["text"], "item thirty-nine");
+}
+
+#[tokio::test]
 async fn history_requires_open_membership_without_changing_other_native_tools() {
     let (kernel, _) = history_kernel().await;
     let (room, root) = create_room_ids(&kernel).await.unwrap();
