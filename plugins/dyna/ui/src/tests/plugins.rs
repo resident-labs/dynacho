@@ -136,8 +136,8 @@ fn installed_tab_renders_kernel_status_readonly() {
         &[
             "2 / 5 active",
             "Installed (5)",
-            "service.dyna_ui",
-            "dyna.runtime-incus",
+            "\"value\":\"dyna.ui\"",
+            "\"value\":\"dyna.runtime-incus\"",
             "Waiting for: service.missing",
             "Error: init failed",
         ],
@@ -165,13 +165,19 @@ fn installed_tab_filters_by_state_and_search() {
 
     assert!(dispatch_action(&host, "ui.plugins.set_filter", json!({ "filter": "active" })).ok);
     let active_only = render_plugins(&host);
-    assert_present(&active_only, &["service.dyna_ui", "dyna.runtime-incus"]);
-    assert_absent(&active_only, &["example.broken", "nacho.theme.solarized"]);
+    assert_present(
+        &active_only,
+        &["\"value\":\"dyna.ui\"", "\"value\":\"dyna.runtime-incus\""],
+    );
+    assert_absent(
+        &active_only,
+        &["\"value\":\"example.broken\"", "\"value\":\"nacho.theme.solarized\""],
+    );
 
     assert!(dispatch_action(&host, "ui.plugins.set_search", json!({ "value": "incus" })).ok);
     let searched = render_plugins(&host);
-    assert_present(&searched, &["dyna.runtime-incus"]);
-    assert_absent(&searched, &["service.dyna_ui"]);
+    assert_present(&searched, &["\"value\":\"dyna.runtime-incus\""]);
+    assert_absent(&searched, &["\"value\":\"dyna.ui\""]);
 }
 
 #[test]
