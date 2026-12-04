@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::{RoomsState, run_approved};
-use crate::fold::{load_session, standing};
+use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
@@ -387,14 +387,7 @@ async fn commit_close<H: Host + ?Sized>(
         let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
         store::append_post(host, &req.room_id, &entry).await?;
     }
-    put_tree(host, &req.room_id, &tree).await?;
-    for (id, rt) in &runtimes {
-        rt.save(host).await?;
-        // The close is durable and the session gate still excludes handoff.
-        // A failed discard must not prevent closed callbacks from reaping jobs.
-        // Startup reconciliation finishes cleanup for this closed ID.
-        let _ = resp::discard_job_holds(host, id).await;
-    }
+    persist_closed_sessions(host, &req.room_id, &tree, &runtimes).await?;
     Ok(CloseCommit {
         res: CloseSessionRes {
             closed: order.to_vec(),
@@ -404,6 +397,23 @@ async fn commit_close<H: Host + ?Sized>(
         notices,
         tree,
     })
+}
+
+async fn persist_closed_sessions<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    tree: &RoomTree,
+    runtimes: &[(SessionId, Session)],
+) -> Result<(), HostError> {
+    put_tree(host, room_id, tree).await?;
+    for (id, rt) in runtimes {
+        rt.save(host).await?;
+        // The close is durable and the session gate still excludes handoff.
+        // A failed discard must not prevent closed callbacks from reaping jobs.
+        // Startup reconciliation finishes cleanup for this closed ID.
+        let _ = resp::discard_job_holds(host, id).await;
+    }
+    Ok(())
 }
 
 async fn hand_up_close_holds<H: Host + ?Sized>(

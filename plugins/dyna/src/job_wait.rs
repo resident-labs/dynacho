@@ -80,32 +80,7 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     }
     let paused =
         ops::load_meta(host, &room_id).await?.paused || standing(host, session_id).await?.paused;
-    let entry = FeedEntry {
-        id: store::generate_id("evt")?,
-        seq: 0,
-        from: Principal::Engine,
-        surface: Surface::Engine,
-        post: PostCreated {
-            text: req.text.clone(),
-            home: Conversation::Feed,
-            mentions: vec![Principal::session(session_id)],
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
-            attachments: req.attachments.clone(),
-        },
-        created_at_ms: host.now_ms(),
-        deliveries: vec![EntryDelivery::wake_with_timing(
-            session_id,
-            Surface::Engine,
-            ReplyChannel::none(),
-            req.immediate,
-        )],
-        end_turn: false,
-        notice_kind: Some(NoticeKind::JobCompletion(job.clone())),
-        attachments: Vec::new(),
-    };
+    let entry = completion_entry(host, req, job)?;
     let seq = store::append_post(host, &room_id, &entry).await?;
     drop(session);
     let woke = !has_handler && !paused;
@@ -113,8 +88,7 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
         ops::deliver_handler_post(
             state,
             host,
-            &room_id,
-            &entry,
+            (&room_id, &entry),
             std::slice::from_ref(&target.name),
             handler,
         )
@@ -127,5 +101,38 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     Ok(DeliverRes {
         delivered: true,
         woke,
+    })
+}
+
+fn completion_entry<H: Host + ?Sized>(
+    host: &H,
+    req: &DeliverReq,
+    job: &JobCompletion,
+) -> Result<FeedEntry, HostError> {
+    Ok(FeedEntry {
+        id: store::generate_id("evt")?,
+        seq: 0,
+        from: Principal::Engine,
+        surface: Surface::Engine,
+        post: PostCreated {
+            text: req.text.clone(),
+            home: Conversation::Feed,
+            mentions: vec![Principal::session(&req.session_id)],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: req.attachments.clone(),
+        },
+        created_at_ms: host.now_ms(),
+        deliveries: vec![EntryDelivery::wake_with_timing(
+            &req.session_id,
+            Surface::Engine,
+            ReplyChannel::none(),
+            req.immediate,
+        )],
+        end_turn: false,
+        notice_kind: Some(NoticeKind::JobCompletion(job.clone())),
+        attachments: Vec::new(),
     })
 }

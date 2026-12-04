@@ -283,7 +283,7 @@ async fn post_message_inner<H: Host + ?Sized>(
         delivered_to.push(target_id.to_owned());
     }
     for delivery in handler_deliveries {
-        deliver_handler_post(state, host, &input.room_id, &entry, &input.req.mentions, delivery)
+        deliver_handler_post(state, host, (&input.room_id, &entry), &input.req.mentions, delivery)
             .await;
     }
     if !meta.paused {
@@ -297,11 +297,11 @@ async fn post_message_inner<H: Host + ?Sized>(
 pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    room_id: &str,
-    entry: &FeedEntry,
+    post: (&str, &FeedEntry),
     mentions: &[String],
     delivery: HandlerDelivery,
 ) {
+    let (room_id, entry) = post;
     let payload = json!({
         "room_id": room_id,
         "session_id": delivery.session_id,
