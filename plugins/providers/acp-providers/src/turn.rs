@@ -599,7 +599,6 @@ where
 pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'static str, String) {
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
-            // Only the locally formatted suffix may supply a retry hint.
             let message = message.replace("retry_after_secs=", "retry after (s): ");
             let retry_after_secs = reset_at
                 .and_then(|ts| ts.checked_sub(now_secs))

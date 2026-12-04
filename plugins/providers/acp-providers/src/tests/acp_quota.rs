@@ -56,6 +56,21 @@ async fn agy_stale_step_and_generic_error_prose_cannot_pause_the_account() {
 }
 
 #[tokio::test]
+async fn agy_quota_prose_beats_the_generic_internal_retry_marker() {
+    let failure = run_error(
+        agy(),
+        json!({"code":-32603,"message":"INTERNAL: QUOTA_EXHAUSTED"}),
+        None,
+    )
+    .await;
+    assert_eq!(failure.error_code.as_deref(), Some("acp_turn_failed"));
+    assert_eq!(
+        failure.error.as_deref(),
+        Some("acp_-32603: INTERNAL: QUOTA_EXHAUSTED")
+    );
+}
+
+#[tokio::test]
 async fn explicit_current_403_wins_over_a_stale_quota_step() {
     let restriction = run_error(
         agy(),
@@ -100,7 +115,7 @@ async fn vibe_rate_limit_code_has_no_reset_but_generic_budget_prose_is_not_quota
 
     let generic = run_error(
         vibe(),
-        json!({"code":-32603,"message":"Monthly usage limit exceeded for this account."}),
+        json!({"code":-32603,"message":"Monthly usage limit exceeded for this account; transport unavailable."}),
         None,
     )
     .await;
@@ -111,6 +126,45 @@ async fn vibe_rate_limit_code_has_no_reset_but_generic_budget_prose_is_not_quota
             .unwrap()
             .contains("Monthly usage limit exceeded")
     );
+}
+
+#[test]
+fn vibe_recognizes_explicit_status_codes_not_incidental_digits() {
+    use crate::vibe::errors::classify_error;
+
+    for text in ["403", "HTTP 403", "Error: 403", "status:403", "(code 403)"] {
+        assert!(
+            matches!(
+                classify_error(&HostError::new("acp_-32603", text)),
+                TurnErrorKind::Restricted { .. }
+            ),
+            "{text}"
+        );
+    }
+    for text in ["500", "HTTP 503", "Error: 502", "status:503", "(code 504)"] {
+        assert!(
+            matches!(
+                classify_error(&HostError::new("acp_-32603", text)),
+                TurnErrorKind::Transient { .. }
+            ),
+            "{text}"
+        );
+    }
+    for text in [
+        "id 403",
+        "step 503",
+        "status 4031",
+        "status -503",
+        "retry_after_secs=403",
+    ] {
+        assert!(
+            matches!(
+                classify_error(&HostError::new("acp_-32603", text)),
+                TurnErrorKind::Other { .. }
+            ),
+            "{text}"
+        );
+    }
 }
 
 #[tokio::test]

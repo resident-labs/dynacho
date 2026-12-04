@@ -118,8 +118,6 @@ impl AcpVendor for AgyVendor {
         ) {
             return current;
         }
-        // Preserve the restriction safety stop on otherwise generic failures.
-        // A last DB step is not prompt-local evidence for any quota outcome.
         if let Some(saved) = session_db::read_last_error_step(account_dir, acp_session_id)
             && errors::is_restricted(&saved)
         {

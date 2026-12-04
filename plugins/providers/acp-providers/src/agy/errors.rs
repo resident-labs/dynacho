@@ -5,23 +5,14 @@ use crate::vendor::TurnErrorKind;
 
 const MAX_MESSAGE_CHARS: usize = 4096;
 
-const RESTRICTED_MARKERS: [&str; 5] = [
+const RESTRICTED_MARKERS: [&str; 4] = [
     "PERMISSION_DENIED",
     "VALIDATION_REQUIRED",
     "TOS_VIOLATION",
     "SUBSCRIPTION_REQUIRED",
-    "Error 403",
 ];
 
-const TRANSIENT_MARKERS: [&str; 7] = [
-    "Error 500",
-    "Error 502",
-    "Error 503",
-    "Error 504",
-    "UNAVAILABLE",
-    "DEADLINE_EXCEEDED",
-    "INTERNAL",
-];
+const TRANSIENT_MARKERS: [&str; 3] = ["UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"];
 
 const SECRET_KEYS: [&str; 7] = [
     "access_token",
@@ -62,13 +53,28 @@ pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {
     if error.code == "acp_403" || is_restricted(text) {
         return TurnErrorKind::Restricted { message };
     }
-    // The code is decoded from the JSON-RPC error on this prompt's request ID.
-    // Neither a successful assistant segment nor a last DB step proves quota.
     if error.code == "acp_429" {
         return TurnErrorKind::UsageLimit {
             reset_at: parse_reset_at(text, now_secs),
             message,
         };
+    }
+    let lower = text.to_ascii_lowercase();
+    if has_http_code(text, "429")
+        || [
+            "resource_exhausted",
+            "quota_exhausted",
+            "rate_limit_exceeded",
+            "quota reached",
+            "quota exceeded",
+            "quota exhausted",
+            "rate limit",
+            "usage limit",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return TurnErrorKind::Other { message };
     }
     if is_broken_session(text) {
         return TurnErrorKind::BrokenSession { message };
@@ -98,11 +104,23 @@ fn is_transient(text: &str) -> bool {
         || has_http_code(text, "504")
 }
 
-fn has_http_code(text: &str, code: &str) -> bool {
-    text.contains(&format!("(code {code})"))
-        || text.contains(&format!("status {code}"))
-        || text.contains(&format!("HTTP {code}"))
-        || text.trim() == code
+pub(crate) fn has_http_code(text: &str, code: &str) -> bool {
+    if text.trim() == code {
+        return true;
+    }
+    let mut after_status = false;
+    for token in text
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '-'))
+        .filter(|token| !token.is_empty())
+    {
+        if after_status && token == code {
+            return true;
+        }
+        after_status = ["http", "status", "code", "error"]
+            .iter()
+            .any(|prefix| token.eq_ignore_ascii_case(prefix));
+    }
+    false
 }
 
 pub fn parse_reset_at(text: &str, now_secs: i64) -> Option<i64> {
@@ -198,7 +216,6 @@ fn parse_rfc3339_utc(raw: &str) -> Option<i64> {
     if !(1..=days_in_month).contains(&day) || hour > 23 || min > 59 || sec > 59 {
         return None;
     }
-    // Four-digit years bound the civil-date calculation; round partial seconds up.
     let days = days_from_civil(i64::from(year), month, day);
     let partial = i64::from(fraction.bytes().any(|b| b != b'0'));
     Some(days * 86_400 + i64::from(hour * 3600 + min * 60 + sec) + partial)
