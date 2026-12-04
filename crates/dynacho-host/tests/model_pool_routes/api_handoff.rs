@@ -361,3 +361,42 @@ async fn room_handoff_unreadable_persisted_input_never_calls_the_vendor() {
     );
     fixture.upstream.shutdown().await;
 }
+
+#[tokio::test]
+async fn explicit_clear_keeps_history_readable_but_does_not_send_it_to_the_next_account() {
+    let mut fixture = SwitchingRoom::new().await;
+    let clear: Value = call(
+        &fixture.upstream.host.kernel,
+        ROOMS,
+        "clear_context",
+        json!({"session_id": fixture.sid}),
+    )
+    .await;
+    assert_eq!(clear["found"], true);
+    assert!(
+        clear["error"].is_null() && clear["banner"].is_string(),
+        "{clear}"
+    );
+
+    let result = fixture.send(NEW_REQUEST).await;
+    assert_eq!(result["outcome"], "completed", "{result}");
+    let wire = fixture.upstream.requests.try_recv().unwrap();
+    assert_eq!(
+        wire.headers[header::AUTHORIZATION].to_str().unwrap(),
+        format!("Bearer {}", fixture.target_key)
+    );
+    let body = wire.req.to_string();
+    assert!(body.contains(NEW_REQUEST.lines().next().unwrap()));
+    for earlier in [OLD_REQUEST, ANSWER, "Provider context handoff."] {
+        assert!(!body.contains(earlier), "{body}");
+    }
+    assert!(fixture.upstream.requests.try_recv().is_err());
+    assert!(fixture.events().await.iter().any(|event| {
+        event.kind == "user_message"
+            && event.payload["content"]
+                .as_str()
+                .unwrap()
+                .contains(OLD_REQUEST)
+    }));
+    fixture.upstream.shutdown().await;
+}

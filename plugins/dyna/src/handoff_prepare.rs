@@ -11,7 +11,7 @@ use crate::handoff_log;
 use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
 use crate::host::{Host, HostError, call_json};
 use crate::profile::TurnModel;
-use crate::{handoff_context, handoff_transition};
+use crate::{handoff_boundary, handoff_context, handoff_transition};
 
 pub(crate) async fn prepare<H: Host + ?Sized>(
     host: &H,
@@ -20,6 +20,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     profile: TurnModel,
     request: &mut RunTurnReq,
 ) -> Result<(), HostError> {
+    let cutoff = handoff_boundary::ensure(host, session_id).await?;
     let previous = handoff_state::read(host, session_id).await?;
     let managed = profile.api_binding.is_some() || profile.runtime_id.is_some();
     if previous.is_none() && !managed {
@@ -58,6 +59,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
             host,
             request,
             (checkpoint.as_ref(), source, &native),
+            cutoff,
             handoff_transition::reason(previous.as_ref(), &target, &native),
         )
         .await?
@@ -174,9 +176,10 @@ async fn prepare_fresh<H: Host + ?Sized>(
         Option<&AccountProvider>,
         &SessionBindingRes,
     ),
+    cutoff: u64,
     reason: &str,
 ) -> Result<bool, HostError> {
-    let inline = handoff_context::select(host, request, 0, Some(reason)).await?;
+    let inline = handoff_context::select(host, request, cutoff, Some(reason)).await?;
     if checkpoint.is_some() || native.owner.is_some() || native.in_flight {
         handoff_transition::reset(host, &request.session_id, outgoing, native).await?;
     }

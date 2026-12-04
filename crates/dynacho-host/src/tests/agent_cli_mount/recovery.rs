@@ -192,13 +192,18 @@ async fn clearing_rooms_context_starts_a_fresh_native_conversation_without_histo
     assert_eq!(first["outcome"], "completed", "{first}");
     assert_eq!(first["final_text"], HISTORY_ANSWER);
 
-    call(
+    let clear = call(
         &host.kernel,
         ROOMS,
         "clear_context",
-        json!({"room_id": room_id, "session_id": session_id}),
+        json!({"session_id": session_id}),
     )
     .await;
+    assert_eq!(clear["found"], true);
+    assert!(
+        clear["error"].is_null() && clear["banner"].is_string(),
+        "{clear}"
+    );
     post(&host.kernel, room_id, NEXT_INPUT).await;
     let next = next_settle(&mut rx).await;
     assert_eq!(next["session_id"], session_id);
