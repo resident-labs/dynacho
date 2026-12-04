@@ -8,6 +8,7 @@ use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::api::UiState;
 use crate::chat::{events, header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
@@ -60,7 +61,10 @@ pub(crate) async fn register<H: Host + ?Sized>(host: &H) {
     let _ = call_void(host, UI_SHELL, "register_slot_provider", &provider).await;
 }
 
-pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
+pub(crate) async fn render<H: Host + ?Sized>(
+    state: &UiState,
+    host: &H,
+) -> Result<UiSurface, HostError> {
     let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = ui::fetch_selection(host).await;
     let active = ui::select_active_room(&rooms, selection.active_room_id.as_deref());
@@ -93,7 +97,17 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
                 .collect(),
         },
     };
-    let stage = stage::stage(host, &place, selected, active.runtime.as_deref(), side).await?;
+    let stage = stage::stage(
+        state.session_events(),
+        host,
+        stage::StageInput {
+            place: &place,
+            selected,
+            room_runtime: active.runtime.as_deref(),
+            panel: side,
+        },
+    )
+    .await;
     let mut children = vec![header::header(active, selected, panel_open), stage];
     children.extend(panel::holds::modal(host, &active.id, session_id, &sessions, &held).await);
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))

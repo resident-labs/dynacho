@@ -304,6 +304,7 @@ impl FakeHost {
     }
 
     fn get_events(&self, input: &Value) -> Value {
+        let session_id = input["session_id"].as_str();
         let after = input["after_seq"].as_u64().unwrap_or(0);
         let limit = input["limit"].as_u64().map_or(1000, |n| n as usize);
         let events: Vec<Value> = self
@@ -311,7 +312,10 @@ impl FakeHost {
             .lock()
             .unwrap()
             .iter()
-            .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .filter(|e| {
+                session_id.is_none_or(|sid| e["session_id"].as_str() == Some(sid))
+                    && e["seq"].as_u64().unwrap_or(0) > after
+            })
             .take(limit)
             .cloned()
             .collect();

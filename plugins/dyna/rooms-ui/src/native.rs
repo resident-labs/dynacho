@@ -95,6 +95,7 @@ impl PluginInstance for DynaRoomsUiNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            self.state.clear();
             let ctx = self
                 .ctx
                 .lock()
