@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dyna_accounts_contracts::{PromptOutcome, SESSION_BINDING, SessionBindingRes};
 use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, PluginInstance};
 use tokio::sync::mpsc;
@@ -16,6 +17,8 @@ const HISTORY_INPUT: &str = "Remember that the fixture's project is called Marig
 const HISTORY_ANSWER: &str = "The project is Marigold.";
 const SWITCH_INPUT: &str = "Review what we know on the newly selected model.";
 const RECOVERED_ANSWER: &str = "Recovered using the new handle.";
+const UNCERTAIN_INPUT: &str = "The uncertain prompt has marker Orchard-19.";
+const NEXT_INPUT: &str = "Here is a new request with marker Basalt-21.";
 
 const CLI: &str = r#"#!/bin/sh
 root=${0%/*}
@@ -40,6 +43,9 @@ while IFS= read -r line; do
             result='{}' ;;
         *'"method":"session/prompt"'*)
             case "$line" in
+                *'"sessionId":"original"'*Orchard-19*|*Orchard-19*'"sessionId":"original"'*)
+                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":503,"message":"Fixture transient HTTP 503"}}\n' "$id"
+                    continue ;;
                 *'"sessionId":"original"'*) sid=original; answer='The project is Marigold.' ;;
                 *) sid=fresh; answer='Recovered using the new handle.' ;;
             esac
@@ -88,11 +94,7 @@ impl PluginInstance for Settles {
 async fn rooms_recovers_an_unsupported_native_switch_on_a_separate_wake() {
     let dir = tempfile::tempdir().unwrap();
     let host = boot_with_fake_cli(dir.path(), CLI).await;
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    host.kernel
-        .register_plugin(Arc::new(Settles(tx)), Payload::empty())
-        .await
-        .unwrap();
+    let mut rx = subscribe_settlements(&host).await;
     let room = create_room(&host).await;
     let room_id = room["room"]["id"].as_str().unwrap();
     let session_id = room["root_session"]["id"].as_str().unwrap();
@@ -117,6 +119,69 @@ async fn rooms_recovers_an_unsupported_native_switch_on_a_separate_wake() {
     assert!(rx.try_recv().is_err());
     assert_wire(dir.path());
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn rooms_does_not_replay_an_uncertain_prompt_when_the_owner_posts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
+    let mut rx = subscribe_settlements(&host).await;
+    let room = create_room(&host).await;
+    let room_id = room["room"]["id"].as_str().unwrap();
+    let session_id = room["root_session"]["id"].as_str().unwrap();
+
+    post(&host.kernel, room_id, UNCERTAIN_INPUT).await;
+    let failed = next_settle(&mut rx).await;
+    assert_eq!(failed["session_id"], session_id);
+    assert_eq!(failed["outcome"], "failed", "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("Fixture transient HTTP 503")
+    );
+    let binding: SessionBindingRes = serde_json::from_value(
+        call(
+            &host.kernel,
+            dyna_acp_providers::SERVICE,
+            SESSION_BINDING,
+            json!({"session_id": session_id}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(
+        binding.last_prompt.unwrap().outcome,
+        PromptOutcome::Uncertain
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), rx.recv())
+            .await
+            .is_err()
+    );
+    let before = wire_requests(dir.path());
+    assert_eq!(before.len(), 4);
+    assert_eq!(before[3]["method"], "session/prompt");
+    assert!(prompt_text(&before[3]).contains(UNCERTAIN_INPUT));
+
+    post(&host.kernel, room_id, NEXT_INPUT).await;
+    let completed = next_settle(&mut rx).await;
+    assert_eq!(completed["session_id"], session_id);
+    assert_ne!(completed["turn_id"], failed["turn_id"]);
+    assert_eq!(completed["outcome"], "completed", "{completed}");
+    assert_eq!(completed["final_text"], RECOVERED_ANSWER);
+    assert_uncertain_wire(dir.path());
+    assert!(rx.try_recv().is_err());
+    host.shutdown().await;
+}
+
+async fn subscribe_settlements(host: &DynachoHost) -> mpsc::UnboundedReceiver<Value> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    host.kernel
+        .register_plugin(Arc::new(Settles(tx)), Payload::empty())
+        .await
+        .unwrap();
+    rx
 }
 
 async fn create_room(host: &DynachoHost) -> Value {
@@ -226,20 +291,46 @@ fn assert_wire(dir: &Path) {
     );
     let initial = &frames[3]["params"];
     assert_eq!(initial["sessionId"], "original");
-    let initial_text = initial["prompt"][0]["text"].as_str().unwrap();
+    let initial_text = prompt_text(&frames[3]);
     assert!(initial_text.contains(HISTORY_INPUT));
     assert!(!initial_text.contains(SWITCH_INPUT));
     let fresh = &frames[8]["params"];
     assert_eq!(fresh["sessionId"], "fresh");
-    let (history, continuation) = fresh["prompt"][0]["text"]
-        .as_str()
-        .unwrap()
+    let (history, continuation) = handoff_parts(&frames[8]);
+    assert!(history.contains(HISTORY_INPUT));
+    assert!(history.contains(HISTORY_ANSWER));
+    assert_eq!(history.matches(SWITCH_INPUT).count(), 1);
+    assert_eq!(continuation, "Continue where you left off.");
+}
+
+fn assert_uncertain_wire(dir: &Path) {
+    let frames = wire_requests(dir);
+    let prompts: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "session/prompt")
+        .collect();
+    let [original, fresh] = prompts.as_slice() else {
+        panic!("expected exactly two wire prompts: {frames:?}");
+    };
+    assert_eq!(original["params"]["sessionId"], "original");
+    assert_eq!(prompt_text(original).matches(UNCERTAIN_INPUT).count(), 1);
+    assert_eq!(fresh["params"]["sessionId"], "fresh");
+    let (history, current) = handoff_parts(fresh);
+    assert_eq!(history.matches(UNCERTAIN_INPUT).count(), 1);
+    assert!(!history.contains(NEXT_INPUT));
+    let (frame, input) = current.split_once("\n\n").unwrap();
+    assert!(frame.starts_with("[Dyna] From the owner, in the room feed."));
+    assert_eq!(input, NEXT_INPUT);
+}
+
+fn prompt_text(frame: &Value) -> &str {
+    frame["params"]["prompt"][0]["text"].as_str().unwrap()
+}
+
+fn handoff_parts(frame: &Value) -> (&str, &str) {
+    let (history, input) = prompt_text(frame)
         .rsplit_once("\n\nUser message:\n")
         .unwrap();
     assert!(history.contains("Provider context handoff."));
-    assert!(history.contains(HISTORY_INPUT));
-    assert!(history.contains(HISTORY_ANSWER));
-    assert!(history.contains(SWITCH_INPUT));
-    assert!(continuation.starts_with("Continue where you left off.\n\n"));
-    assert!(continuation.contains(SWITCH_INPUT));
+    (history, input)
 }
