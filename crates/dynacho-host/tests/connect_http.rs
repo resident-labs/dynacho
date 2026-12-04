@@ -346,11 +346,7 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     (access_token, cookie_pair)
 }
 
-async fn verify_dpop_ui_and_routes(
-    router: &Router,
-    browser: &TestBrowserKey,
-    access_token: &str,
-) {
+async fn verify_dpop_ui_and_routes(router: &Router, browser: &TestBrowserKey, access_token: &str) {
     let ui_proof = browser.proof(
         "GET",
         &format!("{TEST_ORIGIN}/ui"),
@@ -562,6 +558,9 @@ async fn verify_owner_routes_absent_on_connect(router: &Router) {
 async fn verify_unauthenticated_connect_routes(router: &Router) {
     for (method, path) in [
         ("GET", "/ui"),
+        ("POST", "/ui/action"),
+        ("POST", "/files"),
+        ("GET", "/files/test"),
         ("POST", "/auth/ws-ticket"),
     ] {
         let (status, _, _) = send(
@@ -666,6 +665,7 @@ async fn unlinked_connect_router_enforces_auth_and_main_router_allows_loopback()
     verify_main_loopback_unauthenticated_works(&main_router, false).await;
     verify_unauthenticated_connect_routes(&connect_router).await;
     verify_owner_routes_absent_on_connect(&connect_router).await;
+    allowlist::verify_stock_browser_asset_is_public(&connect_router).await;
 
     let (hello_status, _, _) = send(
         &connect_router,
@@ -681,7 +681,11 @@ async fn unlinked_connect_router_enforces_auth_and_main_router_allows_loopback()
 
     let err = host
         .kernel
-        .call_service("service.connect", "start_link", Payload::json(&json!({})).unwrap())
+        .call_service(
+            "service.connect",
+            "start_link",
+            Payload::json(&json!({})).unwrap(),
+        )
         .await;
     assert!(err.is_err(), "start_link without connect_port must fail");
 

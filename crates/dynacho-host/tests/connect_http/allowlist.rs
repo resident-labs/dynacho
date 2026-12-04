@@ -10,10 +10,10 @@ use http_body_util::BodyExt;
 use nacho_contracts::{services, topics};
 use nacho_kernel::Payload;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tower::ServiceExt;
 
 use super::{
@@ -25,12 +25,42 @@ pub(super) const STATUS_RPC: &str =
     r#"{"jsonrpc":"2.0","id":"status-probe","method":"nacho/status","params":{}}"#;
 const WAIT: Duration = Duration::from_secs(5);
 
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
 fn request(method: &str, path: &str, auth: (&HeaderName, &str)) -> Builder {
     Request::builder()
         .method(method)
         .uri(path)
         .header(header::HOST, TEST_HOST)
         .header(auth.0, auth.1)
+}
+
+pub(super) async fn verify_stock_browser_asset_is_public(router: &Router) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/web/app.js")
+                .header(header::HOST, TEST_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    assert!(
+        !response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -71,37 +101,44 @@ async fn owner_browser_and_static_bearer_only_get_the_browser_http_surface() {
         assert!(routes["routes"].is_array());
         assert_eq!(routes["expires"].is_i64(), auth.0 == header::COOKIE);
 
-        for (method, path) in [
-            ("GET", "/status"),
-            ("POST", "/rpc"),
-            ("GET", "/sessions/test/status"),
-            ("POST", "/sessions/test/turn"),
-            ("POST", "/sessions/test/turn/stream"),
-            ("POST", "/sessions/test/resume"),
-            ("GET", "/sessions/test/events"),
-            ("GET", "/sessions/test/workspace"),
-            ("POST", "/sessions/test/workspace"),
-            ("POST", "/sessions/test/service/service.connect/status"),
-            ("POST", "/owner/service/service.connect/status"),
-            ("GET", "/owner/app"),
-            ("GET", "/owner/app.sha256"),
-        ] {
-            let body = if path == "/rpc" { STATUS_RPC } else { "{}" };
-            let (status, _, _) = send(
-                &router,
-                request(method, path, auth)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{identity} {method} {path}");
-        }
-
+        verify_non_browser_routes_absent(&router, identity, auth).await;
         upload_read_and_open_preview(&router, auth).await;
     }
 
     host.shutdown().await;
+}
+
+async fn verify_non_browser_routes_absent(
+    router: &Router,
+    identity: &str,
+    auth: (&HeaderName, &str),
+) {
+    for (method, path) in [
+        ("GET", "/status"),
+        ("POST", "/rpc"),
+        ("GET", "/sessions/test/status"),
+        ("POST", "/sessions/test/turn"),
+        ("POST", "/sessions/test/turn/stream"),
+        ("POST", "/sessions/test/resume"),
+        ("GET", "/sessions/test/events"),
+        ("GET", "/sessions/test/workspace"),
+        ("POST", "/sessions/test/workspace"),
+        ("POST", "/sessions/test/service/service.connect/status"),
+        ("POST", "/owner/service/service.connect/status"),
+        ("GET", "/owner/app"),
+        ("GET", "/owner/app.sha256"),
+    ] {
+        let body = if path == "/rpc" { STATUS_RPC } else { "{}" };
+        let (status, _, _) = send(
+            router,
+            request(method, path, auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{identity} {method} {path}");
+    }
 }
 
 async fn upload_read_and_open_preview(router: &Router, auth: (&HeaderName, &str)) {
@@ -160,7 +197,7 @@ async fn upload_read_and_open_preview(router: &Router, auth: (&HeaderName, &str)
     .await;
     assert_eq!(status, StatusCode::OK, "preview action: {action}");
     assert_eq!(action["ok"], true, "{action}");
-    assert_eq!(action["data"], json!({ "open": true, "index": 0 }));
+    assert_eq!(action["data"], json!({ "open": true }));
 }
 
 #[tokio::test]
@@ -171,7 +208,7 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     let router = build_connect_router(&host);
     let browser = TestBrowserKey::from_seed([25; 32]);
     let (_, cookie) = run_mint_and_exchange(&router, &relay, &browser).await;
-    let (status, _, ticket) = send(
+    let (status, headers, ticket) = send(
         &router,
         request("POST", "/auth/ws-ticket", (&header::COOKIE, &cookie))
             .body(Body::empty())
@@ -179,18 +216,33 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{ticket}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(ticket["expires_in"], 30);
     let ticket = ticket["ticket"].as_str().unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws = format!("ws://{}/ws", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut socket = verify_socket_admission(&ws, ticket, &cookie).await;
+    verify_socket_ignores_rpc(&mut socket).await;
+    verify_socket_invalidations(&host.kernel, &mut socket).await;
+
+    socket.close(None).await.unwrap();
+    server.abort();
+    host.shutdown().await;
+}
+
+async fn verify_socket_admission(ws: &str, ticket: &str, cookie: &str) -> Socket {
     let bearer = format!("Bearer {TEST_STATIC_TOKEN}");
     for (query, auth) in [
         ("", None),
-        ("", Some((&header::COOKIE, cookie.as_str()))),
+        ("", Some((&header::COOKIE, cookie))),
         ("", Some((&header::AUTHORIZATION, bearer.as_str()))),
         ("?ticket=not-issued", None),
+        (
+            "?ticket=not-issued",
+            Some((&header::AUTHORIZATION, "Bearer fake")),
+        ),
         (
             "?ticket=not-issued",
             Some((&header::AUTHORIZATION, bearer.as_str())),
@@ -200,16 +252,17 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     }
 
     let ticket_url = format!("{ws}?ticket={ticket}");
-    let (mut socket, upgrade) = timeout(WAIT, connect_async(ws_request(&ticket_url, None)))
+    let (socket, upgrade) = timeout(WAIT, connect_async(ws_request(&ticket_url, None)))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(upgrade.status(), StatusCode::SWITCHING_PROTOCOLS);
     assert_rejected(&ticket_url, None).await;
+    socket
+}
 
+async fn verify_socket_ignores_rpc(socket: &mut Socket) {
     socket.send(Message::Text(STATUS_RPC.into())).await.unwrap();
-    // Wait for a Pong behind the request, then server publications. A stock RPC
-    // socket dispatches the status request before it next polls the read stream.
     let marker = b"after status request".as_slice();
     socket.send(Message::Ping(marker.into())).await.unwrap();
     timeout(WAIT, async {
@@ -225,14 +278,16 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     })
     .await
     .expect("socket did not process the Ping after the request");
+}
 
+async fn verify_socket_invalidations(kernel: &nacho_kernel::Kernel, socket: &mut Socket) {
     for (source, outbound) in [
         (topics::UI_UPDATED, topics::UI_UPDATED),
         (TOPIC_ROUTES_UPDATED, TOPIC_ROUTES_UPDATED),
         (topics::AGENT_TOOL_RESULT, topics::UI_UPDATED),
         (topics::SESSION_EVENT, topics::UI_UPDATED),
     ] {
-        host.kernel
+        kernel
             .emit(
                 source,
                 Payload::json(&json!({ "session_id": "test", "detail": "not for the wire" }))
@@ -255,10 +310,6 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
         .await
         .unwrap_or_else(|_| panic!("no {outbound} invalidation for {source}"));
     }
-
-    socket.close(None).await.unwrap();
-    server.abort();
-    host.shutdown().await;
 }
 
 fn ws_request(
