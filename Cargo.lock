@@ -1084,6 +1084,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dyna-handoff"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "dyna-home"
 version = "0.1.0"
 dependencies = [
