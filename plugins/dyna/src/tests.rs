@@ -1674,6 +1674,7 @@ mod lifecycle;
 mod model_limits;
 mod owner_pending;
 mod room_settings;
+mod sandbox_close;
 mod screens_api;
 mod steer_during_tool_call;
 mod stopped_turn;

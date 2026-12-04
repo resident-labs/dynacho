@@ -15,10 +15,10 @@ use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
-    EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SetSessionPausedReq,
-    SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
+    EntryDelivery, FeedEntry, PostNoticeReq, RoomTree, SessionRecord, SessionRuntime,
+    SetSessionPausedReq, SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
-use crate::ops::{load_meta, load_tree, resolve_session_id};
+use crate::ops::{load_meta, load_tree, post_notice, resolve_session_id};
 use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
@@ -26,6 +26,7 @@ use crate::session_meta;
 use crate::store::{
     self, NS_INDEX, NS_SESS, generate_id, put_kv, put_tree, room_key, sess_key, sess_room_key,
 };
+use crate::workspace::clear_bound_sandbox;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct MoveSessionReq {
@@ -294,6 +295,31 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
         }
     }
     redraw::emit_ui_updated(host, "session_closed").await;
+    let mut failed = Vec::new();
+    for id in &res.closed {
+        if clear_bound_sandbox(host, id).await.is_err() {
+            failed.push(id.as_str());
+        }
+    }
+    if !failed.is_empty() {
+        let _ = post_notice(
+            state,
+            host,
+            PostNoticeReq {
+                room_id: req.room_id.clone(),
+                target_session_id: None,
+                text: format!(
+                    "Closed these sessions, but could not release their sandboxes: {}",
+                    failed.join(", ")
+                ),
+                notice_kind: None,
+                client_id: None,
+                immediate: false,
+                attachments: Vec::new(),
+            },
+        )
+        .await;
+    }
     Ok(res)
 }
 

@@ -1,10 +1,11 @@
+use nacho_contracts::agent::ClearReq;
 use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
-use sandbox_binding::bound_service;
+use sandbox_binding::{LookupError, bound_service};
 use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::TOPIC_WORKSPACE_PREPARE;
 use crate::store;
 
@@ -63,6 +64,28 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     rt.value.prepared_box = Some(box_key);
     rt.save(host).await?;
     Ok(box_id.is_some())
+}
+
+pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let service = match bound_service(
+        |svc, method, input| host.call(svc, method, input),
+        session_id,
+    )
+    .await
+    {
+        Ok(Some(service)) => service,
+        Ok(None) => return Ok(()),
+        Err(LookupError::Call(err)) if err.code == "service_not_found" => return Ok(()),
+        Err(LookupError::Call(err)) => return Err(err),
+        Err(LookupError::Decode(err)) => return Err(HostError::new("deserialize", err.to_string())),
+    };
+    let request = ClearReq {
+        session_id: session_id.to_owned(),
+    };
+    call_void(host, &service, "clear", &request).await
 }
 
 async fn session_name_in_room<H: Host + ?Sized>(

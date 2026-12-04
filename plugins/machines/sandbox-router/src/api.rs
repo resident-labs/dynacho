@@ -325,10 +325,10 @@ async fn clear_session<H: Host>(
     {
         let _guard = locks.lock_session(&sid).await;
         if let Some(mut pin) = router::load_pin(host, &sid).await? {
-            let _ = router::settle_active_usage(host, &mut pin, false).await;
             if !pin.is_host_fallback() {
-                let _ = host.call(&pin.service, "clear", input).await;
+                host.call(&pin.service, "clear", input).await?;
             }
+            let _ = router::settle_active_usage(host, &mut pin, false).await;
             store::delete(host, NAMESPACE, &pin_key(&sid)).await?;
         }
     }
