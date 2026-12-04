@@ -23,13 +23,16 @@ use nacho_contracts::storage::KvGetRes;
 use nacho_kernel::{Kernel, KernelError, Payload};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, timeout};
 
 use super::{host_config, loopback};
 
 #[path = "api_handoff.rs"]
 mod api_handoff;
+
+#[path = "opencode_room/workflow_settlement.rs"]
+mod workflow_settlement;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const PROVIDER: &str = "opencode-go";
@@ -48,6 +51,32 @@ enum Reply {
     HoldDraft,
     HoldPartialFrame,
     HoldHeaders,
+    Controlled,
+}
+
+enum ControlledReply {
+    Complete(&'static str),
+    QuotaRefusal,
+}
+
+impl ControlledReply {
+    fn into_http(self) -> (StatusCode, &'static str, Body) {
+        match self {
+            Self::Complete(text) => {
+                let finish = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
+                (
+                    StatusCode::OK,
+                    "text/event-stream",
+                    Body::from(format!("{}data: {finish}\n\ndata: [DONE]\n\n", delta(text))),
+                )
+            }
+            Self::QuotaRefusal => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "application/json",
+                Body::from(r#"{"error":{"message":"local fixture quota exhausted"}}"#),
+            ),
+        }
+    }
 }
 
 struct Pin {
@@ -59,6 +88,7 @@ struct Received {
     headers: HeaderMap,
     req: Value,
     held: Option<mpsc::Sender<Bytes>>,
+    response: Option<oneshot::Sender<ControlledReply>>,
 }
 
 #[derive(Clone)]
@@ -128,12 +158,11 @@ async fn infer(
     Json(req): Json<Value>,
 ) -> (StatusCode, [(header::HeaderName, &'static str); 1], Body) {
     let (status, mime, body, held) = match upstream.reply {
-        Reply::QuotaOnFollowup if quota_prompt(&req) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "application/json",
-            Body::from(r#"{"error":{"message":"local fixture quota exhausted"}}"#),
-            None,
-        ),
+        Reply::QuotaOnFollowup if quota_prompt(&req) => {
+            let (status, mime, body) = ControlledReply::QuotaRefusal.into_http();
+            (status, mime, body, None)
+        }
+        Reply::Controlled => return await_controlled_reply(upstream, headers, req).await,
         Reply::HoldHeaders => {
             upstream
                 .received
@@ -141,21 +170,14 @@ async fn infer(
                     headers,
                     req,
                     held: None,
+                    response: None,
                 })
                 .unwrap();
             return pending().await;
         }
         Reply::Complete | Reply::QuotaOnFollowup => {
-            let finish = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
-            (
-                StatusCode::OK,
-                "text/event-stream",
-                Body::from(format!(
-                    "{}data: {finish}\n\ndata: [DONE]\n\n",
-                    delta(ANSWER)
-                )),
-                None,
-            )
+            let (status, mime, body) = ControlledReply::Complete(ANSWER).into_http();
+            (status, mime, body, None)
         }
         Reply::HoldDraft | Reply::HoldPartialFrame => {
             let (tx, rx) = mpsc::channel(1);
@@ -179,8 +201,39 @@ async fn infer(
     };
     upstream
         .received
-        .send(Received { headers, req, held })
+        .send(Received {
+            headers,
+            req,
+            held,
+            response: None,
+        })
         .unwrap();
+    (status, [(header::CONTENT_TYPE, mime)], body)
+}
+
+async fn await_controlled_reply(
+    upstream: Upstream,
+    headers: HeaderMap,
+    req: Value,
+) -> (StatusCode, [(header::HeaderName, &'static str); 1], Body) {
+    let (tx, rx) = oneshot::channel();
+    upstream
+        .received
+        .send(Received {
+            headers,
+            req,
+            held: None,
+            response: Some(tx),
+        })
+        .unwrap();
+    let (status, mime, body) = match rx.await {
+        Ok(reply) => reply.into_http(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            Body::empty(),
+        ),
+    };
     (status, [(header::CONTENT_TYPE, mime)], body)
 }
 
