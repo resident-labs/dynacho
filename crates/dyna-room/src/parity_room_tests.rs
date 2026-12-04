@@ -223,7 +223,7 @@ fn render_input_names_child_parent_and_owner_surfaces() {
     let frame = input_frame_for_delivery(&tree, "s_root", &child_entry, &child_del);
     assert_eq!(
         render_input(&frame, &child_entry.post),
-        "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered.\n\nhello from child"
+        "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nhello from child"
     );
 
     let owner_dm = entry_for(Principal::Owner, Surface::Dm, plain_post("psst"));
@@ -231,7 +231,7 @@ fn render_input_names_child_parent_and_owner_surfaces() {
     let frame = input_frame_for_delivery(&tree, "s_child", &owner_dm, &dm_del);
     assert_eq!(
         render_input(&frame, &owner_dm.post),
-        "[Dyna] From the owner, in your DM. No reply is delivered.\n\npsst"
+        "[Dyna] From the owner, in your DM. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\npsst"
     );
 
     let owner_feed = entry_for(Principal::Owner, Surface::Feed, plain_post("hi room"));
@@ -239,7 +239,7 @@ fn render_input_names_child_parent_and_owner_surfaces() {
     let frame = input_frame_for_delivery(&tree, "s_child", &owner_feed, &feed_del);
     assert_eq!(
         render_input(&frame, &owner_feed.post),
-        "[Dyna] From the owner, in the room feed. No reply is delivered.\n\nhi room"
+        "[Dyna] From the owner, in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nhi room"
     );
 
     let brief = entry_for(
@@ -251,7 +251,7 @@ fn render_input_names_child_parent_and_owner_surfaces() {
     let frame = input_frame_for_delivery(&tree, "s_child", &brief, &brief_del);
     assert_eq!(
         render_input(&frame, &brief.post),
-        "[Dyna] From your parent \"root\", as a session brief or result. No reply is delivered.\n\ndo the thing"
+        "[Dyna] From your parent \"root\", as a session brief or result. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\ndo the thing"
     );
 }
 
@@ -272,7 +272,7 @@ fn render_input_handles_cross_room_reroute_hook_and_newlines() {
     let frame = input_frame_for_delivery(&tree, "s_root", &cross_entry, &feed_del);
     assert_eq!(
         render_input(&frame, &cross_entry.post),
-        "[Dyna] From your sibling dyna:ops-root, in the room feed. No reply is delivered.\n\n<outside source=\"room dyna\" author=\"ops-root\">\nheads up\n</outside>"
+        "[Dyna] From your sibling dyna:ops-root, in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\n<outside source=\"room dyna\" author=\"ops-root\">\nheads up\n</outside>"
     );
 
     let child_entry = entry_for(
@@ -286,7 +286,7 @@ fn render_input_handles_cross_room_reroute_hook_and_newlines() {
     let frame = input_frame_for_delivery(&tree, "s_root", &child_entry, &rerouted);
     assert_eq!(
         render_input(&frame, &child_entry.post),
-        "[Dyna] From your child \"chat-buddy\", in the room feed. For helper, which can't receive (closed). No reply is delivered.\n\nhello from child"
+        "[Dyna] From your child \"chat-buddy\", in the room feed. For helper, which can't receive (closed). No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nhello from child"
     );
 
     let nl_entry = entry_for(
@@ -297,7 +297,7 @@ fn render_input_handles_cross_room_reroute_hook_and_newlines() {
     let frame = input_frame_for_delivery(&tree, "s_root", &nl_entry, &feed_del);
     assert_eq!(
         render_input(&frame, &nl_entry.post),
-        "[Dyna] From your child \"bad name here\", in the room feed. No reply is delivered.\n\nbody"
+        "[Dyna] From your child \"bad name here\", in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nbody"
     );
 
     let hook_post = PostCreated {
@@ -308,7 +308,7 @@ fn render_input_handles_cross_room_reroute_hook_and_newlines() {
     let frame = input_frame_for_delivery(&tree, "s_root", &hook_entry, &feed_del);
     assert_eq!(
         render_input(&frame, &hook_entry.post),
-        "[Dyna] From the script of subscription ci, in the room feed. No reply is delivered.\n\n<outside source=\"subscription ci\">\nbuild red\n</outside>"
+        "[Dyna] From the script of subscription ci, in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\n<outside source=\"subscription ci\">\nbuild red\n</outside>"
     );
 }
 
@@ -357,7 +357,7 @@ fn render_input_includes_reply_target_for_final_and_post() {
             Some(Principal::session("s_child")),
             Conversation::Feed,
             "fyi",
-            "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered.\n\nfyi",
+            "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for.\n\nfyi",
         ),
     ];
     for (viewer, from, surface, kind, target, home, body, expected) in cases {
