@@ -243,7 +243,12 @@ impl AcpClient {
         write_message(&self.writer, &msg).await
     }
 
-    pub async fn kill(&self) {
+    pub async fn kill(&self) -> std::io::Result<()> {
+        let mut child_guard = self.child.lock().await;
+        if let Some(child) = child_guard.as_mut() {
+            child.kill().await?;
+            *child_guard = None;
+        }
         if let Some(task) = self
             .reader_task
             .lock()
@@ -252,10 +257,7 @@ impl AcpClient {
         {
             task.abort();
         }
-        let mut child_guard = self.child.lock().await;
-        if let Some(mut child) = child_guard.take() {
-            let _ = child.kill().await;
-        }
+        Ok(())
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, HostError> {

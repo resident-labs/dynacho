@@ -11,6 +11,7 @@ pub const UNREGISTER_PLUGIN: &str = "unregister_plugin";
 pub const ACQUIRE_ACCOUNT: &str = "acquire_account";
 pub const REPORT_OUTCOME: &str = "report_outcome";
 pub const PUBLISH_READING: &str = "publish_reading";
+pub const RESET_ACCOUNT_CONVERSATION: &str = "reset_account_conversation";
 pub const CLEAR_SESSION_AFFINITY: &str = "clear_session_affinity";
 pub const SET_SOFT_PIN: &str = "set_soft_pin";
 pub const CLEAR_SOFT_PIN: &str = "clear_soft_pin";
@@ -229,6 +230,13 @@ pub struct AccountSwitchEvent {
     pub session_id: String,
     pub provider_id: String,
     pub from_account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetAccountConversationReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub account_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

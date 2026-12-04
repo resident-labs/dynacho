@@ -89,10 +89,11 @@ impl SessionClient {
         }
     }
 
-    pub async fn kill(&self) {
+    pub async fn kill(&self) -> Result<(), HostError> {
         match self {
             Self::Acp(c) => c.kill().await,
             Self::Claude(c) => c.kill().await,
         }
+        .map_err(|err| HostError::new("cli_stop_failed", err.to_string()))
     }
 }

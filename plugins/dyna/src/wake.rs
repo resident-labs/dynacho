@@ -397,12 +397,12 @@ async fn execute_resume_turn<H: Host + ?Sized>(
 pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    req: SettleRequest,
+    mut req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
     let outcome = if req.outcome == TurnOutcome::Failed
-        && crate::account_switch::has_fresh(host, &req.session_id).await?
+        && let Some(commit) = crate::account_switch::settle_failed_switch(state, host, &mut req).await?
     {
-        crate::account_switch::commit_switch(state, host, &req).await?
+        commit
     } else {
         commit_settle(state, host, &req).await?
     };
@@ -425,7 +425,7 @@ pub(crate) struct SettleCommit {
     pub parent: Option<SessionId>,
 }
 
-async fn commit_settle<H: Host + ?Sized>(
+pub(crate) async fn commit_settle<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,

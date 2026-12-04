@@ -189,7 +189,12 @@ impl ClaudeStreamClient {
         write_frame(&self.writer, &msg).await
     }
 
-    pub async fn kill(&self) {
+    pub async fn kill(&self) -> std::io::Result<()> {
+        let mut child_guard = self.child.lock().await;
+        if let Some(child) = child_guard.as_mut() {
+            child.kill().await?;
+            *child_guard = None;
+        }
         if let Some(task) = self
             .reader_task
             .lock()
@@ -198,10 +203,7 @@ impl ClaudeStreamClient {
         {
             task.abort();
         }
-        let mut child_guard = self.child.lock().await;
-        if let Some(mut child) = child_guard.take() {
-            let _ = child.kill().await;
-        }
+        Ok(())
     }
 
     async fn control_request(&self, request: Value) -> Result<Value, HostError> {

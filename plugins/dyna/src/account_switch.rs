@@ -1,21 +1,24 @@
 use std::fmt::Write as _;
 
-use dyna_accounts_contracts::AccountSwitchEvent;
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountSwitchEvent, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes,
+    RESET_ACCOUNT_CONVERSATION, ResetAccountConversationReq,
+};
 use dyna_room::settle::settle_turn;
 use dyna_room::time::civil_from_days;
 use nacho_contracts::agent::{ClearReq, ClearRes};
 use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionProjectRes};
 use nacho_contracts::services;
-use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
+use nacho_contracts::session::{AppendEventReq, GetEventsReq, GetEventsRes, SessionEvent};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::models::{SessionRecord, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
-use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
+use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input, commit_settle};
 
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
 
@@ -65,17 +68,6 @@ pub(crate) async fn on_session_closed<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn has_fresh<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<bool, HostError> {
-    Ok(
-        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(session_id))
-            .await?
-            .is_some(),
-    )
-}
-
 pub(crate) async fn clear_fresh<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -83,11 +75,49 @@ pub(crate) async fn clear_fresh<H: Host + ?Sized>(
     del_kv(host, NS_SESS, &fresh_key(session_id)).await
 }
 
-pub(crate) async fn commit_switch<H: Host + ?Sized>(
+pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: &mut SettleRequest,
+) -> Result<Option<SettleCommit>, HostError> {
+    match commit_switch(state, host, req).await {
+        Ok(Some(mut commit)) => {
+            if let Err(err) = clear_fresh(host, &req.session_id).await {
+                req.error = format!(
+                    "Conversation reset, but could not finish the account switch: {}",
+                    err.message
+                );
+                commit.targets.clear();
+                let event = AppendEventReq {
+                    session_id: req.session_id.clone(),
+                    kind: "error".to_owned(),
+                    payload: json!({"role": "system", "content": req.error}),
+                };
+                let _ = call_void(host, services::SESSION, "append_event", &event).await;
+            }
+            Ok(Some(commit))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            let _ = clear_fresh(host, &req.session_id).await;
+            req.error = format!("Could not switch accounts: {}", err.message);
+            let mut commit = commit_settle(state, host, req).await?;
+            commit.targets.retain(|target| target != &req.session_id);
+            Ok(Some(commit))
+        }
+    }
+}
+
+async fn commit_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
-) -> Result<SettleCommit, HostError> {
+) -> Result<Option<SettleCommit>, HostError> {
+    let Some(fresh) =
+        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?
+    else {
+        return Ok(None);
+    };
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
@@ -101,8 +131,7 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
     let path = export_transcript(host, &req.session_id).await?;
-    clear_conversation(host, &req.session_id).await;
-    clear_fresh(host, &req.session_id).await?;
+    clear_conversation(host, &req.session_id, fresh).await?;
     rt.value.queued_steers.insert(
         0,
         SteerItem {
@@ -127,12 +156,12 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
         .sessions
         .get(&req.session_id)
         .and_then(|s| s.parent.clone());
-    Ok(SettleCommit {
+    Ok(Some(SettleCommit {
         out,
         paused: meta.paused,
         targets,
         parent,
-    })
+    }))
 }
 
 pub(crate) fn handoff_prompt(path: &str) -> String {
@@ -145,7 +174,7 @@ async fn export_transcript<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<String, HostError> {
-    let events = load_session_events(host, session_id).await;
+    let events = load_session_events(host, session_id).await?;
     let markdown = render_transcript(&events);
     let stamp = utc_stamp(host.now_ms());
     let local_path = format!(".dyna/transcripts/{stamp}.md");
@@ -160,7 +189,7 @@ async fn write_local_transcript<H: Host + ?Sized>(
     content: String,
 ) -> Result<(), HostError> {
     let root = session_project_root(host, session_id)
-        .await
+        .await?
         .unwrap_or_else(|| ".".to_owned());
     let req = LocalFsWriteReq {
         root,
@@ -170,24 +199,57 @@ async fn write_local_transcript<H: Host + ?Sized>(
     call_void(host, services::FS_LOCAL, "write", &req).await
 }
 
-async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+async fn session_project_root<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<String>, HostError> {
     let req = GetSessionProjectReq {
         session_id: session_id.to_owned(),
     };
-    let res: SessionProjectRes = call_json(host, services::PROJECTS, "get_session_project", &req)
-        .await
-        .ok()?;
-    res.project.map(|p| p.root_path)
+    let res: SessionProjectRes =
+        call_json(host, services::PROJECTS, "get_session_project", &req).await?;
+    Ok(res.project.map(|p| p.root_path))
 }
 
-async fn clear_conversation<H: Host + ?Sized>(host: &H, session_id: &str) {
+async fn clear_conversation<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    fresh: FreshSwitchRecord,
+) -> Result<(), HostError> {
+    let registry: ListAccountProvidersRes =
+        call_json(host, ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, &Value::Null).await?;
+    let provider = registry
+        .providers
+        .into_iter()
+        .find(|provider| provider.id == fresh.provider_id)
+        .ok_or_else(|| {
+            HostError::new(
+                "provider_not_found",
+                format!(
+                    "Outgoing provider '{}' is no longer registered",
+                    fresh.provider_id
+                ),
+            )
+        })?;
     let req = ClearReq {
         session_id: session_id.to_owned(),
     };
-    let _ = call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await;
+    call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await?;
+    if provider.runtime_id.is_some() {
+        let req = ResetAccountConversationReq {
+            session_id: req.session_id,
+            provider_id: fresh.provider_id,
+            account_id: fresh.from_account_id,
+        };
+        call_void(host, &provider.service, RESET_ACCOUNT_CONVERSATION, &req).await?;
+    }
+    Ok(())
 }
 
-async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Vec<SessionEvent> {
+async fn load_session_events<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Vec<SessionEvent>, HostError> {
     let req = GetEventsReq {
         session_id: session_id.to_owned(),
         after_seq: 0,
@@ -196,7 +258,6 @@ async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Ve
     call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req)
         .await
         .map(|res| res.events)
-        .unwrap_or_default()
 }
 
 pub(crate) fn render_transcript(events: &[SessionEvent]) -> String {

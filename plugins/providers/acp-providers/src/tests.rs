@@ -50,6 +50,9 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     accounts: Mutex<BTreeMap<String, AccountSummary>>,
     preferred: Mutex<BTreeMap<String, String>>,
+    fail_affinity_clear: Mutex<bool>,
+    fail_accounts_list: Mutex<bool>,
+    fail_kv_get: Mutex<Option<String>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -69,6 +72,9 @@ impl FakeHost {
             kv: Mutex::new(BTreeMap::new()),
             accounts: Mutex::new(BTreeMap::new()),
             preferred: Mutex::new(BTreeMap::new()),
+            fail_affinity_clear: Mutex::new(false),
+            fail_accounts_list: Mutex::new(false),
+            fail_kv_get: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -209,8 +215,14 @@ impl FakeHost {
 
     fn accounts_service(&self, method: &str, input: Value) -> Result<Value, HostError> {
         match method {
-            REGISTER_PROVIDER | UNREGISTER_PLUGIN | ACCOUNT_CLEAR_LIMIT
-            | CLEAR_SESSION_AFFINITY => Ok(Value::Null),
+            REGISTER_PROVIDER | UNREGISTER_PLUGIN | ACCOUNT_CLEAR_LIMIT => Ok(Value::Null),
+            CLEAR_SESSION_AFFINITY if *self.fail_affinity_clear.lock().unwrap() => {
+                Err(HostError::new("storage_error", "could not clear affinity"))
+            }
+            CLEAR_SESSION_AFFINITY => Ok(Value::Null),
+            LIST_ACCOUNTS if *self.fail_accounts_list.lock().unwrap() => {
+                Err(HostError::new("storage_error", "could not list accounts"))
+            }
             LIST_ACCOUNTS => {
                 let req: ListAccountsReq = decode(input).unwrap_or_default();
                 let accounts = self
@@ -309,6 +321,12 @@ impl FakeHost {
         match method {
             "kv_get" => {
                 let req: KvGetReq = decode(input)?;
+                if self.fail_kv_get.lock().unwrap().as_deref() == Some(req.key.as_str()) {
+                    return Err(HostError::new(
+                        "storage_error",
+                        "could not read conversation handle",
+                    ));
+                }
                 encode(&KvGetRes {
                     value: kv.get(&(req.namespace, req.key)).cloned(),
                 })

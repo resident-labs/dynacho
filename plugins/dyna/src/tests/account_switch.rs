@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::{AccountProvider, AuthKind};
 use dyna_room::types::{TurnCause, TurnOutcome};
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_contracts::services;
@@ -8,12 +9,32 @@ use super::*;
 use crate::account_switch;
 use crate::wake::SettleRequest;
 
+const CLI_HISTORY: &str = "service.mock.cli.history";
+
 async fn setup_active_switch_turn(
     state: &RoomsState,
     host: &FakeHost,
     text: &str,
     vendor: &str,
 ) -> (String, String) {
+    let cli = vendor == "claude-code";
+    host.account_providers
+        .lock()
+        .unwrap()
+        .push(AccountProvider {
+            id: vendor.to_owned(),
+            name: vendor.to_owned(),
+            icon: String::new(),
+            service: if cli {
+                CLI_HISTORY
+            } else {
+                "service.mock.model_pool"
+            }
+            .to_owned(),
+            runtime_id: cli.then(|| "agent-cli".to_owned()),
+            auth_kind: AuthKind::SignIn,
+            capabilities: Vec::new(),
+        });
     let created = setup_room(state, host).await;
     let room_id = created.room.id;
     let root_id = created.root_session.id;
@@ -29,11 +50,12 @@ async fn setup_active_switch_turn(
     (room_id, root_id)
 }
 
-async fn settle_failed_switch(
+async fn settle_failed_turn(
     state: &RoomsState,
     host: &FakeHost,
     room_id: &str,
     session_id: &str,
+    turn_id: &str,
 ) {
     wake::settle_active_turn(
         state,
@@ -41,7 +63,7 @@ async fn settle_failed_switch(
         SettleRequest {
             room_id: room_id.to_owned(),
             session_id: session_id.to_owned(),
-            turn_id: "t1".to_owned(),
+            turn_id: turn_id.to_owned(),
             outcome: TurnOutcome::Failed,
             cause: TurnCause::None,
             final_text: String::new(),
@@ -95,12 +117,26 @@ fn transcript_keeps_full_text_and_args_and_truncates_large_tool_results() {
     assert!(!md.contains(&"z".repeat(100)));
 }
 
+async fn feed_len(host: &FakeHost, room_id: &str) -> usize {
+    store::read_feed(host, room_id, 0, None)
+        .await
+        .unwrap()
+        .len()
+}
+
+fn has_switch_marker(host: &FakeHost, session_id: &str) -> bool {
+    host.kv.lock().unwrap().contains_key(&(
+        store::NS_SESS.to_owned(),
+        account_switch::fresh_key(session_id),
+    ))
+}
+
 #[tokio::test]
 async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let (room_id, root_id) =
-        setup_active_switch_turn(&state, &host, "initial task", "claude").await;
+        setup_active_switch_turn(&state, &host, "initial task", "claude-code").await;
     host.session_events.lock().unwrap().push(json!({
         "seq": 1, "session_id": &root_id, "kind": "user_message",
         "payload": { "role": "user", "content": "initial task" }
@@ -108,30 +144,28 @@ async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
     let dm = json!({"room_id": &room_id, "session_id": &root_id, "text": "urgent follow-up DM"});
     owner_call(&state, &host, "owner_dm", dm).await.unwrap();
     host.wakes.lock().unwrap().clear();
-    let feed_before = store::read_feed(&host, &room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
+    let feed_before = feed_len(&host, &room_id).await;
 
-    settle_failed_switch(&state, &host, &room_id, &root_id).await;
+    settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
 
-    assert!(!account_switch::has_fresh(&host, &root_id).await.unwrap());
-    let feed_after = store::read_feed(&host, &room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
-    assert_eq!(feed_after, feed_before);
+    assert!(!has_switch_marker(&host, &root_id));
+    assert_eq!(feed_len(&host, &room_id).await, feed_before);
     let writes = host.local_writes.lock().unwrap().clone();
     assert_eq!(writes.len(), 1);
     let path = writes[0]["path"].as_str().unwrap().to_owned();
     assert!(path.starts_with(".dyna/transcripts/"));
-    assert!(
-        writes[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("initial task")
+    let content = writes[0]["content"].as_str().unwrap();
+    assert!(content.contains("initial task"));
+    assert_eq!(
+        *host.clears.lock().unwrap(),
+        [
+            (services::LOOP.to_owned(), json!({"session_id": root_id})),
+            (
+                CLI_HISTORY.to_owned(),
+                json!({"session_id": root_id, "provider_id":"claude-code", "account_id":"acc-a"})
+            ),
+        ],
     );
-    assert_eq!(host.clears.lock().unwrap()[0].0, services::LOOP);
     assert_eq!(
         host.wakes.lock().unwrap().clone(),
         vec![(room_id.clone(), root_id.clone())]
@@ -146,13 +180,12 @@ async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
         .unwrap();
     let reqs = host.turn_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
-    assert!(
-        reqs[0]
-            .prompt
-            .contains("Your account changed, so this is a new conversation")
-    );
-    assert!(reqs[0].prompt.contains(&path));
-    assert!(reqs[0].prompt.contains("urgent follow-up DM"));
+    let prompt = &reqs[0].prompt;
+    let steer = "Your account changed, so this is a new conversation";
+    assert_eq!(prompt.matches(steer).count(), 1);
+    assert_ne!(reqs[0].model_config.provider, "claude-code");
+    assert!(prompt.contains(&path));
+    assert!(prompt.contains("urgent follow-up DM"));
 }
 
 fn completed_turn(session_id: &str) -> TurnRes {
@@ -174,10 +207,11 @@ async fn host_session_switch_falls_back_to_local_fs_and_loop_clear() {
     let (room_id, root_id) = setup_active_switch_turn(&state, &host, "host task", "codex").await;
     host.wakes.lock().unwrap().clear();
 
-    settle_failed_switch(&state, &host, &room_id, &root_id).await;
+    settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
 
     let local_writes = host.local_writes.lock().unwrap().clone();
     assert_eq!(local_writes.len(), 1);
+    assert_eq!(local_writes[0]["root"], ".");
     assert!(
         local_writes[0]["path"]
             .as_str()
@@ -187,4 +221,93 @@ async fn host_session_switch_falls_back_to_local_fs_and_loop_clear() {
     let clears = host.clears.lock().unwrap().clone();
     assert_eq!(clears.len(), 1);
     assert_eq!(clears[0].0, services::LOOP);
+}
+
+#[tokio::test]
+async fn reset_or_loop_clear_failure_settles_without_handoff() {
+    for service in [services::LOOP, CLI_HISTORY] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let (room_id, root_id) =
+            setup_active_switch_turn(&state, &host, "task", "claude-code").await;
+        let dm = json!({"room_id": &room_id, "session_id": &root_id, "text": "follow-up while switching"});
+        owner_call(&state, &host, "owner_dm", dm).await.unwrap();
+        *host.clear_failure.lock().unwrap() = Some(service.to_owned());
+        host.wakes.lock().unwrap().clear();
+
+        settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
+
+        assert!(host.wakes.lock().unwrap().is_empty());
+        assert!(host.turn_reqs.lock().unwrap().is_empty());
+        assert_eq!(
+            host.clears.lock().unwrap().len(),
+            if service == services::LOOP { 1 } else { 2 }
+        );
+        let rt = load_session(&state, &host, &room_id, &root_id)
+            .await
+            .unwrap();
+        assert!(rt.value.active_turn.is_none());
+        assert!(rt.value.queued_steers.is_empty());
+        assert!(crate::waiting::has_pending_wake(&rt.value));
+        assert!(host.events.lock().unwrap().iter().any(|(topic, event)| {
+            topic == TOPIC_SESSION_TURN_SETTLED
+                && event["outcome"] == "failed"
+                && event["error"] == "Could not switch accounts: could not clear conversation"
+        }));
+        assert!(!has_switch_marker(&host, &root_id));
+    }
+}
+
+#[tokio::test]
+async fn transcript_read_or_project_lookup_failure_prevents_reset() {
+    for (events_fail, error) in [
+        (true, "get_events failed"),
+        (false, "project lookup failed"),
+    ] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let (room_id, root_id) =
+            setup_active_switch_turn(&state, &host, "task", "claude-code").await;
+        *host.get_events_fails.lock().unwrap() = events_fail;
+        *host.project_lookup_fails.lock().unwrap() = !events_fail;
+        host.wakes.lock().unwrap().clear();
+
+        settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
+
+        assert!(host.wakes.lock().unwrap().is_empty());
+        assert!(host.clears.lock().unwrap().is_empty());
+        assert!(host.local_writes.lock().unwrap().is_empty());
+        assert!(host.events.lock().unwrap().iter().any(|(topic, event)| {
+            topic == TOPIC_SESSION_TURN_SETTLED
+                && event["error"] == format!("Could not switch accounts: {error}")
+        }));
+    }
+}
+
+#[tokio::test]
+async fn marker_cleanup_failure_after_save_reports_an_error_without_another_settlement() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, root_id) = setup_active_switch_turn(&state, &host, "task", "claude-code").await;
+    *host.fail_delete_key.lock().unwrap() = Some(account_switch::fresh_key(&root_id));
+    host.wakes.lock().unwrap().clear();
+    let feed_before = feed_len(&host, &room_id).await;
+
+    settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
+
+    assert!(host.wakes.lock().unwrap().is_empty());
+    assert_eq!(host.clears.lock().unwrap().len(), 2);
+    let rt = load_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert!(rt.value.active_turn.is_none());
+    assert_eq!(rt.value.queued_steers.len(), 1);
+    assert_eq!(feed_len(&host, &room_id).await, feed_before);
+    let events = host.session_events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "error");
+    assert_eq!(
+        events[0]["payload"]["content"],
+        "Conversation reset, but could not finish the account switch: marker delete failed"
+    );
 }
