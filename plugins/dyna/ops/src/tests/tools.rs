@@ -1,3 +1,5 @@
+use nacho_contracts::tools::InvokeToolRes;
+
 use super::*;
 use crate::tools;
 
@@ -89,4 +91,63 @@ fn ask_through_the_tool_returns_who_the_question_waits_on() {
     let out: Value = serde_json::from_str(&res.output).unwrap();
     assert_eq!(out["waiting_on"], "lead");
     assert_eq!(out["question"]["session_id"], "worker");
+}
+
+#[test]
+fn question_get_uses_the_callers_room() {
+    let host = FakeHost::default();
+    let foreign_rooms = [
+        ("r2", "other-root"),
+        (" r1 ", "padded-root"),
+        (" ", "space-root"),
+    ];
+    host.sessions.lock().unwrap().extend(foreign_rooms.map(
+        |(scope_id, id)| json!({"scope_id": scope_id, "session": {"id": id, "state": "open"}}),
+    ));
+    let asked: InvokeToolRes = decode(
+        invoke(
+            &host,
+            "worker",
+            json!({"action": "ask", "text": "deploy now?", "meanwhile": "testing"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let asked: QuestionAskRes = serde_json::from_str(&asked.output).unwrap();
+    call(
+        &host,
+        "question_answer",
+        json!({"id": asked.question.id, "actor_session": "lead", "text": "approved"}),
+    )
+    .unwrap();
+
+    let get = json!({"action": "get", "id": asked.question.id});
+    let spoofed = json!({
+        "action": "get", "id": asked.question.id, "room_id": "r1", "actor_session": "worker"
+    });
+    for (scope_id, session) in foreign_rooms {
+        let denied: InvokeToolRes =
+            decode(invoke(&host, session, spoofed.clone()).unwrap()).unwrap();
+        assert!(
+            !denied.ok,
+            "foreign room {scope_id:?} could read the answer"
+        );
+        assert_eq!(denied.summary, "error [forbidden]");
+    }
+
+    let same_room: InvokeToolRes = decode(invoke(&host, "worker", get.clone()).unwrap()).unwrap();
+    assert!(same_room.ok);
+    let question: QuestionAskRes = serde_json::from_str(&same_room.output).unwrap();
+    assert_eq!(question.question.answer, "approved");
+
+    let owner: QuestionAskRes = decode(
+        call(
+            &host,
+            "link_op",
+            json!({"session_id": "", "room_id": "", "payload": get}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(owner.question.answer, "approved");
 }
