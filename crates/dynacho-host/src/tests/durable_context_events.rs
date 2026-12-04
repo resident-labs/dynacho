@@ -294,27 +294,7 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
     assert_eq!(completed.turn_id, pending.turn_id);
     assert!(matches!(completed.phase, LoopPhase::Completed { .. }));
     let log = events(&kernel).await;
-    assert_eq!(
-        kinds(&log[2..]),
-        [
-            "user_message",
-            "activity",
-            "context_message",
-            "assistant_message"
-        ]
-    );
-    assert_eq!(log[3].payload, json!({"text": ACTIVITY_SENTINEL}));
-    assert_eq!(log[4].payload, json!({"role": "user", "content": DIFF}));
-    {
-        let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_model_diff(&requests[0]);
-        assert!(
-            !serde_json::to_string(&requests[0])
-                .unwrap()
-                .contains(ACTIVITY_SENTINEL)
-        );
-    }
+    assert_resumed_context(&log, &provider);
     close(kernel).await;
 
     let kernel = boot(Some(&db), &provider).await;
@@ -345,4 +325,26 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
         ["user_message", "assistant_message"]
     );
     close(kernel).await;
+}
+
+fn assert_resumed_context(log: &[SessionEvent], provider: &MockPromptProvider) {
+    assert_eq!(
+        kinds(&log[2..]),
+        [
+            "user_message",
+            "activity",
+            "context_message",
+            "assistant_message"
+        ]
+    );
+    assert_eq!(log[3].payload, json!({"text": ACTIVITY_SENTINEL}));
+    assert_eq!(log[4].payload, json!({"role": "user", "content": DIFF}));
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_model_diff(&requests[0]);
+    assert!(
+        !serde_json::to_string(&requests[0])
+            .unwrap()
+            .contains(ACTIVITY_SENTINEL)
+    );
 }
