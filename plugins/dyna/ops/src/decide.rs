@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
 
 use dyna_room::types::Principal;
-use serde_json::json;
+use nacho_contracts::services;
+use nacho_contracts::session::AppendEventReq;
+use serde_json::{Value, json};
 
 use crate::api::run_approved_op;
 use crate::authority::{self, GrantReq, Request, RoomView, load_room_view};
 use crate::domain::{RoomTreeSnapshot, is_expired, resolve_action_actor};
-use crate::host::{Gate, Host, HostError};
+use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
 use crate::manifest::TOPIC_OP_DECIDED;
 use crate::models::{ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation};
@@ -232,6 +234,18 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
             let next = view.derive_decider(&decided);
             let snap = view.snap.as_ref();
             notify_decider(host, snap, (&decided, asks(snap, &decided)), &next).await;
+            if let (Some(requester), Some(decider), Some(snap)) =
+                (decided.actor.session_id(), actor.session_id(), snap)
+                && let Some(name) = snap.names.get(decider).filter(|name| !name.is_empty())
+            {
+                let event = AppendEventReq {
+                    session_id: requester.to_owned(),
+                    kind: "activity".to_owned(),
+                    payload: json!({"text": format!("{name} forwarded your request")}),
+                };
+                let _ =
+                    call_json::<_, _, Value>(host, services::SESSION, "append_event", &event).await;
+            }
             decided
         }
     };

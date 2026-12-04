@@ -99,15 +99,37 @@ fn closed_decider_is_skipped_and_notice_is_sent_only_where_it_changed() {
 }
 
 #[test]
-fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
-    let host = FakeHost::default();
+fn requester_and_owner_cannot_forward_a_request_waiting_on_the_lead() {
+    let host = named_host();
     grant_lead(&host, "github.edit");
     let op = submit(&host, "worker", "github.edit");
     assert_eq!(
-        decide(&host, &op.id, "worker", "allow").unwrap_err().code,
+        decide(&host, &op.id, "worker", "forward").unwrap_err().code,
         "forbidden"
     );
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": op.id, "decision": "forward"})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert!(get(&host, &op.id).chain.is_empty());
+    assert!(host.activity.lock().unwrap().is_empty());
+}
+
+#[test]
+fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
+    let host = named_host();
+    grant_lead(&host, "github.edit");
+    let op = submit(&host, "worker", "github.edit");
     decide(&host, &op.id, "lead", "forward").unwrap();
+    let root_notices = notices_to(&host, Some("root"));
+    assert_eq!(root_notices.len(), 1);
+    assert!(root_notices[0].ends_with("forwarded by Lead One"));
     let after = get(&host, &op.id);
     assert_eq!(after.decider, Some(Principal::session("root")));
     assert_eq!(after.chain.len(), 1);
@@ -116,7 +138,10 @@ fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
         "forbidden"
     );
     decide(&host, &op.id, "root", "forward").unwrap();
-    assert!(notices_to(&host, None)[0].contains("waits for the owner"));
+    let feed = notices_to(&host, None);
+    assert_eq!(feed.len(), 1);
+    assert!(feed[0].ends_with("forwarded by Boss; it waits for the owner"));
+    assert!(notices_to(&host, Some("worker")).is_empty());
     assert_eq!(get(&host, &op.id).decider, Some(Principal::Owner));
     assert_eq!(
         decide(&host, &op.id, "root", "forward").unwrap_err().code,
@@ -132,6 +157,30 @@ fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
     )
     .unwrap();
     assert_eq!(done.operation.state, OpState::Done);
+    let requester_notices = notices_to(&host, Some("worker"));
+    assert_eq!(requester_notices.len(), 1);
+    assert!(requester_notices[0].contains("allowed by the owner and completed"));
+    assert_eq!(
+        *host.activity.lock().unwrap(),
+        [
+            json!({"session_id": "worker", "kind": "activity", "payload": {"text": "Lead One forwarded your request"}}),
+            json!({"session_id": "worker", "kind": "activity", "payload": {"text": "Boss forwarded your request"}}),
+        ]
+    );
+}
+
+#[test]
+fn forward_with_a_failed_commit_publishes_nothing() {
+    let host = named_host();
+    grant_lead(&host, "github.edit");
+    let op = submit(&host, "worker", "github.edit");
+    let before = host.notices.lock().unwrap().len();
+    host.fail_op_write.store(true, Ordering::SeqCst);
+    let error = decide(&host, &op.id, "lead", "forward").unwrap_err();
+    assert_eq!(error.code, "storage_error");
+    assert!(get(&host, &op.id).chain.is_empty());
+    assert_eq!(host.notices.lock().unwrap().len(), before);
+    assert!(host.activity.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -140,6 +189,7 @@ fn deny_notifies_requester_with_decider_and_chain() {
     grant_lead(&host, "github.edit");
     let op = submit(&host, "worker", "github.edit");
     decide(&host, &op.id, "lead", "forward").unwrap();
+    assert!(host.activity.lock().unwrap().is_empty());
     decide(&host, &op.id, "root", "deny").unwrap();
     let text = notices_to(&host, Some("worker")).pop().unwrap();
     assert!(text.contains("denied by root") && text.contains("Forwarded by lead"));
@@ -189,7 +239,7 @@ fn requester_close_withdraws_and_expiry_is_announced() {
 
 #[test]
 fn can_decide_for_decider_root_owner_and_stranger() {
-    let host = FakeHost::default();
+    let host = named_host();
     grant_lead(&host, "github.edit");
     let op = submit(&host, "worker", "github.edit");
     assert_eq!(
@@ -208,6 +258,7 @@ fn can_decide_for_decider_root_owner_and_stranger() {
         )
         .is_ok()
     );
+    assert!(host.activity.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -255,14 +306,20 @@ fn expired_pending_op_is_not_changed_by_decide_or_withdraw() {
     assert_eq!(get(&host, &op.id).state, OpState::Pending);
 }
 
-#[test]
-fn notices_use_session_names() {
+pub(super) fn named_host() -> FakeHost {
     let host = FakeHost::default();
     *host.sessions.lock().unwrap_or_else(|e| e.into_inner()) = vec![
         json!({"session": {"id": "root", "parent": null, "state": "open", "name": "Boss"}}),
         json!({"session": {"id": "lead", "parent": "root", "state": "open", "name": "Lead One"}}),
         json!({"session": {"id": "worker", "parent": "lead", "state": "open", "name": "Builder"}}),
+        json!({"session": {"id": "sibling", "parent": "lead", "state": "open"}}),
     ];
+    host
+}
+
+#[test]
+fn notices_use_session_names() {
+    let host = named_host();
     let op = submit(&host, "worker", "github.edit");
     assert!(notices_to(&host, Some("root"))[0].starts_with("Builder asks"));
     decide(&host, &op.id, "root", "deny").unwrap();
