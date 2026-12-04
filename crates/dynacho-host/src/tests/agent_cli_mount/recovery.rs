@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use dyna_accounts_contracts::{PromptOutcome, SESSION_BINDING, SessionBindingRes};
 use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
+use nacho_contracts::tools::InvokeToolRes;
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, PluginInstance};
 use tokio::sync::mpsc;
 
@@ -472,4 +473,21 @@ pub(super) fn handoff_parts(frame: &Value) -> (&str, &str) {
         .unwrap();
     assert!(history.contains("Provider context handoff."));
     (history, input)
+}
+
+async fn read_history(kernel: &Kernel, sid: &str, arguments: Value) -> Value {
+    let reply: InvokeToolRes = serde_json::from_value(
+        call(
+            kernel,
+            ROOMS,
+            "invoke_tool",
+            json!({
+                "session_id": sid, "tool_name": "history", "arguments": arguments
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(reply.ok, "{reply:?}");
+    serde_json::from_str(&reply.output).unwrap()
 }

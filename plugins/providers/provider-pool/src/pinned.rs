@@ -76,7 +76,7 @@ pub(crate) async fn denial(
         blocked_detail,
     );
     Ok(Some(format!(
-        "Account '{account_id}' for '{provider_id}' {detail}. This session won't switch accounts. Check Settings > Accounts."
+        "The pinned account for '{provider_id}' {detail}. This session won't switch accounts. Check Settings > Accounts."
     )))
 }
 

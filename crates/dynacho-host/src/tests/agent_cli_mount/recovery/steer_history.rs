@@ -1,4 +1,3 @@
-use nacho_contracts::tools::InvokeToolRes;
 use tokio::time::{sleep, timeout};
 
 use super::*;
@@ -235,23 +234,6 @@ async fn assert_private_history(kernel: &Kernel, sid: &str) {
         current.contains(NEXT_INPUT) && !current.contains(PRIVATE),
         "{current}"
     );
-}
-
-async fn read_history(kernel: &Kernel, sid: &str, arguments: Value) -> Value {
-    let reply: InvokeToolRes = serde_json::from_value(
-        call(
-            kernel,
-            ROOMS,
-            "invoke_tool",
-            json!({
-                "session_id": sid, "tool_name": "history", "arguments": arguments
-            }),
-        )
-        .await,
-    )
-    .unwrap();
-    assert!(reply.ok, "{reply:?}");
-    serde_json::from_str(&reply.output).unwrap()
 }
 
 async fn assert_no_feed_copy(kernel: &Kernel, room_id: &str) {

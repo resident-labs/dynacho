@@ -57,7 +57,7 @@ impl QuotaRouter {
                 AcquireAccountRes::Unavailable {
                     code: "account_pin_unavailable".to_owned(),
                     message: format!(
-                        "Pinned account '{account}' is not available: {error}. Check Settings > Accounts."
+                        "The pinned account is not available: {error}. Check Settings > Accounts."
                     ),
                     retry_after_ms: None,
                 }
@@ -81,8 +81,7 @@ impl QuotaRouter {
             return Ok(Some(AcquireAccountRes::Unavailable {
                 code: "account_paused".to_owned(),
                 message: format!(
-                    "Account '{}' is paused: {}. Check Settings > Accounts.",
-                    account.id,
+                    "The session's account is paused: {}. Check Settings > Accounts.",
                     account.reason.as_deref().unwrap_or("account unavailable")
                 ),
                 retry_after_ms: None,

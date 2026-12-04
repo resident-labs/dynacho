@@ -36,11 +36,14 @@ impl DynaModelPoolPlugin {
             let provider_id = vendor.provider_id();
             let accounts = self.registered_accounts(provider_id).await?;
             if !accounts.iter().any(|account| {
-                account.id == id && is_active_for_provider(&account.provider_id, account.state, provider_id)
+                account.id == id
+                    && is_active_for_provider(&account.provider_id, account.state, provider_id)
             }) {
                 return Err(KernelError::plugin(
                     "account_pin_unavailable",
-                    format!("pinned account '{id}' must be active and registered for provider '{provider_id}'"),
+                    format!(
+                        "the pinned account must be active and registered for provider '{provider_id}'"
+                    ),
                 ));
             }
             return self
@@ -48,7 +51,7 @@ impl DynaModelPoolPlugin {
                 .get_account(&id)
                 .map_err(store_to_kernel_err)?
                 .ok_or_else(|| {
-                    KernelError::plugin("not_found", format!("missing credentials for {id}"))
+                    KernelError::plugin("not_found", "missing credentials for the pinned account")
                 });
         }
         self.active_account_for(vendor).await.ok_or_else(|| {

@@ -21,6 +21,7 @@ const SWITCH_REQUEST: &str = "Begin the switch with marker Spruce-21.";
 const LATE_DM: &str = "Late DM marker Larch-71.";
 const API_REQUEST: &str = "Run the API turn with marker Ash-93.";
 const API_ANSWER: &str = "The mock API turn finished.";
+const SWITCH_NOTICE: &str = "Starting a fresh conversation on another account.";
 
 #[derive(Default)]
 struct Fixture {
@@ -121,16 +122,14 @@ async fn late_dm_during_cli_admission_switch_reaches_b_once_and_does_not_steer_a
     let refused = next_settle(&mut settled).await;
     assert_eq!(refused["session_id"], sid);
     assert_eq!(refused["outcome"], "failed", "{refused}");
-    assert_eq!(
-        refused["error"],
-        format!("Starting a fresh conversation after leaving account '{ACCOUNT}'.")
-    );
     let switched = next_settle(&mut settled).await;
     assert_eq!(switched["session_id"], sid);
     assert_ne!(switched["turn_id"], refused["turn_id"]);
     assert_eq!(switched["final_text"], RECOVERED_ANSWER, "{switched}");
     assert_owner(kernel, sid, OTHER).await;
     assert_cli_wire(dir.path());
+    assert_switch_history(kernel, sid).await;
+    assert_eq!(refused["error"], SWITCH_NOTICE);
 
     call(
         kernel,
@@ -241,14 +240,42 @@ async fn assert_owner(kernel: &Kernel, sid: &str, account: &str) {
     assert_eq!(binding["owner"]["account_id"], account, "{binding}");
 }
 
+async fn assert_switch_history(kernel: &Kernel, sid: &str) {
+    let page = read_history(
+        kernel,
+        sid,
+        json!({"action": "list", "after_seq": 0, "seq": null, "offset": null}),
+    )
+    .await;
+    let errors: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "error")
+        .collect();
+    let [error] = errors.as_slice() else {
+        panic!("expected one account switch error: {page}");
+    };
+    let item = read_history(
+        kernel,
+        sid,
+        json!({"action": "read", "after_seq": null, "seq": error["seq"], "offset": 0}),
+    )
+    .await;
+    assert!(!item.to_string().contains(ACCOUNT), "{item}");
+    assert_eq!(item["text"], SWITCH_NOTICE);
+}
+
 fn assert_cli_wire(dir: &Path) {
     let frames = wire_requests(dir);
     let [original, replacement] = two_wire_prompts(&frames);
     assert_eq!(original["params"]["sessionId"], "original");
     assert!(!prompt_text(original).contains(LATE_DM));
     assert_eq!(replacement["params"]["sessionId"], "fresh");
+    assert!(!replacement.to_string().contains(ACCOUNT), "{replacement}");
     let (history, input) = handoff_parts(replacement);
     assert!(history.contains(HISTORY_INPUT));
+    assert!(history.contains(SWITCH_NOTICE), "{history}");
     assert!(!history.contains(LATE_DM), "{history}");
     assert_eq!(input.matches(SWITCH_REQUEST).count(), 1, "{input}");
     assert_eq!(input.matches(LATE_DM).count(), 1, "{input}");
@@ -271,6 +298,8 @@ fn assert_api_wire(fixture: &Fixture, sid: &str) {
     };
     assert_eq!(req.stream_session_id.as_deref(), Some(sid));
     assert_eq!(req.config.account_id.as_deref(), Some(API_ACCOUNT));
+    let wire = serde_json::to_string(req).unwrap();
+    assert!(!wire.contains(ACCOUNT), "{wire}");
     let mut current = 0;
     for message in req.messages.iter().filter(|m| m.role == "user") {
         let input = if message.content.starts_with("Provider context handoff.") {

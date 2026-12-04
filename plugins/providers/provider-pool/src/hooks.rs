@@ -127,11 +127,11 @@ fn apply_acquire_result(
         AcquireAccountRes::Use { account_id } => {
             apply_account(state, payload, provider_id, account_id, continuing);
         }
-        AcquireAccountRes::Switch { from_account_id } => {
-            payload.abort_reason = Some(format!(
-                "account_switch: session '{}' must start a fresh conversation after leaving account '{from_account_id}'",
-                payload.session_id
-            ));
+        AcquireAccountRes::Switch { .. } => {
+            payload.abort_reason = Some(
+                "account_switch: this session must start a fresh conversation on another account."
+                    .to_owned(),
+            );
         }
         AcquireAccountRes::Cooldown { retry_after_ms } => {
             payload.abort_reason = Some(format!(

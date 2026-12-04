@@ -94,14 +94,14 @@ pub(crate) async fn account<H: Host + ?Sized>(
                 request.session_id,
                 FreshSwitchRecord {
                     provider_id: request.provider.id.clone(),
-                    from_account_id: from_account_id.clone(),
+                    from_account_id,
                     room_turn_id: Some(request.room_turn_id.to_owned()),
                 },
             )
             .await?;
             Err(HostError::new(
                 "account_switch",
-                format!("Starting a fresh conversation after leaving account '{from_account_id}'."),
+                "Starting a fresh conversation on another account.",
             ))
         }
         AcquireAccountRes::Cooldown { retry_after_ms } => Err(HostError::new(
@@ -143,6 +143,6 @@ async fn require_eligible_pin<H: Host + ?Sized>(
     }
     Err(HostError::new(
         "account_pin_unavailable",
-        format!("Pinned account '{pinned}' is not available. Check Settings > Accounts."),
+        "The pinned account is not available. Check Settings > Accounts.",
     ))
 }
