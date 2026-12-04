@@ -12,7 +12,7 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::api::RoomsState;
-use crate::claim::{Claim, claim_pending_steers};
+use crate::claim::{Claim, ClaimedInputs, claim_pending_steers};
 use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
@@ -265,7 +265,7 @@ async fn claim_turn<H: Host + ?Sized>(
         &tree,
         (room_id, session_id, &turn_id),
         step_budget,
-        &mut rt,
+        rt,
     )
     .await
     .map(|action| action.map(ClaimedWake::Run))
@@ -293,7 +293,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     tree: &RoomTree,
     ids: (&str, &str, &str),
     step_budget: Option<u32>,
-    rt: &mut Session,
+    mut rt: Session,
 ) -> Result<Option<WakeAction>, HostError> {
     let (room_id, session_id, turn_id) = ids;
     let claim = Claim {
@@ -304,7 +304,8 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         steered: false,
     };
     let direct_steers = rt.value.queued_steers.clone();
-    let items = claim_pending_steers(host, &mut rt.value, &claim).await?;
+    let ClaimedInputs { items, posts } =
+        claim_pending_steers(host, &mut rt.value, &claim).await?;
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
@@ -314,6 +315,9 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         settlement: None,
     });
     rt.save(host).await?;
+    drop(rt);
+    let activity = crate::activity::wake_text(&posts, direct_steers.len());
+    crate::activity::append(host, session_id, activity).await;
     let mut prompts = Vec::with_capacity(items.len());
     let mut images = Vec::new();
     let mut attachments = Vec::new();

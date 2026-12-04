@@ -38,6 +38,7 @@ async fn deliver<H: Host + ?Sized>(
     }
     let before = serde_json::to_value(&rt.value).ok();
     let mut append = Vec::new();
+    let mut posts = Vec::new();
     let offset = state.config.owner_utc_offset_minutes;
     if let Some(msg) =
         diff_live_context(host, &tree, &payload.session_id, &mut rt.value, offset).await?
@@ -50,7 +51,9 @@ async fn deliver<H: Host + ?Sized>(
         && let Some(active) = rt.value.active_turn.clone()
         && !crate::handoff_state::read(host, &payload.session_id)
             .await?
-            .is_some_and(|turn| turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some())
+            .is_some_and(|turn| {
+                turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some()
+            })
     {
         let claim = Claim {
             room_id,
@@ -59,8 +62,9 @@ async fn deliver<H: Host + ?Sized>(
             turn_id: &active.turn_id,
             steered: true,
         };
-        let steers = claim_pending_steers(host, &mut rt.value, &claim).await?;
-        append.extend(steers.into_iter().map(|item| PreModelMessage {
+        let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
+        posts = claimed.posts;
+        append.extend(claimed.items.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,
             attachments: item.attachments,
@@ -78,6 +82,8 @@ async fn deliver<H: Host + ?Sized>(
     if serde_json::to_value(&rt.value).ok() != before {
         rt.save(host).await?;
     }
+    drop(rt);
+    crate::activity::steered(host, &payload.session_id, posts).await;
     Ok(append)
 }
 
