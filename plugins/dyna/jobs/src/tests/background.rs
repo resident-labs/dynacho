@@ -158,6 +158,39 @@ async fn assert_cancelled_once(host: &Arc<MockHost>, id: &str) {
 }
 
 #[tokio::test]
+async fn cancellation_settles_without_waiting_on_a_reused_group() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    host.mark_group_reused(&id);
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({"action": "cancel", "id": id}),
+    )
+    .await;
+    assert!(res.ok);
+    let timer_count = host.timers().len();
+    poll(&host, &id).await;
+    assert_cancelled_once(&host, &id).await;
+    assert_eq!(host.timers().len(), timer_count);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("could not be verified")
+    );
+    let status = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({"action": "status", "id": id}),
+    )
+    .await;
+    assert!(status.output.contains("could not be verified"));
+}
+
+#[tokio::test]
 async fn invalid_exit_record_does_not_keep_a_dead_job_stopping_on_tick() {
     let (host, id) = cancel_after_invalid_exit("").await;
     poll(&host, &id).await;

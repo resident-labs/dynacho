@@ -92,6 +92,79 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
 }
 
 #[tokio::test]
+async fn stop_probe_does_not_signal_a_reused_group() -> Result<(), Box<dyn Error>> {
+    let dir = shell_output("sh", "mktemp -d").await?;
+    let dir = dir.trim();
+    let mut bystander = waiting_child(0)?;
+    let pid = bystander.id().ok_or("missing bystander PID")?;
+    fs::write(format!("{dir}/pid"), pid.to_string())?;
+    fs::write(
+        format!("{dir}/identity"),
+        "0 00000000-0000-0000-0000-000000000000\n",
+    )?;
+    // Use the real group probe, but intercept any attempt to terminate it.
+    let command = format!(
+        r#"kill() {{ if [ "$1" = -KILL ]; then echo unexpected-signal; else command kill "$@"; fi; }}; {}"#,
+        probe_command(dir, true)
+    );
+    let result = shell_output("sh", &command).await?;
+    assert!(bystander.try_wait()?.is_none());
+    fs::remove_dir_all(dir)?;
+    assert_eq!(result, "unverified\n");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn launch_records_identity_and_stop_checks_both_fields() -> Result<(), Box<dyn Error>> {
+    let dir = shell_output("sh", "mktemp -d").await?;
+    let dir = dir.trim();
+    let result = check_recorded_identity(dir).await;
+    fs::remove_dir_all(dir)?;
+    result
+}
+
+#[cfg(target_os = "linux")]
+async fn check_recorded_identity(dir: &str) -> Result<(), Box<dyn Error>> {
+    if !fs::exists("/proc/sys/kernel/random/boot_id")? {
+        return Ok(());
+    }
+    let expiry = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
+        + Duration::from_secs(30))
+    .as_millis();
+    shell_output("sh", &start_command(dir, "sleep 4", i64::try_from(expiry)?)).await?;
+    let pid = fs::read_to_string(format!("{dir}/pid"))?;
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()))?;
+    let ticks = stat
+        .rsplit_once(") ")
+        .ok_or("missing stat comm")?
+        .1
+        .split_whitespace()
+        .nth(19)
+        .ok_or("missing start time")?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let path = format!("{dir}/identity");
+    let identity = fs::read_to_string(&path)?;
+    assert_eq!(identity, format!("{ticks} {boot}"));
+    let probe = format!(
+        r#"kill() {{ if [ "$1" = -KILL ]; then echo attempted; else command kill "$@"; fi; }}; {}"#,
+        probe_command(dir, true)
+    );
+    assert_eq!(shell_output("sh", &probe).await?, "attempted\nalive\n");
+    for invalid in [
+        format!("{ticks} wrong-boot\n"),
+        format!("{ticks}0 {boot}"),
+        String::new(),
+    ] {
+        fs::write(&path, invalid)?;
+        assert_eq!(shell_output("sh", &probe).await?, "unverified\n");
+    }
+    fs::write(&path, identity)?;
+    shell_output("sh", &probe_command(dir, true)).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn disk_probe_uses_the_recorded_path_without_falling_back() -> Result<(), Box<dyn Error>> {
     let dir = shell_output("sh", "mktemp -d").await?;
     let dir = dir.trim();

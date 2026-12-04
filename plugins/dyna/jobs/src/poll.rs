@@ -14,7 +14,7 @@ use crate::manifest::{
 };
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
-    End, Job, JobState, begin_background, finish, finish_if, get_job, list_jobs, update,
+    End, Job, JobState, StopNote, begin_background, finish, finish_if, get_job, list_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 #[cfg(any(feature = "native", test))]
@@ -68,6 +68,13 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 async fn notice_text(host: &dyn Host, job: &Job) -> String {
     let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
     let head = match (job.state, job.cause.as_deref(), job.exit_code) {
+        (state, _, _) if job.stop_note.is_some() => format!(
+            "job {} {}: {}. {}",
+            job.id,
+            state.name(),
+            job.label(),
+            job.stop_note.map_or("", StopNote::message),
+        ),
         (_, Some("not_submitted"), _) => {
             format!(
                 "job {} did not start: the command was not submitted to the sandbox",
@@ -206,6 +213,7 @@ async fn ended(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<(), HostErr
             state,
             code: Some(info.code),
             cause: None,
+            stop_note: None,
             ended_ms: info.ended_ms,
         },
     )
@@ -220,6 +228,7 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
             state: JobState::Lost,
             code: None,
             cause: None,
+            stop_note: None,
             ended_ms: None,
         },
     )
@@ -238,6 +247,7 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
                 state: JobState::Failed,
                 code: None,
                 cause: Some("not_submitted"),
+                stop_note: None,
                 ended_ms: None,
             },
         )
@@ -245,13 +255,13 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     };
     let began_ms = host.now_ms();
     let mut process = shell::probe(host, job.place(), dir, false).await?;
-    if matches!(process, Process::Gone) {
+    if matches!(process, Process::Gone | Process::Unverified) {
         host.sleep(GONE_RECHECK_MS).await;
         process = shell::probe(host, job.place(), dir, false).await?;
     }
     match process {
         Process::Exited(info) => return ended(host, job, info).await,
-        Process::Gone => return lost(host, job).await,
+        Process::Gone | Process::Unverified => return lost(host, job).await,
         Process::Pending if job.launch_expired(began_ms) => return lost(host, job).await,
         _ => {}
     }
@@ -269,18 +279,19 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    let lost = if let Some(dir) = &job.dir {
+    let (lost, stop_note) = if let Some(dir) = &job.dir {
         let began_ms = host.now_ms();
         match shell::probe(host, job.place(), dir, true).await? {
-            Process::Gone | Process::Exited(_) => false,
-            Process::Pending if job.launch_expired(began_ms) => true,
+            Process::Gone | Process::Exited(_) => (false, None),
+            Process::Unverified => (false, Some(StopNote::GroupUnverified)),
+            Process::Pending if job.launch_expired(began_ms) => (true, None),
             Process::Alive | Process::Pending => {
                 schedule(host, &job.id, POLL_LOCAL_MS).await;
                 return Ok(());
             }
         }
     } else {
-        false
+        (false, None)
     };
     let state = if lost {
         JobState::Lost
@@ -293,6 +304,7 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         state,
         code: None,
         cause: job.cause.as_deref(),
+        stop_note,
         ended_ms: None,
     };
     match finish_if(host, &job.id, outcome, |row| {

@@ -150,6 +150,7 @@ pub(crate) async fn run_job(
         woken: false,
         timeout_ms: args.timeout_ms.map(|ms| ms.clamp(1, TIMEOUT_CAP_MS)),
         cause: None,
+        stop_note: None,
         ended_ms: None,
         read_offset: 0,
         polls: 0,
@@ -262,6 +263,7 @@ async fn fail_launch(
                 state: JobState::Failed,
                 code: None,
                 cause: Some("launch"),
+                stop_note: None,
                 ended_ms: None,
             },
         )
@@ -419,6 +421,7 @@ async fn exited(
             state,
             code: Some(info.code),
             cause: None,
+            stop_note: None,
             ended_ms: info.ended_ms,
         },
     )
