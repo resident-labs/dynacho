@@ -20,7 +20,7 @@ async fn search_files_keeps_literal_query_and_distinguishes_miss_from_error() {
             "POST",
             &exec_path,
             200,
-            json!({ "type": "sync", "metadata": { "return": code } }),
+            json!({ "type": "sync", "metadata": { "return": 0 } }),
         );
         host.set_http_text(
             "GET",

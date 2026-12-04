@@ -83,7 +83,7 @@ fn mock_create_with_failed_workspace(host: &FakeHost, instance_path: &str, name:
         "POST",
         &exec_path,
         200,
-        r#"{"type":"sync","metadata":{"return":1}}"#,
+        r#"{"type":"sync","metadata":{"return":0}}"#,
     );
     host.push_http_once(
         "GET",

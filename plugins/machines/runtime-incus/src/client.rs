@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::IncusRuntimeConfig;
+use crate::exec_output::{self, CAPTURE_FAILURE, Capture};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::DEFAULT_OPERATION_TIMEOUT_SECS;
 
@@ -232,7 +233,7 @@ pub(crate) async fn exec_command<H: Host>(
     command: &str,
     cwd: &str,
 ) -> Result<IncusExecRes, HostError> {
-    let capture = crate::exec_output::Capture::new(command)?;
+    let capture = Capture::new(command)?;
     let path = with_project(&format!("/1.0/instances/{name}/exec"), &config.project);
     let body = json!({
         "command": ["sh", "-c", capture.command],
@@ -266,7 +267,7 @@ pub(crate) async fn exec_command<H: Host>(
     ensure_ok(&path, &resp)?;
     let env = parse_envelope(&resp.body)?;
     let meta = finish_envelope(host, config, env).await?;
-    let exit_code = extract_exec_exit_code(&meta)?;
+    ensure_exec_capture_published(&meta)?;
     let path = with_query(
         &format!("/1.0/instances/{name}/files"),
         &[("path", &capture.result_path), ("project", &config.project)],
@@ -277,20 +278,24 @@ pub(crate) async fn exec_command<H: Host>(
         RawReq {
             method: "GET",
             path: &path,
-            headers: BTreeMap::from([("range".to_owned(), crate::exec_output::Capture::range())]),
+            headers: BTreeMap::from([("range".to_owned(), Capture::range())]),
             body: None,
         },
     )
     .await?;
-    crate::exec_output::decode(&resp, exit_code)
+    exec_output::decode(&resp)
 }
 
 fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
-    let expected = match resp.status {
-        400 => "Instance is not running",
-        404 => "Instance not found",
-        _ => return false,
-    };
+    (resp.status == 400 && has_incus_error(resp, "Instance is not running"))
+        || is_instance_not_found(resp)
+}
+
+pub(crate) fn is_instance_not_found(resp: &HttpResponse) -> bool {
+    resp.status == 404 && has_incus_error(resp, "Instance not found")
+}
+
+fn has_incus_error(resp: &HttpResponse, expected: &str) -> bool {
     parse_envelope(&resp.body)
         .is_ok_and(|envelope| envelope.kind == "error" && envelope.error == expected)
 }
@@ -425,9 +430,9 @@ fn split_oci_registry(image: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn extract_exec_exit_code(meta: &Value) -> Result<i32, HostError> {
+fn ensure_exec_capture_published(meta: &Value) -> Result<(), HostError> {
     let payload = meta.get("metadata").unwrap_or(meta);
-    payload
+    let status = payload
         .get("return")
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
@@ -436,7 +441,18 @@ fn extract_exec_exit_code(meta: &Value) -> Result<i32, HostError> {
                 "incus_exec_no_exit_status",
                 "Incus did not report an exit status; the command may still be running",
             )
-        })
+        })?;
+    match status {
+        0 => Ok(()),
+        CAPTURE_FAILURE => Err(HostError::new(
+            "incus_exec_capture_failed",
+            format!("Incus exec wrapper failed to publish the result (exit {CAPTURE_FAILURE})"),
+        )),
+        _ => Err(HostError::new(
+            "incus_exec_wrapper_failed",
+            format!("Incus exec wrapper exited unexpectedly (exit {status})"),
+        )),
+    }
 }
 
 pub(crate) async fn get_json<H: Host>(
