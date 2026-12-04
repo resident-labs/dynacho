@@ -9,12 +9,12 @@ use crate::chat::nodes;
 const PROMPT_DIFF_HEADER: &str = "[System context updated]";
 const PROMPT_REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
 
-pub(super) fn context_message(event: &SessionEvent) -> Option<UiNode> {
+pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<UiNode> {
     let text = event.payload.get("content").and_then(Value::as_str)?;
     if text.trim().is_empty() {
         return None;
     }
-    if first_line(text) == PROMPT_REPLACEMENT_HEADER {
+    if text.lines().next() == Some(PROMPT_REPLACEMENT_HEADER) {
         return Some(plain_row("file-diff", "System prompt updated"));
     }
     let (title, icon) = match parse_prompt_diff(text) {
@@ -24,14 +24,14 @@ pub(super) fn context_message(event: &SessionEvent) -> Option<UiNode> {
         ),
         None => ("Context update".to_owned(), "info"),
     };
-    Some(disclosure(event.seq, title, icon, text))
+    Some(disclosure(session_id, event.seq, title, icon, text))
 }
 
 pub(super) fn compacted() -> UiNode {
     plain_row("info", "Conversation compacted")
 }
 
-fn disclosure(seq: u64, title: String, icon: &str, text: &str) -> UiNode {
+fn disclosure(session_id: &str, seq: u64, title: String, icon: &str, text: &str) -> UiNode {
     let body = nodes::boxed(
         NodeStyle {
             padding_x: Some(10),
@@ -42,14 +42,14 @@ fn disclosure(seq: u64, title: String, icon: &str, text: &str) -> UiNode {
             ..NodeStyle::default()
         },
         vec![UiNode::SelectableText {
-            id: format!("context-message-body-{seq}"),
+            id: format!("context-message-body-{session_id}-{seq}"),
             value: text.to_owned(),
             size: TextSize::Xs,
             tone: UiTone::Default,
         }],
     );
     UiNode::Collapsible {
-        id: format!("context-message-{seq}"),
+        id: format!("context-message-{session_id}-{seq}"),
         title,
         subtitle: None,
         trailing: None,
@@ -87,11 +87,6 @@ fn plain_row(icon: &str, label: &str) -> UiNode {
         },
         vec![glyph, text],
     )
-}
-
-fn first_line(text: &str) -> &str {
-    let line = text.split('\n').next().unwrap_or(text);
-    line.strip_suffix('\r').unwrap_or(line)
 }
 
 fn parse_prompt_diff(text: &str) -> Option<(usize, usize)> {

@@ -67,7 +67,7 @@ async fn two_turns_show_the_bubble_the_tool_row_and_the_markdown() {
     assert!(rendered.contains("all green"));
     assert!(rendered.contains("\"type\":\"markdown\""));
     assert!(rendered.contains("patch looks fine"));
-    assert!(rendered.contains("\"id\":\"context-message-2\""));
+    assert!(rendered.contains("\"id\":\"context-message-"));
     assert!(rendered.contains("\"title\":\"Context update\""));
     assert!(rendered.contains("Contacts: you=lead"));
     assert!(rendered.contains("rooms.post_dm"));

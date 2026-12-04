@@ -89,7 +89,7 @@ pub(crate) fn build(
                 turn_items.push(assistant_message(event, show_actions));
             }
             "context_message" => {
-                if let Some(row) = context::context_message(event) {
+                if let Some(row) = context::context_message(place.session_id, event) {
                     turn_items.push(row);
                 }
             }

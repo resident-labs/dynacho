@@ -6,19 +6,20 @@ use super::*;
 
 const REPLACEMENT_MARKER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
 
-async fn render_surface(events: impl FnOnce(&str) -> Vec<Value>) -> (UiSurface, String) {
+async fn render_surface(events: impl FnOnce(&str) -> Vec<Value>) -> (String, UiSurface, String) {
     let host = FakeHost::default();
     let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
-    host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
-    *host.session_events.lock().unwrap() = events(&lead.session.id);
+    let sid = lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+    *host.session_events.lock().unwrap() = events(&sid);
     let value = owner_call(&host, "render_ui", json!({ "slot": "dyna_rooms_session" }))
         .await
         .unwrap();
     let surface: UiSurface = decode(value).unwrap();
     let raw = serde_json::to_string(&surface).unwrap();
-    (surface, raw)
+    (sid, surface, raw)
 }
 
 fn find_collapsible<'a>(node: &'a UiNode, target_id: &str) -> Option<&'a UiNode> {
@@ -68,11 +69,13 @@ async fn prompt_diff_shows_exact_counts_skipping_hunks_and_preserves_stored_text
         "+  new line with   spaces\n",
         "+https://example.test/very-long-unbroken-segment-for-wrapping-check"
     );
-    let (surface, _) =
+    let (sid, surface, _) =
         render_surface(|sid| vec![event(2, sid, "context_message", json!({ "content": diff }))])
             .await;
 
-    let node = find_collapsible(&surface.root, "context-message-2").unwrap();
+    let id = format!("context-message-{sid}-2");
+    let body_id = format!("context-message-body-{sid}-2");
+    let node = find_collapsible(&surface.root, &id).unwrap();
     let UiNode::Collapsible {
         title,
         icon,
@@ -85,7 +88,7 @@ async fn prompt_diff_shows_exact_counts_skipping_hunks_and_preserves_stored_text
     assert_eq!(title, "System prompt update · +3 \u{2212}2");
     assert_eq!(icon.as_deref(), Some("file-diff"));
     assert!(!default_open);
-    assert_eq!(find_selectable(node, "context-message-body-2"), Some(diff));
+    assert_eq!(find_selectable(node, &body_id), Some(diff));
 }
 
 #[tokio::test]
@@ -93,7 +96,7 @@ async fn other_context_messages_render_independent_collapsed_context_updates() {
     let live = "  Contacts: you=lead\n\tparent=root  ";
     let bullets = "[System context updated]\n- bullet one\n- bullet two";
     let second_line = "Header note\n[System context updated]\n@@ -1,1 +1,1 @@\n-a\n+b";
-    let (surface, raw) = render_surface(|sid| {
+    let (sid, surface, raw) = render_surface(|sid| {
         vec![
             event(1, sid, "context_message", json!({ "content": live })),
             event(2, sid, "context_message", json!({ "content": bullets })),
@@ -103,8 +106,8 @@ async fn other_context_messages_render_independent_collapsed_context_updates() {
     .await;
 
     for (seq, expected) in [(1, live), (2, bullets), (3, second_line)] {
-        let id = format!("context-message-{seq}");
-        let body_id = format!("context-message-body-{seq}");
+        let id = format!("context-message-{sid}-{seq}");
+        let body_id = format!("context-message-body-{sid}-{seq}");
         let node = find_collapsible(&surface.root, &id).unwrap();
         let UiNode::Collapsible {
             title,
@@ -120,9 +123,15 @@ async fn other_context_messages_render_independent_collapsed_context_updates() {
         assert!(!default_open);
         assert_eq!(find_selectable(node, &body_id), Some(expected));
     }
-    let first = raw.find("\"id\":\"context-message-1\"").unwrap();
-    let second = raw.find("\"id\":\"context-message-2\"").unwrap();
-    let third = raw.find("\"id\":\"context-message-3\"").unwrap();
+    let first = raw
+        .find(&format!("\"id\":\"context-message-{sid}-1\""))
+        .unwrap();
+    let second = raw
+        .find(&format!("\"id\":\"context-message-{sid}-2\""))
+        .unwrap();
+    let third = raw
+        .find(&format!("\"id\":\"context-message-{sid}-3\""))
+        .unwrap();
     assert!(first < second && second < third);
 }
 
@@ -130,7 +139,7 @@ async fn other_context_messages_render_independent_collapsed_context_updates() {
 async fn full_replacement_prompt_is_plain_row_and_never_serializes_prompt_text() {
     let unix = format!("{REPLACEMENT_MARKER}\nSECRET_SYSTEM_PROMPT_UNIX");
     let crlf = format!("{REPLACEMENT_MARKER}\r\nSECRET_SYSTEM_PROMPT_CRLF");
-    let (_, raw) = render_surface(|sid| {
+    let (_, _, raw) = render_surface(|sid| {
         vec![
             event(1, sid, "context_message", json!({ "content": unix })),
             event(2, sid, "context_message", json!({ "content": crlf })),
@@ -150,7 +159,7 @@ async fn replacement_marker_only_matches_exact_first_line() {
     let on_line_two = format!("Note:\n{REPLACEMENT_MARKER}\nbody");
     let leading_space = format!(" {REPLACEMENT_MARKER}\nbody");
     let trailing_text = format!("{REPLACEMENT_MARKER} extra\nbody");
-    let (surface, raw) = render_surface(|sid| {
+    let (sid, surface, raw) = render_surface(|sid| {
         vec![
             event(1, sid, "context_message", json!({ "content": on_line_two })),
             event(
@@ -171,17 +180,16 @@ async fn replacement_marker_only_matches_exact_first_line() {
 
     assert!(!raw.contains("System prompt updated"));
     for (seq, expected) in [(1, on_line_two), (2, leading_space), (3, trailing_text)] {
-        let node = find_collapsible(&surface.root, &format!("context-message-{seq}")).unwrap();
-        assert_eq!(
-            find_selectable(node, &format!("context-message-body-{seq}")),
-            Some(expected.as_str())
-        );
+        let id = format!("context-message-{sid}-{seq}");
+        let body_id = format!("context-message-body-{sid}-{seq}");
+        let node = find_collapsible(&surface.root, &id).unwrap();
+        assert_eq!(find_selectable(node, &body_id), Some(expected.as_str()));
     }
 }
 
 #[tokio::test]
 async fn compacted_event_is_plain_row_without_summary_or_disclosure() {
-    let (_, raw) = render_surface(|sid| {
+    let (_, _, raw) = render_surface(|sid| {
         vec![event(
             4,
             sid,
@@ -201,6 +209,36 @@ async fn compacted_event_is_plain_row_without_summary_or_disclosure() {
     assert!(!raw.contains("\"type\":\"collapsible\""));
     assert!(!raw.contains("SECRET_COMPACT_SUMMARY"));
     assert!(!raw.contains("SECRET_COMPACT_CONTENT"));
+}
+
+#[tokio::test]
+async fn same_seq_context_disclosures_across_two_sessions_have_distinct_ids() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let first = start_child(&host, room_id, "alpha", &created.root_session.id).await;
+    let second = start_child(&host, room_id, "beta", &created.root_session.id).await;
+    let sid_a = &first.session.id;
+    let sid_b = &second.session.id;
+    assert_ne!(sid_a, sid_b);
+    *host.session_events.lock().unwrap() = vec![
+        event(1, sid_a, "context_message", json!({ "content": "ctx-a" })),
+        event(1, sid_b, "context_message", json!({ "content": "ctx-b" })),
+    ];
+
+    host.set_selection(Some(room_id.as_str()), Some(sid_a.as_str()));
+    let rendered_a = page(&host).await;
+    host.set_selection(Some(room_id.as_str()), Some(sid_b.as_str()));
+    let rendered_b = page(&host).await;
+
+    let id_a = format!("\"id\":\"context-message-{sid_a}-1\"");
+    let id_b = format!("\"id\":\"context-message-{sid_b}-1\"");
+    let body_a = format!("\"id\":\"context-message-body-{sid_a}-1\"");
+    let body_b = format!("\"id\":\"context-message-body-{sid_b}-1\"");
+    assert!(rendered_a.contains(&id_a) && rendered_a.contains(&body_a));
+    assert!(!rendered_a.contains(&id_b));
+    assert!(rendered_b.contains(&id_b) && rendered_b.contains(&body_b));
+    assert!(!rendered_b.contains(&id_a));
 }
 
 fn handoff_host(seq: u64, prefix_bytes: usize) -> FakeHost {
@@ -260,8 +298,12 @@ async fn interleaved_timeline_preserves_order_and_keeps_handoff_disclosure_uncha
     let positions = [
         rendered.find("\"id\":\"handoff-context-1\"").unwrap(),
         rendered.find("\"id\":\"user-1\"").unwrap(),
-        rendered.find("\"id\":\"context-message-2\"").unwrap(),
-        rendered.find("\"id\":\"context-message-3\"").unwrap(),
+        rendered
+            .find(&format!("\"id\":\"context-message-{sid}-2\""))
+            .unwrap(),
+        rendered
+            .find(&format!("\"id\":\"context-message-{sid}-3\""))
+            .unwrap(),
         rendered.find("\"id\":\"tool-c1\"").unwrap(),
         rendered.find("Conversation compacted").unwrap(),
         rendered.find("\"id\":\"assistant-7\"").unwrap(),
@@ -292,7 +334,7 @@ async fn malformed_payloads_and_unknown_kinds_are_skipped_and_room_feed_is_unaff
     assert!(!session_raw.contains("ignored"));
     assert!(session_raw.contains("Conversation compacted"));
 
-    let feed_val = owner_call(&host, "render_ui", json!({ "slot": "dyna_rooms_feed" }))
+    let feed_val = owner_call(&host, "render_ui", json!({ "slot": crate::ui_view::SLOT }))
         .await
         .unwrap();
     let feed_raw = serde_json::to_string(&feed_val).unwrap();
