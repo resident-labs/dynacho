@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::TIMEOUT_CAP_MS;
+use crate::manifest::{LAUNCH_WINDOW_MS, TIMEOUT_CAP_MS};
 use crate::shell::{self, BoxedBootstrap, Place};
 use crate::store::{Job, JobKind};
 
@@ -28,17 +28,26 @@ pub(crate) fn bootstrap_error() -> HostError {
 
 pub(crate) async fn bootstrap(
     host: &dyn Host,
+    job: &Job,
     place: Place<'_>,
     dir: &str,
-    expires_at: i64,
-) -> Result<BoxedBootstrap, HostError> {
-    let budget = expires_at.saturating_sub(host.now_ms());
+) -> Result<Option<(BoxedBootstrap, i64)>, HostError> {
+    let now = host.now_ms();
+    let expires_at = now.saturating_add(LAUNCH_WINDOW_MS);
+    let deadline = job.timeout_ms.map(|ms| job.started_ms.saturating_add(ms));
+    let until = deadline.map_or(expires_at, |deadline| expires_at.min(deadline));
+    let budget = until.saturating_sub(now);
+    let wait = std::time::Duration::from_millis(u64::try_from(budget).unwrap_or(0));
     let command = format!(
-        "node -e {} {} {expires_at} {budget}",
+        "node -e {} {} {until} {budget}",
         shell::quote(sandbox_codemode::BOXED_TOOLS_BOOTSTRAP),
         shell::quote(dir),
     );
-    shell::boxed_tools_bootstrap(host, place, command).await
+    match tokio::time::timeout(wait, shell::boxed_tools_bootstrap(host, place, command)).await {
+        Ok(out) => Ok(Some((out?, until))),
+        Err(_) if deadline == Some(until) => Ok(None),
+        Err(_) => Err(bootstrap_error()),
+    }
 }
 
 pub(crate) async fn issue(
