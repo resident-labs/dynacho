@@ -1,38 +1,81 @@
+use std::error::Error;
 use std::fs;
-use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::process::{Child, Command};
+use tokio::time::timeout;
 
 use crate::shell::{probe_command, start_command};
 
-#[test]
-fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch() {
-    let output = Command::new("mktemp").arg("-d").output().unwrap();
-    assert!(output.status.success());
-    let dir = String::from_utf8(output.stdout).unwrap();
-    let dir = dir.trim();
-    let sh = |command: &str| {
-        let out = Command::new("sh").args(["-c", command]).output().unwrap();
-        assert!(out.status.success(), "{command}: {:?}", out.stderr);
-        String::from_utf8(out.stdout).unwrap()
-    };
-    assert_eq!(sh(&probe_command(dir, true)), "pending\n");
-    let mut child = Command::new("sleep")
-        .arg("5")
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    fs::write(format!("{dir}/pid"), child.id().to_string()).unwrap();
-    assert_eq!(sh(&probe_command(dir, false)), "alive\n");
-    assert_eq!(sh(&probe_command(dir, true)), "alive\n");
-    assert!(!child.wait().unwrap().success());
-    assert_eq!(sh(&probe_command(dir, true)), "gone\n");
+const WAIT: Duration = Duration::from_secs(5);
 
-    fs::remove_file(format!("{dir}/pid")).unwrap();
-    sh(&start_command(dir, "touch \"$d/was-run\"; exit 0", 0));
-    sh(&format!(
-        "timeout 2 sh -c 'while [ ! -f \"$1/exit\" ]; do sleep 0.05; done' sh '{dir}'"
-    ));
-    assert!(sh(&probe_command(dir, true)).starts_with("exit 125 "));
-    assert!(!fs::exists(format!("{dir}/was-run")).unwrap());
-    fs::remove_dir_all(dir).unwrap();
+async fn shell_output(shell: &str, command: &str) -> Result<String, Box<dyn Error>> {
+    let mut process = Command::new(shell);
+    process.args(["-c", command]).kill_on_drop(true);
+    let out = timeout(WAIT, process.output()).await??;
+    assert!(out.status.success(), "{shell}: {command}: {:?}", out.stderr);
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+fn waiting_child(group: i32) -> std::io::Result<Child> {
+    Command::new("cat")
+        .process_group(group)
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+}
+
+#[tokio::test]
+async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
+-> Result<(), Box<dyn Error>> {
+    let dir = shell_output("sh", "mktemp -d").await?;
+    let dir = dir.trim();
+    for shell in ["sh", "bash"] {
+        assert_eq!(shell_output(shell, "command -v kill").await?, "kill\n");
+        assert_eq!(
+            shell_output(shell, &probe_command(dir, true)).await?,
+            "pending\n"
+        );
+        let mut leader = waiting_child(0)?;
+        let pid = leader.id().ok_or("missing target process ID")?;
+        assert!(pid > 1);
+        let mut member = waiting_child(i32::try_from(pid)?)?;
+        let mut bystander = waiting_child(0)?;
+        let _leader_input = leader.stdin.take().ok_or("missing leader stdin pipe")?;
+        let _member_input = member.stdin.take().ok_or("missing member stdin pipe")?;
+        fs::write(format!("{dir}/pid"), pid.to_string())?;
+        assert_eq!(
+            shell_output(shell, &probe_command(dir, false)).await?,
+            "alive\n"
+        );
+        assert_eq!(
+            shell_output(shell, &probe_command(dir, true)).await?,
+            "alive\n"
+        );
+        assert_eq!(timeout(WAIT, leader.wait()).await??.signal(), Some(9));
+        assert_eq!(timeout(WAIT, member.wait()).await??.signal(), Some(9));
+        assert!(bystander.try_wait()?.is_none());
+        bystander.kill().await?;
+        assert_eq!(
+            shell_output(shell, &probe_command(dir, true)).await?,
+            "gone\n"
+        );
+        fs::remove_file(format!("{dir}/pid"))?;
+    }
+    shell_output("sh", &start_command(dir, "touch \"$d/was-run\"; exit 0", 0)).await?;
+    shell_output(
+        "sh",
+        &format!("timeout 2 sh -c 'while [ ! -f \"$1/exit\" ]; do sleep 0.05; done' sh '{dir}'"),
+    )
+    .await?;
+    assert!(
+        shell_output("sh", &probe_command(dir, true))
+            .await?
+            .starts_with("exit 125 ")
+    );
+    assert!(!fs::exists(format!("{dir}/was-run"))?);
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
