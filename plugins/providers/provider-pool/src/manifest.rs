@@ -10,7 +10,7 @@ pub const SESSION_SERVICE: &str = services::SESSION;
 pub const LOOP_SERVICE: &str = services::LOOP;
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 1] = [ACCOUNTS_SERVICE];
+pub const REQUIRES: [&str; 2] = [ACCOUNTS_SERVICE, SESSION_SERVICE];
 
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
 pub const PRE_TURN_PRIORITY: i32 = 5;

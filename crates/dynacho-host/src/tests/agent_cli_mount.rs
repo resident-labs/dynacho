@@ -10,6 +10,8 @@ use nacho_kernel::Payload;
 
 use super::*;
 
+mod pinned;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
     let dir = tempfile::tempdir().unwrap();
@@ -63,6 +65,7 @@ async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
             provider.runtime_id.as_deref(),
             Some(dyna_acp_providers::RUNTIME_ID)
         );
+        upsert_account(&host, &format!("{id}-fixture"), id).await;
         assert_eq!(
             pre_turn_service(&host, id).await.as_deref(),
             Some(dyna_acp_providers::SERVICE)
@@ -119,18 +122,7 @@ async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
         .await
         .unwrap();
     for (id, provider_id) in [("o1", "openai"), ("a1", "antigravity")] {
-        let req = UpsertAccountReq {
-            id: id.to_owned(),
-            provider_id: provider_id.to_owned(),
-            label: id.to_owned(),
-            identity: format!("{id}@test"),
-            state: AccountState::Active,
-            reason: None,
-        };
-        host.kernel
-            .call_service(ACCOUNTS_SERVICE, UPSERT_ACCOUNT, Payload::json(&req).unwrap())
-            .await
-            .unwrap();
+        upsert_account(&host, id, provider_id).await;
     }
     host.kernel
         .call_service(
@@ -162,6 +154,21 @@ async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
     );
 
     host.shutdown().await;
+}
+
+async fn upsert_account(host: &DynachoHost, id: &str, provider_id: &str) {
+    let req = UpsertAccountReq {
+        id: id.to_owned(),
+        provider_id: provider_id.to_owned(),
+        label: id.to_owned(),
+        identity: format!("{id}@test"),
+        state: AccountState::Active,
+        reason: None,
+    };
+    host.kernel
+        .call_service(ACCOUNTS_SERVICE, UPSERT_ACCOUNT, Payload::json(&req).unwrap())
+        .await
+        .unwrap();
 }
 
 async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTurnPayload {
