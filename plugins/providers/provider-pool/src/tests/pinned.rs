@@ -16,7 +16,7 @@ fn pinned_state(prior: Option<(&str, &str)>) -> FakeAccountsState {
                 service: "test.cli".to_owned(),
                 runtime_id: None,
                 auth_kind: AuthKind::SignIn,
-                capabilities: vec![ProviderCapability::StayOnAccount],
+                capabilities: vec![ProviderCapability::QuotaHandoff],
             }],
         },
         ..Default::default()
@@ -67,12 +67,12 @@ async fn admit(kernel: &Kernel, explicit: Option<&str>) -> PreTurnPayload {
 }
 
 #[tokio::test]
-async fn persisted_same_provider_pin_wins_over_new_request_without_pool_affinity() {
+async fn persisted_same_provider_pin_used_when_no_account_was_requested() {
     let mut fixture = pinned_state(Some(("cli", "acct-1")));
     fixture.routing.accounts.push(eligible("acct-1"));
     let state = Arc::new(Mutex::new(fixture));
     let kernel = setup(Arc::clone(&state)).await;
-    let result = admit(&kernel, Some("acct-2")).await;
+    let result = admit(&kernel, None).await;
     assert_eq!(result.model_config.account_id.as_deref(), Some("acct-1"));
     assert_eq!(result.abort_reason, None);
     assert!(state.lock().unwrap().acquire_calls.is_empty());
@@ -139,7 +139,7 @@ async fn blocked_or_removed_pin_denies_even_with_eligible_alternative() {
         }
         let state = Arc::new(Mutex::new(fixture));
         let kernel = setup(Arc::clone(&state)).await;
-        let result = admit(&kernel, Some("acct-2")).await;
+        let result = admit(&kernel, None).await;
         let reason = result.abort_reason.expect("pin should block this turn");
         assert!(reason.contains("acct-1") && reason.contains("Settings > Accounts"));
         assert!(reason.contains(detail), "{reason}");

@@ -24,6 +24,8 @@ async fn acquire(
         model: "claude-sonnet-4".to_owned(),
         session_id: session_id.map(str::to_owned),
         continuing,
+        previous_account_id: None,
+        requested_account_id: None,
         tried: Vec::new(),
     };
     host.call(contracts::ACQUIRE_ACCOUNT, serde_json::to_value(req).unwrap())

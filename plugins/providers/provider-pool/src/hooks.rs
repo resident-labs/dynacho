@@ -38,15 +38,15 @@ pub(crate) async fn on_pre_turn(
     if provider_id.is_empty() {
         return Payload::json(&payload);
     }
-    let stays_on_account = pinned::stays_on_account(ctx, &provider_id).await?;
-    let continuing = !stays_on_account && payload.turn_id > 1;
-    let requested = if stays_on_account {
+    let quota_handoff = pinned::supports_quota_handoff(ctx, &provider_id).await?;
+    let continuing = !quota_handoff && payload.turn_id > 1;
+    let requested = if quota_handoff {
         pinned::requested_account(ctx, &provider_id, &payload).await?
     } else {
         non_default_account_id(payload.model_config.account_id.as_deref())
     };
     if let Some(account_id) = requested {
-        if stays_on_account {
+        if quota_handoff {
             payload.abort_reason =
                 pinned::denial(ctx, &provider_id, &payload.model_config.model, &account_id).await?;
         }
@@ -55,7 +55,7 @@ pub(crate) async fn on_pre_turn(
         }
         return Payload::json(&payload);
     }
-    if !stays_on_account && !provider_has_accounts(ctx, &provider_id).await {
+    if !quota_handoff && !provider_has_accounts(ctx, &provider_id).await {
         return Payload::json(&payload);
     }
     let acq_req = AcquireAccountReq {
@@ -63,6 +63,8 @@ pub(crate) async fn on_pre_turn(
         model: payload.model_config.model.clone(),
         session_id: non_empty(Some(&payload.session_id)).map(str::to_owned),
         continuing,
+        previous_account_id: None,
+        requested_account_id: None,
         tried: Vec::new(),
     };
     let res: AcquireAccountRes = ctx

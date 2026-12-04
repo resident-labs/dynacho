@@ -377,7 +377,12 @@ async fn ensure_live_session<H: Host + ?Sized>(
         }
     }
     let resume = supervisor
-        .reusable_session_id(host, sid, provider, account)
+        .reusable_session_id(
+            host,
+            sid,
+            (provider, account),
+            vendor.provider().supports_quota_handoff(),
+        )
         .await?;
     if resume.is_some() && resume.as_deref() == abandoned_id {
         return Err(PrepareTurnError::Refused(HostError::new(

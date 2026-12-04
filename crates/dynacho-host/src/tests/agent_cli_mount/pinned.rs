@@ -21,7 +21,7 @@ async fn managed_cli_timed_refusal_keeps_the_checkpoint_account() {
         );
         assert!(pre.model_config.account_id.is_some());
         save_checkpoint_pin(&host, &mut pre, &pinned).await;
-        pre.model_config.account_id = Some(alternative.clone());
+        pre.model_config.account_id = None;
         pre.external_loop_service = None;
         pre = emit(&host, &pre).await;
         assert_eq!(

@@ -1,0 +1,129 @@
+use dyna_accounts_contracts::{
+    AccountOutcome, AccountState, AcquireAccountReq, AcquireAccountRes, ReportOutcomeReq,
+};
+use nacho_kernel::Context;
+
+use super::continuing::{
+    ContinuingAccountStatus, duration_to_u64_ms, publish_switch, unavailable_from_error,
+};
+use super::{QuotaError, QuotaRouter};
+
+impl QuotaRouter {
+    pub(super) fn acquire_quota_handoff(
+        &self,
+        req: &AcquireAccountReq,
+        session_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Option<AcquireAccountRes>, QuotaError> {
+        let affinity = session_id
+            .map(|sid| self.store.get_session_affinity(sid, &req.provider_id))
+            .transpose()?
+            .flatten();
+        let owner = req.previous_account_id.as_deref().or(affinity.as_deref());
+        if let Some(owner) = owner
+            && let Some(paused) = self.paused_owner(owner, &req.provider_id)?
+        {
+            return Ok(Some(paused));
+        }
+        let pin = session_id
+            .map(|sid| self.get_soft_pin(sid, &req.provider_id))
+            .transpose()?
+            .flatten();
+        let exact = pin.as_deref().or(req.requested_account_id.as_deref());
+        let Some(account) = exact.or(owner.filter(|_| req.continuing)) else {
+            return Ok(None);
+        };
+        let status =
+            self.continuing_account_status(&req.provider_id, &req.model, account, now_ms)?;
+        Ok(Some(match status {
+            ContinuingAccountStatus::Ready(acc) => AcquireAccountRes::Use { account_id: acc.id },
+            ContinuingAccountStatus::Cooldown { retry_after } => AcquireAccountRes::Cooldown {
+                retry_after_ms: duration_to_u64_ms(retry_after),
+            },
+            ContinuingAccountStatus::Unusable(QuotaError::AllSpent { .. })
+                if exact.is_none()
+                    && self.has_other_eligible_account(
+                        &req.provider_id,
+                        &req.model,
+                        account,
+                        now_ms,
+                    )? =>
+            {
+                AcquireAccountRes::Switch {
+                    from_account_id: account.to_owned(),
+                }
+            }
+            ContinuingAccountStatus::Unusable(error) if exact.is_some() => {
+                AcquireAccountRes::Unavailable {
+                    code: "account_pin_unavailable".to_owned(),
+                    message: format!(
+                        "Pinned account '{account}' is not available: {error}. Check Settings > Accounts."
+                    ),
+                    retry_after_ms: None,
+                }
+            }
+            ContinuingAccountStatus::Unusable(error) => unavailable_from_error(error),
+        }))
+    }
+
+    fn paused_owner(
+        &self,
+        owner: &str,
+        provider_id: &str,
+    ) -> Result<Option<AcquireAccountRes>, QuotaError> {
+        if let Some(account) = self.store.get_account(owner)?
+            && account.provider_id == provider_id
+            && matches!(
+                account.state,
+                AccountState::Quarantined | AccountState::SignInExpired
+            )
+        {
+            return Ok(Some(AcquireAccountRes::Unavailable {
+                code: "account_paused".to_owned(),
+                message: format!(
+                    "Account '{}' is paused: {}. Check Settings > Accounts.",
+                    account.id,
+                    account.reason.as_deref().unwrap_or("account unavailable")
+                ),
+                retry_after_ms: None,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn report_quota_handoff(
+        &self,
+        ctx: Option<&Context>,
+        req: &ReportOutcomeReq,
+        now_ms: i64,
+    ) -> Result<(), QuotaError> {
+        let Some(session_id) = req.session_id.as_deref().filter(|sid| !sid.is_empty()) else {
+            return Ok(());
+        };
+        let quota = matches!(req.outcome, AccountOutcome::QuotaRefusal { .. });
+        if quota || matches!(req.outcome, AccountOutcome::Quarantine { .. }) {
+            self.store
+                .set_session_affinity(session_id, &req.provider_id, &req.account_id, now_ms / 1000)
+                .await?;
+        }
+        if quota
+            && req.loop_turn_id.is_some()
+            && self.get_soft_pin(session_id, &req.provider_id)?.is_none()
+            && self.has_other_eligible_account(
+                &req.provider_id,
+                &req.model,
+                &req.account_id,
+                now_ms,
+            )?
+        {
+            publish_switch(
+                ctx,
+                session_id,
+                &req.provider_id,
+                (&req.account_id, req.loop_turn_id),
+            )
+            .await;
+        }
+        Ok(())
+    }
+}

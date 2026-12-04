@@ -114,9 +114,15 @@ impl QuotaRouter {
         ctx: Option<&Context>,
         req: AcquireAccountReq,
         now_ms: i64,
+        quota_handoff: bool,
     ) -> Result<AcquireAccountRes, QuotaError> {
-        if req.continuing
-            && let Some(session_id) = req.session_id.as_deref().filter(|s| !s.is_empty())
+        let session_id = req.session_id.as_deref().filter(|s| !s.is_empty());
+        if quota_handoff {
+            if let Some(res) = self.acquire_quota_handoff(&req, session_id, now_ms)? {
+                return Ok(res);
+            }
+        } else if req.continuing
+            && let Some(session_id) = session_id
             && let Some(aff_id) = self
                 .store
                 .get_session_affinity(session_id, &req.provider_id)?
@@ -181,11 +187,16 @@ impl QuotaRouter {
         ctx: Option<&Context>,
         req: ReportOutcomeReq,
         now_ms: i64,
+        quota_handoff: bool,
     ) -> Result<ReportOutcomeRes, QuotaError> {
         let now_secs = now_ms / 1000;
         let Some(allow_switch) = self.apply_outcome(ctx, &req, now_ms, now_secs).await? else {
             return Ok(ReportOutcomeRes::Ok);
         };
+        if quota_handoff {
+            self.report_quota_handoff(ctx, &req, now_ms).await?;
+            return Ok(ReportOutcomeRes::Ok);
+        }
         self.maybe_switch_after_outcome(ctx, &req, allow_switch, now_ms)
             .await
     }
@@ -307,16 +318,31 @@ impl QuotaRouter {
         {
             let _ = self.clear_soft_pin(session_id, provider_id);
         }
-        if let Some(ctx) = ctx {
-            let event = AccountSwitchEvent {
-                session_id: session_id.to_owned(),
-                provider_id: provider_id.to_owned(),
-                from_account_id: from_account_id.to_owned(),
-                loop_turn_id,
-            };
-            if let Ok(payload) = Payload::json(&event) {
-                let _ = ctx.emit(TOPIC_ACCOUNT_SWITCH, payload).await;
-            }
+        publish_switch(
+            ctx,
+            session_id,
+            provider_id,
+            (from_account_id, loop_turn_id),
+        )
+        .await;
+    }
+}
+
+pub(super) async fn publish_switch(
+    ctx: Option<&Context>,
+    session_id: &str,
+    provider_id: &str,
+    (from_account_id, loop_turn_id): (&str, Option<u64>),
+) {
+    if let Some(ctx) = ctx {
+        let event = AccountSwitchEvent {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            from_account_id: from_account_id.to_owned(),
+            loop_turn_id,
+        };
+        if let Ok(payload) = Payload::json(&event) {
+            let _ = ctx.emit(TOPIC_ACCOUNT_SWITCH, payload).await;
         }
     }
 }
@@ -347,7 +373,7 @@ fn is_eligible_candidate(
         == QuotaHealth::Clear
 }
 
-fn unavailable_from_error(err: QuotaError) -> AcquireAccountRes {
+pub(super) fn unavailable_from_error(err: QuotaError) -> AcquireAccountRes {
     let (code, retry_after_ms) = match &err {
         QuotaError::NoAccounts(_) => ("no_accounts", None),
         QuotaError::AllSpent { retry_after } => ("quota_spent", retry_after.map(duration_to_u64_ms)),
@@ -362,7 +388,7 @@ fn unavailable_from_error(err: QuotaError) -> AcquireAccountRes {
     }
 }
 
-fn duration_to_u64_ms(d: Duration) -> u64 {
+pub(super) fn duration_to_u64_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 

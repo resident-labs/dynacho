@@ -1,7 +1,7 @@
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountProvider, AcquireAccountReq, AcquireAccountRes,
-    LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability, ROUTING_SNAPSHOT,
-    RoutingSnapshotReq, RoutingSnapshotRes,
+    LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ROUTING_SNAPSHOT, RoutingSnapshotReq,
+    RoutingSnapshotRes,
 };
 use nacho_contracts::agent::LoopCheckpoint;
 use nacho_contracts::providers::non_default_account_id;
@@ -65,22 +65,21 @@ pub(crate) async fn account<H: Host + ?Sized>(
     host: &H,
     request: AccountRequest<'_>,
 ) -> Result<String, HostError> {
-    let stays = request
-        .provider
-        .capabilities
-        .contains(&ProviderCapability::StayOnAccount);
-    let checkpoint_pin = request.previous_account.filter(|_| stays);
-    if let Some(pinned) = checkpoint_pin
-        .map(str::to_owned)
-        .or_else(|| non_default_account_id(request.explicit))
-    {
+    let quota_handoff = request.provider.supports_quota_handoff();
+    let requested = non_default_account_id(request.explicit);
+    if !quota_handoff && let Some(pinned) = requested.as_deref() {
         return require_eligible_pin(host, request.provider, request.model, pinned).await;
     }
     let acquire = AcquireAccountReq {
         provider_id: request.provider.id.clone(),
         model: request.model.to_owned(),
         session_id: Some(request.session_id.to_owned()),
-        continuing: !stays && request.continuing && request.from_account.is_none(),
+        previous_account_id: request
+            .previous_account
+            .filter(|_| quota_handoff)
+            .map(str::to_owned),
+        requested_account_id: requested,
+        continuing: request.continuing && request.from_account.is_none(),
         tried: request
             .from_account
             .into_iter()
@@ -127,7 +126,7 @@ async fn require_eligible_pin<H: Host + ?Sized>(
     host: &H,
     provider: &AccountProvider,
     model: &str,
-    pinned: String,
+    pinned: &str,
 ) -> Result<String, HostError> {
     let gate = RoutingSnapshotReq {
         provider_id: provider.id.clone(),
@@ -140,7 +139,7 @@ async fn require_eligible_pin<H: Host + ?Sized>(
         .iter()
         .any(|account| account.account_id == pinned && account.rank.is_some())
     {
-        return Ok(pinned);
+        return Ok(pinned.to_owned());
     }
     Err(HostError::new(
         "account_pin_unavailable",
