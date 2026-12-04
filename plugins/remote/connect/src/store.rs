@@ -322,13 +322,18 @@ pub async fn prune_expired<H: Host + ?Sized>(host: &H, now_secs: i64) -> Result<
             let _ = delete_kv(host, &entry.key).await;
         }
     }
+    let mut removed_sessions = false;
     for entry in list_kv(host, PREFIX_SESSIONS).await? {
         if let Ok(session) = serde_json::from_value::<ConnectSession>(entry.value)
             && (session.end <= now_secs
                 || is_session_revoked(host, &session.id).await.unwrap_or(false))
+            && delete_kv(host, &entry.key).await.is_ok()
         {
-            let _ = delete_kv(host, &entry.key).await;
+            removed_sessions = true;
         }
+    }
+    if removed_sessions {
+        host.session_state_changed();
     }
     prune_tombstones(host, now_secs).await
 }
