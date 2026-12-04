@@ -80,20 +80,81 @@ async fn rollback_failure_reports_the_guest_and_cleanup_failure_without_hiding_p
     assert!(err.message.contains("mkdir failed"));
     assert!(err.message.contains(&name));
     assert!(err.message.contains("delete failed"));
+    assert_eq!(
+        *host.logs.lock().unwrap(),
+        vec![(
+            "warn".to_owned(),
+            format!("Incus guest {name} rollback failed [incus_http]")
+        )]
+    );
 }
 
 #[tokio::test]
-async fn failed_readiness_publication_rolls_back_the_guest_and_the_new_record() {
+async fn failed_ready_or_instance_write_rolls_back_without_published_state() {
+    for key in [format!("ready:{SESSION}"), api::instance_key(SESSION)] {
+        let host = FakeHost::default();
+        let gate = Gate::default();
+        let name = mock_new_guest(&host, &gate).await;
+        *host.reject_put.lock().unwrap() = Some(key);
+        let err = ensure_fails(&host, &gate).await;
+        assert_eq!(err.code, "test_write_failed");
+        let calls = host.http_calls.lock().unwrap();
+        let delete = calls.last().unwrap();
+        assert_eq!(delete.method, "DELETE");
+        assert!(delete.url.ends_with(&format!("/1.0/instances/{name}")));
+    }
+}
+
+#[tokio::test]
+async fn rollback_in_the_new_project_preserves_the_previous_projects_record() {
     let host = FakeHost::default();
     let gate = Gate::default();
-    let name = mock_new_guest(&host, &gate).await;
-    *host.reject_put.lock().unwrap() = Some(format!("ready:{SESSION}"));
-    let err = ensure_fails(&host, &gate).await;
-    assert_eq!(err.code, "test_write_failed");
+    let name = setup_running_instance(&host, &gate, SESSION).await;
+    let old_record = api::load_instance(&host, SESSION).await.unwrap().unwrap();
+    let mut config = configure_payload();
+    config["project"] = json!("project-b");
+    dispatch_ok(&host, &gate, "configure", config).await;
+    host.mock_new_instance(&name);
+    host.set_instance_json(
+        &name,
+        instance_envelope(&name, "Running", "2026-12-03T00:00:00Z"),
+    );
+    mock_workspace_setup(&host, &format!("/1.0/instances/{name}"));
+    host.set_http_text(
+        "GET",
+        CAPTURE_URL,
+        200,
+        &capture_body(1, b"", b"mkdir failed"),
+    );
+
+    let err = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": SESSION }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "incus_workspace");
+    assert!(ready(&host, SESSION).is_none());
+    assert_eq!(
+        api::load_instance(&host, SESSION).await.unwrap(),
+        Some(old_record)
+    );
     let calls = host.http_calls.lock().unwrap();
-    let delete = calls.last().unwrap();
-    assert_eq!(delete.method, "DELETE");
-    assert!(delete.url.ends_with(&format!("/1.0/instances/{name}")));
+    let deletes: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "DELETE")
+        .collect();
+    let [delete] = deletes.as_slice() else {
+        panic!("expected exactly one rollback DELETE: {calls:?}");
+    };
+    assert!(
+        delete
+            .url
+            .ends_with(&format!("/1.0/instances/{name}?project=project-b"))
+    );
 }
 
 #[tokio::test]

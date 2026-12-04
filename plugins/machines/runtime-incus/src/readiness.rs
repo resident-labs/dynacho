@@ -123,7 +123,10 @@ async fn prepare_unready_workspace<H: Host>(
             if started {
                 client::start_instance(host, config, &name).await?;
             }
-            prepare_and_record(host, config, session_id, name, Some(instance)).await?
+            let proof = prepare_workspace(host, config, &name, Some(instance)).await?;
+            let record = record_activity(host, config, session_id, &proof).await?;
+            store::put(host, NAMESPACE, &ready_key(session_id), &proof).await?;
+            record
         }
     };
     activity::record_start(host, session_id, started).await;
@@ -139,13 +142,19 @@ async fn create_and_prepare<H: Host>(
     client::create_instance(host, config, &name).await?;
     let preparation = async {
         let instance = client::get_instance(host, config, &name).await?;
-        prepare_and_record(host, config, session_id, name.clone(), instance).await
+        let proof = prepare_workspace(host, config, &name, instance).await?;
+        store::put(host, NAMESPACE, &ready_key(session_id), &proof).await?;
+        record_activity(host, config, session_id, &proof).await
     }
     .await;
     let Err(original) = preparation else {
         return preparation;
     };
     if let Err(cleanup) = rollback_creation(host, config, session_id, &name).await {
+        host.log(
+            "warn",
+            &format!("Incus guest {name} rollback failed [{}]", cleanup.code),
+        );
         return Err(HostError::new(
             original.code,
             format!(
@@ -163,21 +172,20 @@ async fn rollback_creation<H: Host>(
     session_id: &str,
     name: &str,
 ) -> Result<(), HostError> {
+    let forgotten = forget(host, session_id).await;
     let _ = client::stop_instance(host, config, name).await;
     client::delete_instance(host, config, name).await?;
-    forget(host, session_id).await?;
-    store::delete(host, NAMESPACE, &instance_key(session_id)).await
+    forgotten
 }
 
-async fn prepare_and_record<H: Host>(
+async fn prepare_workspace<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
-    session_id: &str,
-    name: String,
+    name: &str,
     observed: Option<IncusInstance>,
-) -> Result<InstanceRecord, HostError> {
+) -> Result<ReadyInstance, HostError> {
     let created_at = observed
-        .filter(|instance| instance.has_identity(&name))
+        .filter(|instance| instance.has_identity(name))
         .map(|instance| instance.created_at)
         .ok_or_else(|| {
             HostError::new(
@@ -185,11 +193,11 @@ async fn prepare_and_record<H: Host>(
                 format!("Incus did not report a valid identity for {name}"),
             )
         })?;
-    let proof = ReadyInstance { name, created_at };
-    client::ensure_workspace_dir(host, config, &proof.name).await?;
-    let record = record_activity(host, config, session_id, &proof).await?;
-    store::put(host, NAMESPACE, &ready_key(session_id), &proof).await?;
-    Ok(record)
+    client::ensure_workspace_dir(host, config, name).await?;
+    Ok(ReadyInstance {
+        name: name.to_owned(),
+        created_at,
+    })
 }
 
 fn needs_start(instance: &IncusInstance) -> bool {

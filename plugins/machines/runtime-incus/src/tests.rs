@@ -60,6 +60,7 @@ struct FakeHost {
     registered: Mutex<Vec<RegisterRuntimeReq>>,
     session_log: activity::SessionLog,
     emitted: Mutex<Vec<String>>,
+    logs: Mutex<Vec<(String, String)>>,
     reject_put: Mutex<Option<String>>,
     now_ms: Mutex<u64>,
 }
@@ -244,7 +245,12 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn log(&self, _level: &str, _message: &str) {}
+    fn log(&self, level: &str, message: &str) {
+        self.logs
+            .lock()
+            .unwrap()
+            .push((level.to_owned(), message.to_owned()));
+    }
 
     fn now_ms(&self) -> u64 {
         *self.now_ms.lock().unwrap()
