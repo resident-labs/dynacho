@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use nacho_contracts::agent::{
+    LoopCheckpoint,
     LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::services;
@@ -70,6 +71,10 @@ struct FakeHost {
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
     local_writes: Mutex<Vec<Value>>,
+    handoff_checkpoint: Mutex<Option<LoopCheckpoint>>,
+    selected_account: Mutex<Option<String>>,
+    acquire_requests: Mutex<Vec<Value>>,
+    native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
     clear_failure: Mutex<Option<String>>,
@@ -121,6 +126,29 @@ impl FakeHost {
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::SESSION, "get_events") => self.get_events(&input),
+            (services::SESSION, "get_checkpoint") => {
+                Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
+            }
+            (
+                dyna_accounts_contracts::ACCOUNTS_SERVICE,
+                dyna_accounts_contracts::ACQUIRE_ACCOUNT,
+            ) => {
+                self.acquire_requests.lock().unwrap().push(input);
+                let account = self.selected_account.lock().unwrap();
+                Ok(json!({"kind":"use", "account_id":account.as_deref().unwrap_or("mock-account")}))
+            }
+            (_, dyna_accounts_contracts::SESSION_BINDING) => Ok(self
+                .native_binding
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({"unusable":false,"in_flight":false}))),
+            (
+                dyna_session_contracts::PROFILES_SERVICE,
+                dyna_session_contracts::METHOD_STAGE_API_TURN,
+            ) => Ok(
+                json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
+            ),
             (services::SESSION, "append_event") => {
                 self.session_events.lock().unwrap().push(input);
                 Ok(Value::Null)

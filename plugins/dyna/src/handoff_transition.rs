@@ -1,0 +1,80 @@
+use dyna_accounts_contracts::{
+    AccountProvider, RESET_ACCOUNT_CONVERSATION, ResetAccountConversationReq, SessionBindingRes,
+};
+use dyna_handoff::{AdmittedTarget, ModelChange, OwnerMatch, Transition, decide_transition};
+use nacho_contracts::agent::{ClearReq, ClearRes, LoopCheckpoint};
+use nacho_contracts::services;
+
+use crate::handoff_state::{AdmittedTurn, BoundModel, Delivery};
+use crate::host::{Host, HostError, call_json, call_void};
+
+pub(crate) fn needs_fresh(
+    previous: Option<&AdmittedTurn>,
+    checkpoint: Option<&LoopCheckpoint>,
+    native: &SessionBindingRes,
+    target: &BoundModel,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    let source = &previous.binding;
+    let confirmed = if source.runtime.is_some() {
+        !native.unusable
+            && previous.delivery != Delivery::Pending
+            && native.owner.as_ref().is_some_and(|owner| {
+                owner.provider_id == source.provider && owner.account_id == source.account
+            })
+    } else {
+        checkpoint.is_some_and(|cp| previous.checkpoint_matches(cp) && !cp.messages.is_empty())
+    };
+    let owner = if confirmed && !(previous.had_prefix && previous.delivery == Delivery::Unsent) {
+        OwnerMatch::Confirmed
+    } else {
+        OwnerMatch::Unproven
+    };
+    decide_transition(
+        Some(source.transition_binding()),
+        AdmittedTarget::Available(target.transition_binding()),
+        owner,
+        ModelChange::InSession,
+    ) == Transition::CreateWithHandoff
+}
+
+pub(crate) async fn reset<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    outgoing: Option<&AccountProvider>,
+    native: &SessionBindingRes,
+) -> Result<(), HostError> {
+    if native.in_flight {
+        return Err(HostError::new(
+            "context_handoff_background_work",
+            "Cannot change conversations while the current provider is running work. Try again after it settles.",
+        ));
+    }
+    let request = ClearReq {
+        session_id: session_id.to_owned(),
+    };
+    call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &request).await.map_err(|error| {
+        if error.code == "session_busy" {
+            HostError::new("session_busy", "The previous turn has not settled, so its conversation cannot be cleared safely. The switch is still pending. Let an active turn finish before trying again. If it was interrupted by a restart and cannot finish, open the interrupted session to recover the needed context and start a new session (OlaHulleberg/nacho#91).")
+        } else {
+            error
+        }
+    })?;
+    if let (Some(provider), Some(owner)) = (outgoing, &native.owner) {
+        let request = ResetAccountConversationReq {
+            session_id: request.session_id,
+            provider_id: owner.provider_id.clone(),
+            account_id: owner.account_id.clone(),
+        };
+        call_void(
+            host,
+            &provider.service,
+            RESET_ACCOUNT_CONVERSATION,
+            &request,
+        )
+        .await?;
+    }
+    Ok(())
+}

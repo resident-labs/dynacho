@@ -1,6 +1,8 @@
 use nacho_contracts::llm::{ModelConfig, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
+pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
+
 pub const METHOD_STAGE_API_TURN: &str = "stage_api_turn";
 
 /// Concrete API target, before Rooms selects an account. Contains no credentials.

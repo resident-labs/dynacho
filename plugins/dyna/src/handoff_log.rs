@@ -75,7 +75,12 @@ async fn find_input<H: Host + ?Sized>(
         if let Some(event) = events.iter().find(|event| event.kind == "user_message") {
             return Ok(event.payload["content"]
                 .as_str()
-                .and_then(|text| text.get(..pending.prompt_bytes))
+                .and_then(|text| {
+                    let (prompt, suffix) = text.split_at_checked(pending.prompt_bytes)?;
+                    (suffix.is_empty()
+                        || (suffix.starts_with("\n\n[Attachments: ") && suffix.ends_with(']')))
+                    .then_some(prompt)
+                })
                 .filter(|text| digest(text) == pending.prompt_digest)
                 .map(|_| HandoffMark {
                     seq: event.seq,

@@ -5,8 +5,8 @@ use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::render_turn_ended;
 use dyna_room::settle::{NoticeKind, SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
-    Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal,
-    ReplyChannel, SessionId, SessionState, Surface, TurnCause, TurnOutcome,
+    Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
+    SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
 use nacho_contracts::agent::{LoopPhase, ResumeReq, TurnRes};
 use nacho_contracts::services;
@@ -28,8 +28,8 @@ use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp;
 use crate::stopped;
 use crate::store::{
-    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree_for_room,
-    put_kv, room_key, sess_key,
+    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids,
+    get_tree_for_room, put_kv, room_key, sess_key,
 };
 use crate::turn_handoff::{WakeAction, execute_resume_turn, run_initial_slice};
 pub(crate) use crate::waiting::compute_waits;
@@ -44,7 +44,6 @@ pub(crate) struct SettleRequest {
     pub final_text: String,
     pub error: String,
 }
-
 
 enum SliceStop {
     Continue,
@@ -72,6 +71,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     let Some((outcome, final_text, error)) = settled else {
         return Ok(());
     };
+    let _ = crate::handoff_state::finish(host, session_id, &turn_id).await;
     let settle_req = SettleRequest {
         room_id: room_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -314,7 +314,8 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     mut req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
     let outcome = if req.outcome == TurnOutcome::Failed
-        && let Some(commit) = crate::account_switch::settle_failed_switch(state, host, &mut req).await?
+        && let Some(commit) =
+            crate::account_switch::settle_failed_switch(state, host, &mut req).await?
     {
         commit
     } else {
@@ -352,6 +353,15 @@ pub(crate) async fn commit_settle<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
     let active = rt.value.active_turn.take();
+    if let Some(source) = &rt.value.switch_source
+        && let Ok(Some(admitted)) = crate::handoff_state::read(host, &req.session_id).await
+        && admitted.room_turn_id == req.turn_id
+        && admitted.delivery == crate::handoff_state::Delivery::Inline
+        && (admitted.binding.provider != source.provider_id
+            || admitted.binding.account != source.from_account_id)
+    {
+        rt.value.switch_source = None;
+    }
     let settle_meta = settle_meta(&tree, req);
     let settle_in =
         build_settle_input(host, &tree, &rt.value, active.as_ref(), &settle_meta).await?;
@@ -593,7 +603,9 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     let held = state.gate(&sess_key(session_id)).hold_owned().await;
     let found = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
     if let Some(mut rt) = found
-        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty() || !rt.replies_owed.is_empty())
+        && (rt.active_turn.is_some()
+            || !rt.open_deliveries.is_empty()
+            || !rt.replies_owed.is_empty())
     {
         rt.active_turn = None;
         rt.open_deliveries.clear();
@@ -651,10 +663,19 @@ async fn commit_recovery<H: Host + ?Sized>(
     };
     let (turn_posts, ended_posts) =
         load_turn_posts(host, room_id, session_id, Some(&active)).await?;
-    if turn_posts.is_empty() {
+    let dispatched =
+        crate::handoff_state::may_have_dispatched(host, session_id, &active.turn_id).await?;
+    if turn_posts.is_empty() && !dispatched {
         recover_unposted_orphan(host, &mut rt, &orphan).await
     } else {
-        recover_posted_orphan(host, &mut rt, &orphan, (turn_posts, ended_posts)).await
+        recover_posted_orphan(
+            host,
+            &mut rt,
+            &orphan,
+            (turn_posts, ended_posts),
+            dispatched,
+        )
+        .await
     }
 }
 
@@ -672,7 +693,7 @@ async fn recover_unposted_orphan<H: Host + ?Sized>(
             d.wake = true;
         }
     }
-    append_restart_notice(host, orphan).await?;
+    append_restart_notice(host, orphan, false).await?;
     rt.value.last_activity_ms = host.now_ms();
     rt.save(host).await?;
     Ok((true, !orphan.room_paused && !rt.value.paused))
@@ -683,6 +704,7 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
     rt: &mut Session,
     orphan: &Orphan<'_>,
     posts: (Vec<PostEvent>, Vec<String>),
+    dispatched: bool,
 ) -> Result<(bool, bool), HostError> {
     let (turn_posts, ended_posts) = posts;
     let mut turn_inputs = Vec::new();
@@ -704,9 +726,9 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
     let has_pending = has_pending_wake(&rt.value);
     let holds = resp::list_holds(host, orphan.session_id).await?;
     let needs_notice = ended_posts.is_empty()
-        && (!rt.value.replies_owed.is_empty() || has_pending || !holds.is_empty());
+        && (dispatched || !rt.value.replies_owed.is_empty() || has_pending || !holds.is_empty());
     if needs_notice {
-        append_restart_notice(host, orphan).await?;
+        append_restart_notice(host, orphan, dispatched).await?;
     }
     rt.value.last_activity_ms = host.now_ms();
     rt.save(host).await?;
@@ -753,6 +775,7 @@ fn reconcile_posted_owed(
 async fn append_restart_notice<H: Host + ?Sized>(
     host: &H,
     orphan: &Orphan<'_>,
+    dispatched: bool,
 ) -> Result<(), HostError> {
     let id = format!("{}_restart", orphan.active.turn_id);
     let seen = store::read_feed(host, orphan.room_id, orphan.active.start_feed_seq, None)
@@ -768,7 +791,11 @@ async fn append_restart_notice<H: Host + ?Sized>(
         from: Principal::Engine,
         surface: Surface::Engine,
         post: PostCreated {
-            text: RESTART_NOTICE_TEXT.to_owned(),
+            text: if dispatched {
+                "The host restarted after the previous turn began. Its outcome may be unknown; the original input was not submitted again.".to_owned()
+            } else {
+                RESTART_NOTICE_TEXT.to_owned()
+            },
             home: Conversation::Feed,
             mentions: vec![Principal::session(orphan.session_id)],
             context: String::new(),

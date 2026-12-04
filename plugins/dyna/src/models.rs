@@ -18,10 +18,7 @@ pub(crate) struct RoomsConfig {
     pub owner_utc_offset_minutes: i32,
 }
 
-pub(crate) fn box_runtime<'a>(
-    remote_runtime: Option<&'a str>,
-    host_name: &str,
-) -> Option<&'a str> {
+pub(crate) fn box_runtime<'a>(remote_runtime: Option<&'a str>, host_name: &str) -> Option<&'a str> {
     if host_name.trim() == "local" {
         return None;
     }
@@ -85,6 +82,8 @@ pub(crate) struct SessionRuntime {
     pub prepared_box: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_steers: Vec<SteerItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_source: Option<crate::account_switch::FreshSwitchRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_model_cache: Option<PreModelDelivery>,
 }

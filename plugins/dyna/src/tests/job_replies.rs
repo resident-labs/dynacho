@@ -164,6 +164,13 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
         .lock()
         .unwrap()
         .insert("test".to_owned(), "agent-cli".to_owned());
+    host.account_providers.lock().unwrap().push(
+        serde_json::from_value(json!({
+            "id":"mock", "name":"mock", "icon":"", "service":"service.mock.cli",
+            "runtime_id":"agent-cli"
+        }))
+        .unwrap(),
+    );
     *host.runtime_steer_reply.lock().unwrap() = Some(Ok(json!({ "queued": 1 })));
     job_notice(&state, &host, sid, "b", JobCompletionStatus::Finished).await;
     assert!(host.runtime_steers.lock().unwrap().is_empty());
