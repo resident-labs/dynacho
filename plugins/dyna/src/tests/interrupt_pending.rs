@@ -183,8 +183,12 @@ async fn a_message_not_newer_than_since_ms_does_not_interrupt() {
         owner
     );
     assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_000_000)).await,
+        interrupt_since(&rig, &sid, Some(1_699_999_999_999)).await,
         owner
+    );
+    assert_eq!(
+        interrupt_since(&rig, &sid, Some(1_700_000_000_000)).await,
+        Value::Null
     );
     assert_eq!(
         interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
@@ -228,6 +232,7 @@ async fn an_acp_session_hears_only_a_message_newer_than_since_ms() {
         interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
         Value::Null
     );
+    rig.host.set_now_ms(1_700_000_010_000);
     owner_says(&rig, &sid, "again").await;
     assert_eq!(
         interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,

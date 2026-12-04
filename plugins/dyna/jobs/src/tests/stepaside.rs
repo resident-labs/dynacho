@@ -57,7 +57,10 @@ async fn the_wait_runs_in_two_second_slices_that_carry_the_session_id() {
     );
     assert!(sessions[0].is_none());
     assert_eq!(host.interrupt_calls().len(), 16);
-    assert_eq!(host.interrupt_calls()[0], json!({ "session_id": "s1" }));
+    assert_eq!(
+        host.interrupt_calls()[0],
+        json!({ "session_id": "s1", "since_ms": 1_000_000 })
+    );
 }
 
 #[tokio::test]
@@ -98,7 +101,7 @@ async fn a_background_job_is_not_touched_by_a_later_stop_or_message() {
     let (state, host) = rig();
     tool((&state, &host), "s1", "run_command", args()).await;
     let first = host.started()[0].clone();
-    host.set_interrupt("The owner");
+    host.interrupt_after_launch("The owner");
     host.cancel_slices(1);
     let second = tool((&state, &host), "s1", "run_command", args()).await;
     assert!(second.output.contains("sent you a message"));

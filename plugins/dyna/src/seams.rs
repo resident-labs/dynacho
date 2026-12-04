@@ -224,6 +224,7 @@ async fn interrupt_pending<H: Host + ?Sized>(
         host,
         InterruptReq {
             session_id: req.session_id,
+            since_ms: req.since_ms,
         },
     )
     .await?;
@@ -242,6 +243,7 @@ async fn link_interrupt<H: Host + ?Sized>(
         host,
         InterruptPendingReq {
             session_id: env.session_id,
+            since_ms: None,
         },
     )
     .await

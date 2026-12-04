@@ -10,6 +10,8 @@ use crate::store::get_session_room;
 #[derive(Debug, Deserialize)]
 pub(crate) struct InterruptReq {
     pub session_id: String,
+    #[serde(default)]
+    pub since_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +59,9 @@ pub(crate) async fn interrupt_pending<H: Host + ?Sized>(
     };
     let entries = pending_entries(host, &room_id, session_id, true).await?;
     let room = load_tree(host, &room_id).await?;
-    let from = entries.iter().find_map(|e| sender_of(&room, session_id, e));
+    let from = entries
+        .iter()
+        .filter(|e| req.since_ms.is_none_or(|since| e.created_at_ms > since))
+        .find_map(|e| sender_of(&room, session_id, e));
     Ok(InterruptRes { from })
 }

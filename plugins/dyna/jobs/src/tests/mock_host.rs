@@ -390,6 +390,20 @@ impl MockHost {
         }
     }
 
+    fn pending(s: &mut MockState, input: Value) -> Value {
+        s.interrupt_calls.push(input.clone());
+        let reason = s.interrupt.clone().filter(|_| {
+            s.interrupt_ms
+                .zip(input["since_ms"].as_i64())
+                .is_none_or(|(at, since)| at > since)
+        });
+        serde_json::to_value(InterruptPendingRes {
+            pending: reason.is_some(),
+            reason,
+        })
+        .unwrap()
+    }
+
     fn post_message(s: &mut MockState, reason: &str) {
         s.now_ms += 1;
         s.interrupt = Some(reason.to_owned());
@@ -709,19 +723,7 @@ impl MockHost {
                     ..SessionTreeNode::default()
                 })
             }
-            (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => {
-                s.interrupt_calls.push(input.clone());
-                let reason = s.interrupt.clone().filter(|_| {
-                    s.interrupt_ms
-                        .zip(input["since_ms"].as_i64())
-                        .is_none_or(|(at, since)| at > since)
-                });
-                Ok(serde_json::to_value(InterruptPendingRes {
-                    pending: reason.is_some(),
-                    reason,
-                })
-                .unwrap())
-            }
+            (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => Ok(Self::pending(&mut s, input)),
             _ => Err(HostError::new(
                 "unknown_service",
                 format!("{service}.{method}"),

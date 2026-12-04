@@ -123,15 +123,27 @@ async fn interrupt_pending_ignores_non_waking_owner_delivery() {
     folded.save(&host).await.unwrap();
     drop(folded);
 
-    let res = interrupt::interrupt_pending(&host, InterruptReq { session_id: sid.clone() })
-        .await
-        .unwrap();
+    let res = interrupt::interrupt_pending(
+        &host,
+        InterruptReq {
+            session_id: sid.clone(),
+            since_ms: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(res.from.is_none());
 
     append_non_waking_owner_post(&host, &room_id, &sid, "ev_unread", "unread quiet").await;
-    let res = interrupt::interrupt_pending(&host, InterruptReq { session_id: sid.clone() })
-        .await
-        .unwrap();
+    let res = interrupt::interrupt_pending(
+        &host,
+        InterruptReq {
+            session_id: sid.clone(),
+            since_ms: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(res.from.is_none());
 
     let owner = pending::owner_pending(
