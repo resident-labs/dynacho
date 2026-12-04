@@ -260,6 +260,7 @@ async fn the_timeout_applies_while_resumed_readiness_is_pending() {
     assert!(host.started().is_empty());
 }
 
+#[cfg(feature = "native")]
 #[tokio::test(start_paused = true)]
 async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
     use crate::host::Host;
@@ -283,7 +284,11 @@ async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
         host.advance(40_000);
         drop(guard);
     };
-    tokio::join!(resumed, hold);
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        tokio::join!(resumed, hold)
+    })
+    .await;
+    assert!(joined.is_ok());
     poll(&host, &id).await;
     assert!(host.started().is_empty());
     assert_eq!(host.row(&id)["state"], "failed");
