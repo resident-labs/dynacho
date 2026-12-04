@@ -316,7 +316,7 @@ impl SwitchingRoom {
             "invoke_tool",
             json!({
                 "session_id": self.sid, "tool_name": "history",
-                "arguments": {"action": "read", "seq": seq}
+                "arguments": {"action": "read", "after_seq": null, "seq": seq, "offset": null}
             }),
         )
         .await;

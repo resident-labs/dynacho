@@ -200,7 +200,12 @@ fn assert_b_wire(dir: &Path, native_session_id: &str) {
 }
 
 async fn assert_private_history(kernel: &Kernel, sid: &str) {
-    let page = read_history(kernel, sid, json!({"action": "read", "after_seq": 0})).await;
+    let page = read_history(
+        kernel,
+        sid,
+        json!({"action": "list", "after_seq": 0, "seq": null, "offset": null}),
+    )
+    .await;
     assert_eq!(
         page["next_after_seq"],
         Value::Null,
@@ -209,8 +214,12 @@ async fn assert_private_history(kernel: &Kernel, sid: &str) {
     let mut user_inputs = Vec::new();
     for entry in page["items"].as_array().unwrap() {
         if entry["kind"] == "user_message" {
-            let item =
-                read_history(kernel, sid, json!({"action": "read", "seq": entry["seq"]})).await;
+            let item = read_history(
+                kernel,
+                sid,
+                json!({"action": "read", "after_seq": null, "seq": entry["seq"], "offset": null}),
+            )
+            .await;
             user_inputs.push(item["text"].as_str().unwrap().to_owned());
         }
     }
