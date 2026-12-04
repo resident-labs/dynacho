@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ModelConfig;
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_contracts::topics;
 use serde_json::json;
 
@@ -235,6 +236,37 @@ async fn run_external_turn_honors_pre_turn_account_id() {
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
     let managed = state.supervisor.get("ses_acct").unwrap();
     assert_eq!(managed.account_id, "acct_from_hook");
+}
+
+#[tokio::test]
+async fn explicit_default_account_uses_cli_account_discovery() {
+    let host = FakeHost::new();
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state("ext_default", vec![FakeVendor::arc("fake-agy", true)], log);
+    std::fs::create_dir_all(state.account_dir("fake-agy", "discovered")).unwrap();
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            external_req(
+                "ses_default",
+                "fake-agy",
+                "hi",
+                Some(DEFAULT_ACCOUNT_ID),
+                None,
+            ),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error, None);
+    assert_eq!(
+        state.supervisor.get("ses_default").unwrap().account_id,
+        "discovered"
+    );
+    assert!(!state.account_dir("fake-agy", DEFAULT_ACCOUNT_ID).exists());
 }
 
 #[tokio::test]
