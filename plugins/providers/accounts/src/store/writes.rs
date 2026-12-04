@@ -10,7 +10,7 @@ use super::keys::{
 };
 use super::{
     AccountRecord, AccountStore, MIGRATED_ACP_AGENT_KEY, MIGRATED_MODEL_POOL_KEY, NAMESPACE,
-    StoreError, StoredLimit, not_found,
+    PauseIdentity, StoreError, StoredLimit, not_found,
 };
 
 impl AccountStore {
@@ -19,6 +19,7 @@ impl AccountStore {
         req: UpsertAccountReq,
         now: i64,
     ) -> Result<AccountRecord, StoreError> {
+        let _guard = self.lifecycle_write.lock().await;
         let created_at = self
             .get_account(&req.id)?
             .map_or(now, |existing| existing.created_at);
@@ -37,6 +38,7 @@ impl AccountStore {
     }
 
     pub async fn put_record(&self, record: AccountRecord) -> Result<AccountRecord, StoreError> {
+        let _guard = self.lifecycle_write.lock().await;
         self.write_account(&record).await?;
         self.replace(record)
     }
@@ -48,6 +50,7 @@ impl AccountStore {
         reason: Option<String>,
         now: i64,
     ) -> Result<AccountRecord, StoreError> {
+        let _guard = self.lifecycle_write.lock().await;
         let current = self
             .get_account(account_id)?
             .ok_or_else(|| not_found(account_id))?;
@@ -61,7 +64,32 @@ impl AccountStore {
         self.replace(updated)
     }
 
+    pub async fn resume_quarantined(
+        &self,
+        account_id: &str,
+        expected: &PauseIdentity,
+        now: i64,
+        clear_runtime: impl FnOnce() -> Result<(), StoreError>,
+    ) -> Result<AccountRecord, StoreError> {
+        let _guard = self.lifecycle_write.lock().await;
+        let current = self
+            .get_account(account_id)?
+            .ok_or_else(|| not_found(account_id))?;
+        verify_quarantined_pause(&current, expected)?;
+        self.clear_limit(account_id).await?;
+        clear_runtime()?;
+        let updated = AccountRecord {
+            state: AccountState::Active,
+            reason: None,
+            updated_at: now,
+            ..current
+        };
+        self.write_state(&updated).await?;
+        self.replace(updated)
+    }
+
     pub async fn delete_account(&self, id: &str) -> Result<AccountRecord, StoreError> {
+        let _guard = self.lifecycle_write.lock().await;
         let removed = self.get_account(id)?.ok_or_else(|| not_found(id))?;
         self.delete(&account_key(id)).await?;
         self.delete(&state_key(id)).await?;
@@ -272,4 +300,35 @@ impl AccountStore {
             .insert(record.id.clone(), record.clone());
         Ok(record)
     }
+}
+
+fn verify_quarantined_pause(
+    current: &AccountRecord,
+    expected: &PauseIdentity,
+) -> Result<(), StoreError> {
+    match current.state {
+        AccountState::Quarantined => {}
+        AccountState::SignInExpired => {
+            return Err(StoreError::StateConflict(
+                "This account is signed out. Reconnect to resume.".to_owned(),
+            ));
+        }
+        AccountState::Staged => {
+            return Err(StoreError::StateConflict(
+                "This account is still being set up.".to_owned(),
+            ));
+        }
+        AccountState::Active => {
+            return Err(StoreError::StateConflict(
+                "This account is no longer paused.".to_owned(),
+            ));
+        }
+    }
+    if current.updated_at != expected.updated_at || current.reason != expected.reason {
+        return Err(StoreError::StateConflict(
+            "This account's pause state changed. Review the updated status and try again."
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }

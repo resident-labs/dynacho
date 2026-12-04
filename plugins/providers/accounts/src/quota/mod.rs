@@ -13,7 +13,7 @@ use dyna_accounts_contracts::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::store::{AccountRecord, AccountStore, StoreError, StoredLimit};
+use crate::store::{AccountRecord, AccountStore, PauseIdentity, StoreError, StoredLimit};
 use rank::{
     AccountRank, QuotaHealth, RoutingPolicy, canonical_model_key, compare_ranks, compute_rank,
     quota_window_applies, reading_is_current, reading_is_fresh,
@@ -174,6 +174,25 @@ impl QuotaRouter {
 
     pub async fn clear_limit(&self, account_id: &str) -> Result<(), QuotaError> {
         self.store.clear_limit(account_id).await?;
+        self.clear_runtime_limits(account_id)
+    }
+
+    pub async fn resume_quarantined(
+        &self,
+        account_id: &str,
+        expected: &PauseIdentity,
+        now_secs: i64,
+    ) -> Result<AccountRecord, QuotaError> {
+        self.store
+            .resume_quarantined(account_id, expected, now_secs, || {
+                self.clear_runtime_limits(account_id)
+                    .map_err(|_| StoreError::LockPoisoned)
+            })
+            .await
+            .map_err(QuotaError::Store)
+    }
+
+    fn clear_runtime_limits(&self, account_id: &str) -> Result<(), QuotaError> {
         let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
         if let Some(reading) = state.readings.get_mut(account_id) {
             reading

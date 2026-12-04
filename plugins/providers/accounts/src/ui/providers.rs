@@ -8,8 +8,9 @@ use nacho_contracts::ui::{
 use serde_json::{Value, json};
 
 use super::{
-    ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_SET_PREFERRED,
-    ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_START, AccountRef, AccountsView, SourcePending, panels,
+    ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_RESUME_PAUSED,
+    ACTION_SET_PREFERRED, ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_START, AccountRef, AccountsView,
+    SourcePending, panels,
 };
 use crate::ui::item_badge;
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
@@ -51,6 +52,9 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
         .map(|provider| connect_row(view, pending, provider))
         .collect();
     let panel_shown = connected.iter().chain(&available).any(|row| row.expanded);
+    if !panel_shown && let Some(error) = &view.ui.error {
+        children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
+    }
     if !connected.is_empty() {
         let heading = format!("CONNECTED · {}", connected.len());
         children.push(provider_group(&heading, connected));
@@ -59,9 +63,6 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
         children.push(empty_providers_group());
     } else {
         children.push(provider_group("AVAILABLE", available));
-    }
-    if !panel_shown && let Some(error) = &view.ui.error {
-        children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
     nodes::boxed(
         NodeStyle {
@@ -200,17 +201,9 @@ fn account_controls(
         ];
         return (Vec::new(), confirm);
     }
-    let mut controls = Vec::new();
-    if item.actions.contains(&AccountAction::ClearLimit) {
-        controls.push(
-            account_button(item, "try-again", ACTION_CLEAR_LIMIT, target.clone())
-                .icon("rotate-ccw")
-                .label("Try again")
-                .tooltip("Use this account again before its limit resets")
-                .variant(ButtonVariant::Secondary)
-                .build(),
-        );
-    }
+    let controls: Vec<UiNode> = try_again_control(view, provider, item, &target)
+        .into_iter()
+        .collect();
     let mut trailing: Vec<UiNode> = preferred_control(provider, item, &target)
         .into_iter()
         .collect();
@@ -224,6 +217,38 @@ fn account_controls(
         );
     }
     (controls, trailing)
+}
+
+fn try_again_control(
+    view: &AccountsView,
+    provider: &AccountProvider,
+    item: &AccountItem,
+    target: &Value,
+) -> Option<UiNode> {
+    if let Some(pause) = view.paused.get(&item.id) {
+        let resume_payload = json!({
+            "service": &provider.service,
+            "account_id": &item.id,
+            "updated_at": pause.updated_at,
+            "reason": &pause.reason,
+        });
+        return Some(
+            account_button(item, "try-again", ACTION_RESUME_PAUSED, resume_payload)
+                .icon("rotate-ccw")
+                .label("Try again")
+                .tooltip("Resume this account and make it eligible again")
+                .variant(ButtonVariant::Secondary)
+                .build(),
+        );
+    }
+    item.actions.contains(&AccountAction::ClearLimit).then(|| {
+        account_button(item, "try-again", ACTION_CLEAR_LIMIT, target.clone())
+            .icon("rotate-ccw")
+            .label("Try again")
+            .tooltip("Make this account eligible to try again now")
+            .variant(ButtonVariant::Secondary)
+            .build()
+    })
 }
 
 fn preferred_control(

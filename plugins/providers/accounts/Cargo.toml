@@ -14,8 +14,7 @@ nacho-kernel = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-
-[dev-dependencies]
+time = { version = "0.3", default-features = false }
 tokio = { workspace = true }
 
 [lints]

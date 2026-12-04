@@ -4,6 +4,8 @@ pub(crate) mod providers;
 
 pub(crate) use actions::handles;
 
+use std::collections::HashMap;
+
 use dyna_accounts_contracts::{
     self as contracts, AccountAction, AccountItem, AccountProvider, AccountState, PendingSignIn,
     ProviderCapability, SignInPendingRes, WindowStatus,
@@ -14,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::quota::now_unix_secs;
-use crate::quota::status::{format_hhmm, reading_windows};
-use crate::store::AccountRecord;
+use crate::quota::status::{format_retry_time, reading_windows};
+use crate::store::{AccountRecord, PauseIdentity, StoredLimit};
 use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
@@ -32,6 +34,7 @@ pub(crate) const ACTION_REMOVE_KEEP: &str = "accounts.remove_keep";
 pub(crate) const ACTION_REMOVE: &str = "accounts.remove";
 pub(crate) const ACTION_SET_PREFERRED: &str = "accounts.set_preferred";
 pub(crate) const ACTION_CLEAR_LIMIT: &str = "accounts.clear_limit";
+pub(crate) const ACTION_RESUME_PAUSED: &str = "accounts.resume_paused";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourcePending {
@@ -54,6 +57,7 @@ pub(crate) struct AccountsUi {
 pub(crate) struct AccountsView {
     pub providers: Vec<AccountProvider>,
     pub accounts: Vec<AccountItem>,
+    pub paused: HashMap<String, PauseIdentity>,
     pub pending: Option<SourcePending>,
     pub ui: AccountsUi,
 }
@@ -113,10 +117,20 @@ impl DynaAccountsPlugin {
         let providers = self.registry.list().unwrap_or_default();
         let now = now_unix_secs();
         let records = self.store.list_accounts(None).unwrap_or_default();
+        let mut paused = HashMap::new();
         let accounts = records
             .iter()
             .filter_map(|record| {
                 let provider = providers.iter().find(|p| p.id == record.provider_id)?;
+                if record.state == AccountState::Quarantined {
+                    paused.insert(
+                        record.id.clone(),
+                        PauseIdentity {
+                            updated_at: record.updated_at,
+                            reason: record.reason.clone(),
+                        },
+                    );
+                }
                 Some(self.build_account_item(provider, record, now))
             })
             .collect();
@@ -124,6 +138,7 @@ impl DynaAccountsPlugin {
         AccountsView {
             providers,
             accounts,
+            paused,
             pending,
             ui: self.accounts_ui(),
         }
@@ -140,13 +155,12 @@ impl DynaAccountsPlugin {
             .get_preference(&record.provider_id)
             .ok()
             .flatten();
-        let limit_until = self
+        let active_limit = self
             .store
             .get_limit(&record.id)
             .ok()
             .flatten()
-            .map(|l| l.until)
-            .filter(|&until| until > now);
+            .filter(|limit| limit.until > now);
         let usage = provider
             .capabilities
             .contains(&ProviderCapability::Usage)
@@ -154,7 +168,8 @@ impl DynaAccountsPlugin {
                 let reading = self.quota.get_reading(&record.id, now).ok().flatten();
                 reading_windows(reading.as_ref(), now)
             });
-        let (actions, state_detail) = item_actions_and_detail(provider, record, limit_until);
+        let (actions, state_detail) =
+            item_actions_and_detail(provider, record, active_limit.as_ref(), now);
         AccountItem {
             id: record.id.clone(),
             provider_id: record.provider_id.clone(),
@@ -186,10 +201,31 @@ impl DynaAccountsPlugin {
     }
 }
 
+fn non_empty_reason(reason: Option<&str>) -> Option<String> {
+    reason
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn limit_detail(limit: &StoredLimit, now: i64) -> String {
+    let when = format_retry_time(limit.until, now);
+    match limit
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        Some(model) => format!("Quota reached ({model}) · eligible to try again {when}"),
+        None => format!("Quota reached · eligible to try again {when}"),
+    }
+}
+
 fn item_actions_and_detail(
     provider: &AccountProvider,
     record: &AccountRecord,
-    limit_until: Option<i64>,
+    active_limit: Option<&StoredLimit>,
+    now: i64,
 ) -> (Vec<AccountAction>, Option<String>) {
     let mut actions = vec![AccountAction::Remove];
     if matches!(
@@ -200,21 +236,19 @@ fn item_actions_and_detail(
     }
     let detail = match record.state {
         AccountState::Active => {
-            if let Some(until) = limit_until {
+            if let Some(limit) = active_limit {
                 actions.push(AccountAction::ClearLimit);
-                Some(format!("limit reached, resumes {}", format_hhmm(until)))
+                Some(limit_detail(limit, now))
             } else {
                 None
             }
         }
         AccountState::Staged => None,
-        AccountState::SignInExpired => record
-            .reason
-            .clone()
+        AccountState::SignInExpired => non_empty_reason(record.reason.as_deref())
             .or_else(|| Some("Sign-in expired".to_owned())),
-        AccountState::Quarantined => record.reason.clone().or_else(|| {
+        AccountState::Quarantined => non_empty_reason(record.reason.as_deref()).or_else(|| {
             Some(format!(
-                "Paused after {} refused it. Reconnect to resume.",
+                "Paused after {} refused it. Try again or reconnect.",
                 provider.name
             ))
         }),

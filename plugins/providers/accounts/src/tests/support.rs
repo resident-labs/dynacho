@@ -9,6 +9,7 @@ use nacho_contracts::storage::{KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListR
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::{DynaAccountsPlugin, SERVICE_NAME};
 
@@ -29,14 +30,60 @@ impl EventLog {
     }
 }
 
+pub(crate) struct PutBarrier {
+    pub(crate) entered: Arc<Notify>,
+    pub(crate) release: Arc<Notify>,
+}
+
+struct PutHold {
+    prefix: String,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
 pub(crate) struct FakeStorage {
     entries: Mutex<HashMap<(String, String), Value>>,
+    fail_put_prefix: Mutex<Option<String>>,
+    fail_delete_prefix: Mutex<Option<String>>,
+    hold_put: Mutex<Option<PutHold>>,
 }
 
 impl FakeStorage {
     pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            fail_put_prefix: Mutex::new(None),
+            fail_delete_prefix: Mutex::new(None),
+            hold_put: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn set_fail_put_prefix(&self, prefix: Option<&str>) {
+        *self.fail_put_prefix.lock().unwrap() = prefix.map(str::to_owned);
+    }
+
+    pub(crate) fn set_fail_delete_prefix(&self, prefix: Option<&str>) {
+        *self.fail_delete_prefix.lock().unwrap() = prefix.map(str::to_owned);
+    }
+
+    pub(crate) fn hold_next_put(&self, prefix: &str) -> PutBarrier {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.hold_put.lock().unwrap() = Some(PutHold {
+            prefix: prefix.to_owned(),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        PutBarrier { entered, release }
+    }
+
+    fn take_hold(&self, key: &str) -> Option<(Arc<Notify>, Arc<Notify>)> {
+        let mut guard = self.hold_put.lock().unwrap();
+        if guard.as_ref().is_some_and(|h| key.starts_with(&h.prefix)) {
+            let hold = guard.take()?;
+            Some((hold.entered, hold.release))
+        } else {
+            None
         }
     }
 
@@ -53,11 +100,27 @@ impl FakeStorage {
             }
             "kv_put" => {
                 let req: KvPutReq = input.parse_json()?;
+                if let Some(prefix) = self.fail_put_prefix.lock().unwrap().as_deref()
+                    && req.key.starts_with(prefix)
+                {
+                    return Err(KernelError::plugin(
+                        "storage_failed",
+                        "simulated write failure",
+                    ));
+                }
                 self.locked().insert((req.namespace, req.key), req.value);
                 Ok(Payload::empty())
             }
             "kv_delete" => {
                 let req: KvDeleteReq = input.parse_json()?;
+                if let Some(prefix) = self.fail_delete_prefix.lock().unwrap().as_deref()
+                    && req.key.starts_with(prefix)
+                {
+                    return Err(KernelError::plugin(
+                        "storage_failed",
+                        "simulated delete failure",
+                    ));
+                }
                 self.locked().remove(&(req.namespace, req.key));
                 Ok(Payload::empty())
             }
@@ -106,7 +169,16 @@ impl PluginInstance for FakeStorage {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move { self.call(method, input) })
+        Box::pin(async move {
+            if method == "kv_put"
+                && let Ok(req) = input.parse_json::<KvPutReq>()
+                && let Some((entered, release)) = self.take_hold(&req.key)
+            {
+                entered.notify_one();
+                release.notified().await;
+            }
+            self.call(method, input)
+        })
     }
 }
 
@@ -307,6 +379,14 @@ impl TestHost {
         };
         self.call(contracts::UPSERT_ACCOUNT, serde_json::to_value(req).unwrap())
             .await;
+    }
+
+    pub(crate) async fn set_state(&self, id: &str, state: AccountState, reason: Option<&str>) {
+        self.call(
+            contracts::SET_ACCOUNT_STATE,
+            json!({ "account_id": id, "state": state, "reason": reason }),
+        )
+        .await;
     }
 }
 

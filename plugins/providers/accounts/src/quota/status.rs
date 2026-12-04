@@ -1,4 +1,5 @@
 use dyna_accounts_contracts::{QuotaReading, QuotaWindow, WindowStatus};
+use time::OffsetDateTime;
 
 use super::REFUSAL_WINDOW_SECS;
 use super::rank::window_counts;
@@ -48,9 +49,32 @@ pub(crate) fn reading_windows(reading: Option<&QuotaReading>, now: i64) -> Vec<W
         .unwrap_or_default()
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 pub(crate) fn format_hhmm(unix_secs: i64) -> String {
     let secs = unix_secs.rem_euclid(86_400);
     let hours = secs / 3600;
     let mins = (secs % 3600) / 60;
     format!("{hours:02}:{mins:02}")
+}
+
+pub(crate) fn format_retry_time(until_secs: i64, now_secs: i64) -> String {
+    let (Ok(until), Ok(now)) = (
+        OffsetDateTime::from_unix_timestamp(until_secs),
+        OffsetDateTime::from_unix_timestamp(now_secs),
+    ) else {
+        return format!("{} UTC", format_hhmm(until_secs));
+    };
+    let hhmm = format!("{:02}:{:02}", until.hour(), until.minute());
+    if until.date() == now.date() {
+        return format!("{hhmm} UTC");
+    }
+    let month = MONTHS[usize::from(u8::from(until.month()).saturating_sub(1))];
+    if until.year() == now.year() {
+        format!("{month} {}, {hhmm} UTC", until.day())
+    } else {
+        format!("{month} {}, {}, {hhmm} UTC", until.day(), until.year())
+    }
 }

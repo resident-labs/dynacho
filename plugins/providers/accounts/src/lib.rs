@@ -479,6 +479,7 @@ fn store_to_kernel_err(err: StoreError) -> KernelError {
     let code = match &err {
         StoreError::NotFound(_) => "not_found",
         StoreError::ProviderMismatch { .. } => "provider_mismatch",
+        StoreError::StateConflict(_) => "state_conflict",
         StoreError::Storage(_)
         | StoreError::Encode(_)
         | StoreError::NotMounted

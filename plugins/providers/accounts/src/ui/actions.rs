@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use dyna_accounts_contracts::{self as contracts, SignInStep};
+use dyna_accounts_contracts::{self as contracts, AccountState, SignInStep};
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use nacho_kernel::{KernelError, Payload};
 use serde::Deserialize;
@@ -8,12 +8,15 @@ use serde_json::{Value, json};
 
 use super::panels::{input_field, label_field};
 use super::{
-    ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_SET_PREFERRED,
-    ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_FINISH, ACTION_SIGNIN_START, AccountRef,
+    ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_RESUME_PAUSED,
+    ACTION_SET_PREFERRED, ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_FINISH, ACTION_SIGNIN_START,
+    AccountRef,
 };
 use crate::DynaAccountsPlugin;
+use crate::quota::now_unix_secs;
+use crate::store::PauseIdentity;
 
-const ACTIONS: [&str; 8] = [
+const ACTIONS: [&str; 9] = [
     ACTION_SIGNIN_START,
     ACTION_SIGNIN_FINISH,
     ACTION_SIGNIN_CANCEL,
@@ -22,6 +25,7 @@ const ACTIONS: [&str; 8] = [
     ACTION_REMOVE,
     ACTION_SET_PREFERRED,
     ACTION_CLEAR_LIMIT,
+    ACTION_RESUME_PAUSED,
 ];
 
 pub(crate) fn handles(action_id: &str) -> bool {
@@ -46,6 +50,14 @@ struct Target {
 struct Preferred {
     account_id: String,
     preferred: bool,
+}
+
+#[derive(Deserialize)]
+struct ResumePaused {
+    account_id: String,
+    updated_at: i64,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -118,6 +130,7 @@ impl DynaAccountsPlugin {
             ACTION_REMOVE => self.ui_remove().await,
             ACTION_SET_PREFERRED => self.ui_set_preferred(parse(payload)?).await,
             ACTION_CLEAR_LIMIT => self.ui_clear_limit(parse(payload)?).await,
+            ACTION_RESUME_PAUSED => self.ui_resume_paused(parse(payload)?).await,
             other => Err(format!("unsupported action {other}")),
         }
     }
@@ -205,8 +218,41 @@ impl DynaAccountsPlugin {
     }
 
     async fn ui_clear_limit(&self, target: Target) -> Result<(), String> {
-        self.clear_limit_internal(&target.account_id)
+        let Some(account) = self
+            .store
+            .get_account(&target.account_id)
+            .map_err(|err| err.to_string())?
+        else {
+            return Err(format!("Account '{}' was not found.", target.account_id));
+        };
+        match account.state {
+            AccountState::Active => self
+                .clear_limit_internal(&target.account_id)
+                .await
+                .map_err(message),
+            AccountState::Quarantined => Err(
+                "This account is paused. Review its status and use Try again to resume it."
+                    .to_owned(),
+            ),
+            AccountState::SignInExpired => {
+                Err("This account is signed out. Reconnect to resume.".to_owned())
+            }
+            AccountState::Staged => Err("This account is still being set up.".to_owned()),
+        }
+    }
+
+    async fn ui_resume_paused(&self, resume: ResumePaused) -> Result<(), String> {
+        let expected = PauseIdentity {
+            updated_at: resume.updated_at,
+            reason: resume.reason,
+        };
+        self.quota
+            .resume_quarantined(&resume.account_id, &expected, now_unix_secs())
             .await
-            .map_err(message)
+            .map(|_| ())
+            .map_err(|err| match err {
+                crate::quota::QuotaError::Store(store_err) => store_err.to_string(),
+                other => other.to_string(),
+            })
     }
 }
