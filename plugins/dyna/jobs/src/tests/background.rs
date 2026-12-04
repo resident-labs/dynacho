@@ -71,7 +71,6 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert!(text.ends_with(&format!("full output: /tmp/dyna-jobs/{id}/out")));
     assert_eq!(host.row(&id)["state"], "done");
     assert_eq!(host.row(&id)["woken"], true);
-    // Rooms releases the hold when it claims the notice, not when it is queued.
     assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
     poll(&host, &id).await;
     assert_eq!(host.notices().len(), 1);
@@ -295,8 +294,6 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
         let racing = async {
             pause.entered.notified().await;
             if !cancel_wins {
-                // A second poll records the natural exit while the first
-                // poll is in flight. Explicit cancellation must now fail.
                 poll(&host, &id).await;
                 assert_eq!(host.row(&id)["state"], "done");
             }
@@ -315,7 +312,6 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
             pause.resume.notify_one();
         };
         tokio::join!(poll(&host, &id), racing);
-        // Reap a winning cancel, and retry a terminal poll in both cases.
         poll(&host, &id).await;
         poll(&host, &id).await;
         let notices = host.notices();

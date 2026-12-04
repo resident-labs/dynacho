@@ -408,9 +408,6 @@ async fn persist_closed_sessions<H: Host + ?Sized>(
     put_tree(host, room_id, tree).await?;
     for (id, rt) in runtimes {
         rt.save(host).await?;
-        // The close is durable and the session gate still excludes handoff.
-        // A failed discard must not prevent closed callbacks from reaping jobs.
-        // Startup reconciliation finishes cleanup for this closed ID.
         let _ = resp::discard_job_holds(host, id).await;
     }
     Ok(())

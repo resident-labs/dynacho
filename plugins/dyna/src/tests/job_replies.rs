@@ -123,8 +123,6 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].id, "b");
 
-    // ACP can acknowledge a steer without reading it before settling. B has
-    // to stay in the inbox until a room turn claims it.
     host.profile_runtimes
         .lock()
         .unwrap()
@@ -471,7 +469,6 @@ async fn startup_discards_waits_and_debt_for_a_durably_closed_id() {
         1
     );
 
-    // Simulate interruption after writing the tree but before runtime and wait cleanup.
     let mut tree = ops::load_tree(&host, room).await.unwrap();
     tree.sessions.get_mut(sid).unwrap().state = SessionState::Closed;
     store::put_tree(&host, room, &tree).await.unwrap();

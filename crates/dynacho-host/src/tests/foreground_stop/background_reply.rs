@@ -143,7 +143,6 @@ async fn idle_cancellation_uses_the_owed_dm_route_once() {
     let rejected: InvokeToolRes = call(kernel, services::TOOLS, "invoke", cancel).await;
     assert!(!rejected.ok, "an already terminal job cannot cancel again");
 
-    // Post after cancellation settles: this answer must not inherit stale DM debt.
     let _: Value = call(
         kernel,
         ROOMS,

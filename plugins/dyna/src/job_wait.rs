@@ -63,8 +63,6 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     let Some(room_id) = store::get_session_room(host, session_id).await? else {
         return Ok(skipped);
     };
-    // Order the append against close. Neither an address nor the current
-    // holder of a responsibility can retarget an execution result.
     let session = state.gate(&store::sess_key(session_id)).hold_owned().await;
     let tree = ops::load_tree(host, &room_id).await?;
     let Some(target) = tree
@@ -94,7 +92,6 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
         )
         .await;
     } else if woke {
-        // Scheduling a room turn leaves the input pending until claim.
         host.spawn_wake(room_id, session_id.clone());
     }
     redraw::emit_ui_updated(host, "post_created").await;

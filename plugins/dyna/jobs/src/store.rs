@@ -172,8 +172,6 @@ pub(crate) async fn begin_background(
     if !job.state.in_flight() {
         return Ok(None);
     }
-    // Register the wait before the job can finish or be cancelled. Reuse the
-    // row's existing gate, which also orders completion and cancellation.
     if !job.wake_on_completion {
         job.wake_on_completion = true;
         put_job(host, &job).await?;

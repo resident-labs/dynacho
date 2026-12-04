@@ -66,7 +66,6 @@ impl StopFixture {
                     exit_code = 124;
                     ""
                 } else if command.starts_with("tail -c ") {
-                    // "shell result\n" in the shell protocol's base64 output.
                     "c2hlbGwgcmVzdWx0Cg=="
                 } else if command.contains("kill -KILL \"-$pid\"") {
                     self.stop_probes.fetch_add(1, Ordering::SeqCst);

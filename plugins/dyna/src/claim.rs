@@ -49,7 +49,6 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.turn = Some(claim.turn_id.to_owned());
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
-            // Once taken into room input, this result no longer holds up its reply.
             if let Some(NoticeKind::JobCompletion(job)) = &entry.notice_kind {
                 resp::release(host, claim.viewer, resp::KIND_JOB, &job.id).await?;
             }

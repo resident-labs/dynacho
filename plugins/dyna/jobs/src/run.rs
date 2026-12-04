@@ -453,7 +453,6 @@ async fn background(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let moved = begin_background(host, &job.id).await;
-    // Even if hold registration fails, the job has to be polled and reaped.
     if !matches!(moved, Ok(None)) {
         schedule(
             host,

@@ -44,7 +44,6 @@ pub struct JobWait {
     pub id: String,
     pub label: String,
     pub transition: JobWaitTransition,
-    // A Cancelled hook response sets this if the room still awaits the result.
     #[serde(default)]
     pub waiting: bool,
 }
