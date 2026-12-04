@@ -150,9 +150,11 @@ async fn activity_stays_off_acp_wire_on_warm_turn_and_native_resume() {
     drop(host);
 
     let host = boot_with_fake_cli(dir.path(), CLI).await;
+    upsert_account(&host, ACCOUNT, PROVIDER).await;
     let mut rx = subscribe_settlements(&host).await;
     post(&host.kernel, room_id, NEXT_INPUT).await;
-    assert_eq!(next_settle(&mut rx).await["outcome"], "completed");
+    let settled = next_settle(&mut rx).await;
+    assert_eq!(settled["outcome"], "completed", "{settled}");
     let frames = wire_requests(dir.path());
     let restarted = &frames[warm.len()..];
     assert!(
