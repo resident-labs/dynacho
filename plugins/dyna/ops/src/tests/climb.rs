@@ -99,7 +99,7 @@ fn closed_decider_is_skipped_and_notice_is_sent_only_where_it_changed() {
 }
 
 #[test]
-fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
+fn requester_and_owner_cannot_forward_a_request_waiting_on_the_lead() {
     let host = named_host();
     grant_lead(&host, "github.edit");
     let op = submit(&host, "worker", "github.edit");
@@ -117,6 +117,15 @@ fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
         .code,
         "forbidden"
     );
+    assert!(get(&host, &op.id).chain.is_empty());
+    assert!(host.activity.lock().unwrap().is_empty());
+}
+
+#[test]
+fn forward_climbs_and_owner_forward_is_posted_to_the_feed_once() {
+    let host = named_host();
+    grant_lead(&host, "github.edit");
+    let op = submit(&host, "worker", "github.edit");
     decide(&host, &op.id, "lead", "forward").unwrap();
     let root_notices = notices_to(&host, Some("root"));
     assert_eq!(root_notices.len(), 1);
