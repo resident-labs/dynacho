@@ -31,6 +31,7 @@ mod panel_holds;
 mod post_body;
 mod room_composer;
 mod room_feed;
+mod session_activity;
 mod session_chat;
 mod session_handoff;
 mod session_page;

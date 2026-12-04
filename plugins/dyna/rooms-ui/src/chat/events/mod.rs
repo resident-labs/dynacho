@@ -1,3 +1,4 @@
+mod context;
 mod post;
 mod tools;
 
@@ -87,6 +88,12 @@ pub(crate) fn build(
                 let show_actions = !next_in_same_turn(&events[idx + 1..]);
                 turn_items.push(assistant_message(event, show_actions));
             }
+            "context_message" => {
+                if let Some(row) = context::context_message(place.session_id, event) {
+                    turn_items.push(row);
+                }
+            }
+            "compacted" => turn_items.push(context::compacted()),
             "cancelled" => turn_items.push(cancelled_note()),
             "error" => turn_items.push(error_note(event)),
             _ => {}

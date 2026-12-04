@@ -67,7 +67,9 @@ async fn two_turns_show_the_bubble_the_tool_row_and_the_markdown() {
     assert!(rendered.contains("all green"));
     assert!(rendered.contains("\"type\":\"markdown\""));
     assert!(rendered.contains("patch looks fine"));
-    assert!(!rendered.contains("Contacts: you=lead"));
+    assert!(rendered.contains("\"id\":\"context-message-"));
+    assert!(rendered.contains("\"title\":\"Context update · Contacts: you=lead\""));
+    assert!(rendered.contains("Contacts: you=lead"));
     assert!(rendered.contains("rooms.post_dm"));
     assert!(rendered.contains("Message lead"));
 }
@@ -694,7 +696,7 @@ async fn hidden_retained_tail_does_not_show_no_messages_yet() {
         event(
             seq,
             &sid,
-            "context_message",
+            "unknown_hidden_event",
             json!({ "content": format!("ctx-{seq}") }),
         )
     }));
