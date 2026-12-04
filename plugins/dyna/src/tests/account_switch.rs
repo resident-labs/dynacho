@@ -12,14 +12,7 @@ async fn settle_account_switch(cause: TurnCause) -> SessionRuntime {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let (room, session) = (&created.room.id, &created.root_session.id);
-    owner_call(
-        &state,
-        &host,
-        "owner_dm",
-        json!({"room_id":room,"session_id":session,"text":"initial task"}),
-    )
-    .await
-    .unwrap();
+    post_dm(&state, &host, (room, session), "initial task").await;
     claim_pending_as_orphan(&state, &host, room, session, "t1").await;
     account_switch::remember(
         &host,
