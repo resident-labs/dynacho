@@ -90,20 +90,18 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             job.label()
         ),
     };
-    let mut text = if let Some(dir) = &job.dir {
-        let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
-        let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
-        format!("{head}\n{tail}\nfull output: {dir}/out")
-    } else {
-        head
+    let Some(dir) = &job.dir else {
+        return head;
     };
+    let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
+    let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
+    let text = format!("{head}\n{tail}\nfull output: {dir}/out");
+    #[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
     if matches!(job.state, JobState::Failed | JobState::Lost)
         && job.cause.as_deref() != Some("cancelled")
-        && let Some(dir) = &job.dir
         && let Some(kib) = shell::free_space_kib(host, job.place(), dir).await
     {
-        use std::fmt::Write;
-        let _ = write!(text, "\nWorkspace free space: {kib} KiB");
+        return format!("{text}\nWorkspace free space: {kib} KiB");
     }
     text
 }
