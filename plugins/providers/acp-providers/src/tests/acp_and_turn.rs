@@ -267,6 +267,46 @@ async fn warm_session_updates_model_on_profile_switch_and_refuses_cross_account_
 }
 
 #[tokio::test]
+async fn deliberate_provider_change_uses_a_fresh_handle_warm_and_cold() {
+    for warm in [true, false] {
+        let host = FakeHost::new();
+        let log = Arc::new(FakeAcpLog::default());
+        let state = test_state(
+            "change-provider",
+            vec![
+                FakeVendor::arc("first", true),
+                FakeVendor::arc("second", true),
+            ],
+            Arc::clone(&log),
+        );
+        for provider in ["first", "second"] {
+            if provider == "second" && !warm {
+                assert_eq!(
+                    state.supervisor.reap_idle(Duration::ZERO).await,
+                    ["ses_provider"]
+                );
+            }
+            let mut input = external_turn_input("ses_provider", provider, "m", "continue");
+            input["model_config"]["account_id"] = json!("same-account-id");
+            let res: ExternalTurnRes = decode(
+                api::dispatch(&state, &host, "run_external_turn", input)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(res.error.is_none());
+        }
+        assert_eq!(log.params_for("session/new").len(), 2);
+        assert!(log.params_for("session/resume").is_empty());
+        let saved = crate::supervisor::persisted_acp_session(&host, "ses_provider")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.provider_id.as_deref(), Some("second"));
+    }
+}
+
+#[tokio::test]
 async fn session_prompt_and_steer_emit_text_and_image_blocks() {
     let host = FakeHost::new();
     seed_account(&host, "a1", "fake-agy", true).await;

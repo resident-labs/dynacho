@@ -347,30 +347,41 @@ async fn ensure_live_session<H: Host + ?Sized>(
     launch: &LaunchInputs<'_>,
     mcp_bearer: String,
 ) -> Result<(ManagedSession, bool), HostError> {
-    if let Some(existing) = state.supervisor.get(launch.session_id) {
+    let live = state.supervisor.get(launch.session_id);
+    if let Some(existing) = &live
+        && existing.provider_id == launch.provider_id
+    {
         check_owner(
             &existing.provider_id,
             &existing.account_id,
             launch.provider_id,
             launch.account_id,
         )?;
-        sync_model(&existing, launch.model).await;
-        return Ok((existing, false));
+        sync_model(existing, launch.model).await;
+        return Ok((existing.clone(), false));
     }
-    let persisted = persisted_acp_session(host, launch.session_id).await?;
+    let mut persisted = persisted_acp_session(host, launch.session_id).await?;
     if let Some(existing) = &persisted {
-        existing
-            .check_owner(host, None, launch.provider_id, launch.account_id)
-            .await?;
-        if existing.provider_id.is_none() {
-            save_acp_session(
-                host,
-                launch.session_id,
+        let owner = existing.owner_provider(host, live.as_ref()).await?;
+        if owner != launch.provider_id {
+            persisted = None;
+        } else {
+            check_owner(
+                &owner,
+                &existing.account_id,
                 launch.provider_id,
                 launch.account_id,
-                &existing.acp_session_id,
-            )
-            .await?;
+            )?;
+            if existing.provider_id.is_none() {
+                save_acp_session(
+                    host,
+                    launch.session_id,
+                    launch.provider_id,
+                    launch.account_id,
+                    &existing.acp_session_id,
+                )
+                .await?;
+            }
         }
     }
     let acct_dir = state.account_dir(launch.provider_id, launch.account_id);

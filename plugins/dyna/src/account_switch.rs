@@ -16,8 +16,8 @@ use serde_json::Value;
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::models::{SessionRecord, SessionRuntime, SteerItem};
-use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv, sess_key};
+use crate::models::{SessionRecord, SteerItem};
+use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
@@ -26,8 +26,7 @@ pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
 pub(crate) struct FreshSwitchRecord {
     pub provider_id: String,
     pub from_account_id: String,
-    #[serde(default)]
-    pub turn_id: Option<String>,
+    pub at: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,15 +48,10 @@ pub(crate) async fn on_account_switch<H: Host + ?Sized>(
     if event.session_id.trim().is_empty() {
         return Ok(());
     }
-    let runtime: Option<SessionRuntime> =
-        get_kv(host, NS_SESS, &sess_key(&event.session_id)).await?;
-    let Some(active) = runtime.and_then(|rt| rt.active_turn) else {
-        return Ok(());
-    };
     let record = FreshSwitchRecord {
         provider_id: event.provider_id,
         from_account_id: event.from_account_id,
-        turn_id: Some(active.turn_id),
+        at: host.now_ms(),
     };
     put_kv(host, NS_SESS, &fresh_key(&event.session_id), &record).await
 }
@@ -91,15 +85,12 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     else {
         return Ok(None);
     };
-    if fresh.turn_id.as_deref() != Some(req.turn_id.as_str()) {
-        return Ok(None);
-    }
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
     if !rt
         .value
         .active_turn
         .as_ref()
-        .is_some_and(|turn| turn.turn_id == req.turn_id)
+        .is_some_and(|turn| turn.turn_id == req.turn_id && fresh.at >= turn.started_at_ms)
     {
         return Ok(None);
     }
@@ -116,7 +107,6 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     rt.value.last_activity_ms = host.now_ms();
     let path = export_transcript(host, &req.session_id).await?;
     clear_conversation(host, &req.session_id, fresh).await?;
-    clear_fresh(host, &req.session_id).await?;
     rt.value.queued_steers.insert(
         0,
         SteerItem {
@@ -159,7 +149,7 @@ async fn export_transcript<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<String, HostError> {
-    let events = load_session_events(host, session_id).await;
+    let events = load_session_events(host, session_id).await?;
     let markdown = render_transcript(&events);
     let stamp = utc_stamp(host.now_ms());
     let local_path = format!(".dyna/transcripts/{stamp}.md");
@@ -174,7 +164,7 @@ async fn write_local_transcript<H: Host + ?Sized>(
     content: String,
 ) -> Result<(), HostError> {
     let root = session_project_root(host, session_id)
-        .await
+        .await?
         .unwrap_or_else(|| ".".to_owned());
     let req = LocalFsWriteReq {
         root,
@@ -184,14 +174,16 @@ async fn write_local_transcript<H: Host + ?Sized>(
     call_void(host, services::FS_LOCAL, "write", &req).await
 }
 
-async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+async fn session_project_root<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<String>, HostError> {
     let req = GetSessionProjectReq {
         session_id: session_id.to_owned(),
     };
-    let res: SessionProjectRes = call_json(host, services::PROJECTS, "get_session_project", &req)
-        .await
-        .ok()?;
-    res.project.map(|p| p.root_path)
+    let res: SessionProjectRes =
+        call_json(host, services::PROJECTS, "get_session_project", &req).await?;
+    Ok(res.project.map(|p| p.root_path))
 }
 
 async fn clear_conversation<H: Host + ?Sized>(
@@ -229,7 +221,10 @@ async fn clear_conversation<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Vec<SessionEvent> {
+async fn load_session_events<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Vec<SessionEvent>, HostError> {
     let req = GetEventsReq {
         session_id: session_id.to_owned(),
         after_seq: 0,
@@ -238,7 +233,6 @@ async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Ve
     call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req)
         .await
         .map(|res| res.events)
-        .unwrap_or_default()
 }
 
 pub(crate) fn render_transcript(events: &[SessionEvent]) -> String {

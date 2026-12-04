@@ -8,6 +8,7 @@ use dyna_accounts_contracts::{
     ListAccountsRes, ResetAccountConversationReq,
 };
 use nacho_contracts::agent::ClearRes;
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_contracts::tools::TurnStatusRes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -206,9 +207,13 @@ impl Supervisor {
         }
         let persisted = persisted_acp_session(host, &req.session_id).await?;
         if let Some(record) = &persisted {
-            record
-                .check_owner(host, live.as_ref(), &req.provider_id, &req.account_id)
-                .await?;
+            let owner = record.owner_provider(host, live.as_ref()).await?;
+            check_owner(
+                &owner,
+                &record.account_id,
+                &req.provider_id,
+                &req.account_id,
+            )?;
         }
         call_void(
             host,
@@ -285,44 +290,41 @@ pub(crate) fn check_owner(
 }
 
 impl PersistedAcpSession {
-    pub(crate) async fn check_owner<H: Host + ?Sized>(
+    pub(crate) async fn owner_provider<H: Host + ?Sized>(
         &self,
         host: &H,
         live: Option<&ManagedSession>,
-        provider_id: &str,
-        account_id: &str,
-    ) -> Result<(), HostError> {
-        if let Some(owner) = self.provider_id.as_deref() {
-            return check_owner(owner, &self.account_id, provider_id, account_id);
+    ) -> Result<String, HostError> {
+        if let Some(owner) = &self.provider_id {
+            return Ok(owner.clone());
         }
         if let Some(live) = live.filter(|live| {
             live.acp_session_id == self.acp_session_id && live.account_id == self.account_id
         }) {
-            return check_owner(&live.provider_id, &self.account_id, provider_id, account_id);
+            return Ok(live.provider_id.clone());
         }
-        let accounts: ListAccountsRes = call_json(
-            host,
-            ACCOUNTS_SERVICE,
-            LIST_ACCOUNTS,
-            &ListAccountsReq::default(),
-        )
-        .await?;
-        let owner = accounts
-            .accounts
-            .into_iter()
-            .find(|account| account.id == self.account_id)
-            .ok_or_else(|| {
-                HostError::new(
-                    "conversation_owner_unknown",
-                    "The legacy CLI conversation has no verifiable provider ownership.",
-                )
-            })?;
-        check_owner(
-            &owner.provider_id,
-            &self.account_id,
-            provider_id,
-            account_id,
-        )
+        if !self.account_id.is_empty() && self.account_id != DEFAULT_ACCOUNT_ID {
+            let accounts: ListAccountsRes = call_json(
+                host,
+                ACCOUNTS_SERVICE,
+                LIST_ACCOUNTS,
+                &ListAccountsReq::default(),
+            )
+            .await?;
+            let mut owners = accounts
+                .accounts
+                .into_iter()
+                .filter(|account| account.id == self.account_id);
+            if let Some(owner) = owners.next()
+                && owners.next().is_none()
+            {
+                return Ok(owner.provider_id);
+            }
+        }
+        Err(HostError::new(
+            "conversation_owner_unknown",
+            "The legacy CLI conversation has no verifiable provider ownership.",
+        ))
     }
 }
 

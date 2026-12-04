@@ -157,19 +157,33 @@ async fn cold_legacy_handle_requires_independent_evidence_of_ownership() {
         reset(&state, &host, "a").await.unwrap_err().code,
         "conversation_owner_mismatch"
     );
-    assert_eq!(
-        turn_for(&state, &host, "a", "wrong owner")
-            .await
-            .unwrap_err()
-            .code,
-        "conversation_owner_mismatch"
-    );
     assert!(log.spawn_args.lock().unwrap().is_empty());
     assert!(
         host.calls_to(ACCOUNTS_SERVICE, CLEAR_SESSION_AFFINITY)
             .is_empty()
     );
 
+    kv_put(
+        &host,
+        NS,
+        &key,
+        &json!({"account_id":"default", "acp_session_id":"legacy"}),
+    )
+    .await
+    .unwrap();
+    seed_account(&host, "default", "claude-code", false).await;
+    assert_eq!(
+        reset(&state, &host, "default").await.unwrap_err().code,
+        "conversation_owner_unknown"
+    );
+    kv_put(
+        &host,
+        NS,
+        &key,
+        &json!({"account_id":"a", "acp_session_id":"legacy"}),
+    )
+    .await
+    .unwrap();
     seed_account(&host, "a", "claude-code", true).await;
     reset(&state, &host, "a").await.unwrap();
     assert!(

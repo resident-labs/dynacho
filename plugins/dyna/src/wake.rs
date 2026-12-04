@@ -11,6 +11,7 @@ use dyna_room::types::{
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
+use nacho_contracts::session::AppendEventReq;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
@@ -405,7 +406,22 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
         Ok(None)
     };
     let outcome = match switch {
-        Ok(Some(commit)) => commit,
+        Ok(Some(mut commit)) => {
+            if let Err(err) = crate::account_switch::clear_fresh(host, &req.session_id).await {
+                req.error = format!(
+                    "Conversation reset, but could not finish the account switch: {}",
+                    err.message
+                );
+                commit.targets.clear();
+                let event = AppendEventReq {
+                    session_id: req.session_id.clone(),
+                    kind: "error".to_owned(),
+                    payload: json!({"role": "system", "content": req.error}),
+                };
+                let _ = call_void(host, services::SESSION, "append_event", &event).await;
+            }
+            commit
+        }
         Ok(None) => commit_settle(state, host, &req).await?,
         Err(err) => {
             let _ = crate::account_switch::clear_fresh(host, &req.session_id).await;

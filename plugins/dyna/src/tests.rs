@@ -41,6 +41,7 @@ type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_put: Mutex<Option<String>>,
+    fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
@@ -58,6 +59,7 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
+    project_lookup_fails: Mutex<bool>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
     profile_providers: Mutex<BTreeMap<String, String>>,
@@ -118,6 +120,17 @@ impl FakeHost {
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::SESSION, "get_events") => self.get_events(&input),
+            (services::SESSION, "append_event") => {
+                self.session_events.lock().unwrap().push(input);
+                Ok(Value::Null)
+            }
+            (services::PROJECTS, "get_session_project") => {
+                if *self.project_lookup_fails.lock().unwrap() {
+                    Err(HostError::new("unavailable", "project lookup failed"))
+                } else {
+                    Ok(json!({"session_id": input["session_id"], "project": null}))
+                }
+            }
             (services::SESSION, "create_session") => self.create_session(input),
             (services::SESSION, "create_child_session") => self.create_child_session(input),
             (services::SESSION, "get_session") => self.get_session_meta(input),
@@ -452,6 +465,9 @@ impl FakeHost {
 
     fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
         let req: KvDeleteReq = decode(input)?;
+        if self.fail_delete_key.lock().unwrap().as_deref() == Some(req.key.as_str()) {
+            return Err(HostError::new("storage_error", "marker delete failed"));
+        }
         self.kv
             .lock()
             .unwrap_or_else(|e| e.into_inner())

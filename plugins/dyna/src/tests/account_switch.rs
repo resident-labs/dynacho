@@ -215,6 +215,7 @@ async fn host_session_switch_falls_back_to_local_fs_and_loop_clear() {
 
     let local_writes = host.local_writes.lock().unwrap().clone();
     assert_eq!(local_writes.len(), 1);
+    assert_eq!(local_writes[0]["root"], ".");
     assert!(
         local_writes[0]["path"]
             .as_str()
@@ -261,20 +262,64 @@ async fn reset_or_loop_clear_failure_settles_without_handoff() {
 }
 
 #[tokio::test]
-async fn earlier_switch_marker_does_not_turn_an_unrelated_failure_into_a_switch() {
+async fn transcript_read_or_project_lookup_failure_prevents_reset() {
+    for (events_fail, error) in [
+        (true, "get_events failed"),
+        (false, "project lookup failed"),
+    ] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let (room_id, root_id) =
+            setup_active_switch_turn(&state, &host, "task", "claude-code").await;
+        *host.get_events_fails.lock().unwrap() = events_fail;
+        *host.project_lookup_fails.lock().unwrap() = !events_fail;
+        host.wakes.lock().unwrap().clear();
+
+        settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
+
+        assert!(host.wakes.lock().unwrap().is_empty());
+        assert!(host.clears.lock().unwrap().is_empty());
+        assert!(host.local_writes.lock().unwrap().is_empty());
+        assert!(host.events.lock().unwrap().iter().any(|(topic, event)| {
+            topic == TOPIC_SESSION_TURN_SETTLED
+                && event["error"] == format!("Could not switch accounts: {error}")
+        }));
+    }
+}
+
+#[tokio::test]
+async fn marker_cleanup_failure_after_save_reports_an_error_without_another_settlement() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let (room_id, root_id) = setup_active_switch_turn(&state, &host, "task", "claude-code").await;
-    {
-        let mut rt = load_session(&state, &host, &room_id, &root_id)
-            .await
-            .unwrap();
-        rt.value.active_turn.as_mut().unwrap().turn_id = "t2".to_owned();
-        rt.save(&host).await.unwrap();
-    }
+    *host.fail_delete_key.lock().unwrap() = Some(account_switch::fresh_key(&root_id));
     host.wakes.lock().unwrap().clear();
-    settle_failed_turn(&state, &host, &room_id, &root_id, "t2").await;
+    let feed_before = store::read_feed(&host, &room_id, 0, None)
+        .await
+        .unwrap()
+        .len();
+
+    settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
+
     assert!(host.wakes.lock().unwrap().is_empty());
-    assert!(host.clears.lock().unwrap().is_empty());
-    assert!(host.local_writes.lock().unwrap().is_empty());
+    assert_eq!(host.clears.lock().unwrap().len(), 2);
+    let rt = load_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert!(rt.value.active_turn.is_none());
+    assert_eq!(rt.value.queued_steers.len(), 1);
+    assert_eq!(
+        store::read_feed(&host, &room_id, 0, None)
+            .await
+            .unwrap()
+            .len(),
+        feed_before
+    );
+    let events = host.session_events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "error");
+    assert_eq!(
+        events[0]["payload"]["content"],
+        "Conversation reset, but could not finish the account switch: marker delete failed"
+    );
 }
