@@ -538,7 +538,7 @@ async fn test_set_repo_pr_events_updates_watch_and_rejects_session_or_wrong_room
         &state,
         &host,
         "set_repo_pr_events",
-        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+        json!({ "repo": "Owner/Repo", "room_id": "room1", "pr_events": true }),
     )
     .await
     .unwrap();
@@ -600,37 +600,23 @@ async fn test_set_repo_pr_events_returns_not_found_without_recreating_removed_re
 }
 
 #[tokio::test]
-async fn test_exact_key_first_updates_only_matching_legacy_spelling() {
+async fn test_exact_key_mutations_do_not_touch_other_legacy_spelling() {
     let state = PluginState::new();
     let host = MockHost::new();
     host.raw_put(
         "dyna.github",
         "repos",
         json!({
-            "Owner/Repo": {
-                "repo": "Owner/Repo",
-                "room_id": "room1",
-                "registration": "reg_1",
-                "pr_events": false
-            },
-            "owner/repo": {
-                "repo": "owner/repo",
-                "room_id": "room1",
-                "registration": "reg_2",
-                "pr_events": false
-            }
+            "Owner/Repo": { "repo": "Owner/Repo", "room_id": "room1", "registration": "reg_1", "pr_events": false },
+            "owner/repo": { "repo": "owner/repo", "room_id": "room1", "registration": "reg_2", "pr_events": false }
         }),
     );
 
-    call_owner(
-        &state,
-        &host,
-        "set_repo_pr_events",
-        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
-    )
-    .await
-    .unwrap();
-
+    let toggle = json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true });
+    let remove = json!({ "repo": "owner/repo", "room_id": "room1" });
+    call_owner(&state, &host, "set_repo_pr_events", toggle.clone())
+        .await
+        .unwrap();
     let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
         .await
         .unwrap();
@@ -641,18 +627,22 @@ async fn test_exact_key_first_updates_only_matching_legacy_spelling() {
     assert_eq!(repos[1]["repo"], "owner/repo");
     assert_eq!(repos[1]["pr_events"], true);
 
-    call_owner(
-        &state,
-        &host,
-        "unregister_repo",
-        json!({ "repo": "owner/repo", "room_id": "room1" }),
-    )
-    .await
-    .unwrap();
+    call_owner(&state, &host, "unregister_repo", remove.clone())
+        .await
+        .unwrap();
+    call_owner(&state, &host, "unregister_repo", remove)
+        .await
+        .unwrap();
+    let stale = call_owner(&state, &host, "set_repo_pr_events", toggle)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, "not_found");
+
     let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
         .await
         .unwrap();
     let repos = list["repos"].as_array().unwrap();
     assert_eq!(repos.len(), 1);
     assert_eq!(repos[0]["repo"], "Owner/Repo");
+    assert_eq!(repos[0]["pr_events"], false);
 }

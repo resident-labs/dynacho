@@ -146,7 +146,7 @@ pub(crate) async fn set_repo_pr_events(
     {
         let _hold = host.gate().hold().await;
         let mut repos = load_repos(host).await?;
-        let Some((key, existing)) = resolve_repo_entry(&repos, &req.repo) else {
+        let Some(existing) = repos.get(&req.repo).cloned() else {
             return Err(HostError::new("not_found", "repository is not registered"));
         };
         if existing.room_id != req.room_id {
@@ -162,13 +162,13 @@ pub(crate) async fn set_repo_pr_events(
             return Ok(());
         }
         repos.insert(
-            key.clone(),
+            req.repo.clone(),
             RegisteredRepo {
                 pr_events: req.pr_events,
                 ..existing
             },
         );
-        save_repo_and_sync_watches(host, &repos, &key).await?;
+        save_repo_and_sync_watches(host, &repos, &req.repo).await?;
     }
     let _ = host
         .emit(
@@ -229,7 +229,7 @@ pub(crate) async fn unregister_repo(
     let removed_room = {
         let _hold = host.gate().hold().await;
         let mut repos = load_repos(host).await?;
-        let Some((key, existing)) = resolve_repo_entry(&repos, &req.repo) else {
+        let Some(existing) = repos.get(&req.repo).cloned() else {
             return Ok(());
         };
         if !req.room_id.is_empty() && existing.room_id != req.room_id {
@@ -241,8 +241,8 @@ pub(crate) async fn unregister_repo(
                 ),
             ));
         }
-        repos.remove(&key);
-        save_repo_and_sync_watches(host, &repos, &key).await?;
+        repos.remove(&req.repo);
+        save_repo_and_sync_watches(host, &repos, &req.repo).await?;
         Some(existing.room_id)
     };
     let room_id = if !req.room_id.is_empty() {
