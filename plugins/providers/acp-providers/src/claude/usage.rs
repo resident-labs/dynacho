@@ -117,6 +117,7 @@ pub(crate) async fn fetch_claude_usage(
             program: binary.to_path_buf(),
             args,
             env,
+            env_remove: Vec::new(),
             clear_env: true,
             cwd: None,
             capture_stderr: false,

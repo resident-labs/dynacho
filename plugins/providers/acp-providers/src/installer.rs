@@ -171,12 +171,11 @@ pub async fn is_binary_supported(
     };
     drop(proc.stdin);
     let mut stdout = proc.stdout;
-    let drain = async {
-        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
-    };
     let waited = tokio::time::timeout(VERSION_CHECK_TIMEOUT, async {
-        let (res, ()) = tokio::join!(proc.guard.wait(), drain);
-        res
+        tokio::select! {
+            res = proc.guard.wait() => res,
+            _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()) => proc.guard.wait().await,
+        }
     })
     .await;
     match waited {
@@ -204,6 +203,7 @@ async fn spawn_version_check(
             program: path.to_path_buf(),
             args: args.clone(),
             env: env.clone(),
+            env_remove: Vec::new(),
             clear_env: true,
             cwd: None,
             capture_stderr: false,
@@ -471,19 +471,17 @@ async fn spawn_installer(
     runtime: &dyn ProcessRuntime,
     spec: &InstallSpec,
 ) -> Result<AgentProcess, String> {
-    let mut env: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| {
-            !matches!(k.as_str(), "GEMINI_HOME" | "VIBE_HOME" | "CLAUDE_CONFIG_DIR")
-                && !spec.env.iter().any(|(sk, _)| sk == k)
-        })
-        .collect();
-    env.extend(spec.env.iter().cloned());
     runtime
         .spawn(ProcessSpawnSpec {
             program: PathBuf::from(&spec.program),
             args: spec.args.clone(),
-            env,
-            clear_env: true,
+            env: spec.env.clone(),
+            env_remove: vec![
+                "GEMINI_HOME".to_owned(),
+                "VIBE_HOME".to_owned(),
+                "CLAUDE_CONFIG_DIR".to_owned(),
+            ],
+            clear_env: false,
             cwd: None,
             capture_stderr: true,
         })

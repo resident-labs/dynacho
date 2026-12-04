@@ -227,6 +227,7 @@ async fn spawn_login(
             program: binary.to_path_buf(),
             args: acp_args(scratch, &["--login"]),
             env,
+            env_remove: Vec::new(),
             clear_env: true,
             cwd: Some(cwd.to_path_buf()),
             capture_stderr: false,

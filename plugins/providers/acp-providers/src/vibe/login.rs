@@ -196,6 +196,7 @@ async fn spawn_vibe_login(
             program: binary.to_path_buf(),
             args: Vec::new(),
             env,
+            env_remove: Vec::new(),
             clear_env: true,
             cwd: Some(account_dir.to_path_buf()),
             capture_stderr: false,
