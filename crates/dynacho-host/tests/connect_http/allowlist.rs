@@ -156,27 +156,7 @@ async fn upload_read_and_open_preview(router: &Router, auth: (&HeaderName, &str)
     assert_eq!(attachment["name"], "example.txt");
     let path = format!("/files/{}", attachment["id"].as_str().unwrap());
 
-    for (range, expected_status, expected_body) in [
-        (None, StatusCode::OK, "abcdef"),
-        (Some("bytes=1-3"), StatusCode::PARTIAL_CONTENT, "bcd"),
-    ] {
-        let mut req = request("GET", &path, auth);
-        if let Some(range) = range {
-            req = req.header(header::RANGE, range);
-        }
-        let res = router
-            .clone()
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), expected_status, "read {path} {range:?}");
-        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
-        if range.is_some() {
-            assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 1-3/6");
-        }
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(body.as_ref(), expected_body.as_bytes());
-    }
+    verify_full_and_ranged_read(router, &path, auth).await;
 
     let (status, _, action) = send(
         router,
@@ -198,6 +178,30 @@ async fn upload_read_and_open_preview(router: &Router, auth: (&HeaderName, &str)
     assert_eq!(status, StatusCode::OK, "preview action: {action}");
     assert_eq!(action["ok"], true, "{action}");
     assert_eq!(action["data"], json!({ "open": true }));
+}
+
+async fn verify_full_and_ranged_read(router: &Router, path: &str, auth: (&HeaderName, &str)) {
+    for (range, expected_status, expected_body) in [
+        (None, StatusCode::OK, "abcdef"),
+        (Some("bytes=1-3"), StatusCode::PARTIAL_CONTENT, "bcd"),
+    ] {
+        let mut req = request("GET", path, auth);
+        if let Some(range) = range {
+            req = req.header(header::RANGE, range);
+        }
+        let res = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected_status, "read {path} {range:?}");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
+        if range.is_some() {
+            assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 1-3/6");
+        }
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.as_ref(), expected_body.as_bytes());
+    }
 }
 
 #[tokio::test]
