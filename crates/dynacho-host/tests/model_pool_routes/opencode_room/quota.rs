@@ -6,6 +6,19 @@ use super::*;
 
 const SETTLED: &str = dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 
+#[test]
+fn live_root_context_is_not_a_request_or_part_of_the_quota_trigger() {
+    let old = "real old prompt";
+    let context = "Contacts: you=root, parent=owner\nTurn started: 2026-12-04 10:18 UTC (10:18 owner time).";
+    let wire = json!({"messages": [
+        {"role": "user", "content": old},
+        {"role": "user", "content": REFUSAL_PROMPT},
+        {"role": "user", "content": context}
+    ]});
+    assert_eq!(user_prompts(&wire).collect::<Vec<_>>(), [old, REFUSAL_PROMPT]);
+    assert!(quota_prompt(&wire));
+}
+
 struct QuotaEvents(mpsc::UnboundedSender<(String, Value)>);
 
 impl PluginInstance for QuotaEvents {
@@ -209,13 +222,7 @@ fn assert_continuation_wire(wire: &Received, pin: &Pin) {
         wire.headers[header::AUTHORIZATION].to_str().unwrap(),
         format!("Bearer {target}")
     );
-    let users: Vec<_> = wire.req["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(|message| message["content"].as_str().unwrap())
-        .collect();
+    let users: Vec<_> = user_prompts(&wire.req).collect();
     let [inline] = users.as_slice() else {
         panic!("expected one user message, got {users:?}");
     };

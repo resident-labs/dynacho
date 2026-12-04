@@ -90,16 +90,37 @@ async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inpu
 }
 
 #[tokio::test]
-async fn clear_rejects_busy_rooms_or_loop_without_recording_intent() {
-    for rooms_busy in [true, false] {
+async fn clear_rejects_owned_work_without_recording_intent() {
+    enum Busy {
+        Room { parked: bool },
+        Loop,
+        Native,
+    }
+    for busy in [
+        Busy::Room { parked: false },
+        Busy::Room { parked: true },
+        Busy::Loop,
+        Busy::Native,
+    ] {
         let state = RoomsState::new(RoomsConfig::default());
         let host = FakeHost::default();
         let created = setup_room(&state, &host).await;
         let sid = created.root_session.id;
-        if rooms_busy {
-            set_active_turn(&state, &host, &created.room.id, &sid, "running").await;
-        } else {
-            *host.loop_running.lock().unwrap() = true;
+        match busy {
+            Busy::Room { parked } => {
+                seed_checkpoint(&host, &sid, LoopPhase::PendingModel);
+                set_active_turn(&state, &host, &created.room.id, &sid, "owned").await;
+                let mut rt = load_session(&state, &host, &created.room.id, &sid)
+                    .await
+                    .unwrap();
+                rt.value.active_turn.as_mut().unwrap().parked = parked;
+                rt.save(&host).await.unwrap();
+            }
+            Busy::Loop => *host.loop_running.lock().unwrap() = true,
+            Busy::Native => {
+                seed_legacy_cli(&host, &sid, true);
+                host.native_binding.lock().unwrap().as_mut().unwrap()["in_flight"] = json!(true);
+            }
         }
         let response = clear_context(&state, &host, &sid).await;
         assert!(response.found && response.banner.is_none());
@@ -234,7 +255,7 @@ fn seed_legacy_cli(host: &FakeHost, sid: &str, known_owner: bool) {
 }
 
 #[tokio::test]
-async fn stale_checkpoint_does_not_advance_context_even_when_loop_reports_idle() {
+async fn idle_pending_checkpoints_use_checked_clear_and_advance_the_cutoff() {
     for phase in [
         LoopPhase::PendingModel,
         LoopPhase::PendingExec {
@@ -250,10 +271,15 @@ async fn stale_checkpoint_does_not_advance_context_even_when_loop_reports_idle()
         seed_checkpoint(&host, &sid, phase);
         log(&host, &sid, 19, "old");
         let response = clear_context(&state, &host, &sid).await;
-        assert!(response.found && response.banner.is_none());
-        assert!(response.error.unwrap().contains("OlaHulleberg/nacho#91"));
-        assert!(boundary(&host, &sid).is_none());
-        assert!(host.clears.lock().unwrap().is_empty());
+        assert!(response.found && response.banner.is_some() && response.error.is_none());
+        assert_eq!(
+            boundary(&host, &sid),
+            Some(json!({"state": "applied", "seq": 19}))
+        );
+        assert_eq!(
+            *host.clears.lock().unwrap(),
+            [(services::LOOP.to_owned(), json!({"session_id": sid}))]
+        );
     }
 }
 

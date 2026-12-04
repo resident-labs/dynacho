@@ -1,6 +1,6 @@
 use dyna_accounts_contracts::{AccountProvider, SessionBindingRes};
 use dyna_room::types::SessionState;
-use nacho_contracts::agent::{LoopCheckpoint, LoopPhase};
+use nacho_contracts::agent::LoopCheckpoint;
 use nacho_contracts::commands::RunCommandRes;
 use nacho_contracts::services;
 use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
@@ -65,10 +65,7 @@ async fn request_clear<H: Host + ?Sized>(
         ));
     }
     if fold::standing(host, session_id).await?.busy {
-        return Err(HostError::new(
-            "session_busy",
-            "Wait for the active turn to settle before clearing context.",
-        ));
+        return Err(handoff_transition::busy_clear());
     }
     let (provider, native) = idle_reset_target(host, session_id).await?;
     let key = key(session_id);
@@ -98,17 +95,10 @@ async fn idle_reset_target<H: Host + ?Sized>(
         session_id: session_id.to_owned(),
     };
     let status: TurnStatusRes = call_json(host, services::LOOP, "turn_status", &request).await?;
-    let checkpoint = handoff_admission::checkpoint(host, session_id).await?;
-    if status.running
-        || checkpoint.as_ref().is_some_and(|cp| {
-            matches!(
-                cp.phase,
-                LoopPhase::PendingModel | LoopPhase::PendingExec { .. }
-            )
-        })
-    {
+    if status.running {
         return Err(handoff_transition::busy_clear());
     }
+    let checkpoint = handoff_admission::checkpoint(host, session_id).await?;
     let (provider, native) = reset_target(host, session_id, checkpoint.as_ref()).await?;
     if native.in_flight {
         return Err(handoff_transition::busy_clear());
