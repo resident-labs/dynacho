@@ -25,13 +25,25 @@ async fn rooms_exact_acp_account_pin_does_not_fall_back_after_quota() {
 
 #[tokio::test]
 async fn rooms_restricted_acp_owner_cannot_be_replaced_on_a_later_request() {
-    let mut room = SwitchRoom::boot(AGY, true).await;
-    room.refuse_on_a(403, RESTRICTED);
+    assert_restriction_holds(AGY, 403, RESTRICTED).await;
+}
+
+#[tokio::test]
+async fn rooms_account_verification_blocks_rotation_even_with_quota_rpc_codes() {
+    for vendor in [AGY, VIBE] {
+        assert_restriction_holds(vendor, vendor.quota_code, "Account verification required").await;
+        assert_restriction_holds(vendor, -32603, "ACCOUNT VERIFICATION REQUIRED").await;
+    }
+}
+
+async fn assert_restriction_holds(vendor: Vendor, code: i32, message: &str) {
+    let mut room = SwitchRoom::boot(vendor, true).await;
+    room.refuse_on_a(code, message);
     room.dm(REFUSED).await;
-    assert_terminal_failure(&mut room, RESTRICTED).await;
+    assert_terminal_failure(&mut room, message).await;
     let a = room.account(A).await;
     assert_eq!(a.state, "quarantined");
-    assert!(a.reason.as_deref().unwrap().contains(RESTRICTED), "{a:?}");
+    assert!(a.reason.as_deref().unwrap().contains(message), "{a:?}");
     assert!(room.account(B).await.rank.is_some());
 
     prefer_b(&room).await;

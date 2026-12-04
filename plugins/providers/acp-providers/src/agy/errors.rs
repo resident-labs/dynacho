@@ -1,15 +1,15 @@
 use std::time::Duration;
 
 use crate::host::HostError;
-use crate::vendor::TurnErrorKind;
+use crate::vendor::{TurnErrorKind, account_restriction_diagnostic};
 
 const MAX_MESSAGE_CHARS: usize = 4096;
 
 const RESTRICTED_MARKERS: [&str; 4] = [
-    "PERMISSION_DENIED",
-    "VALIDATION_REQUIRED",
-    "TOS_VIOLATION",
-    "SUBSCRIPTION_REQUIRED",
+    "permission_denied",
+    "validation_required",
+    "tos_violation",
+    "subscription_required",
 ];
 
 const TRANSIENT_MARKERS: [&str; 3] = ["UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"];
@@ -86,7 +86,10 @@ pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {
 }
 
 pub(super) fn is_restricted(text: &str) -> bool {
-    RESTRICTED_MARKERS.iter().any(|m| text.contains(m)) || has_http_code(text, "403")
+    let lower = text.to_ascii_lowercase();
+    account_restriction_diagnostic(&lower)
+        || RESTRICTED_MARKERS.iter().any(|m| lower.contains(m))
+        || has_http_code(text, "403")
 }
 
 fn is_broken_session(text: &str) -> bool {

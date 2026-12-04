@@ -1,21 +1,16 @@
 use crate::agy::errors::{has_http_code, safe_message};
 use crate::host::HostError;
-use crate::vendor::TurnErrorKind;
+use crate::vendor::{TurnErrorKind, account_restriction_diagnostic};
 
 pub fn classify_error(error: &HostError) -> TurnErrorKind {
     let message = safe_message(&error.to_string());
     let text = error.message.to_ascii_lowercase();
     if error.code == "acp_403"
         || has_http_code(&text, "403")
-        || [
-            "forbidden",
-            "tos_violation",
-            "account suspended",
-            "account restricted",
-            "permission denied",
-        ]
-        .iter()
-        .any(|marker| text.contains(marker))
+        || account_restriction_diagnostic(&text)
+        || ["forbidden", "tos_violation", "permission denied"]
+            .iter()
+            .any(|marker| text.contains(marker))
     {
         return TurnErrorKind::Restricted { message };
     }
