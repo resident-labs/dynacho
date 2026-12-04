@@ -207,6 +207,40 @@ fn assert_tools_allowed(runtime_label: &str, names: &[String]) {
     );
 }
 
+#[tokio::test]
+async fn room_session_exposes_exactly_the_dyna_tool_set() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let router = build_router(&host, Some("top-secret".to_owned()));
+    create_smoke_profile(&router).await;
+    let (status, room) = send_owner_post(
+        &router,
+        "top-secret",
+        "service.dyna_rooms",
+        "create_room",
+        json!({"name": "tool-inventory", "root_profile": "smoke"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{room}");
+    let session_id = room["root_session"]["id"].as_str().unwrap();
+    let names = list_session_tools(&host, session_id, None).await;
+    assert!(
+        host.kernel
+            .status()
+            .active_services
+            .iter()
+            .any(|service| service == services::GITHUB),
+        "Dyna's GitHub tools still need the stock GitHub service"
+    );
+    assert_tools_allowed("local room session", &names);
+    assert_eq!(
+        names.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        allowed_set()
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_on_every_runtime_expose_only_allowed_tools() {
     let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
