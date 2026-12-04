@@ -5,14 +5,18 @@ mod codex_request;
 mod codex_stream;
 pub mod models;
 pub mod opencode_go;
-
-#[cfg(test)]
-mod models_tests;
-#[cfg(test)]
-mod opencode_go_tests;
+mod opencode_go_transport;
 
 #[cfg(test)]
 mod codex_stream_tests;
+#[cfg(test)]
+mod models_tests;
+#[cfg(test)]
+mod opencode_go_stream_tests;
+#[cfg(test)]
+mod opencode_go_tests;
+#[cfg(test)]
+mod opencode_go_wire_tests;
 
 use std::collections::HashMap;
 use std::fmt;

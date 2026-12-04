@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use nacho_contracts::llm::{CompleteRes, TokenUsage, ToolCall};
 use serde_json::{Value, json};
 
+use crate::line_buffer::LineBuffer;
 use crate::store::AccountRecord;
 use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
@@ -32,7 +33,7 @@ pub(crate) async fn read_response(
 
 pub(crate) struct CodexSseStream<'a> {
     acc: SseAccumulator,
-    line_buf: Vec<u8>,
+    line_buf: LineBuffer,
     account: &'a AccountRecord,
     now_secs: i64,
 }
@@ -41,48 +42,23 @@ impl<'a> CodexSseStream<'a> {
     pub(crate) fn new(account: &'a AccountRecord, now_secs: i64) -> Self {
         Self {
             acc: SseAccumulator::default(),
-            line_buf: Vec::new(),
+            line_buf: LineBuffer::default(),
             account,
             now_secs,
         }
     }
 
     pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
-        self.line_buf.extend_from_slice(bytes);
-        let mut start = 0;
-        while let Some(offset) = self.line_buf[start..].iter().position(|&b| b == b'\n') {
-            let end = start + offset;
-            let line = self.line_buf[start..end].to_vec();
-            self.push_line(&line)?;
-            start = end + 1;
-        }
-        self.line_buf.drain(..start);
+        self.line_buf.push(bytes, |line| {
+            push_line(line, &mut self.acc, self.account, self.now_secs)
+        })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
     }
 
-    fn push_line(&mut self, line: &[u8]) -> Result<(), VendorError> {
-        if self.acc.result.is_some() {
-            return Ok(());
-        }
-        let line = std::str::from_utf8(line)
-            .map_err(|_| truncated_stream_error("invalid UTF-8 SSE stream"))?;
-        let line = line.trim_end_matches('\r');
-        let Some(rest) = line.strip_prefix("data:") else {
-            return Ok(());
-        };
-        let data = rest.trim();
-        if data.is_empty() || data == "[DONE]" {
-            return Ok(());
-        }
-        let event: Value = serde_json::from_str(data)
-            .map_err(|_| truncated_stream_error("malformed SSE frame from upstream"))?;
-        process_sse_event(&event, &mut self.acc, self.account, self.now_secs)
-    }
-
     pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
-        if !self.line_buf.is_empty() {
-            let rest = std::mem::take(&mut self.line_buf);
-            self.push_line(&rest)?;
+        let rest = self.line_buf.take_pending();
+        if !rest.is_empty() {
+            push_line(&rest, &mut self.acc, self.account, self.now_secs)?;
         }
         if let Some(res) = self.acc.result.take() {
             return Ok(res);
@@ -96,6 +72,30 @@ impl<'a> CodexSseStream<'a> {
             "upstream stream closed before response.completed",
         ))
     }
+}
+
+fn push_line(
+    line: &[u8],
+    acc: &mut SseAccumulator,
+    account: &AccountRecord,
+    now_secs: i64,
+) -> Result<(), VendorError> {
+    if acc.result.is_some() {
+        return Ok(());
+    }
+    let line = std::str::from_utf8(line)
+        .map_err(|_| truncated_stream_error("invalid UTF-8 SSE stream"))?;
+    let line = line.trim_end_matches('\r');
+    let Some(rest) = line.strip_prefix("data:") else {
+        return Ok(());
+    };
+    let data = rest.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(());
+    }
+    let event: Value = serde_json::from_str(data)
+        .map_err(|_| truncated_stream_error("malformed SSE frame from upstream"))?;
+    process_sse_event(&event, acc, account, now_secs)
 }
 
 #[derive(Default)]

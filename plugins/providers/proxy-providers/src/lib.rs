@@ -2,6 +2,7 @@ mod add_key;
 mod complete;
 pub mod context_cell;
 pub mod http_client;
+mod line_buffer;
 pub mod oauth;
 pub mod refresh;
 mod signin;
@@ -13,6 +14,8 @@ mod vendor_callbacks;
 
 #[cfg(test)]
 mod add_key_tests;
+#[cfg(test)]
+mod http_client_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]

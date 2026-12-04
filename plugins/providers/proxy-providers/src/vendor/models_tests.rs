@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{LIST_MODELS, ListModelsRes, ModelOption};
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
 
 use crate::SERVICE_NAME;
@@ -14,7 +14,8 @@ use crate::vendor::codex::{
     CodexHttpResponse, CodexTransport,
 };
 use crate::vendor::models::{codex_static_models, derive_model_label};
-use crate::vendor::opencode_go::OPENCODE_GO_SERVICE;
+use crate::vendor::opencode_go::OpenCodeGoAdapter;
+use crate::vendor::opencode_go_tests::{FakeHttp, ROOT};
 
 struct FakeCodexTransport {
     requests: Mutex<Vec<CodexHttpRequest>>,
@@ -47,48 +48,6 @@ impl CodexTransport for FakeCodexTransport {
             .pop_front()
             .ok_or_else(|| crate::vendor::VendorError::Network("empty codex queue".to_owned()));
         Box::pin(async move { next })
-    }
-}
-
-struct FakeOpenCodeGoService {
-    models: Vec<String>,
-}
-
-impl PluginInstance for FakeOpenCodeGoService {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.opencode_go".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![OPENCODE_GO_SERVICE.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(
-        &'a self,
-        ctx: Context,
-        _config: Payload,
-    ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            ctx.provide_service(OPENCODE_GO_SERVICE)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        _input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        let models = self.models.clone();
-        Box::pin(async move {
-            if method == "list_models" {
-                Payload::json(&json!({ "models": models }))
-            } else {
-                Err(KernelError::plugin("unknown_method", method))
-            }
-        })
     }
 }
 
@@ -282,8 +241,8 @@ async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     );
 }
 
-#[tokio::test]
-async fn opencode_go_derives_clean_display_labels() {
+#[test]
+fn opencode_go_derives_clean_display_labels() {
     assert_eq!(derive_model_label("glm-5").as_deref(), Some("GLM 5"));
     assert_eq!(
         derive_model_label("kimi-k2.5").as_deref(),
@@ -304,30 +263,46 @@ async fn opencode_go_derives_clean_display_labels() {
     );
     assert_eq!(derive_model_label("  ---  "), None);
 
-    let host = TestHost::new().await;
-    host.kernel
-        .register_plugin(
-            Arc::new(FakeOpenCodeGoService {
-                models: vec!["glm-5".to_owned(), "kimi-k2.5".to_owned()],
-            }),
-            Payload::empty(),
-        )
-        .await
-        .unwrap();
-    let plugin = host.plugin(Vec::new()).await;
+}
 
+#[tokio::test]
+async fn opencode_go_lists_static_models_in_order_without_an_account() {
+    let host = TestHost::new().await;
+    let adapter = OpenCodeGoAdapter::new(Arc::new(FakeHttp::default()), ROOT);
+    let plugin = host.plugin(vec![Arc::new(adapter)]).await;
     let res = invoke_list_models(&plugin, "opencode-go").await;
     assert_eq!(
-        res.models,
-        vec![
-            ModelOption {
-                id: "glm-5".to_owned(),
-                label: Some("GLM 5".to_owned()),
-            },
-            ModelOption {
-                id: "kimi-k2.5".to_owned(),
-                label: Some("Kimi K2.5".to_owned()),
-            },
+        res.models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "qwen4-max",
+            "qwen3.8-max",
+            "qwen3.8-flash",
+            "qwen3.7-plus",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5.2",
+            "kimi-k3.1-pro",
+            "kimi-k3",
+            "kimi-k2.7-code",
+            "deepseek-v4-pro",
+            "deepseek-v4.1-flash",
+            "minimax-m3",
+            "minimax-m3.1-flash",
+            "minimax-m2.7",
+            "gpt-6-luna",
+            "gpt-5.6-luna",
+            "claude-haiku-5-5",
+            "gemini-4-argon",
+            "grok-4.7",
+            "mimo-v2.6-pro",
+            "mimo-v2.6-flash",
+            "mimo-v2.5-pro",
+            "step-5-preview",
+            "longcat-2.5",
         ]
     );
+    assert_eq!(res.models[4].label.as_deref(), Some("GLM 5.3"));
 }

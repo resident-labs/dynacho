@@ -1,7 +1,10 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use dyna_accounts_contracts::ModelOption;
+
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_kernel::{BoxFuture, KernelError, Payload};
+use nacho_kernel::BoxFuture;
 
 use crate::context_cell::ContextCell;
 use crate::http_client::{
@@ -14,10 +17,12 @@ use crate::vendor::{
     VendorAdapter, VendorError, http_to_vendor_err,
 };
 
-pub const OPENCODE_GO_SERVICE: &str = "service.provider.opencode-go";
+use crate::vendor::models::derive_model_label;
+use crate::vendor::opencode_go_transport::{CodecTransport, codec_to_vendor_err};
+
 pub const OPENCODE_GO_DEFAULT_ROOT: &str = "https://opencode.ai";
 
-const INFERENCE_PATH: &str = "/inference/go";
+const SESSION_HEADER: &str = "x-opencode-session";
 const VERIFY_PATH: &str = "/zen/go/v1/usage";
 
 pub struct OpenCodeGoAdapter {
@@ -40,10 +45,6 @@ impl OpenCodeGoAdapter {
         self
     }
 
-    fn inference_base(&self) -> String {
-        format!("{}{INFERENCE_PATH}", self.root)
-    }
-
     fn verify_url(&self) -> String {
         format!("{}{VERIFY_PATH}", self.root)
     }
@@ -53,20 +54,57 @@ impl OpenCodeGoAdapter {
         account: &AccountRecord,
         mut req: CompleteReq,
     ) -> Result<CompleteRes, VendorError> {
-        let Some(ctx) = self.ctx.get() else {
-            return Err(VendorError::Other(
-                "the OpenCode Go plugin is not mounted".to_owned(),
-            ));
+        let protocol = match req.config.model.trim().to_ascii_lowercase().as_str() {
+            model
+                if model.starts_with("claude-")
+                    || model.starts_with("qwen")
+                    || matches!(model, "minimax-m2.7" | "minimax-m3") =>
+            {
+                Protocol::Anthropic
+            }
+            model if model.starts_with("gemini-") => {
+                if !valid_model_segment(req.config.model.trim()) {
+                    return Err(VendorError::Other(
+                        "invalid OpenCode Go Gemini model ID".to_owned(),
+                    ));
+                }
+                Protocol::Gemini
+            }
+            _ => Protocol::OpenAi,
         };
         req.config.api_key = Some(account.grant.access_token.expose().to_owned());
-        req.config.base_url = Some(self.inference_base());
-        let input = Payload::json(&req).map_err(service_to_vendor_err)?;
-        let out = ctx
-            .call_service(OPENCODE_GO_SERVICE, "complete", input)
-            .await
-            .map_err(service_to_vendor_err)?;
-        out.parse_json()
-            .map_err(|e| VendorError::Other(format!("unreadable completion: {e}")))
+        req.config.base_url = Some(format!("{}/inference/go{}", self.root, protocol.path()));
+        let session = req
+            .stream_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let header = session.map_or_else(
+            || {
+                let mut hash = DefaultHasher::new();
+                req.config.api_key.hash(&mut hash);
+                format!("nacho-{:016x}", hash.finish())
+            },
+            str::to_owned,
+        );
+        req.headers.clear();
+        req.headers.insert(SESSION_HEADER.to_owned(), header);
+
+        let transport = CodecTransport::new(self.transport.clone(), self.ctx.clone());
+        let result = match protocol {
+            Protocol::Anthropic => llm::anthropic::complete(&transport, &req).await,
+            Protocol::Gemini => llm::gemini::complete(&transport, &req).await,
+            Protocol::OpenAi => llm::openai::complete(&transport, &req).await,
+        };
+        if let Some(content) = transport.into_cancelled() {
+            return Ok(CompleteRes {
+                content,
+                tool_calls: Vec::new(),
+                finish_reason: "stop".to_owned(),
+                usage: None,
+            });
+        }
+        result.map_err(codec_to_vendor_err)
     }
 
     async fn execute_verify_key(&self, key: &SecretString) -> Result<(), VendorError> {
@@ -95,6 +133,42 @@ impl VendorAdapter for OpenCodeGoAdapter {
         Box::pin(async move { self.execute_complete(account, req).await })
     }
 
+    fn static_models(&self) -> Vec<ModelOption> {
+        [
+            "qwen4-max",
+            "qwen3.8-max",
+            "qwen3.8-flash",
+            "qwen3.7-plus",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5.2",
+            "kimi-k3.1-pro",
+            "kimi-k3",
+            "kimi-k2.7-code",
+            "deepseek-v4-pro",
+            "deepseek-v4.1-flash",
+            "minimax-m3",
+            "minimax-m3.1-flash",
+            "minimax-m2.7",
+            "gpt-6-luna",
+            "gpt-5.6-luna",
+            "claude-haiku-5-5",
+            "gemini-4-argon",
+            "grok-4.7",
+            "mimo-v2.6-pro",
+            "mimo-v2.6-flash",
+            "mimo-v2.5-pro",
+            "step-5-preview",
+            "longcat-2.5",
+        ]
+        .into_iter()
+        .map(|id| ModelOption {
+            id: id.to_owned(),
+            label: derive_model_label(id),
+        })
+        .collect()
+    }
+
     fn refresh<'a>(
         &'a self,
         _account: &'a AccountRecord,
@@ -107,10 +181,7 @@ impl VendorAdapter for OpenCodeGoAdapter {
         })
     }
 
-    fn verify_key<'a>(
-        &'a self,
-        key: &'a SecretString,
-    ) -> BoxFuture<'a, Result<(), VendorError>> {
+    fn verify_key<'a>(&'a self, key: &'a SecretString) -> BoxFuture<'a, Result<(), VendorError>> {
         Box::pin(async move { self.execute_verify_key(key).await })
     }
 
@@ -129,19 +200,28 @@ impl VendorAdapter for OpenCodeGoAdapter {
     }
 }
 
-pub fn service_to_vendor_err(err: KernelError) -> VendorError {
-    let KernelError::Plugin { code, message } = err else {
-        return VendorError::Network(err.to_string());
-    };
-    let Some(status) = code.strip_prefix("http_").and_then(|raw| raw.parse().ok()) else {
-        return VendorError::Network(message);
-    };
-    VendorError::HttpStatus {
-        status,
-        code,
-        message,
-        retry_after_secs: None,
+enum Protocol {
+    Anthropic,
+    Gemini,
+    OpenAi,
+}
+
+impl Protocol {
+    fn path(&self) -> &'static str {
+        match self {
+            Self::Anthropic => "/anthropic/v1",
+            Self::Gemini => "/google/v1beta",
+            Self::OpenAi => "/openai/v1",
+        }
     }
+}
+
+fn valid_model_segment(model: &str) -> bool {
+    !model.is_empty()
+        && !matches!(model, "." | "..")
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 fn verify_request(url: String, key: &SecretString) -> HttpRequest {
