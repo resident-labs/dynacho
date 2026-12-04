@@ -149,6 +149,7 @@ async fn a_failed_log_read_defers_settlement_until_the_cancelled_event_is_readab
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let (room_id, lead) = lead_with_brief(&state, &host).await;
+    crate::handoff_boundary::ensure(&host, &lead).await.unwrap();
     queue_turn(&host, &lead, 1, "do not send this answer");
     log_cancelled(&host, 1, &lead, 1);
     *host.get_events_fails.lock().unwrap() = true;

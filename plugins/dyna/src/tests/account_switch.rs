@@ -235,7 +235,11 @@ async fn assert_workspace_denial(
 
 const ACP: &str = "service.mock.cli";
 
-fn prior_cli(host: &FakeHost) {
+async fn prior_cli(host: &FakeHost) {
+    assert_eq!(
+        crate::handoff_boundary::ensure(host, "s1").await.unwrap(),
+        0
+    );
     *host.account_providers.lock().unwrap() = serde_json::from_value(json!([
         {"id":"old-cli","name":"old-cli","icon":"","service":ACP,"runtime_id":"cli"},
         {"id":"codex","name":"codex","icon":"","service":"service.mock.api"}
@@ -283,7 +287,7 @@ fn api_target(context_window: u32) -> (TurnModel, RunTurnReq) {
 #[tokio::test]
 async fn cli_to_api_clears_both_histories_and_stages_exact_admitted_account() {
     let host = FakeHost::default();
-    prior_cli(&host);
+    prior_cli(&host).await;
     let (model, mut request) = api_target(100_000);
     handoff_prepare::prepare(&host, "s1", "next", model, &mut request)
         .await
@@ -312,7 +316,7 @@ async fn cli_to_api_clears_both_histories_and_stages_exact_admitted_account() {
 async fn insufficient_budget_or_failed_loop_clear_never_releases_native_owner() {
     for window in [1, 100_000] {
         let host = FakeHost::default();
-        prior_cli(&host);
+        prior_cli(&host).await;
         *host.clear_failure.lock().unwrap() = Some(services::LOOP.to_owned());
         let (model, mut request) = api_target(window);
         let error = handoff_prepare::prepare(&host, "s1", "next", model, &mut request)
@@ -377,7 +381,7 @@ async fn correlated_definitive_native_refusal_queues_one_same_account_continuati
     ] {
         let state = RoomsState::new(RoomsConfig::default());
         let host = FakeHost::default();
-        prior_cli(&host);
+        prior_cli(&host).await;
         let created = setup_room(&state, &host).await;
         let (room, sid) = (&created.room.id, &created.root_session.id);
         owner_call(
@@ -427,7 +431,7 @@ async fn a_matching_api_checkpoint_prevents_a_second_prepend_without_proving_acc
     use crate::handoff_state::{self, Delivery};
 
     let host = FakeHost::default();
-    prior_cli(&host);
+    prior_cli(&host).await;
     let (model, mut requested) = api_target(100_000);
     handoff_prepare::prepare(&host, "s1", "first", model, &mut requested)
         .await
@@ -462,7 +466,7 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
 
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    prior_cli(&host);
+    prior_cli(&host).await;
     let created = setup_room(&state, &host).await;
     let (room, sid) = (&created.room.id, &created.root_session.id);
     owner_call(
