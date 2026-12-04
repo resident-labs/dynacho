@@ -289,10 +289,10 @@ async fn a_failed_launch_clear_on_restart_is_not_scheduled_for_resume() {
     let (state, host) = rig();
     let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
     let timers = host.timers().len();
-    host.fail_kv_put(true);
+    host.fail_kv_put(Some("write failed"));
     mounted(host.as_ref()).await;
     assert_eq!(host.timers().len(), timers);
-    host.fail_kv_put(false);
+    host.fail_kv_put(None);
     assert!(!host.row(&id)["launch"].is_null());
     mounted(host.as_ref()).await;
     poll(&host, &id).await;

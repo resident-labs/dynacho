@@ -202,19 +202,10 @@ pub(crate) async fn launch(
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if spec.require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
-        let ready = crate::sandbox::ensure(host, &job.session_id);
-        let service = match (resumed, job.timeout_ms) {
-            (true, Some(limit)) => {
-                let left = limit - (host.now_ms() - job.started_ms);
-                let wait = std::time::Duration::from_millis(u64::try_from(left).unwrap_or(0));
-                match tokio::time::timeout(wait, ready).await {
-                    Ok(service) => service?,
-                    Err(_) => return Ok(Launch::TimedOut),
-                }
-            }
-            _ => ready.await?,
-        };
-        job.sandbox_service = Some(service);
+        match ready_sandbox(host, job, resumed).await? {
+            Some(service) => job.sandbox_service = Some(service),
+            None => return Ok(Launch::TimedOut),
+        }
     }
     #[cfg(not(any(feature = "native", test)))]
     let _ = spec.require_sandbox;
@@ -231,24 +222,7 @@ pub(crate) async fn launch(
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     let claimed_ms = host.now_ms();
-    let claim = update(host, &job.id, |row| {
-        if row.state != JobState::Launching
-            || row.wake_on_completion != resumed
-            || (resumed && row.launch.is_none())
-        {
-            return None;
-        }
-        if resumed && row.timed_out(claimed_ms) {
-            return Some(false);
-        }
-        row.dir = Some(dir.clone());
-        row.launch = None;
-        row.launch_ms = Some(claimed_ms);
-        row.sandbox_service.clone_from(&job.sandbox_service);
-        Some(true)
-    })
-    .await?;
-    match claim {
+    match claim_launch(host, job, &dir, resumed, claimed_ms).await? {
         None => return Ok(Launch::Cancelled),
         Some(false) => return Ok(Launch::TimedOut),
         Some(true) => job.launch_ms = Some(claimed_ms),
@@ -272,6 +246,50 @@ pub(crate) async fn launch(
     })
     .await?
     .map_or(Launch::Cancelled, |()| Launch::Running(dir)))
+}
+
+#[cfg(any(feature = "native", test))]
+async fn ready_sandbox(
+    host: &dyn Host,
+    job: &Job,
+    resumed: bool,
+) -> Result<Option<String>, HostError> {
+    let ready = crate::sandbox::ensure(host, &job.session_id);
+    let (true, Some(limit)) = (resumed, job.timeout_ms) else {
+        return ready.await.map(Some);
+    };
+    let left = limit - (host.now_ms() - job.started_ms);
+    let wait = std::time::Duration::from_millis(u64::try_from(left).unwrap_or(0));
+    match tokio::time::timeout(wait, ready).await {
+        Ok(service) => service.map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+async fn claim_launch(
+    host: &dyn Host,
+    job: &Job,
+    dir: &str,
+    resumed: bool,
+    claimed_ms: i64,
+) -> Result<Option<bool>, HostError> {
+    update(host, &job.id, |row| {
+        if row.state != JobState::Launching
+            || row.wake_on_completion != resumed
+            || (resumed && row.launch.is_none())
+        {
+            return None;
+        }
+        if resumed && row.timed_out(claimed_ms) {
+            return Some(false);
+        }
+        row.dir = Some(dir.to_owned());
+        row.launch = None;
+        row.launch_ms = Some(claimed_ms);
+        row.sandbox_service.clone_from(&job.sandbox_service);
+        Some(true)
+    })
+    .await
 }
 
 async fn fail_launch(
