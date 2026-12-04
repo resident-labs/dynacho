@@ -424,10 +424,10 @@ pub(crate) fn user_message(event: &SessionEvent, prefix_bytes: Option<usize>) ->
 }
 
 fn handoff_disclosure(seq: u64, prefix: &str) -> UiNode {
-    UiNode::Collapsible {
+    let disclosure = UiNode::Collapsible {
         id: format!("handoff-context-{seq}"),
         title: "Context handoff".to_owned(),
-        subtitle: handoff_subtitle(prefix),
+        subtitle: None,
         trailing: None,
         icon: Some("layers".to_owned()),
         tone: UiTone::Default,
@@ -437,7 +437,32 @@ fn handoff_disclosure(seq: u64, prefix: &str) -> UiNode {
             format!("handoff-context-body-{seq}"),
             prefix,
         )],
-    }
+    };
+    let Some(summary) = handoff_subtitle(prefix) else {
+        return disclosure;
+    };
+    let spacer = nodes::boxed(
+        NodeStyle {
+            width: Some(44),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    );
+    let summary_row = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            padding_x: Some(8),
+            ..NodeStyle::default()
+        },
+        vec![spacer, nodes::text(summary, TextSize::Xs, UiTone::Muted)],
+    );
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            ..NodeStyle::default()
+        },
+        vec![disclosure, summary_row],
+    )
 }
 
 fn handoff_subtitle(prefix: &str) -> Option<String> {

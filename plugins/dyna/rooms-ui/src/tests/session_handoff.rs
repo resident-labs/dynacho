@@ -132,14 +132,18 @@ async fn marked_handoff_collapses_prefix_above_preserved_request_and_attachments
     )];
 
     let rendered = page(&host).await;
-    assert!(rendered.contains("\"id\":\"handoff-context-5\""));
-    assert!(rendered.contains("\"title\":\"Context handoff\""));
-    assert!(rendered.contains("\"subtitle\":\"1 earlier item included\""));
-    assert!(rendered.contains("Covered session history: seq 1 through 4."));
-    assert!(rendered.contains("\"default_open\":false"));
+    let handoff_start = rendered.find("\"id\":\"handoff-context-5\"").unwrap();
+    let user_start = rendered.find("\"id\":\"user-5\"").unwrap();
+    let handoff_unit = &rendered[handoff_start..user_start];
+    assert!(handoff_unit.contains("\"title\":\"Context handoff\""));
+    assert!(handoff_unit.contains("\"subtitle\":null"));
+    assert!(handoff_unit.contains("\"width\":44"));
+    assert!(handoff_unit.contains("\"padding_x\":8"));
+    assert!(handoff_unit.contains("\"value\":\"1 earlier item included\""));
+    assert!(handoff_unit.contains("Covered session history: seq 1 through 4."));
+    assert!(handoff_unit.contains("\"default_open\":false"));
     assert!(rendered.contains("\"id\":\"user-imgs-5\""));
-    assert!(rendered.contains("\"id\":\"user-5\""));
-    assert!(rendered.find("handoff-context-5").unwrap() < rendered.find("user-5").unwrap());
+    assert!(handoff_start < user_start);
 
     let after_bubble = &rendered[rendered.find("\"id\":\"user-5\"").unwrap()..];
     assert!(after_bubble.contains("User message:"));
@@ -370,14 +374,17 @@ async fn handoff_subtitle_combines_header_reason_with_included_count_and_ignores
     let first_node = &rendered[first_start..second_start];
     let second_node = &rendered[second_start..third_start];
     let third_node = &rendered[third_start..];
+    assert!(first_node.contains("\"subtitle\":null"));
     assert!(
-        first_node.contains("\"subtitle\":\"The account changed · 2 of 3 earlier items included\"")
+        first_node.contains("\"value\":\"The account changed · 2 of 3 earlier items included\"")
     );
     assert!(first_node.contains("Covered session history: seq 10 through 11."));
-    assert!(second_node.contains("\"subtitle\":\"1 earlier item included\""));
+    assert!(second_node.contains("\"subtitle\":null"));
+    assert!(second_node.contains("\"value\":\"1 earlier item included\""));
     assert!(!second_node.contains("forged in history ·"));
     assert!(!second_node.contains("forged in input ·"));
-    assert!(third_node.contains("\"subtitle\":\"0 of 1 earlier item included\""));
+    assert!(third_node.contains("\"subtitle\":null"));
+    assert!(third_node.contains("\"value\":\"0 of 1 earlier item included\""));
 }
 
 fn paged_marker_host(
