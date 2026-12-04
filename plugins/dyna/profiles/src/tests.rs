@@ -26,6 +26,7 @@ mod calls;
 mod edits;
 mod settings;
 mod settings_actions;
+mod staged_turn;
 mod tools_and_prompt;
 
 struct FakeHost {
@@ -36,6 +37,7 @@ struct FakeHost {
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
     models: Mutex<BTreeMap<String, Vec<ModelOption>>>,
     catalog_window: Option<u32>,
+    storage_failure: Option<&'static str>,
     op_state: &'static str,
 }
 
@@ -65,6 +67,7 @@ impl FakeHost {
             account_providers: Mutex::new(Some(default_providers)),
             models: Mutex::new(BTreeMap::new()),
             catalog_window: Some(200_000),
+            storage_failure: None,
             op_state: "done",
         }
     }
@@ -168,6 +171,9 @@ impl FakeHost {
     }
 
     fn storage(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        if self.storage_failure == Some(method) {
+            return Err(HostError::new("storage_failed", method));
+        }
         let mut kv = self.kv.lock().unwrap();
         match method {
             "kv_get" => {

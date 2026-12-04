@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::{FakeHost, TEST_POOL_SERVICE, call, create, profile, seed};
 use crate::manifest::SERVICE;
 
-fn complete_req(session: Option<&str>) -> Value {
+pub(super) fn complete_req(session: Option<&str>) -> Value {
     json!({
         "config": { "provider": SERVICE, "model": "ignored", "max_tokens": 512 },
         "messages": [{ "role": "user", "content": "hi" }],

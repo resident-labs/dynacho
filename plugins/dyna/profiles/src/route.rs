@@ -5,7 +5,10 @@ use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
     ListModelsRes, ModelOption,
 };
-use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
+use dyna_session_contracts::{
+    ApiProfileBinding, GetNodeReq, METHOD_GET_NODE, ResolveProfileRes, SESSION_TREE,
+    SessionTreeNode,
+};
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
@@ -16,8 +19,8 @@ use serde_json::Value;
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ACCOUNTS_SERVICE, SERVICE};
-use crate::models::{LinkEnvelope, Profile, ResolveRes};
-use crate::store;
+use crate::models::{LinkEnvelope, Profile};
+use crate::{staged, store};
 
 pub(crate) async fn list_account_providers<H: Host + ?Sized>(
     host: &H,
@@ -65,7 +68,7 @@ async fn require_account_provider<H: Host + ?Sized>(
 pub(crate) async fn resolve<H: Host + ?Sized>(
     host: &H,
     name: &str,
-) -> Result<ResolveRes, HostError> {
+) -> Result<ResolveProfileRes, HostError> {
     let profile = require(host, name.trim()).await?;
     let runtime_id = require_account_provider(host, &profile.provider)
         .await?
@@ -77,12 +80,20 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         (Some(window), Some(budget)) => Some(window.min(budget)),
         (window, budget) => window.or(budget),
     };
-    let (provider, model) = if runtime_id.is_some() {
-        (profile.provider, profile.model)
+    let (provider, model, api_binding) = if runtime_id.is_some() {
+        (profile.provider, profile.model, None)
     } else {
-        (SERVICE.to_owned(), profile.name)
+        (
+            SERVICE.to_owned(),
+            profile.name,
+            Some(ApiProfileBinding {
+                provider_id: profile.provider,
+                model: profile.model,
+                reasoning_effort: profile.thinking,
+            }),
+        )
     };
-    Ok(ResolveRes {
+    Ok(ResolveProfileRes {
         model_config: ModelConfig {
             provider,
             model,
@@ -95,6 +106,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         supports_vision,
         context_window,
         runtime_id,
+        api_binding,
     })
 }
 
@@ -121,6 +133,9 @@ pub(crate) async fn complete<H: Host + ?Sized>(
     host: &H,
     mut req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
+    if staged::is_alias(&req.config.model) {
+        return staged::complete(host, req).await;
+    }
     let profile = if let Some(session_id) = req.stream_session_id.as_deref() {
         if session_id.trim().is_empty() {
             return Err(HostError::new(
@@ -136,12 +151,13 @@ pub(crate) async fn complete<H: Host + ?Sized>(
             Err(err) => return Err(err),
         }
     } else {
-        let account_id = non_default_account_id(req.config.account_id.as_deref()).ok_or_else(|| {
-            HostError::new(
-                "missing_pinned_account",
-                "a completion without stream_session_id requires a pinned account_id",
-            )
-        })?;
+        let account_id =
+            non_default_account_id(req.config.account_id.as_deref()).ok_or_else(|| {
+                HostError::new(
+                    "missing_pinned_account",
+                    "a completion without stream_session_id requires a pinned account_id",
+                )
+            })?;
         req.config.account_id = Some(account_id);
         require(host, req.config.model.trim()).await?
     };
@@ -211,13 +227,11 @@ async fn session_profile<H: Host + ?Sized>(
     })
 }
 
-async fn dispatch<H: Host + ?Sized>(
+pub(crate) async fn completion_service<H: Host + ?Sized>(
     host: &H,
-    profile: &Profile,
-    req: CompleteReq,
-) -> Result<CompleteRes, HostError> {
-    let max_tokens = req.config.max_tokens;
-    let provider = require_account_provider(host, &profile.provider).await?;
+    provider_id: &str,
+) -> Result<String, HostError> {
+    let provider = require_account_provider(host, provider_id).await?;
     if let Some(runtime_id) = provider
         .runtime_id
         .as_deref()
@@ -227,8 +241,7 @@ async fn dispatch<H: Host + ?Sized>(
         return Err(HostError::new(
             "runtime_profile",
             format!(
-                "profile '{}' runs on runtime '{runtime_id}', not through model completion",
-                profile.name
+                "Provider '{provider_id}' runs on runtime '{runtime_id}', not through model completion"
             ),
         ));
     }
@@ -237,22 +250,30 @@ async fn dispatch<H: Host + ?Sized>(
         return Err(HostError::new(
             "provider_not_found",
             format!(
-                "Provider '{}' has no completion service. Check Settings > Accounts.",
-                profile.provider
+                "Provider '{provider_id}' has no completion service. Check Settings > Accounts."
             ),
         ));
     }
+    Ok(target_service.to_owned())
+}
+
+async fn dispatch<H: Host + ?Sized>(
+    host: &H,
+    profile: &Profile,
+    req: CompleteReq,
+) -> Result<CompleteRes, HostError> {
+    let target_service = completion_service(host, &profile.provider).await?;
     let config = ModelConfig {
         provider: profile.provider.clone(),
         model: profile.model.clone(),
         base_url: None,
         api_key: None,
         account_id: req.config.account_id.clone(),
-        max_tokens,
+        max_tokens: req.config.max_tokens,
         reasoning_effort: profile.thinking,
     };
     let forwarded = CompleteReq { config, ..req };
-    call_json(host, target_service, "complete", &forwarded).await
+    call_json(host, &target_service, "complete", &forwarded).await
 }
 
 pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
@@ -262,28 +283,49 @@ pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let mut payload: PreTurnPayload = decode(input)?;
     let key = (payload.session_id.clone(), payload.turn_id);
-    if payload.model_config.provider.trim() == SERVICE {
-        let name = payload.model_config.model.trim().to_owned();
-        if let Ok(Some(profile)) = store::get_profile(host, &name).await {
-            payload.model_config.provider = profile.provider;
-            payload.model_config.model = profile.model;
-            if payload.model_config.reasoning_effort.is_none() {
-                payload.model_config.reasoning_effort = profile.thinking;
-            }
-            pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, name);
-        }
-        return encode(&payload);
-    }
-    if let Some(name) = pending
+    if let Some(alias) = pending
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&key)
     {
         payload.model_config.provider = SERVICE.to_owned();
-        payload.model_config.model = name;
+        payload.model_config.model = alias;
+        return encode(&payload);
     }
+    if payload.model_config.provider.trim() != SERVICE {
+        return encode(&payload);
+    }
+
+    let alias = payload.model_config.model.trim().to_owned();
+    if staged::is_alias(&alias) {
+        if payload.abort_reason.is_some() {
+            return encode(&payload);
+        }
+        match staged::load(host, Some(&payload.session_id), &payload.model_config).await {
+            Ok(turn) => {
+                payload.model_config = ModelConfig {
+                    max_tokens: payload.model_config.max_tokens,
+                    ..turn.concrete_config()
+                };
+            }
+            Err(err) => {
+                // Do not present a stale alias as a vendor to the pool.
+                payload.abort_reason = Some(format!("{}: {}", err.code, err.message));
+                return encode(&payload);
+            }
+        }
+    } else if let Ok(Some(profile)) = store::get_profile(host, &alias).await {
+        payload.model_config.provider = profile.provider;
+        payload.model_config.model = profile.model;
+        if payload.model_config.reasoning_effort.is_none() {
+            payload.model_config.reasoning_effort = profile.thinking;
+        }
+    } else {
+        return encode(&payload);
+    }
+    pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, alias);
     encode(&payload)
 }

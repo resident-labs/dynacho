@@ -71,9 +71,11 @@ fn resolve_returns_runtime_id_for_runtime_provider_and_omits_it_for_pool_provide
 
     let neon = call(&host, "resolve", json!({ "name": "neon" })).unwrap();
     assert_eq!(neon["runtime_id"], "agent-cli");
+    assert!(neon.get("api_binding").is_none());
 
     let opus = call(&host, "resolve", json!({ "name": "opus" })).unwrap();
     assert!(opus.get("runtime_id").is_none());
+    assert_eq!(opus["api_binding"]["provider_id"], "anthropic");
 }
 
 #[test]
