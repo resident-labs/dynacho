@@ -1,6 +1,3 @@
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -8,7 +5,6 @@ use std::time::Duration;
 use dyna_accounts_contracts::{LIST_ACCOUNTS, ListAccountsRes, TOPIC_ACCOUNT_SWITCH};
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, PluginInstance};
-use serde_json::Value;
 
 use super::*;
 
@@ -72,7 +68,7 @@ impl PluginInstance for SwitchEvents {
 #[tokio::test]
 async fn resume_restriction_quarantines_without_prompting_or_switching() {
     let dir = tempfile::tempdir().unwrap();
-    let host = boot_fixture(dir.path()).await;
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
     let switches = Arc::new(SwitchEvents::default());
     host.kernel
         .register_plugin(switches.clone(), Payload::empty())
@@ -100,7 +96,7 @@ async fn local_spawn_permission_error_leaves_the_account_eligible() {
     const VIBE_MODEL: &str = "devstral-2";
 
     let dir = tempfile::tempdir().unwrap();
-    let host = boot_fixture(dir.path()).await;
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
     let binary = dir.path().join("fake-acp");
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).unwrap();
     upsert_account(&host, ACCOUNT, VIBE).await;
@@ -156,23 +152,6 @@ async fn run_fixture_turn(host: &DynachoHost, provider: &str, model: &str) -> Tu
         .unwrap()
 }
 
-async fn boot_fixture(dir: &Path) -> DynachoHost {
-    let binary = dir.join("fake-acp");
-    fs::write(&binary, CLI).unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut file = HostFileConfig::default();
-    file.plugins.connect.no_tunnel = true;
-    file.plugins.agent_cli.agy_binary = Some(binary.clone());
-    file.plugins.agent_cli.vibe_binary = Some(binary);
-    file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
-    let args = ServeArgs {
-        data_dir: Some(dir.to_path_buf()),
-        ..ServeArgs::default()
-    };
-    let config = ResolvedConfig::resolve(&args, file, None).unwrap();
-    DynachoHost::boot(&config).await.unwrap()
-}
-
 async fn seed_conversation(host: &DynachoHost) {
     for (service, method, body) in [
         (services::SESSION, "create_session", json!({"id": SESSION})),
@@ -207,14 +186,6 @@ fn assert_wire_stopped_at_resume(dir: &Path) {
     assert_eq!(requests[0]["method"], "initialize");
     assert_eq!(requests[1]["method"], "session/resume");
     assert_eq!(requests[1]["params"]["sessionId"], NATIVE);
-}
-
-fn wire_requests(dir: &Path) -> Vec<Value> {
-    fs::read_to_string(dir.join("acp-wire.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 async fn list_accounts(host: &DynachoHost, provider: &str) -> ListAccountsRes {
