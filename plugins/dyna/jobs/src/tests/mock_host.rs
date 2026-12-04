@@ -38,6 +38,7 @@ struct MockState {
     sessions: Vec<Option<String>>,
     cancel_slices: usize,
     interrupt: Option<String>,
+    interrupt_ms: Option<i64>,
     interrupt_after_launch: Option<String>,
     closed_sessions: BTreeSet<String>,
     job_holders: BTreeMap<String, String>,
@@ -107,6 +108,7 @@ impl MockHost {
                 sessions: Vec::new(),
                 cancel_slices: 0,
                 interrupt: None,
+                interrupt_ms: None,
                 interrupt_after_launch: None,
                 closed_sessions: BTreeSet::new(),
                 job_holders: BTreeMap::new(),
@@ -297,7 +299,7 @@ impl MockHost {
     }
 
     pub(crate) fn set_interrupt(&self, reason: &str) {
-        self.state.lock().unwrap().interrupt = Some(reason.to_owned());
+        Self::post_message(&mut self.state.lock().unwrap(), reason);
     }
 
     pub(crate) fn interrupt_after_launch(&self, reason: &str) {
@@ -388,6 +390,12 @@ impl MockHost {
         }
     }
 
+    fn post_message(s: &mut MockState, reason: &str) {
+        s.now_ms += 1;
+        s.interrupt = Some(reason.to_owned());
+        s.interrupt_ms = Some(s.now_ms);
+    }
+
     fn start(s: &mut MockState, command: &str) -> (String, i32) {
         let dir = quoted(command);
         let id = dir.rsplit('/').next().unwrap().to_owned();
@@ -397,7 +405,7 @@ impl MockHost {
         s.pgids.insert(id.clone(), pgid);
         s.started.push(id.clone());
         if let Some(interrupt) = s.interrupt_after_launch.take() {
-            s.interrupt = Some(interrupt);
+            Self::post_message(s, &interrupt);
         }
         s.files.insert(format!("{dir}/out"), String::new());
         let expiry_sec = number_after(command, "' sh ");
@@ -702,8 +710,12 @@ impl MockHost {
                 })
             }
             (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => {
-                s.interrupt_calls.push(input);
-                let reason = s.interrupt.clone();
+                s.interrupt_calls.push(input.clone());
+                let reason = s.interrupt.clone().filter(|_| {
+                    s.interrupt_ms
+                        .zip(input["since_ms"].as_i64())
+                        .is_none_or(|(at, since)| at > since)
+                });
                 Ok(serde_json::to_value(InterruptPendingRes {
                     pending: reason.is_some(),
                     reason,
