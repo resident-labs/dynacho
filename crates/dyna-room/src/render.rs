@@ -4,6 +4,21 @@ use crate::types::{
     Responsibility, ResponsibilityKind, Surface, TurnOutcome,
 };
 
+mod parse_input;
+pub use parse_input::{InputPart, InputSender, ParsedInputFrame, parse_input};
+
+const INPUT_PREFIX: &str = "[Dyna] From ";
+const INPUT_SEPARATOR: &str = "\n\n";
+const ENGINE_SENDER: &str = "the Dyna engine";
+const REROUTE_PREFIX: &str = "For ";
+const REROUTE_REASON: &str = ", which can't receive (";
+const REROUTE_END: &str = ").";
+const FINAL_REPLY_PREFIX: &str = "Your final response goes to ";
+const REPLY_FEED: &str = "in the feed";
+const REPLY_DM: &str = "in your DM";
+const REPLY_DISCORD: &str = "in Discord";
+const NO_AUTO_REPLY: &str = "This input has no automatic reply. Use `post` if someone is waiting for a result from it.";
+
 pub fn responsibility_name(item: &Responsibility) -> String {
     let label = match &item.kind {
         ResponsibilityKind::Turn => "turn",
@@ -173,10 +188,10 @@ pub fn surface_label(surface: Surface) -> &'static str {
 pub fn frame_principal(tree: &RoomTree, viewer: &str, principal: &Principal) -> String {
     match principal {
         Principal::Owner => "the owner".to_owned(),
-        Principal::Engine => "the Dyna engine".to_owned(),
+        Principal::Engine => ENGINE_SENDER.to_owned(),
         Principal::Service { name } => {
             if name.is_empty() {
-                "the Dyna engine".to_owned()
+                ENGINE_SENDER.to_owned()
             } else {
                 format!("service {}", frame_field(name))
             }
@@ -209,13 +224,13 @@ pub fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> Strin
                 .map(|p| frame_principal(tree, viewer, p))
                 .unwrap_or_else(|| "the owner".to_owned());
             let place = match &reply.home {
-                Conversation::Feed => "in the feed",
-                Conversation::Dm { .. } => "in your DM",
-                Conversation::Discord { .. } => "in Discord",
+                Conversation::Feed => REPLY_FEED,
+                Conversation::Dm { .. } => REPLY_DM,
+                Conversation::Discord { .. } => REPLY_DISCORD,
             };
-            format!("Your final response goes to {target_label} {place}.")
+            format!("{FINAL_REPLY_PREFIX}{target_label} {place}.")
         }
-        ReplyKind::None | ReplyKind::Post => "This input has no automatic reply. Use `post` if someone is waiting for a result from it.".to_owned(),
+        ReplyKind::None | ReplyKind::Post => NO_AUTO_REPLY.to_owned(),
     }
 }
 
@@ -248,7 +263,7 @@ pub fn input_frame_for_delivery(
         .map(|id| {
             let name = tree.sessions.get(id).map_or(id, |s| s.name.as_str());
             format!(
-                "For {}, which can't receive ({}).",
+                "{REROUTE_PREFIX}{}{REROUTE_REASON}{}{REROUTE_END}",
                 frame_field(name),
                 frame_field(&delivery.why)
             )
@@ -264,7 +279,7 @@ pub fn input_frame_for_delivery(
 
 pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
     let mut header = format!(
-        "[Dyna] From {}, {}.",
+        "{INPUT_PREFIX}{}, {}.",
         frame_field(&frame.sender),
         frame_field(&frame.surface),
     );
@@ -280,7 +295,7 @@ pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
     if body.is_empty() {
         header
     } else {
-        format!("{header}\n\n{body}")
+        format!("{header}{INPUT_SEPARATOR}{body}")
     }
 }
 
