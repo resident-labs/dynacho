@@ -220,14 +220,35 @@ impl FakeHost {
         encode(&node)
     }
 
-    fn op_submit(&self) -> Value {
-        json!({
-            "operation": {
-                "id": "op_1",
-                "state": self.op_state,
-                "result": { "ok": true, "summary": "ok", "output": { "applied": true } }
+    async fn op_submit(&self, data: Value) -> Value {
+        let (state, result) = if self.op_state == "done" {
+            let execution = api::dispatch(
+                self,
+                "execute_approved",
+                json!({
+                    "op_id": "op_1",
+                    "room_id": data["room_id"],
+                    "actor": data["actor"],
+                    "kind": data["kind"],
+                    "args": data["args"],
+                    "requested_by": data["plugin_id"],
+                }),
+            )
+            .await;
+            match execution {
+                Ok(output) => (
+                    "done",
+                    json!({ "ok": true, "summary": "ok", "output": output }),
+                ),
+                Err(err) => (
+                    "failed",
+                    json!({ "ok": false, "summary": err.message, "cause": err.code }),
+                ),
             }
-        })
+        } else {
+            (self.op_state, Value::Null)
+        };
+        json!({ "operation": { "id": "op_1", "state": state, "result": result } })
     }
 
     fn list_account_providers(&self) -> Result<Value, HostError> {
@@ -282,12 +303,12 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push((topic.to_owned(), data.clone()));
-        let result = if topic == TOPIC_APPROVAL_CHECK && !self.op_state.is_empty() {
-            Ok(self.op_submit())
-        } else {
-            Ok(data)
-        };
-        Box::pin(async move { result })
+        Box::pin(async move {
+            if topic != TOPIC_APPROVAL_CHECK || self.op_state.is_empty() {
+                return Ok(data);
+            }
+            Ok(self.op_submit(data).await)
+        })
     }
 }
 
