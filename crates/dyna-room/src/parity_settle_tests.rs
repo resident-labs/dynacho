@@ -214,6 +214,6 @@ fn deferred_settlement_carries_owed_replies_without_replaying_claimed_inputs() {
         let output = settle_turn(&mut deliveries, &input);
         assert_eq!(deliveries[0].state, DeliveryState::Read);
         assert!(output.replies.is_empty() && output.waiting_notice.is_none());
-        assert_eq!(output.next_owed, [reply.clone()]);
+        assert_eq!(output.next_owed.as_slice(), std::slice::from_ref(&reply));
     }
 }
