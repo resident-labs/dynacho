@@ -232,7 +232,7 @@ fn codemode_only_field(editor: &Editor) -> UiNode {
         vec![
             nodes::bold("Codemode only", TextSize::Xs, UiTone::Default),
             nodes::text(
-                "Applies only to Linux session boxes with boxed tools configured; otherwise sessions keep normal tools.",
+                "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.",
                 TextSize::Xs,
                 UiTone::Muted,
             ),
