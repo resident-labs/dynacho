@@ -51,6 +51,7 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     format!(
         "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
+         && {{ pwd -P 2>/dev/null >\"$d/cwd\" || :; }} \
          && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
          printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
@@ -157,12 +158,18 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
     run_in(host, place, command, None).await
 }
 
-pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>) -> Option<u64> {
-    let probe = run(
-        host,
-        place,
-        "LC_ALL=C timeout -k 1s 1s df -k --output=avail -- . 2>/dev/null".to_owned(),
-    );
+pub(crate) fn free_space_command(dir: &str) -> String {
+    let cwd_file = quote(&format!("{dir}/cwd"));
+    format!(
+        "LC_ALL=C timeout -k 1s 1s sh -c 'record=$(head -c 4097 -- \"$1\" && printf .) || exit 1; \
+         newline=$(printf \"\\nx\"); newline=${{newline%x}}; \
+         case \"$record\" in /*\"$newline.\") ;; *) exit 1;; esac; [ \"${{#record}}\" -le 4097 ] || exit 1; \
+         exec df -k --output=avail -- \"${{record%\"$newline.\"}}\"' sh {cwd_file} 2>/dev/null"
+    )
+}
+
+pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>, dir: &str) -> Option<u64> {
+    let probe = run(host, place, free_space_command(dir));
     #[cfg(any(feature = "native", test))]
     let out = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
         .await

@@ -99,8 +99,8 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
     };
     if matches!(job.state, JobState::Failed | JobState::Lost)
         && job.cause.as_deref() != Some("cancelled")
-        && let Some(place) = job.workspace()
-        && let Some(kib) = shell::free_space_kib(host, place).await
+        && let Some(dir) = &job.dir
+        && let Some(kib) = shell::free_space_kib(host, job.place(), dir).await
     {
         use std::fmt::Write;
         let _ = write!(text, "\nWorkspace free space: {kib} KiB");

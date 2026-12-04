@@ -60,8 +60,6 @@ pub(crate) struct Job {
     pub polls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_service: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_cwd: Option<String>,
 }
 
 impl Job {
@@ -87,18 +85,6 @@ impl Job {
                 cwd: Some("/"),
             },
             None => Place::Local("/"),
-        }
-    }
-
-    pub(crate) fn workspace(&self) -> Option<Place<'_>> {
-        let cwd = self.launch_cwd.as_deref();
-        match self.sandbox_service.as_deref() {
-            Some(service) => Some(Place::Sandbox {
-                service,
-                session_id: &self.session_id,
-                cwd,
-            }),
-            None => cwd.map(Place::Local),
         }
     }
 

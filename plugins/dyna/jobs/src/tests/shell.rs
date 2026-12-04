@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use crate::shell::{probe_command, start_command};
+use crate::shell::{free_space_command, probe_command, start_command};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -87,6 +87,25 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
             .starts_with("exit 125 ")
     );
     assert!(!fs::exists(format!("{dir}/was-run"))?);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn disk_probe_uses_the_recorded_path_without_falling_back() -> Result<(), Box<dyn Error>> {
+    let dir = shell_output("sh", "mktemp -d").await?;
+    let dir = dir.trim();
+    let workspace = format!("{dir}/work 'tree\n");
+    fs::create_dir(&workspace)?;
+    fs::write(format!("{dir}/cwd"), format!("{workspace}\n"))?;
+    let command = free_space_command(dir);
+    let output = shell_output("sh", &command).await?;
+    assert_eq!(output.lines().next().unwrap().trim(), "Avail");
+    assert!(output.lines().nth(1).unwrap().trim().parse::<u64>().is_ok());
+    fs::remove_dir(workspace)?;
+    let output = timeout(WAIT, Command::new("sh").args(["-c", &command]).output()).await??;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

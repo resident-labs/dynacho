@@ -154,7 +154,6 @@ pub(crate) async fn run_job(
         read_offset: 0,
         polls: 0,
         sandbox_service: None,
-        launch_cwd: None,
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
@@ -202,25 +201,21 @@ async fn launch(
     #[cfg(not(any(feature = "native", test)))]
     let _ = require_sandbox;
     let root;
-    let (place, launch_cwd) = if let Some(service) = job.sandbox_service.as_deref() {
-        (
-            Place::Sandbox {
-                service,
-                session_id: &job.session_id,
-                cwd,
-            },
+    let place = if let Some(service) = job.sandbox_service.as_deref() {
+        Place::Sandbox {
+            service,
+            session_id: &job.session_id,
             cwd,
-        )
+        }
     } else {
         root = project_root(host, &job.session_id).await?;
-        (Place::Local(&root), Some(root.as_str()))
+        Place::Local(&root)
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     if update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.wake_on_completion).then(|| {
             row.dir = Some(dir.clone());
             row.sandbox_service.clone_from(&job.sandbox_service);
-            row.launch_cwd = launch_cwd.map(str::to_owned);
         })
     })
     .await?
