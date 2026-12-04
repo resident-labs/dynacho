@@ -77,23 +77,25 @@ impl SwitchingRoom {
             target_account: String::new(),
             target_key: "",
         };
-        let first = fixture.send(OLD_REQUEST).await;
+        fixture.prepare_unmarked_switch().await;
+        fixture
+    }
+
+    async fn prepare_unmarked_switch(&mut self) {
+        let first = self.send(OLD_REQUEST).await;
         assert_eq!(first["outcome"], "completed", "{first}");
         assert_eq!(first["final_text"], ANSWER);
-        let wire = fixture.upstream.requests.try_recv().unwrap();
+        let wire = self.upstream.requests.try_recv().unwrap();
         let auth = wire.headers[header::AUTHORIZATION].to_str().unwrap();
         let source_key = KEYS
             .iter()
             .position(|key| format!("Bearer {key}") == auth)
             .unwrap();
-        fixture.target_key = KEYS[1 - source_key];
-        let last = fixture
-            .kv(format!("last_binding/{}", fixture.sid))
-            .await
-            .unwrap();
+        self.target_key = KEYS[1 - source_key];
+        let last = self.kv(format!("last_binding/{}", self.sid)).await.unwrap();
         assert_eq!(last["delivery"], "Inline");
         let source_account = last["binding"]["account"].as_str().unwrap();
-        let kernel = &fixture.upstream.host.kernel;
+        let kernel = &self.upstream.host.kernel;
         let accounts: ListAccountsRes = call(
             kernel,
             ACCOUNTS_SERVICE,
@@ -102,7 +104,7 @@ impl SwitchingRoom {
         )
         .await;
         assert_eq!(accounts.accounts.len(), 2);
-        fixture.target_account = accounts
+        self.target_account = accounts
             .accounts
             .into_iter()
             .find(|account| account.id != source_account)
@@ -115,7 +117,7 @@ impl SwitchingRoom {
             ),
             (
                 CLEAR_SESSION_AFFINITY,
-                json!({"session_id": fixture.sid, "provider_id": PROVIDER}),
+                json!({"session_id": self.sid, "provider_id": PROVIDER}),
             ),
         ] {
             kernel
@@ -123,8 +125,7 @@ impl SwitchingRoom {
                 .await
                 .unwrap();
         }
-        assert!(fixture.kv(format!("fresh/{}", fixture.sid)).await.is_none());
-        fixture
+        assert!(self.kv(format!("fresh/{}", self.sid)).await.is_none());
     }
 
     async fn send(&mut self, text: &str) -> Value {
@@ -226,6 +227,43 @@ async fn room_handoff_after_an_unmarked_account_change_reaches_only_the_new_wire
 
     let result = fixture.send(NEW_REQUEST).await;
     assert_eq!(result["outcome"], "completed", "{result}");
+    let (inline, prefix_bytes) = assert_handoff_wire(&mut fixture);
+
+    let log = fixture.events().await;
+    let users: Vec<_> = log
+        .iter()
+        .filter(|event| event.kind == "user_message")
+        .collect();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[1].payload["content"], inline);
+    let markers: Value = call(
+        &fixture.upstream.host.kernel,
+        ROOMS,
+        "get_handoff_markers",
+        json!({
+            "session_id": fixture.sid, "seqs": [users[0].seq, users[1].seq],
+        }),
+    )
+    .await;
+    assert_eq!(
+        markers["marks"],
+        json!([{"seq": users[1].seq, "prefix_bytes": prefix_bytes}])
+    );
+    assert!(
+        fixture
+            .kv(format!("handoff_input/{}", fixture.sid))
+            .await
+            .is_none()
+    );
+    let last = fixture
+        .kv(format!("last_binding/{}", fixture.sid))
+        .await
+        .unwrap();
+    assert_eq!(last["binding"]["account"], fixture.target_account);
+    fixture.upstream.shutdown().await;
+}
+
+fn assert_handoff_wire(fixture: &mut SwitchingRoom) -> (String, usize) {
     let wire = fixture.upstream.requests.try_recv().unwrap();
     assert_eq!(
         wire.headers[header::AUTHORIZATION].to_str().unwrap(),
@@ -263,39 +301,7 @@ async fn room_handoff_after_an_unmarked_account_change_reaches_only_the_new_wire
     assert!(inline.ends_with(&format!("\n\nUser message:\n{original}")));
     assert_eq!(inline.matches(NEW_REQUEST).count(), 1);
     assert!(fixture.upstream.requests.try_recv().is_err());
-
-    let log = fixture.events().await;
-    let users: Vec<_> = log
-        .iter()
-        .filter(|event| event.kind == "user_message")
-        .collect();
-    assert_eq!(users.len(), 2);
-    assert_eq!(users[1].payload["content"], inline);
-    let markers: Value = call(
-        &fixture.upstream.host.kernel,
-        ROOMS,
-        "get_handoff_markers",
-        json!({
-            "session_id": fixture.sid, "seqs": [users[0].seq, users[1].seq],
-        }),
-    )
-    .await;
-    assert_eq!(
-        markers["marks"],
-        json!([{"seq": users[1].seq, "prefix_bytes": inline.len() - original.len()}])
-    );
-    assert!(
-        fixture
-            .kv(format!("handoff_input/{}", fixture.sid))
-            .await
-            .is_none()
-    );
-    let last = fixture
-        .kv(format!("last_binding/{}", fixture.sid))
-        .await
-        .unwrap();
-    assert_eq!(last["binding"]["account"], fixture.target_account);
-    fixture.upstream.shutdown().await;
+    (inline.to_owned(), inline.len() - original.len())
 }
 
 #[tokio::test]
