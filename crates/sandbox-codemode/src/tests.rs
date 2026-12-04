@@ -44,51 +44,10 @@ fn script(dir: &Path, socket: &str, source: impl AsRef<std::ffi::OsStr>) -> Outp
         .unwrap()
 }
 
-#[test]
-fn boxed_script_discovers_tools_calls_them_and_gets_structured_failures() {
-    let mock = r#"
-const assert = require('node:assert/strict');
-globalThis.fetch = async (url, options) => {
-  assert.equal(url, 'http://box-fixture.invalid/mcp/boxed/s1/run1');
-  assert.match(options.headers.Authorization, /^Bearer [a-f0-9]{64}$/);
-  assert.equal(options.redirect, 'error');
-  const { method, params } = JSON.parse(options.body);
-  let payload;
-  if (method === 'tools/list') {
-    payload = { result: { tools: [{
-      name: 'read_file', description: 'Read a workspace file',
-      inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
-    }] } };
-  } else {
-    assert.equal(method, 'tools/call');
-    assert.deepEqual(params.arguments, { path: 'README.md' });
-    payload = {
-      read_file: { result: { ok: true, summary: 'Read 5 bytes', output: 'hello' } },
-      run_command: { result: { ok: false, exit_code: 7, output: 'failed' } },
-      search: { result: { ok: true, output: 'registered search tool' } },
-      then: { result: { ok: true, output: 'registered then tool' } },
-      code_exec: { error: { message: 'Recursive scripts are not allowed', data: { code: 'tool_excluded' } } },
-    }[params.name];
-  }
-  return { ok: true, json: async () => payload };
-};
-"#;
-    let code = r#"
-const assert = require('node:assert/strict');
-assert.equal(process.env.DYNA_BOXED_TOOLS_URL, undefined);
-assert.equal(process.env.DYNA_BOXED_TOOLS_BEARER, undefined);
-assert.equal(process.env.DYNA_BOXED_TOOLS_SOCKET, undefined);
-assert.equal((await tools.search('WORKSPACE'))[0].name, 'read_file');
-assert.equal((await tools.describe('read_file')).inputSchema.properties.path.type, 'string');
-assert.equal((await tools.describe('missing')).code, 'tool_unavailable');
-assert.equal((await tools.read_file({ path: 'README.md' })).output, 'hello');
-assert.equal((await tools.call('search', { path: 'README.md' })).output, 'registered search tool');
-assert.equal((await tools.call('then', { path: 'README.md' })).output, 'registered then tool');
-assert.deepEqual(await tools.run_command({ path: 'README.md' }), { ok: false, exit_code: 7, output: 'failed' });
-assert.equal((await tools.code_exec({ path: 'README.md' })).code, 'tool_excluded');
-return 'done';
-"#;
-    let dir = fixture_dir("valid");
+mod discovery;
+
+fn mocked_script(label: &str, mock: &str, code: &str) -> Vec<u8> {
+    let dir = fixture_dir(label);
     let (socket, _) = bootstrap(&dir, 10_000);
     let output = script(
         &dir,
@@ -102,8 +61,46 @@ return 'done';
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"done\n");
     assert!(output.stderr.is_empty());
+    output.stdout
+}
+
+#[test]
+fn boxed_script_calls_tools_and_gets_structured_failures() {
+    let mock = r#"
+const assert = require('node:assert/strict');
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, 'http://box-fixture.invalid/mcp/boxed/s1/run1');
+  assert.match(options.headers.Authorization, /^Bearer [a-f0-9]{64}$/);
+  assert.equal(options.redirect, 'error');
+  const { method, params } = JSON.parse(options.body);
+  assert.equal(method, 'tools/call');
+  assert.deepEqual(params.arguments, { path: 'README.md' });
+  const payload = {
+    read_file: { result: { ok: true, summary: 'Read 5 bytes', output: 'hello' } },
+    run_command: { result: { ok: false, exit_code: 7, output: 'failed' } },
+    search: { result: { ok: true, output: 'registered search tool' } },
+    then: { result: { ok: true, output: 'registered then tool' } },
+    code_exec: { error: { message: 'Recursive scripts are not allowed', data: { code: 'tool_excluded' } } },
+  }[params.name];
+  return { ok: true, json: async () => payload };
+};
+"#;
+    let code = r#"
+const assert = require('node:assert/strict');
+assert.equal(process.env.DYNA_BOXED_TOOLS_URL, undefined);
+assert.equal(process.env.DYNA_BOXED_TOOLS_BEARER, undefined);
+assert.equal(process.env.DYNA_BOXED_TOOLS_SOCKET, undefined);
+assert.equal((await tools.read_file({ path: 'README.md' })).output, 'hello');
+assert.equal((await tools.call('search', { path: 'README.md' })).output, 'registered search tool');
+assert.equal((await tools.call('then', { path: 'README.md' })).output, 'registered then tool');
+assert.deepEqual(await tools.run_command({ path: 'README.md' }), { ok: false, exit_code: 7, output: 'failed' });
+assert.deepEqual(await tools.code_exec({ path: 'README.md' }), {
+  ok: false, code: 'tool_excluded', summary: 'Recursive scripts are not allowed',
+});
+return 'done';
+"#;
+    assert_eq!(mocked_script("call", mock, code), b"done\n");
 }
 
 #[test]

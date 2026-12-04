@@ -58,14 +58,22 @@ function boxedTools(url, bearer) {
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
     },
-    search: async (query = '') => {
+    search: async (input = '') => {
+      const query = input && typeof input === 'object' && !Array.isArray(input) ? input.query : input;
+      if (typeof query !== 'string') {
+        return failure('invalid_params', 'tools.search expects a query string or { query: string }.');
+      }
       const result = await list();
       if (!result.tools) return result;
-      const needle = String(query).toLowerCase();
+      const needle = query.toLowerCase();
       return result.tools.filter(({ name, description }) =>
         name.toLowerCase().includes(needle) || description.toLowerCase().includes(needle));
     },
-    describe: async (name) => {
+    describe: async (input) => {
+      const name = input && typeof input === 'object' && !Array.isArray(input) ? input.name : input;
+      if (typeof name !== 'string' || !name.trim()) {
+        return failure('invalid_params', 'tools.describe expects a non-empty tool name or { name: string }.');
+      }
       const result = await list();
       if (!result.tools) return result;
       return result.tools.find((tool) => tool.name === name)
