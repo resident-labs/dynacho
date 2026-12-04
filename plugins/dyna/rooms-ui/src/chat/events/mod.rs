@@ -441,24 +441,54 @@ fn handoff_disclosure(seq: u64, prefix: &str) -> UiNode {
 }
 
 fn handoff_subtitle(prefix: &str) -> Option<String> {
-    let mut lines = prefix
+    let mut reason = None;
+    let mut included = None;
+    for line in prefix
         .lines()
         .take_while(|line| !line.trim().is_empty())
-        .take(4);
-    let coverage = lines
-        .next()
-        .and_then(|first| first.split_once("Covered session history: "))
-        .map(|(_, covered)| covered.trim().trim_end_matches('.'))
-        .filter(|covered| !covered.is_empty());
-    let reason = lines
-        .find_map(|line| line.strip_prefix("Reason: "))
-        .map(|reason| reason.trim().trim_end_matches('.'))
-        .filter(|reason| !reason.is_empty());
-    match (reason, coverage) {
-        (Some(reason), Some(coverage)) => Some(format!("{reason} · {coverage}")),
+        .take(4)
+        .skip(1)
+    {
+        if reason.is_none()
+            && let Some(text) = line.strip_prefix("Reason: ")
+        {
+            let trimmed = text.trim().trim_end_matches('.');
+            if !trimmed.is_empty() {
+                reason = Some(trimmed);
+            }
+        } else if included.is_none() {
+            included = parse_handoff_counts(line);
+        }
+    }
+    match (reason, included) {
+        (Some(reason), Some(included)) => Some(format!("{reason} · {included}")),
         (Some(reason), None) => Some(reason.to_owned()),
-        (None, Some(coverage)) => Some(coverage.to_owned()),
+        (None, Some(included)) => Some(included),
         (None, None) => None,
+    }
+}
+
+fn parse_handoff_counts(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("Selected ")?;
+    let (selected, rest) = rest.split_once(" intact ")?;
+    let selected: usize = selected.parse().ok()?;
+    let rest = rest
+        .strip_prefix("items; omitted ")
+        .or_else(|| rest.strip_prefix("item; omitted "))?;
+    let (omitted, tail) = rest.split_once(' ')?;
+    if !tail.starts_with("items.") && !tail.starts_with("item.") {
+        return None;
+    }
+    let omitted: usize = omitted.parse().ok()?;
+    let total = selected.checked_add(omitted)?;
+    if total == 0 {
+        return None;
+    }
+    let noun = if total == 1 { "item" } else { "items" };
+    if omitted == 0 {
+        Some(format!("{selected} earlier {noun} included"))
+    } else {
+        Some(format!("{selected} of {total} earlier {noun} included"))
     }
 }
 

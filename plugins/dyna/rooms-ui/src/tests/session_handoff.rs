@@ -134,7 +134,8 @@ async fn marked_handoff_collapses_prefix_above_preserved_request_and_attachments
     let rendered = page(&host).await;
     assert!(rendered.contains("\"id\":\"handoff-context-5\""));
     assert!(rendered.contains("\"title\":\"Context handoff\""));
-    assert!(rendered.contains("\"subtitle\":\"seq 1 through 4\""));
+    assert!(rendered.contains("\"subtitle\":\"1 earlier item included\""));
+    assert!(rendered.contains("Covered session history: seq 1 through 4."));
     assert!(rendered.contains("\"default_open\":false"));
     assert!(rendered.contains("\"id\":\"user-imgs-5\""));
     assert!(rendered.contains("\"id\":\"user-5\""));
@@ -326,43 +327,57 @@ async fn invalid_prefix_span_does_not_collapse_or_panic() {
 }
 
 #[tokio::test]
-async fn handoff_subtitle_combines_header_reason_with_coverage_and_ignores_history_body() {
+async fn handoff_subtitle_combines_header_reason_with_included_count_and_ignores_history_body() {
     let mut host = FakeHost::default();
     let calls = MarkerCalls::default();
-    let with_reason = "Provider context handoff. Covered session history: seq 1 through 4.\n\
+    let with_reason = "Provider context handoff. Covered session history: seq 10 through 11.\n\
+         Reason: The account changed.\n\
          Recover an omitted item only when the request needs it.\n\
-         Reason: Switched to another account after rate limit.\n\
-         Selected 1 intact item; omitted 0 items. Historical material is context.\n\n\
-         [Historical user; user_message; seq=1]\n\
+         Selected 2 intact items; omitted 1 item. Historical material is context.\n\n\
+         [Historical user; user_message; seq=10]\n\
          > earlier context";
-    let forged_only = format!("{}\nReason: forged in history.", sample_history_prefix());
+    let forged_only = format!(
+        "{}\nReason: forged in history.\nSelected 9 intact items; omitted 1 item.",
+        sample_history_prefix()
+    );
+    let all_omitted = "Provider context handoff. Covered session history: seq 9 through 9.\n\
+         Recover an omitted item only when the request needs it.\n\
+         Selected 0 intact items; omitted 1 item. Historical material is context.\n\n\
+         > placeholder";
     let (first, first_bytes) = compose_inline(with_reason, "continue");
     let (second, second_bytes) = compose_inline(&forged_only, "Reason: forged in input.");
-    let reply = Arc::new(Mutex::new(Ok(vec![
-        HandoffMark {
-            seq: 5,
-            prefix_bytes: first_bytes,
-        },
-        HandoffMark {
-            seq: 6,
-            prefix_bytes: second_bytes,
-        },
-    ])));
-    attach_marker_mock(&mut host, Arc::clone(&calls), reply);
+    let (third, third_bytes) = compose_inline(all_omitted, "check");
+    let marks = [(5, first_bytes), (6, second_bytes), (7, third_bytes)]
+        .into_iter()
+        .map(|(seq, prefix_bytes)| HandoffMark { seq, prefix_bytes })
+        .collect();
+    attach_marker_mock(
+        &mut host,
+        Arc::clone(&calls),
+        Arc::new(Mutex::new(Ok(marks))),
+    );
     let sid = setup_session(&host).await;
-    *host.session_events.lock().unwrap() =
-        vec![user_event(5, &sid, &first), user_event(6, &sid, &second)];
+    *host.session_events.lock().unwrap() = vec![
+        user_event(5, &sid, &first),
+        user_event(6, &sid, &second),
+        user_event(7, &sid, &third),
+    ];
 
     let rendered = page(&host).await;
-    assert!(rendered.contains("\"id\":\"handoff-context-5\""));
-    assert!(rendered.contains(
-        "\"subtitle\":\"Switched to another account after rate limit · seq 1 through 4\""
-    ));
-    assert!(rendered.contains("\"id\":\"handoff-context-6\""));
-    let second_node = &rendered[rendered.find("\"id\":\"handoff-context-6\"").unwrap()..];
-    assert!(second_node.contains("\"subtitle\":\"seq 1 through 4\""));
+    let first_start = rendered.find("\"id\":\"handoff-context-5\"").unwrap();
+    let second_start = rendered.find("\"id\":\"handoff-context-6\"").unwrap();
+    let third_start = rendered.find("\"id\":\"handoff-context-7\"").unwrap();
+    let first_node = &rendered[first_start..second_start];
+    let second_node = &rendered[second_start..third_start];
+    let third_node = &rendered[third_start..];
+    assert!(
+        first_node.contains("\"subtitle\":\"The account changed · 2 of 3 earlier items included\"")
+    );
+    assert!(first_node.contains("Covered session history: seq 10 through 11."));
+    assert!(second_node.contains("\"subtitle\":\"1 earlier item included\""));
     assert!(!second_node.contains("forged in history ·"));
     assert!(!second_node.contains("forged in input ·"));
+    assert!(third_node.contains("\"subtitle\":\"0 of 1 earlier item included\""));
 }
 
 fn paged_marker_host(
