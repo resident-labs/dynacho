@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agent_cli_host::AgentCliHost;
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_providers::{DynaAgentCliNativePlugin, VendorBinaryOverrides, default_vendors};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
@@ -429,7 +430,12 @@ fn build_agent_cli(
         claude_binary: cfg.claude_binary.clone(),
     };
     let vendors = default_vendors(&data_dir, &overrides);
-    let plugin = Arc::new(DynaAgentCliNativePlugin::new(data_dir.clone(), vendors));
+    let process_runtime = Arc::new(AgentCliHost::new());
+    let plugin = Arc::new(DynaAgentCliNativePlugin::new(
+        data_dir.clone(),
+        vendors,
+        process_runtime,
+    ));
     let payload = json_payload(&json!({
         "data_dir": data_dir,
         "bind_addr": cfg.bind_addr,

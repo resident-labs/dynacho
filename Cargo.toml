@@ -1,12 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/agent-cli-host",
     "crates/dyna-accounts-contracts",
     "crates/dyna-handoff",
     "crates/dyna-room",
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
+    "crates/runtime-process",
     "crates/sandbox-binding",
     "crates/sandbox-codemode",
     "crates/sandbox-file-page",
@@ -63,6 +65,7 @@ todo = "deny"
 dbg_macro = "deny"
 
 [workspace.dependencies]
+agent-cli-host = { path = "crates/agent-cli-host" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
@@ -77,6 +80,7 @@ getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
 nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
 nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
+runtime-process = { path = "crates/runtime-process" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 sandbox-binding = { path = "crates/sandbox-binding" }
 sandbox-codemode = { path = "crates/sandbox-codemode" }

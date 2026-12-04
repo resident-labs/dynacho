@@ -43,6 +43,7 @@ mod external_turn;
 mod installer;
 mod login_isolation;
 mod mcp_and_accounts;
+mod process_stream;
 mod session_binding;
 mod usage_sync;
 mod vibe;

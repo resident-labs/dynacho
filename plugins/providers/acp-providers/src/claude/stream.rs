@@ -1,19 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ImageAttachment;
+use runtime_process::ProcessGuard;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::acp::PromptInput;
 use crate::host::{HostError, HostFuture};
-use crate::vendor::VendorLaunchSpec;
 
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, HostError>>>>>;
@@ -35,56 +32,30 @@ pub struct ClaudeStreamClient {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
-    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    process: Arc<tokio::sync::Mutex<Option<Arc<dyn ProcessGuard>>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl ClaudeStreamClient {
-    pub fn spawn_from_spec(
-        spec: &VendorLaunchSpec,
-        cwd: &Path,
-        session_id: String,
-        allowed_mcp_servers: Vec<String>,
-    ) -> Result<Self, HostError> {
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if spec.clear_env {
-            cmd.env_clear();
-        }
-        for (key, value) in &spec.env {
-            cmd.env(key, value);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| HostError::new("claude_spawn", err.to_string()))?;
-        let stdin = child
-            .stdin
+impl Drop for ClaudeStreamClient {
+    fn drop(&mut self) {
+        if let Some(task) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .take()
-            .ok_or_else(|| HostError::new("claude_spawn", "missing child stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HostError::new("claude_spawn", "missing child stdout"))?;
-        Ok(Self::from_io_with_child(
-            stdout,
-            stdin,
-            session_id,
-            Some(child),
-            allowed_mcp_servers,
-        ))
+        {
+            task.abort();
+        }
     }
+}
 
+impl ClaudeStreamClient {
     pub fn from_io<R, W>(reader: R, writer: W, session_id: String) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_child(
+        Self::from_stream(
             reader,
             writer,
             session_id,
@@ -93,11 +64,11 @@ impl ClaudeStreamClient {
         )
     }
 
-    fn from_io_with_child<R, W>(
+    pub(crate) fn from_stream<R, W>(
         reader: R,
         writer: W,
         session_id: String,
-        child: Option<Child>,
+        process: Option<Arc<dyn ProcessGuard>>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -109,10 +80,13 @@ impl ClaudeStreamClient {
         let active_turn: ActiveTurnSlot = Arc::new(Mutex::new(None));
         let reader_task = spawn_reader(
             reader,
-            Arc::clone(&writer),
-            Arc::clone(&pending_controls),
-            Arc::clone(&active_turn),
-            Arc::new(allowed_mcp_servers),
+            ClaudeReaderHandles {
+                writer: Arc::clone(&writer),
+                pending_controls: Arc::clone(&pending_controls),
+                active_turn: Arc::clone(&active_turn),
+                allowed_mcp_servers: Arc::new(allowed_mcp_servers),
+                process: process.clone(),
+            },
         );
         Self {
             next_id: AtomicU64::new(1),
@@ -120,7 +94,7 @@ impl ClaudeStreamClient {
             writer,
             pending_controls,
             active_turn,
-            child: Arc::new(tokio::sync::Mutex::new(child)),
+            process: Arc::new(tokio::sync::Mutex::new(process)),
             reader_task: Mutex::new(Some(reader_task)),
         }
     }
@@ -198,10 +172,8 @@ impl ClaudeStreamClient {
     }
 
     pub async fn kill(&self) -> std::io::Result<()> {
-        let mut child_guard = self.child.lock().await;
-        if let Some(child) = child_guard.as_mut() {
-            child.kill().await?;
-            *child_guard = None;
+        if let Some(process) = self.process.lock().await.take() {
+            process.kill().await?;
         }
         if let Some(task) = self
             .reader_task
@@ -283,12 +255,17 @@ async fn write_frame(writer: &WriterHandle, value: &Value) -> Result<(), HostErr
         .map_err(|err| HostError::new("claude_write", err.to_string()))
 }
 
-fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
-    reader: R,
+struct ClaudeReaderHandles {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
     allowed_mcp_servers: Arc<Vec<String>>,
+    process: Option<Arc<dyn ProcessGuard>>,
+}
+
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    handles: ClaudeReaderHandles,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -301,15 +278,18 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
                 continue;
             };
             handle_frame(
-                &writer,
-                &pending_controls,
-                &active_turn,
-                &allowed_mcp_servers,
+                &handles.writer,
+                &handles.pending_controls,
+                &handles.active_turn,
+                &handles.allowed_mcp_servers,
                 msg,
             )
             .await;
         }
-        fail_all(&pending_controls, &active_turn);
+        if let Some(process) = handles.process {
+            let _ = process.kill().await;
+        }
+        fail_all(&handles.pending_controls, &handles.active_turn);
     })
 }
 

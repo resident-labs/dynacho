@@ -18,6 +18,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-cli-host"
+version = "0.1.0"
+dependencies = [
+ "runtime-process",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "agent-client-protocol"
 version = "5.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -983,17 +992,20 @@ dependencies = [
 name = "dyna-acp-providers"
 version = "0.1.0"
 dependencies = [
+ "agent-cli-host",
  "axum",
  "base64 0.22.1",
  "dyna-accounts-contracts",
  "getrandom 0.3.4",
  "nacho-contracts",
  "nacho-kernel",
+ "runtime-process",
  "rusqlite",
  "sandbox-binding",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "wreq",
 ]
@@ -1437,6 +1449,7 @@ dependencies = [
 name = "dynacho-host"
 version = "0.1.0"
 dependencies = [
+ "agent-cli-host",
  "axum",
  "base64 0.22.1",
  "dyna-accounts",
@@ -3865,6 +3878,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "runtime-process"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

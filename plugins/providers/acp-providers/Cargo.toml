@@ -11,6 +11,7 @@ dyna-accounts-contracts = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
+runtime-process = { workspace = true }
 rusqlite = { workspace = true }
 sandbox-binding = { workspace = true }
 serde = { workspace = true }
@@ -22,6 +23,10 @@ wreq = { workspace = true }
 [[bin]]
 name = "dyna-agy-hook"
 path = "src/bin/dyna_agy_hook.rs"
+
+[dev-dependencies]
+agent-cli-host = { workspace = true }
+tempfile = "3"
 
 [lints]
 workspace = true

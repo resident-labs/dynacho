@@ -11,6 +11,7 @@ use nacho_contracts::agent::{
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
+use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 
 pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
@@ -40,6 +41,7 @@ pub struct AgentCliState {
     pub(crate) mcp_addr: Mutex<Option<SocketAddr>>,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
+    process_runtime: Mutex<Option<Arc<dyn ProcessRuntime>>>,
     ui_notifier: Mutex<Option<UiNotifier>>,
 }
 
@@ -57,6 +59,7 @@ impl AgentCliState {
             mcp_addr: Mutex::new(None),
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
+            process_runtime: Mutex::new(None),
             ui_notifier: Mutex::new(None),
         }
     }
@@ -84,11 +87,15 @@ impl AgentCliState {
             .clone()
     }
 
+    pub fn set_process_runtime(&self, runtime: Arc<dyn ProcessRuntime>) {
+        *self.process_runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
+    }
+
     pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {
         *self.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr);
     }
 
-    fn spawn_client(
+    async fn spawn_client(
         &self,
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
@@ -98,7 +105,18 @@ impl AgentCliState {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
         }
-        SessionClient::spawn_from_spec(transport, spec, cwd, allowed_mcp_servers)
+        let runtime = self
+            .process_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                HostError::new(
+                    "cli_runtime_unavailable",
+                    "agent CLI process runtime is not configured",
+                )
+            })?;
+        SessionClient::spawn_via_runtime(runtime, transport, spec, cwd, allowed_mcp_servers).await
     }
 
     pub(crate) fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {
@@ -480,7 +498,11 @@ async fn spawn_acp_session(
     };
     let spec = vendor.prepare_launch(&ctx)?;
     let allowed = crate::mcp::allowed_mcp_server_names(&mcp_servers);
-    let client = Arc::new(state.spawn_client(VendorTransport::Acp, &spec, cwd, allowed)?);
+    let client = Arc::new(
+        state
+            .spawn_client(VendorTransport::Acp, &spec, cwd, allowed)
+            .await?,
+    );
     client.initialize().await?;
     let (sid, is_new) = match &*client {
         SessionClient::Acp(acp) => {
@@ -520,19 +542,22 @@ async fn open_or_resume_claude(
             ..ctx
         };
         let spec = vendor.prepare_launch(&ctx)?;
-        let client = Arc::new(state.spawn_client(
-            VendorTransport::ClaudeStream,
-            &spec,
-            cwd,
-            allowed.clone(),
-        )?);
+        let client = Arc::new(
+            state
+                .spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed.clone())
+                .await?,
+        );
         client.initialize().await?;
         return Ok((client, sid, false));
     }
     let spec = vendor.prepare_launch(&ctx)?;
     let fresh_sid = extract_session_id_from_args(&spec.args)
         .unwrap_or_else(|| format!("claude_{}", launch.session_id));
-    let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)?);
+    let client = Arc::new(
+        state
+            .spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)
+            .await?,
+    );
     client.initialize().await?;
     Ok((client, fresh_sid, true))
 }

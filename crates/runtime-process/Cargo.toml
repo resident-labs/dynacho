@@ -1,0 +1,12 @@
+[package]
+name = "runtime-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host-injected process stream trait for running external agent CLIs behind a runtime seam."
+
+[dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true
