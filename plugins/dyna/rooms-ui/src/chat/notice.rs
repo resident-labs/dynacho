@@ -1,5 +1,5 @@
 use nacho_contracts::ui::{
-    Align, Axis, FontWeightSpec, Justify, NodeStyle, OverflowMode, TextSize, UiNode, UiTone,
+    Axis, FontWeightSpec, NodeStyle, OverflowMode, TextSize, UiNode, UiTone,
 };
 
 use crate::chat::header::clean_title;
@@ -45,103 +45,27 @@ fn has_body_beyond_title(text: &str, title: &str) -> bool {
 }
 
 fn plain_notice_row(title: String, trailing: Option<String>) -> UiNode {
-    let left = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            flex_grow: Some(1),
-            align: Some(Align::Start),
-            gap: Some(8),
-            ..NodeStyle::default()
-        },
-        vec![
-            plain_notice_spacer(),
-            plain_notice_icon(),
-            plain_notice_label(title),
-        ],
-    );
-    let mut children = vec![left];
-    if let Some(recipient) = trailing {
-        children.push(plain_notice_recipient(recipient));
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Start),
-            justify: Some(Justify::Between),
-            gap: Some(8),
-            padding_x: Some(8),
-            padding_y: Some(4),
-            ..NodeStyle::default()
-        },
-        children,
-    )
-}
-
-fn plain_notice_spacer() -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            width: Some(14),
-            ..NodeStyle::default()
-        },
-        Vec::new(),
-    )
-}
-
-fn plain_notice_icon() -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            height: Some(16),
-            align: Some(Align::Center),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::Icon {
-            name: "info".to_owned(),
-            size: Some(14),
-            tone: UiTone::Muted,
-            color: None,
-        }],
-    )
-}
-
-fn plain_notice_label(title: String) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::RichText {
-            value: title,
-            size: TextSize::Xs,
-            tone: UiTone::Default,
-            bold: false,
-            mono: false,
-            color: None,
-            size_px: None,
-            weight: Some(FontWeightSpec::Medium),
-        }],
-    )
-}
-
-fn plain_notice_recipient(recipient: String) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            height: Some(16),
-            align: Some(Align::Center),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::RichText {
-            value: recipient,
-            size: TextSize::Xs,
-            tone: UiTone::Muted,
-            bold: false,
-            mono: true,
-            color: None,
-            size_px: None,
-            weight: None,
-        }],
-    )
+    let label = UiNode::RichText {
+        value: title,
+        size: TextSize::Xs,
+        tone: UiTone::Default,
+        bold: false,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: Some(FontWeightSpec::Medium),
+    };
+    let right = trailing.map(|recipient| UiNode::RichText {
+        value: recipient,
+        size: TextSize::Xs,
+        tone: UiTone::Muted,
+        bold: false,
+        mono: true,
+        color: None,
+        size_px: None,
+        weight: None,
+    });
+    nodes::plain_activity_row("info", label, right, None)
 }
 
 fn notice_body(text: &str) -> UiNode {

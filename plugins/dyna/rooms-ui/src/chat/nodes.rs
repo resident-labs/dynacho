@@ -1,11 +1,18 @@
 use nacho_contracts::ui::{
-    AnimationEasing, AnimationKind, AnimationSpec, Axis, ButtonVariant, NodeStyle, SurfaceBg,
-    TextSize, UiNode, UiTone,
+    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, ButtonVariant, Justify, NodeStyle,
+    SurfaceBg, TextSize, UiNode, UiTone,
 };
 
 use crate::manifest::ID;
 
 pub(crate) const FORWARD_ICON: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 6l6 6-6 6M20 12h-9a6 6 0 0 0-6 6v1\"/></svg>";
+
+const ACTIVITY_CHEVRON_WIDTH: u16 = 14;
+const ACTIVITY_ICON_SIZE: u16 = 14;
+const ACTIVITY_LINE_HEIGHT: u16 = 16;
+const ACTIVITY_ROW_GAP: u16 = 8;
+const ACTIVITY_ROW_PAD_X: u16 = 8;
+const ACTIVITY_ROW_PAD_Y: u16 = 4;
 
 pub(crate) fn post_body(id: String, text: &str) -> UiNode {
     UiNode::Markdown {
@@ -105,6 +112,80 @@ pub(crate) fn centered(max_width: u16, gap: u16, children: Vec<UiNode>) -> UiNod
         },
         children,
     )
+}
+
+pub(crate) fn plain_activity_row(
+    icon: &str,
+    label: UiNode,
+    trailing: Option<UiNode>,
+    animation: Option<AnimationSpec>,
+) -> UiNode {
+    let cells = plain_activity_cells(icon, label);
+    let mut style = NodeStyle {
+        axis: Axis::Horizontal,
+        align: Some(Align::Start),
+        gap: Some(ACTIVITY_ROW_GAP),
+        padding_x: Some(ACTIVITY_ROW_PAD_X),
+        padding_y: Some(ACTIVITY_ROW_PAD_Y),
+        animation,
+        ..NodeStyle::default()
+    };
+    let Some(right) = trailing else {
+        return boxed(style, cells);
+    };
+    let left = boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            flex_grow: Some(1),
+            align: Some(Align::Start),
+            gap: Some(ACTIVITY_ROW_GAP),
+            ..NodeStyle::default()
+        },
+        cells,
+    );
+    let right_box = boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            height: Some(ACTIVITY_LINE_HEIGHT),
+            align: Some(Align::Center),
+            ..NodeStyle::default()
+        },
+        vec![right],
+    );
+    style.justify = Some(Justify::Between);
+    boxed(style, vec![left, right_box])
+}
+
+fn plain_activity_cells(icon: &str, label: UiNode) -> Vec<UiNode> {
+    let chevron_spacer = boxed(
+        NodeStyle {
+            width: Some(ACTIVITY_CHEVRON_WIDTH),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    );
+    let glyph = boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            height: Some(ACTIVITY_LINE_HEIGHT),
+            align: Some(Align::Center),
+            ..NodeStyle::default()
+        },
+        vec![UiNode::Icon {
+            name: icon.to_owned(),
+            size: Some(ACTIVITY_ICON_SIZE),
+            tone: UiTone::Muted,
+            color: None,
+        }],
+    );
+    let text = boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![label],
+    );
+    vec![chevron_spacer, glyph, text]
 }
 
 pub(crate) fn fade_in() -> AnimationSpec {
