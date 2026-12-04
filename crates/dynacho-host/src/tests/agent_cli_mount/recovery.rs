@@ -8,6 +8,8 @@ use tokio::sync::mpsc;
 
 use super::*;
 
+mod late_dm;
+
 const ROOMS: &str = "service.dyna_rooms";
 const PROVIDER: &str = "antigravity";
 const ACCOUNT: &str = "native-recovery-fixture-account";
