@@ -38,14 +38,7 @@ async fn rooms_account_verification_blocks_rotation_even_with_quota_rpc_codes() 
 
 async fn assert_restriction_holds(vendor: Vendor, code: i32, message: &str) {
     let mut room = SwitchRoom::boot(vendor, true).await;
-    room.refuse_on_a(code, message);
-    room.dm(REFUSED).await;
-    assert_terminal_failure(&mut room, message).await;
-    let a = room.account(A).await;
-    assert_eq!(a.state, "quarantined");
-    assert!(a.reason.as_deref().unwrap().contains(message), "{a:?}");
-    assert!(room.account(B).await.rank.is_some());
-
+    refuse_and_assert_quarantined(&mut room, code, message).await;
     prefer_b(&room).await;
     room.dm(NEXT).await;
     assert_terminal_failure(&mut room, "Settings > Accounts").await;
@@ -57,6 +50,16 @@ async fn assert_restriction_holds(vendor: Vendor, code: i32, message: &str) {
     assert_only_refused_a(&room);
     assert_eq!(room.binding().await.owner.unwrap().account_id, A);
     room.finish().await;
+}
+
+async fn refuse_and_assert_quarantined(room: &mut SwitchRoom, code: i32, message: &str) {
+    room.refuse_on_a(code, message);
+    room.dm(REFUSED).await;
+    assert_terminal_failure(room, message).await;
+    let a = room.account(A).await;
+    assert_eq!(a.state, "quarantined");
+    assert!(a.reason.as_deref().unwrap().contains(message), "{a:?}");
+    assert!(room.account(B).await.rank.is_some());
 }
 
 #[tokio::test]
