@@ -12,11 +12,8 @@ pub enum HistoryKind {
     AssistantMessage,
     ToolCall,
     ToolResult,
-    CommandExecution,
     Error,
-    InterruptResult,
-    FileChange,
-    ProposedPlan,
+    Cancelled,
     Handoff,
     ContextMessage,
 }
@@ -28,11 +25,8 @@ impl HistoryKind {
             Self::AssistantMessage => "assistant_message",
             Self::ToolCall => "tool_call",
             Self::ToolResult => "tool_result",
-            Self::CommandExecution => "command_execution",
             Self::Error => "error",
-            Self::InterruptResult => "run_interrupt_result",
-            Self::FileChange => "file_change",
-            Self::ProposedPlan => "proposed_plan",
+            Self::Cancelled => "cancelled",
             Self::Handoff => "handoff",
             Self::ContextMessage => "context_message",
         }
@@ -82,6 +76,8 @@ pub fn handoff_coverage(coverage: Coverage) -> String {
     )
 }
 
+/// Pass only history after the last explicit context clear. `current_input_seq` is
+/// an exclusive upper bound; it does not establish a lower boundary.
 pub fn select_history<'a>(
     items: &[HistoryItem<'a>],
     current_input_seq: Option<u64>,
@@ -108,17 +104,20 @@ pub fn select_history<'a>(
     };
     let widest = widest_omissions(&items, budget);
     let reserved = header(coverage, items.len(), items.len(), &widest, true);
-    let required_bytes = header_cost(&reserved);
-    let remaining = budget.checked_sub(required_bytes).ok_or(BudgetError {
-        available_bytes: budget,
-        required_bytes,
-    })?;
+    let remaining = budget.saturating_sub(header_cost(&reserved));
     let selected = pack(&items, remaining);
     let (items, omitted): (Vec<_>, Vec<_>) =
         items.into_iter().zip(selected).partition(|(_, kept)| *kept);
     let omitted_seqs: Vec<_> = omitted.into_iter().map(|(item, _)| item.seq).collect();
     let preview = &omitted_seqs[omitted_seqs.len().saturating_sub(widest.len())..];
     let header = header(coverage, items.len(), omitted_seqs.len(), preview, false);
+    let required_bytes = header_cost(&header);
+    if required_bytes > budget {
+        return Err(BudgetError {
+            available_bytes: budget,
+            required_bytes,
+        });
+    }
     Ok(Some(Selection {
         coverage,
         items: items.into_iter().map(|(item, _)| item).collect(),
@@ -229,7 +228,11 @@ fn render_item(item: HistoryItem<'_>) -> String {
         item.kind.label(),
         item.seq
     );
-    for line in item.text.split('\n') {
+    let text = match item.kind {
+        HistoryKind::Cancelled if item.text.is_empty() => "Stopped.",
+        _ => item.text,
+    };
+    for line in text.split('\n') {
         output.push_str("\n> ");
         output.push_str(line);
     }
