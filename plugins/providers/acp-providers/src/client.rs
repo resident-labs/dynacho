@@ -30,6 +30,7 @@ impl SessionClient {
                 program: spec.program.clone().into(),
                 args: spec.args.clone(),
                 env: spec.env.clone(),
+                env_remove: Vec::new(),
                 clear_env: spec.clear_env,
                 cwd: Some(cwd.to_path_buf()),
                 capture_stderr: false,

@@ -11,6 +11,7 @@ fn spec(program: impl Into<PathBuf>, args: &[&str], cwd: &std::path::Path) -> Pr
         program: program.into(),
         args: args.iter().map(|s| (*s).to_owned()).collect(),
         env: Vec::new(),
+        env_remove: Vec::new(),
         clear_env: false,
         cwd: Some(cwd.to_path_buf()),
         capture_stderr: false,

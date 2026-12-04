@@ -42,6 +42,7 @@ pub struct ProcessSpawnSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
     pub clear_env: bool,
     pub cwd: Option<PathBuf>,
     pub capture_stderr: bool,

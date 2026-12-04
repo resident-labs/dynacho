@@ -155,7 +155,8 @@ impl AcpVendor for ClaudeVendor {
         notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async move {
-            if is_binary_supported(&self.binary_path, CLAUDE_CHECK_ARGS, data_dir).await {
+            if is_binary_supported(&*runtime, &self.binary_path, CLAUDE_CHECK_ARGS, data_dir).await
+            {
                 self.installer.cancel_all().await;
                 return self
                     .login
@@ -175,6 +176,7 @@ impl AcpVendor for ClaudeVendor {
             let binary_path = self.binary_path.clone();
             let data_dir_owned = data_dir.to_path_buf();
             let reconnect = req.reconnect_account_id.clone();
+            let install_runtime = Arc::clone(&runtime);
             self.installer
                 .start(InstallRequest {
                     provider_id: PROVIDER_ID.to_owned(),
@@ -184,6 +186,7 @@ impl AcpVendor for ClaudeVendor {
                     data_dir: data_dir.to_path_buf(),
                     reconnect_account_id: req.reconnect_account_id.clone(),
                     spec,
+                    runtime: install_runtime,
                     notifier,
                     on_installed: Box::new(move || {
                         let runtime = Arc::clone(&runtime);

@@ -73,6 +73,7 @@ pub(crate) async fn fetch_vibe_budget(
             program: binary.to_path_buf(),
             args: Vec::new(),
             env,
+            env_remove: Vec::new(),
             clear_env: true,
             cwd: None,
             capture_stderr: false,

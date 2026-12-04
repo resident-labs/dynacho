@@ -86,34 +86,46 @@ impl AgentCliHost {
     }
 }
 
+fn build_command(spec: &ProcessSpawnSpec) -> Command {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(if spec.capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true);
+    if let Some(cwd) = &spec.cwd {
+        cmd.current_dir(cwd);
+    }
+    if spec.clear_env {
+        cmd.env_clear();
+    }
+    for key in &spec.env_remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &spec.env {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
 impl ProcessRuntime for AgentCliHost {
     fn spawn(&self, spec: ProcessSpawnSpec) -> ProcessFuture<'_, Result<AgentProcess, ProcessError>> {
         Box::pin(async move {
             if spec.program.as_os_str().is_empty() {
                 return Err(ProcessError::new("invalid_input", "program is required"));
             }
-            let mut cmd = Command::new(&spec.program);
-            cmd.args(&spec.args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(if spec.capture_stderr {
-                    Stdio::piped()
+            let mut child = build_command(&spec).spawn().map_err(|err| {
+                let code = if err.kind() == io::ErrorKind::ExecutableFileBusy {
+                    "process_busy"
                 } else {
-                    Stdio::null()
-                })
-                .kill_on_drop(true);
-            if let Some(cwd) = &spec.cwd {
-                cmd.current_dir(cwd);
-            }
-            if spec.clear_env {
-                cmd.env_clear();
-            }
-            for (key, value) in &spec.env {
-                cmd.env(key, value);
-            }
-            let mut child = cmd
-                .spawn()
-                .map_err(|err| ProcessError::new("process_spawn", err.to_string()))?;
+                    "process_spawn"
+                };
+                ProcessError::new(code, err.to_string())
+            })?;
             let stdin = child
                 .stdin
                 .take()

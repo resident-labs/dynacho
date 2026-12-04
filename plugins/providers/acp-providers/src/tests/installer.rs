@@ -402,3 +402,110 @@ fn clean_progress_line_strips_ansi_carriage_returns_and_spinners() {
     );
     assert_eq!(clean_progress_line("   \x1b[0m⠋  "), None);
 }
+
+struct FakeProbeGuard {
+    done_rx: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+impl runtime_process::ProcessGuard for FakeProbeGuard {
+    fn kill(&self) -> runtime_process::ProcessFuture<'_, std::io::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn wait(&self) -> runtime_process::ProcessFuture<'_, std::io::Result<bool>> {
+        let mut rx = self.done_rx.clone();
+        Box::pin(async move {
+            let _ = rx.wait_for(Option::is_some).await;
+            Ok(rx.borrow().unwrap_or(false))
+        })
+    }
+}
+
+struct FakeProbeRuntime {
+    write_bytes: usize,
+    keep_stdout_open: bool,
+    held_writer: std::sync::Mutex<Option<tokio::io::DuplexStream>>,
+}
+
+impl runtime_process::ProcessRuntime for FakeProbeRuntime {
+    fn spawn(
+        &self,
+        _spec: runtime_process::ProcessSpawnSpec,
+    ) -> runtime_process::ProcessFuture<
+        '_,
+        Result<runtime_process::AgentProcess, runtime_process::ProcessError>,
+    > {
+        let (stdin_w, _stdin_r) = tokio::io::duplex(64);
+        let (mut stdout_w, stdout_r) = tokio::io::duplex(4096);
+        let (done_tx, done_rx) = tokio::sync::watch::channel(None);
+        if self.keep_stdout_open {
+            let _ = done_tx.send(Some(true));
+            *self.held_writer.lock().unwrap() = Some(stdout_w);
+        } else {
+            let write_bytes = self.write_bytes;
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let payload = vec![b'x'; write_bytes];
+                let _ = stdout_w.write_all(&payload).await;
+                let _ = done_tx.send(Some(true));
+                drop(stdout_w);
+            });
+        }
+        let guard = Arc::new(FakeProbeGuard { done_rx });
+        Box::pin(async move {
+            Ok(runtime_process::AgentProcess {
+                stdin: Box::new(stdin_w),
+                stdout: Box::new(stdout_r),
+                stderr: None,
+                guard,
+            })
+        })
+    }
+}
+
+fn write_dummy_executable(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+#[tokio::test]
+async fn version_check_succeeds_when_stdout_stays_open() {
+    let dir = temp_data_dir("installer-probe-open-stdout");
+    let bin = write_dummy_executable(&dir, "cli");
+    let runtime = FakeProbeRuntime {
+        write_bytes: 0,
+        keep_stdout_open: true,
+        held_writer: std::sync::Mutex::new(None),
+    };
+    let ok = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::installer::is_binary_supported(&runtime, &bin, &["--version"], &dir),
+    )
+    .await
+    .expect("probe must not wait for inherited stdout EOF");
+    assert!(ok);
+}
+
+#[tokio::test]
+async fn version_check_drains_large_stdout_before_exit() {
+    let dir = temp_data_dir("installer-probe-large-stdout");
+    let bin = write_dummy_executable(&dir, "cli");
+    let runtime = FakeProbeRuntime {
+        write_bytes: 256 * 1024,
+        keep_stdout_open: false,
+        held_writer: std::sync::Mutex::new(None),
+    };
+    let ok = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::installer::is_binary_supported(&runtime, &bin, &["--version"], &dir),
+    )
+    .await
+    .expect("probe must drain large stdout without blocking");
+    assert!(ok);
+}
