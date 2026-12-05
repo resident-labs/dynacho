@@ -7,6 +7,7 @@ use super::*;
 const SERVICE: &str = "service.test_held_ordinary_tool";
 const TOOL: &str = "fixture_held_read";
 const STOPPED_PROMPT: &str = "Hold this turn, marker Force-Cancel-94.";
+const UNCONFIRMED_PROMPT: &str = "Do not acknowledge this prompt, marker Unconfirmed-Stop-93.";
 const FOLLOW_UP: &str = "Read the next marker Follow-Up-29.";
 const LIMIT: Duration = Duration::from_secs(25);
 
@@ -110,7 +111,16 @@ fn frames_by<'a>(frames: &'a [Value], method: &str) -> Vec<&'a Value> {
 }
 
 #[tokio::test]
-async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
+async fn ordinary_acp_follows_an_accepted_forced_cancel_with_held_mcp() {
+    ordinary_follow_up(STOPPED_PROMPT, PromptOutcome::Accepted).await;
+}
+
+#[tokio::test]
+async fn ordinary_acp_follows_an_unconfirmed_forced_cancel_with_held_mcp() {
+    ordinary_follow_up(UNCONFIRMED_PROMPT, PromptOutcome::Uncertain).await;
+}
+
+async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome) {
     let dir = tempfile::tempdir().unwrap();
     let host = boot_with_fake_cli(dir.path(), include_str!("forced_cancel/peer.sh")).await;
     let read = Arc::new(HeldRead::default());
@@ -122,23 +132,8 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
     let room = create_room(&host).await;
     let room_id = room["room"]["id"].as_str().unwrap();
     let sid = room["root_session"]["id"].as_str().unwrap();
-    dm(&host, room_id, sid, STOPPED_PROMPT).await;
-    let accepted = timeout(LIMIT, async {
-        loop {
-            let binding = native_binding(&host, sid).await;
-            if binding.in_flight
-                && binding
-                    .last_prompt
-                    .as_ref()
-                    .is_some_and(|p| p.outcome == PromptOutcome::Accepted)
-            {
-                break binding;
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("fixture did not accept its held prompt");
+    dm(&host, room_id, sid, stopped_prompt).await;
+    let prior = wait_for_held_prompt(&host, dir.path(), sid, prompt_outcome).await;
     let first = wire_requests(dir.path());
     let old = frames_by(&first, "session/new")[0]["params"]["mcpServers"][0].clone();
     assert!(
@@ -180,7 +175,7 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
     assert_eq!(stopped["session_id"], sid);
     assert_eq!(stopped["outcome"], "stopped", "{stopped}");
     let detached = native_binding(&host, sid).await;
-    assert_eq!(detached.owner, accepted.owner);
+    assert_eq!(detached.owner, prior.owner);
     assert!(!detached.in_flight);
     assert!(
         !rpc.is_finished(),
@@ -191,22 +186,12 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
     dm(&host, room_id, sid, FOLLOW_UP).await;
     let follow_up = next_settle(&mut rx).await;
     let frames = wire_requests(dir.path());
-    let prompts = frames_by(&frames, "session/prompt");
-    let resumes = frames_by(&frames, "session/resume");
-    assert_eq!(frames_by(&frames, "session/new").len(), 1);
-    assert_eq!(frames_by(&frames, "session/cancel").len(), 1);
-    assert_eq!(prompt_text(prompts[0]).matches(STOPPED_PROMPT).count(), 1);
     assert!(
         !rpc.is_finished(),
         "follow-up must settle while the old request is held"
     );
     assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(resumes.len(), 1);
-    assert_eq!(resumes[0]["params"]["sessionId"], "forced-cancel-owner");
-    assert_eq!(prompt_text(prompts[1]).matches(FOLLOW_UP).count(), 1);
-    assert!(!prompt_text(prompts[1]).contains(STOPPED_PROMPT));
-    let current = &resumes[0]["params"]["mcpServers"][0];
+    let current = replacement_descriptor(&frames, stopped_prompt, prompt_outcome);
     assert_eq!(old["url"], current["url"]);
     assert!(
         old["headers"] != current["headers"],
@@ -225,4 +210,59 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
     );
     assert!(rx.try_recv().is_err());
     host.shutdown().await;
+}
+
+async fn wait_for_held_prompt(
+    host: &DynachoHost,
+    dir: &std::path::Path,
+    sid: &str,
+    expected: PromptOutcome,
+) -> SessionBindingRes {
+    let seen_prompt = dir.join("seen-prompt");
+    timeout(LIMIT, async {
+        loop {
+            let binding = native_binding(host, sid).await;
+            if seen_prompt.exists()
+                && binding.in_flight
+                && binding
+                    .last_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.outcome == expected)
+            {
+                break binding;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("fixture did not reach the expected prompt state")
+}
+
+fn replacement_descriptor<'a>(
+    frames: &'a [Value],
+    stopped_prompt: &str,
+    outcome: PromptOutcome,
+) -> &'a Value {
+    let prompts = frames_by(frames, "session/prompt");
+    let resumes = frames_by(frames, "session/resume");
+    let launches = frames_by(frames, "session/new");
+    assert_eq!(frames_by(frames, "session/cancel").len(), 1);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompt_text(prompts[0]).matches(stopped_prompt).count(), 1);
+    let follow_up = prompt_text(prompts[1]);
+    assert_eq!(follow_up.matches(FOLLOW_UP).count(), 1);
+    if outcome == PromptOutcome::Accepted {
+        assert_eq!(launches.len(), 1);
+        assert_eq!(resumes.len(), 1);
+        assert_eq!(prompts[1]["params"]["sessionId"], "forced-cancel-owner");
+        assert!(!follow_up.contains(stopped_prompt));
+        &resumes[0]["params"]["mcpServers"][0]
+    } else {
+        assert_eq!(launches.len(), 2);
+        assert!(resumes.is_empty());
+        assert_eq!(prompts[1]["params"]["sessionId"], "forced-cancel-fresh");
+        let (_, current) = handoff_parts(prompts[1]);
+        assert_eq!(current.split_once("\n\n").unwrap().1, FOLLOW_UP);
+        &launches[1]["params"]["mcpServers"][0]
+    }
 }
