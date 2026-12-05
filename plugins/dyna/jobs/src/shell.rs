@@ -376,7 +376,6 @@ pub(crate) fn sandbox_start_command(
     foreground_ms: Option<u64>,
 ) -> String {
     let wait = match foreground_ms {
-        // Only the collector is subject to this timeout; the job runs in its own process group.
         Some(ms) if ms > 0 => format!(
             "if [ ! -e \"$d/exit\" ]; then timeout {}.{:03}s sh -c '{WAIT_FOR_EXIT}' sh \"$d/exit\" || :; fi",
             ms / 1000,
