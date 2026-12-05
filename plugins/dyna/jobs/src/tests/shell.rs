@@ -22,24 +22,29 @@ async fn shell_output(shell: &str, command: &str) -> Result<String, Box<dyn Erro
 #[tokio::test]
 async fn foreground_launch_collects_a_delayed_exit_in_the_same_shell_exec()
 -> Result<(), Box<dyn Error>> {
-    let dir = shell_output("sh", "mktemp -d").await?;
-    let dir = dir.trim();
-    let expiry = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
-        + Duration::from_secs(30);
-    let launch = start_command(
-        dir,
-        "sleep 0.5; printf 'late output\\n'; exit 7",
-        i64::try_from(expiry.as_millis())?,
-    );
-    let marker = "@dyna-job-result:fixture@";
-    let command = sandbox_start_command(&launch, marker, Some(3_000));
-    let result = shell_output("sh", &command).await;
-    let record = fs::read_to_string(format!("{dir}/exit"));
-    fs::remove_dir_all(dir)?;
-    assert_eq!(
-        result?.trim_end(),
-        format!("{marker}{} bGF0ZSBvdXRwdXQK{marker}", record?.trim_end())
-    );
+    for code in [0, 7] {
+        let dir = shell_output("sh", "mktemp -d").await?;
+        let dir = dir.trim();
+        let expiry = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
+            + Duration::from_secs(30);
+        let launch = start_command(
+            dir,
+            &format!("sleep 0.5; printf 'late output\\n'; exit {code}"),
+            i64::try_from(expiry.as_millis())?,
+        );
+        let marker = "@dyna-job-result:fixture@";
+        let command = sandbox_start_command(&launch, marker, Some(3_000));
+        let result = shell_output("sh", &command).await;
+        let record = fs::read_to_string(format!("{dir}/exit"));
+        fs::remove_dir_all(dir)?;
+        let record = record?;
+        let (exit_code, _) = record.split_once(' ').ok_or("missing exit timestamp")?;
+        assert_eq!(exit_code.parse::<i32>()?, code);
+        assert_eq!(
+            result?.trim_end(),
+            format!("{marker}{} bGF0ZSBvdXRwdXQK{marker}", record.trim_end())
+        );
+    }
     Ok(())
 }
 

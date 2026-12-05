@@ -320,21 +320,25 @@ pub(crate) enum Start {
     Unconfirmed,
 }
 
+pub(crate) struct StartTiming {
+    pub(crate) expiry_ms: i64,
+    pub(crate) foreground_ms: Option<u64>,
+}
+
 pub(crate) async fn start(
     host: &dyn Host,
     place: Place<'_>,
     dir: &str,
     script: &str,
-    expiry_ms: i64,
-    foreground_ms: Option<u64>,
+    timing: StartTiming,
 ) -> Result<Start, HostError> {
-    let launcher = start_command(dir, script, expiry_ms);
+    let launcher = start_command(dir, script, timing.expiry_ms);
     let (command, marker) = match place {
         Place::Local(_) => (launcher, None),
         Place::Sandbox { .. } => {
             let job_id = dir.rsplit_once('/').map_or(dir, |(_, id)| id);
             let marker = format!("@dyna-job-result:{job_id}@");
-            let command = sandbox_start_command(&launcher, &marker, foreground_ms);
+            let command = sandbox_start_command(&launcher, &marker, timing.foreground_ms);
             (command, Some(marker))
         }
     };
