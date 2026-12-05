@@ -1678,6 +1678,7 @@ mod owner_pending;
 mod room_settings;
 mod sandbox_close;
 mod screens_api;
+mod start_brief_failed_turn;
 mod steer_during_tool_call;
 mod stopped_turn;
 mod superseded_notices;
