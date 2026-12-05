@@ -166,22 +166,30 @@ impl QuotaRouter {
             Ok(sel) => Ok(AcquireDecision::new(AcquireAccountRes::Use {
                 account_id: sel.account.id,
             })),
-            Err(err) => {
-                let evidence =
-                    pool_evidence_for(self, &route.provider_id, &route.model, tried, now_ms)
-                        .unwrap_or(PoolEvidence::None);
-                let recheck = recheck_from(evidence);
-                Ok(match err {
-                    QuotaError::Cooldown { retry_after } => {
-                        AcquireDecision::new(AcquireAccountRes::Cooldown {
-                            retry_after_ms: duration_to_u64_ms(retry_after),
-                        })
-                        .recheck(recheck)
-                    }
-                    err => AcquireDecision::new(unavailable_from_error(err)).recheck(recheck),
+            Err(QuotaError::Cooldown { retry_after }) => {
+                Ok(AcquireDecision::new(AcquireAccountRes::Cooldown {
+                    retry_after_ms: duration_to_u64_ms(retry_after),
                 })
+                .recheck(self.pool_recheck(route, tried, now_ms)))
             }
+            Err(err @ QuotaError::AllSpent { .. }) => Ok(
+                AcquireDecision::new(unavailable_from_error(err))
+                    .recheck(self.pool_recheck(route, tried, now_ms)),
+            ),
+            Err(err) => Ok(AcquireDecision::new(unavailable_from_error(err))),
         }
+    }
+
+    fn pool_recheck(
+        &self,
+        route: &RouteRequest,
+        tried: &HashSet<String>,
+        now_ms: i64,
+    ) -> Recheck {
+        let evidence =
+            pool_evidence_for(self, &route.provider_id, &route.model, tried, now_ms)
+                .unwrap_or(PoolEvidence::None);
+        recheck_from(evidence)
     }
 
     fn continuing_decision(
