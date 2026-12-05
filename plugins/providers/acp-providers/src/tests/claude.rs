@@ -28,6 +28,7 @@ use crate::installer::{CLAUDE_CHECK_ARGS, InstallSpec};
 use crate::vendor::{LaunchContext, TurnErrorKind, VendorTransport};
 
 mod account_switch;
+mod auth_expiry;
 
 #[derive(Default)]
 struct FakeClaudeLog {
