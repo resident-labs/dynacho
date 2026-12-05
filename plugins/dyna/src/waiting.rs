@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dyna_room::settle::PendingChildWork;
 use dyna_room::types::{
@@ -94,6 +94,31 @@ pub(crate) async fn find_child_at_work<H: Host + ?Sized>(
     }))
 }
 
+async fn descendant_is_at_work<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    room_tree: &RoomTree,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let mut visited = HashSet::from([session_id]);
+    let mut pending = vec![session_id];
+    while let Some(parent_id) = pending.pop() {
+        for sess in room_tree.sessions.values() {
+            if sess.state == SessionState::Closed
+                || sess.parent.as_deref() != Some(parent_id)
+                || !visited.insert(sess.id.as_str())
+            {
+                continue;
+            }
+            if child_is_at_work(host, room_id, &sess.id).await? {
+                return Ok(true);
+            }
+            pending.push(&sess.id);
+        }
+    }
+    Ok(false)
+}
+
 async fn child_is_at_work<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
@@ -127,10 +152,7 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
     if holds.iter().any(|h| resp::is_job_kind(&h.kind)) {
         return Ok(false);
     }
-    if find_child_at_work(host, room_id, room_tree, session_id)
-        .await?
-        .is_some()
-    {
+    if descendant_is_at_work(host, room_id, room_tree, session_id).await? {
         return Ok(false);
     }
     let entry = FeedEntry {
