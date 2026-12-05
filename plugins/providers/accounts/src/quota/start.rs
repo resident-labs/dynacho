@@ -15,10 +15,7 @@ use crate::store::AccountRecord;
 enum CandidateStatus {
     Ready,
     Cooling(i64),
-    Spent {
-        retry_at_ms: i64,
-        cooling_until_ms: Option<i64>,
-    },
+    Spent(i64),
     Unknown,
 }
 
@@ -102,8 +99,7 @@ impl QuotaRouter {
             return Ok(StartAvailability::NotDeferred);
         }
         Ok(match self.account_status(&account, model, now_ms)? {
-            CandidateStatus::Cooling(retry_at_ms)
-            | CandidateStatus::Spent { retry_at_ms, .. } => {
+            CandidateStatus::Cooling(retry_at_ms) | CandidateStatus::Spent(retry_at_ms) => {
                 StartAvailability::TimedQuota { retry_at_ms }
             }
             CandidateStatus::Unknown | CandidateStatus::Ready => StartAvailability::NotDeferred,
@@ -137,17 +133,12 @@ impl QuotaRouter {
                     None => StartAvailability::NotDeferred,
                 })
             }
-            CandidateStatus::Spent {
-                retry_at_ms: owner_ms,
-                cooling_until_ms,
-            } => {
+            CandidateStatus::Spent(owner_ms) => {
                 if self.has_other_eligible_account(provider_id, model, account_id, now_ms)? {
                     return Ok(StartAvailability::NotDeferred);
                 }
-                let cooling_until = cooling_until_ms.unwrap_or(0);
                 let alternative =
-                    self.earliest_alternative_ms(provider_id, model, account_id, now_ms)?
-                        .map(|ms| ms.max(cooling_until));
+                    self.earliest_alternative_ms(provider_id, model, account_id, now_ms)?;
                 Ok(StartAvailability::TimedQuota {
                     retry_at_ms: alternative.map_or(owner_ms, |ms| ms.min(owner_ms)),
                 })
@@ -169,8 +160,7 @@ impl QuotaRouter {
                 continue;
             }
             let deadline = match self.blocking_status(&account, model, now_ms)? {
-                Some(CandidateStatus::Cooling(ms))
-                | Some(CandidateStatus::Spent { retry_at_ms: ms, .. }) => Some(ms),
+                Some(CandidateStatus::Cooling(ms)) | Some(CandidateStatus::Spent(ms)) => Some(ms),
                 Some(CandidateStatus::Ready) | Some(CandidateStatus::Unknown) | None => None,
             };
             if let Some(ms) = deadline {
@@ -195,7 +185,7 @@ impl QuotaRouter {
             }
             match self.blocking_status(&account, model, now_ms)? {
                 Some(CandidateStatus::Cooling(retry_at_ms))
-                | Some(CandidateStatus::Spent { retry_at_ms, .. }) => {
+                | Some(CandidateStatus::Spent(retry_at_ms)) => {
                     earliest = Some(earliest.map_or(retry_at_ms, |held| held.min(retry_at_ms)));
                 }
                 Some(CandidateStatus::Ready) | Some(CandidateStatus::Unknown) | None => {
@@ -227,10 +217,7 @@ impl QuotaRouter {
         );
         Ok(match rank.health {
             QuotaHealth::Spent => match rank.recovers_at {
-                Some(until) => CandidateStatus::Spent {
-                    retry_at_ms: until.saturating_mul(1000),
-                    cooling_until_ms: None,
-                },
+                Some(until) => CandidateStatus::Spent(until.saturating_mul(1000)),
                 None => CandidateStatus::Unknown,
             },
             QuotaHealth::Clear | QuotaHealth::Gated => CandidateStatus::Ready,
@@ -245,8 +232,11 @@ impl QuotaRouter {
     ) -> Result<Option<CandidateStatus>, QuotaError> {
         let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
         let now_secs = now_ms / 1000;
-        let cooling_ms = active_cooldown_remaining_ms(&state, &account.id, model, now_ms)
-            .map(|remaining| now_ms.saturating_add(remaining));
+        if let Some(remaining) = active_cooldown_remaining_ms(&state, &account.id, model, now_ms) {
+            return Ok(Some(CandidateStatus::Cooling(
+                now_ms.saturating_add(remaining),
+            )));
+        }
         let mut spent_ms = persisted_limit_until(&self.store, &account.id, model, now_secs)?
             .map(|until| until.saturating_mul(1000));
         let mut undated = false;
@@ -273,18 +263,7 @@ impl QuotaRouter {
         if undated {
             return Ok(Some(CandidateStatus::Unknown));
         }
-        Ok(match (cooling_ms, spent_ms) {
-            (Some(cooling), None) => Some(CandidateStatus::Cooling(cooling)),
-            (Some(cooling), Some(spent)) => Some(CandidateStatus::Spent {
-                retry_at_ms: cooling.max(spent),
-                cooling_until_ms: Some(cooling),
-            }),
-            (None, Some(spent)) => Some(CandidateStatus::Spent {
-                retry_at_ms: spent,
-                cooling_until_ms: None,
-            }),
-            (None, None) => None,
-        })
+        Ok(spent_ms.map(CandidateStatus::Spent))
     }
 }
 
