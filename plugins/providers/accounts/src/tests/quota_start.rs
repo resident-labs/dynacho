@@ -1,0 +1,364 @@
+use std::sync::Arc;
+
+use dyna_accounts_contracts::{
+    self as contracts, AccountOutcome, AccountState, AuthKind, BalanceState, ClearSoftPinReq,
+    LIMIT_CLEARED_EVENT, ProviderCapability, PublishReadingReq, QuotaReading, QuotaWindow,
+    ReportOutcomeReq, SetSoftPinReq, StartAvailability, StartAvailabilityRequest,
+};
+use nacho_kernel::Payload;
+use serde_json::{Value, json};
+
+use crate::DynaAccountsPlugin;
+use crate::SERVICE_NAME;
+use crate::quota::{DEFAULT_REFUSAL_TTL_SECS, now_unix_secs};
+use crate::tests::support::{FakeStorage, TestHost, sample_provider};
+
+const PROVIDER: &str = "anthropic";
+const MODEL: &str = "claude-sonnet-4";
+
+async fn availability(host: &TestHost, session_id: &str) -> StartAvailability {
+    let req = StartAvailabilityRequest {
+        provider_id: PROVIDER.to_owned(),
+        model: MODEL.to_owned(),
+        session_id: session_id.to_owned(),
+    };
+    host.call(
+        contracts::START_AVAILABILITY,
+        serde_json::to_value(req).unwrap(),
+    )
+    .await
+    .parse_json()
+    .unwrap()
+}
+
+async fn refuse(
+    host: &TestHost,
+    account_id: &str,
+    session_id: Option<&str>,
+    retry_after_secs: Option<u64>,
+) {
+    let req = ReportOutcomeReq {
+        provider_id: PROVIDER.to_owned(),
+        account_id: account_id.to_owned(),
+        model: MODEL.to_owned(),
+        session_id: session_id.map(str::to_owned),
+        loop_turn_id: None,
+        continuing: false,
+        outcome: AccountOutcome::QuotaRefusal {
+            retry_after_secs,
+            model_scoped: false,
+        },
+    };
+    host.call(contracts::REPORT_OUTCOME, serde_json::to_value(req).unwrap())
+        .await;
+}
+
+async fn succeed(host: &TestHost, account_id: &str, session_id: &str) {
+    let req = ReportOutcomeReq {
+        provider_id: PROVIDER.to_owned(),
+        account_id: account_id.to_owned(),
+        model: MODEL.to_owned(),
+        session_id: Some(session_id.to_owned()),
+        loop_turn_id: None,
+        continuing: false,
+        outcome: AccountOutcome::Success,
+    };
+    host.call(contracts::REPORT_OUTCOME, serde_json::to_value(req).unwrap())
+        .await;
+}
+
+async fn publish_reading(
+    host: &TestHost,
+    plugin: &DynaAccountsPlugin,
+    account_id: &str,
+    used_percent: f64,
+    reset_at: Option<i64>,
+) {
+    let req = PublishReadingReq {
+        account_id: account_id.to_owned(),
+        reading: QuotaReading {
+            observed_at: now_unix_secs(),
+            windows: vec![QuotaWindow {
+                model: None,
+                window_secs: 604_800,
+                used_percent,
+                reset_at,
+            }],
+            balance: BalanceState::Subscription,
+        },
+    };
+    host.call(contracts::PUBLISH_READING, serde_json::to_value(req).unwrap())
+        .await;
+    assert!(plugin.quota().get_reading(account_id, now_unix_secs()).unwrap().is_some());
+}
+
+fn limit_retry_at_ms(plugin: &DynaAccountsPlugin, account_id: &str) -> i64 {
+    plugin
+        .store()
+        .get_limit(account_id)
+        .unwrap()
+        .unwrap()
+        .until
+        .saturating_mul(1000)
+}
+
+#[tokio::test]
+async fn no_accounts_is_not_deferred() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+
+    assert_eq!(availability(&host, "s1").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn earliest_timed_quota_wins_when_every_account_is_blocked() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+    refuse(&host, "a2", None, Some(300)).await;
+
+    let earliest = limit_retry_at_ms(&plugin, "a2").min(limit_retry_at_ms(&plugin, "a1"));
+    assert_eq!(
+        availability(&host, "").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: earliest
+        }
+    );
+}
+
+#[tokio::test]
+async fn provisional_refusal_ttl_counts_as_a_timed_wait() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+
+    let before = now_unix_secs();
+    refuse(&host, "a1", None, None).await;
+    let limit = plugin.store().get_limit("a1").unwrap().unwrap();
+    assert!(limit.until >= before + DEFAULT_REFUSAL_TTL_SECS);
+    assert_eq!(
+        availability(&host, "").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit.until.saturating_mul(1000)
+        }
+    );
+}
+
+#[tokio::test]
+async fn real_usage_refusal_still_dates_the_wait_after_usage_readings() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+
+    refuse(&host, "a1", Some("s1"), Some(600)).await;
+    publish_reading(
+        &host,
+        &plugin,
+        "a1",
+        40.0,
+        Some(now_unix_secs() + 100_000),
+    )
+    .await;
+
+    assert_eq!(
+        availability(&host, "s1").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+}
+
+#[tokio::test]
+async fn undated_spend_cannot_establish_a_wait() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn signed_out_account_cannot_establish_a_wait() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.set_state("a1", AccountState::SignInExpired, Some("sign in expired"))
+        .await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_free_account_keeps_the_fresh_start_ready() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(300)).await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn an_undated_block_alongside_a_timed_one_cannot_promise_a_wait() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(300)).await;
+    publish_reading(&host, &plugin, "a2", 100.0, None).await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_soft_pin_defers_the_session_on_its_own_account() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    let pin = SetSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        account_id: "a1".to_owned(),
+    };
+    host.call(contracts::SET_SOFT_PIN, serde_json::to_value(pin).unwrap())
+        .await;
+    refuse(&host, "a1", Some("s1"), Some(600)).await;
+
+    assert_eq!(
+        availability(&host, "s1").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+
+    let unpin = ClearSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+    };
+    host.call(contracts::CLEAR_SOFT_PIN, serde_json::to_value(unpin).unwrap())
+        .await;
+    assert_eq!(availability(&host, "s1").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_soft_pin_on_a_free_account_is_not_deferred() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    let pin = SetSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        account_id: "a1".to_owned(),
+    };
+    host.call(contracts::SET_SOFT_PIN, serde_json::to_value(pin).unwrap())
+        .await;
+    refuse(&host, "a2", None, Some(300)).await;
+
+    assert_eq!(availability(&host, "s1").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_switching_disabled_provider_defers_on_the_sessions_account() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider(
+        "dyna.agent-cli",
+        sample_provider(PROVIDER, "Claude", "service.dyna_agent_cli", AuthKind::SignIn),
+    )
+    .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    succeed(&host, "a1", "s1").await;
+    refuse(&host, "a1", Some("s1"), Some(600)).await;
+
+    assert_eq!(
+        availability(&host, "s1").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_switching_provider_falls_back_to_a_free_account() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    let mut provider = sample_provider(PROVIDER, "Claude", "service.dyna_model_pool", AuthKind::SignIn);
+    provider.capabilities.push(ProviderCapability::QuotaHandoff);
+    host.register_provider("dyna.model-pool", provider).await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    succeed(&host, "a1", "s1").await;
+    refuse(&host, "a1", Some("s1"), Some(600)).await;
+
+    assert_eq!(availability(&host, "s1").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn clearing_a_limit_signals_limit_cleared_after_the_clear() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+    assert!(matches!(
+        availability(&host, "").await,
+        StartAvailability::TimedQuota { .. }
+    ));
+
+    host.call(contracts::ACCOUNT_CLEAR_LIMIT, json!({ "account_id": "a1" }))
+        .await;
+    assert!(plugin.store().get_limit("a1").unwrap().is_none());
+    assert_eq!(
+        host.events.events_on(LIMIT_CLEARED_EVENT),
+        vec![Value::Null]
+    );
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_failed_clear_signals_nothing() {
+    let storage = Arc::new(FakeStorage::new());
+    let host = TestHost::with_storage(Arc::clone(&storage)).await;
+    let _plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+    storage.set_fail_delete_prefix(Some("limit:a1"));
+
+    let res = host
+        .kernel
+        .call_service(
+            SERVICE_NAME,
+            contracts::ACCOUNT_CLEAR_LIMIT,
+            Payload::json(&json!({ "account_id": "a1" })).unwrap(),
+        )
+        .await;
+    assert!(res.is_err());
+    assert!(host.events.events_on(LIMIT_CLEARED_EVENT).is_empty());
+}

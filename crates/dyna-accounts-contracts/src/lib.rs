@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const ACCOUNTS_SERVICE: &str = "service.dyna_accounts";
 pub const TOPIC_ACCOUNT_SWITCH: &str = "dyna.accounts.switch";
+pub const LIMIT_CLEARED_EVENT: &str = "dyna.accounts.limit_cleared";
 
 pub const REGISTER_PROVIDER: &str = "register_provider";
 pub const UNREGISTER_PLUGIN: &str = "unregister_plugin";
@@ -20,6 +21,7 @@ pub const CLEAR_SESSION_AFFINITY: &str = "clear_session_affinity";
 pub const SET_SOFT_PIN: &str = "set_soft_pin";
 pub const CLEAR_SOFT_PIN: &str = "clear_soft_pin";
 pub const ROUTING_SNAPSHOT: &str = "routing_snapshot";
+pub const START_AVAILABILITY: &str = "start_availability";
 pub const SET_ACCOUNT_STATE: &str = "set_account_state";
 pub const UPSERT_ACCOUNT: &str = "upsert_account";
 pub const LIST_ACCOUNTS: &str = "list_accounts";
@@ -386,6 +388,24 @@ pub enum AcquireAccountRes {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAvailabilityRequest {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StartAvailability {
+    NotDeferred,
+    TimedQuota {
+        retry_at_ms: i64,
     },
 }
 
