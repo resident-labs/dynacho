@@ -133,6 +133,59 @@ async fn call_jobs_tool(
         .unwrap()
 }
 
+async fn register_and_bind_fake_sandbox(kernel: &nacho_kernel::Kernel, session_id: &str) {
+    kernel
+        .register_plugin(Arc::new(FakeSandbox), Payload::empty())
+        .await
+        .unwrap();
+    kernel
+        .call_service(
+            services::RUNTIMES,
+            "register",
+            Payload::json(&json!({
+                "target": {
+                    "id": FAKE_SANDBOX_RUNTIME,
+                    "plugin_id": FAKE_SANDBOX_ID,
+                    "service": FAKE_SANDBOX_SERVICE,
+                    "label": "Fake sandbox",
+                    "icon": "",
+                    "description": "Mounted fake sandbox",
+                    "readiness": "ready"
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    kernel
+        .call_service(
+            services::RUNTIMES,
+            "set_thread_sandbox",
+            Payload::json(&json!({
+                "session_id": session_id,
+                "runtime_id": FAKE_SANDBOX_RUNTIME,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+}
+
+async fn assert_agents_md_hidden(kernel: &nacho_kernel::Kernel, session_id: &str) {
+    let prompt: Value = kernel
+        .emit(
+            "agent.system_prompt",
+            Payload::json(&json!({ "session_id": session_id, "base": "", "sections": [] }))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let sections = prompt["sections"].as_array().unwrap();
+    assert!(!sections.iter().any(|s| s["id"] == dyna_agents_md::ID));
+}
+
 #[tokio::test]
 async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
     let dir = tempfile::tempdir().unwrap();
@@ -178,41 +231,18 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
         "job must not stay stopping: {status_out}"
     );
 
-    kernel
-        .register_plugin(Arc::new(FakeSandbox), Payload::empty())
-        .await
-        .unwrap();
-    kernel
-        .call_service(
-            services::RUNTIMES,
-            "register",
-            Payload::json(&json!({
-                "target": {
-                    "id": FAKE_SANDBOX_RUNTIME,
-                    "plugin_id": FAKE_SANDBOX_ID,
-                    "service": FAKE_SANDBOX_SERVICE,
-                    "label": "Fake sandbox",
-                    "icon": "",
-                    "description": "Mounted fake sandbox",
-                    "readiness": "ready"
-                }
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    kernel
-        .call_service(
-            services::RUNTIMES,
-            "set_thread_sandbox",
-            Payload::json(&json!({
-                "session_id": "s_bound",
-                "runtime_id": FAKE_SANDBOX_RUNTIME,
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    assert_agents_md_hidden(&kernel, "s_no_local").await;
+}
+
+#[tokio::test]
+async fn bound_sandbox_job_succeeds_without_local_shell_or_fs() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents_md = dir.path().join("AGENTS.md");
+    std::fs::write(&agents_md, "Local project rules.").unwrap();
+    let kernel = boot_kernel_with_jobs(&agents_md, true).await;
+
+    assert_jobs_tools_replace_builtins(&kernel).await;
+    register_and_bind_fake_sandbox(&kernel, "s_bound").await;
     let ok_res = call_jobs_tool(
         &kernel,
         "s_bound",
@@ -224,19 +254,6 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
     assert_eq!(ok_res["exit_code"], 0, "{ok_res}");
     assert_eq!(ok_res["output"], "ok\n", "{ok_res}");
     assert_eq!(ok_res["backend_used"], "sandbox", "{ok_res}");
-
-    let prompt: Value = kernel
-        .emit(
-            "agent.system_prompt",
-            Payload::json(&json!({ "session_id": "s_no_local", "base": "", "sections": [] }))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let sections = prompt["sections"].as_array().unwrap();
-    assert!(!sections.iter().any(|s| s["id"] == dyna_agents_md::ID));
 }
 
 async fn invoke_standard_tool(
@@ -263,14 +280,7 @@ async fn invoke_standard_tool(
         .unwrap()
 }
 
-#[tokio::test]
-async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_are_mounted() {
-    let dir = tempfile::tempdir().unwrap();
-    let agents_md = dir.path().join("AGENTS.md");
-    std::fs::write(&agents_md, "Local project rules.").unwrap();
-    let kernel = boot_kernel_with_jobs(&agents_md, false).await;
-    let sentinel = dir.path().join("must-not-exist");
-
+async fn assert_jobs_tools_replace_builtins(kernel: &nacho_kernel::Kernel) {
     let defs: Value = kernel
         .call_service(services::TOOLS, "list_defs", Payload::empty())
         .await
@@ -308,7 +318,17 @@ async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_a
         json!(["code", "description", "language"]),
         "builtin code_exec must stay disabled: {code_defs:?}"
     );
+}
 
+#[tokio::test]
+async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_are_mounted() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents_md = dir.path().join("AGENTS.md");
+    std::fs::write(&agents_md, "Local project rules.").unwrap();
+    let kernel = boot_kernel_with_jobs(&agents_md, false).await;
+    let sentinel = dir.path().join("must-not-exist");
+
+    assert_jobs_tools_replace_builtins(&kernel).await;
     kernel
         .call_service(
             services::RUNTIMES,
