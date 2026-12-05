@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, NativeSessionOwner, REPORT_OUTCOME,
 };
 use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
@@ -50,7 +50,11 @@ fn make_mcp_auth() -> SessionMcpAuth {
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
         direct_tool: None,
-        owner: None,
+        owner: Some(NativeSessionOwner {
+            provider_id: "fake-agy".to_owned(),
+            account_id: "fixture-account".to_owned(),
+            native_session_id: "fixture-owner".to_owned(),
+        }),
         telemetry: Some(Arc::default()),
     }
 }

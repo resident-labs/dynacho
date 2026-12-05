@@ -200,34 +200,20 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
         !rpc.is_finished(),
         "follow-up must settle while the old request is held"
     );
-    if std::env::var_os("DYNACHO_EXPECT_FORCED_CANCEL_BUSY").is_some() {
-        assert_eq!(follow_up["outcome"], "failed", "{follow_up}");
-        assert!(
-            follow_up["error"]
-                .as_str()
-                .unwrap()
-                .contains("CLI work is still in flight"),
-            "{follow_up}"
-        );
-        assert_eq!(prompts.len(), 1);
-        assert!(resumes.is_empty());
-        assert_eq!(mcp(&old, "ping", Value::Null).await.0, 200);
-    } else {
-        assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
-        assert_eq!(prompts.len(), 2);
-        assert_eq!(resumes.len(), 1);
-        assert_eq!(resumes[0]["params"]["sessionId"], "forced-cancel-owner");
-        assert_eq!(prompt_text(prompts[1]).matches(FOLLOW_UP).count(), 1);
-        assert!(!prompt_text(prompts[1]).contains(STOPPED_PROMPT));
-        let current = &resumes[0]["params"]["mcpServers"][0];
-        assert_eq!(old["url"], current["url"]);
-        assert!(
-            old["headers"] != current["headers"],
-            "bearer did not rotate"
-        );
-        assert_eq!(mcp(&old, "ping", Value::Null).await.0, 401);
-        assert_eq!(mcp(current, "ping", Value::Null).await.0, 200);
-    }
+    assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(resumes.len(), 1);
+    assert_eq!(resumes[0]["params"]["sessionId"], "forced-cancel-owner");
+    assert_eq!(prompt_text(prompts[1]).matches(FOLLOW_UP).count(), 1);
+    assert!(!prompt_text(prompts[1]).contains(STOPPED_PROMPT));
+    let current = &resumes[0]["params"]["mcpServers"][0];
+    assert_eq!(old["url"], current["url"]);
+    assert!(
+        old["headers"] != current["headers"],
+        "bearer did not rotate"
+    );
+    assert_eq!(mcp(&old, "ping", Value::Null).await.0, 401);
+    assert_eq!(mcp(current, "ping", Value::Null).await.0, 200);
     read.release.notify_one();
     let (status, reply) = timeout(LIMIT, rpc).await.unwrap().unwrap();
     assert_eq!(status, 200);

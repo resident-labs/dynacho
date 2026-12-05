@@ -120,10 +120,10 @@ impl McpRegistry {
         auth: SessionMcpAuth,
     ) -> Result<PendingMcp<'a>, HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        if sessions
-            .get(session_id)
-            .is_some_and(|old| old.owner.is_none() || old.in_flight.load(Ordering::SeqCst) > 0)
-        {
+        if sessions.get(session_id).is_some_and(|old| {
+            (old.direct_tool.is_some() || auth.direct_tool.is_some())
+                && (old.owner.is_none() || old.in_flight.load(Ordering::SeqCst) > 0)
+        }) {
             return Err(cli_busy());
         }
         let in_flight = Arc::clone(&auth.in_flight);
