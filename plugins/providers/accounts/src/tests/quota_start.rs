@@ -79,6 +79,23 @@ async fn succeed(host: &TestHost, account_id: &str, session_id: &str) {
         .await;
 }
 
+async fn cool(host: &TestHost, account_id: &str, session_id: &str, duration_ms: u64) {
+    let req = ReportOutcomeReq {
+        provider_id: PROVIDER.to_owned(),
+        account_id: account_id.to_owned(),
+        model: MODEL.to_owned(),
+        session_id: Some(session_id.to_owned()),
+        loop_turn_id: None,
+        continuing: false,
+        outcome: AccountOutcome::Cooldown {
+            duration_ms,
+            model_scoped: false,
+        },
+    };
+    host.call(contracts::REPORT_OUTCOME, serde_json::to_value(req).unwrap())
+        .await;
+}
+
 async fn publish_reading(
     host: &TestHost,
     plugin: &DynaAccountsPlugin,
@@ -299,6 +316,8 @@ async fn an_undated_block_alongside_a_timed_one_cannot_promise_a_wait() {
 async fn a_soft_pin_defers_the_session_on_its_own_account() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
     host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
         .await;
     host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
@@ -333,6 +352,8 @@ async fn a_soft_pin_defers_the_session_on_its_own_account() {
 async fn a_free_soft_pin_is_not_deferred() {
     let host = TestHost::new().await;
     let _plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
     host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
         .await;
     host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
@@ -486,6 +507,135 @@ async fn a_handoff_owner_defers_when_nothing_else_is_eligible() {
 
     let mut req = request("s1");
     req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_soft_pin_beats_a_requested_pin() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    let pin = SetSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        account_id: "a1".to_owned(),
+    };
+    host.call(contracts::SET_SOFT_PIN, serde_json::to_value(pin).unwrap())
+        .await;
+    refuse(&host, "a2", None, Some(600)).await;
+
+    let mut pinned = request("s1");
+    pinned.requested_account_id = Some("a2".to_owned());
+    assert_eq!(send(&host, pinned).await, StartAvailability::NotDeferred);
+
+    let mut unpinned = request("");
+    unpinned.requested_account_id = Some("a2".to_owned());
+    assert_eq!(
+        send(&host, unpinned).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a2")
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_non_handoff_soft_pin_is_not_an_exact_pin() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    let pin = SetSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        account_id: "a1".to_owned(),
+    };
+    host.call(contracts::SET_SOFT_PIN, serde_json::to_value(pin).unwrap())
+        .await;
+    refuse(&host, "a2", None, Some(600)).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a2".to_owned());
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a2")
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_owner_cooldown_is_not_cancelled_by_a_free_alternate() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    cool(&host, "a1", "s1", 5_000).await;
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert!(matches!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota { retry_at_ms }
+            if retry_at_ms > now_unix_secs().saturating_mul(1000)
+    ));
+}
+
+#[tokio::test]
+async fn a_spent_owner_wakes_at_an_earlier_alternate_reset() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", Some("s1"), Some(7_200)).await;
+    refuse(&host, "a2", None, Some(600)).await;
+    assert!(limit_retry_at_ms(&plugin, "a2") < limit_retry_at_ms(&plugin, "a1"));
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a2")
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_exact_pin_keeps_its_own_later_deadline() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(7_200)).await;
+    refuse(&host, "a2", None, Some(600)).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a1".to_owned());
     req.continuing = true;
     assert_eq!(
         send(&host, req).await,

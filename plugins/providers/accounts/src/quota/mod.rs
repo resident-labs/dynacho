@@ -551,23 +551,44 @@ fn rank_candidates(
     ranked
 }
 
+pub(crate) fn persisted_limit_until(
+    store: &AccountStore,
+    account_id: &str,
+    model: &str,
+    now_secs: i64,
+) -> Result<Option<i64>, StoreError> {
+    let Some(limit) = store.get_limit(account_id)? else {
+        return Ok(None);
+    };
+    if limit.until <= now_secs {
+        return Ok(None);
+    }
+    if let Some(scope) = limit.model.as_deref() {
+        let canonical_scope = canonical_model_key(scope);
+        if !canonical_scope.is_empty() && !canonical_model_key(model).contains(&canonical_scope) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(limit.until))
+}
+
 pub(crate) fn active_persisted_limit(
     store: &AccountStore,
     account_id: &str,
     model: &str,
     now_secs: i64,
 ) -> Option<i64> {
-    let limit = store.get_limit(account_id).ok().flatten()?;
-    if limit.until <= now_secs {
-        return None;
-    }
-    if let Some(scope) = limit.model.as_deref() {
-        let canonical_scope = canonical_model_key(scope);
-        if !canonical_scope.is_empty() && !canonical_model_key(model).contains(&canonical_scope) {
-            return None;
-        }
-    }
-    Some(limit.until)
+    persisted_limit_until(store, account_id, model, now_secs)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn account_pauses_session(account: &AccountRecord, provider_id: &str) -> bool {
+    account.provider_id == provider_id
+        && matches!(
+            account.state,
+            AccountState::Quarantined | AccountState::SignInExpired
+        )
 }
 
 pub(crate) fn freshly_spent(

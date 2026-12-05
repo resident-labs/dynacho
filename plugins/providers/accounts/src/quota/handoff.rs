@@ -1,12 +1,12 @@
 use dyna_accounts_contracts::{
-    AccountOutcome, AccountState, AcquireAccountReq, AcquireAccountRes, ReportOutcomeReq,
+    AccountOutcome, AcquireAccountReq, AcquireAccountRes, ReportOutcomeReq,
 };
 use nacho_kernel::Context;
 
 use super::continuing::{
     ContinuingAccountStatus, duration_to_u64_ms, publish_switch, unavailable_from_error,
 };
-use super::{QuotaError, QuotaRouter};
+use super::{QuotaError, QuotaRouter, account_pauses_session};
 
 impl QuotaRouter {
     pub(super) fn acquire_quota_handoff(
@@ -72,11 +72,7 @@ impl QuotaRouter {
         provider_id: &str,
     ) -> Result<Option<AcquireAccountRes>, QuotaError> {
         if let Some(account) = self.store.get_account(owner)?
-            && account.provider_id == provider_id
-            && matches!(
-                account.state,
-                AccountState::Quarantined | AccountState::SignInExpired
-            )
+            && account_pauses_session(&account, provider_id)
         {
             return Ok(Some(AcquireAccountRes::Unavailable {
                 code: "account_paused".to_owned(),

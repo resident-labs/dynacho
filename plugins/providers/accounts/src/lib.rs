@@ -14,7 +14,7 @@ use dyna_accounts_contracts::{
     ClearSessionAffinityReq, ClearSoftPinReq, ImportAccountsReq, ListAccountProvidersRes,
     ListAccountsReq, ListAccountsRes, ListModelsReq, PublishReadingReq, RegisterProviderReq,
     ReportOutcomeReq, RoutingSnapshotReq, RoutingSnapshotRes, SetAccountStateReq, SetSoftPinReq,
-    StartAvailabilityRequest, UnregisterPluginReq, UpsertAccountReq,
+    StartAvailability, StartAvailabilityRequest, UnregisterPluginReq, UpsertAccountReq,
 };
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
@@ -186,7 +186,8 @@ impl DynaAccountsPlugin {
         let quota_handoff = self.supports_quota_handoff(&req.provider_id)?;
         let res = self
             .quota
-            .start_availability(&req, quota_handoff, now_unix_ms());
+            .start_availability(&req, quota_handoff, now_unix_ms())
+            .unwrap_or(StartAvailability::NotDeferred);
         Payload::json(&res)
     }
 
