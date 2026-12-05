@@ -1,18 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dyna_room::api::{CloseSessionReq, CloseSessionRes, StartSessionReq, StartSessionRes};
 use dyna_room::render::render_session_started;
-use dyna_room::route::{DroppedNotice, drop_undelivered};
+use dyna_room::route::{DroppedNotice, Endpoint, drop_undelivered};
+use dyna_room::tree::Tree;
 use dyna_room::types::{
     BoxState, BoxWant, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel,
     ReplyKind, SessionId, SessionState, Surface,
 };
+use nacho_contracts::services;
+use nacho_contracts::tools::CancelTurnReq;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::{RoomsState, run_approved};
 use crate::fold::{Session, load_session, standing};
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, call_void};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
     EntryDelivery, FeedEntry, PostNoticeReq, RoomTree, SessionRecord, SessionRuntime,
@@ -278,7 +281,9 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
         paused,
         notices,
         tree,
+        turns,
     } = commit;
+    cancel_closed_turns(host, &turns).await;
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
@@ -351,6 +356,7 @@ struct CloseCommit {
     paused: bool,
     notices: Vec<DroppedNotice>,
     tree: RoomTree,
+    turns: Vec<SessionId>,
 }
 
 fn close_plan(
@@ -400,22 +406,13 @@ async fn commit_close<H: Host + ?Sized>(
         }
     }
     let endpoints = tree.endpoints();
+    let turns = closing_turns(&tree, &runtimes);
     let mut dropped_total = 0usize;
     let mut notices = Vec::new();
     for (id, rt) in &mut runtimes {
-        let dropped = drop_undelivered(
-            &routing,
-            &endpoints,
-            id,
-            &mut rt.value.open_deliveries,
-            &HashSet::new(),
-        );
-        dropped_total += dropped.dropped_count;
-        if let Some(notice) = dropped.notify {
-            notices.push(notice);
-        }
-        rt.value.active_turn = None;
-        rt.value.replies_owed.clear();
+        let (dropped, notice) = close_runtime_session(&routing, &endpoints, id, &mut rt.value);
+        dropped_total += dropped;
+        notices.extend(notice);
     }
     let seed = generate_id("evt")?;
     for (idx, notice) in notices.iter().enumerate() {
@@ -431,7 +428,50 @@ async fn commit_close<H: Host + ?Sized>(
         paused: meta.paused,
         notices,
         tree,
+        turns,
     })
+}
+
+fn closing_turns(tree: &RoomTree, runtimes: &[(SessionId, Session)]) -> Vec<SessionId> {
+    runtimes
+        .iter()
+        .filter(|(id, rt)| {
+            rt.value.active_turn.is_some()
+                || tree.sessions.get(id).is_some_and(SessionRecord::has_handler)
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn close_runtime_session(
+    routing: &Tree,
+    endpoints: &HashMap<SessionId, Endpoint>,
+    id: &SessionId,
+    rt: &mut SessionRuntime,
+) -> (usize, Option<DroppedNotice>) {
+    let dropped = drop_undelivered(
+        routing,
+        endpoints,
+        id,
+        &mut rt.open_deliveries,
+        &HashSet::new(),
+    );
+    rt.active_turn = None;
+    rt.replies_owed.clear();
+    (dropped.dropped_count, dropped.notify)
+}
+
+async fn cancel_closed_turns<H: Host + ?Sized>(host: &H, turns: &[SessionId]) {
+    for id in turns {
+        let req = CancelTurnReq {
+            session_id: id.clone(),
+        };
+        if let Err(err) = call_void(host, services::RUNTIMES, "cancel_turn", &req).await
+            && err.code == "service_not_found"
+        {
+            let _ = call_void(host, services::LOOP, "cancel_turn", &req).await;
+        }
+    }
 }
 
 async fn persist_closed_sessions<H: Host + ?Sized>(
