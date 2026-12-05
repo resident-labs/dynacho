@@ -8,6 +8,7 @@ use dyna_room::input_provenance::{
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::ui::{UiNode, UiSurface, UiTone};
 
+use crate::chat::history::{self, SessionEventsCache};
 use crate::ui_identity;
 
 use super::session_chat::{event, page};
@@ -470,4 +471,202 @@ async fn single_engine_notice_keeps_attachment_suffix_without_owner_bubble() {
     assert!(raw.contains("\"value\":\"Engine · [Attachments: report.md]\""));
     assert!(raw.contains("\"id\":\"user-imgs-1-images\""));
     assert_eq!(raw.matches("\"user_bubble\"").count(), 1);
+}
+
+type ProvCalls = Arc<Mutex<Vec<u64>>>;
+
+fn read_prov_page(
+    stream: &ProvStream,
+    calls: &ProvCalls,
+    input: &Value,
+    page_size: usize,
+) -> Result<Value, HostError> {
+    let req: InputProvenanceReq = decode(input.clone()).unwrap();
+    calls.lock().unwrap().push(req.after_mark_seq);
+    let limit = req.limit.map_or(page_size, |l| l.min(page_size));
+    let guard = stream.lock().unwrap();
+    let mut marks = Vec::new();
+    let mut next_cursor = req.after_mark_seq;
+    for (mark_seq, mark) in guard.iter() {
+        if *mark_seq <= req.after_mark_seq {
+            continue;
+        }
+        marks.push(mark.clone());
+        next_cursor = next_cursor.max(*mark_seq);
+        if marks.len() >= limit {
+            break;
+        }
+    }
+    encode(&InputProvenanceRes { marks, next_cursor })
+}
+
+fn paged_provenance_host(stream: ProvStream, page_size: usize) -> (FakeHost, ProvCalls) {
+    let calls: ProvCalls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let host = FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            (service == ROOMS_SERVICE && method == "get_input_provenance")
+                .then(|| read_prov_page(&stream, &recorded, input, page_size))
+        })),
+        ..FakeHost::default()
+    };
+    (host, calls)
+}
+
+fn take_prov_calls(calls: &ProvCalls) -> Vec<u64> {
+    std::mem::take(&mut *calls.lock().unwrap())
+}
+
+fn lead_framed(body: &str) -> String {
+    format!("[Dyna] From your parent \"platform-lead\", in the room feed.\n\n{body}")
+}
+
+fn lead_mark(seq: u64, raw: &str, body: &str, lead_id: &str) -> InputProvenance {
+    single_span_mark(
+        seq,
+        raw,
+        body,
+        InputOrigin::Session {
+            session_id: lead_id.to_owned(),
+            name: "platform-lead".to_owned(),
+        },
+        Surface::Feed,
+    )
+}
+
+fn long_session_events(sid: &str, total: u64, overrides: &[(u64, String)]) -> Vec<Value> {
+    (1..=total)
+        .map(|seq| {
+            if let Some((_, content)) = overrides.iter().find(|(s, _)| *s == seq) {
+                event(seq, sid, "user_message", json!({ "content": content }))
+            } else {
+                event(seq, sid, "assistant_message", json!({ "content": format!("reply-{seq:04}") }))
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn cold_load_discards_older_provenance_pages_while_advancing_cursor_and_keeping_future_marks() {
+    let stream: ProvStream = Arc::new(Mutex::new(Vec::new()));
+    let (host, prov_calls) = paged_provenance_host(Arc::clone(&stream), 2);
+    let (_, lead_id, sid) = setup_worker(&host).await;
+
+    let raw_old = lead_framed("evicted-input");
+    let raw_201 = lead_framed("first-retained-input");
+    let raw_1200 = lead_framed("tail-retained-input");
+    let raw_1201 = lead_framed("concurrent-future-input");
+    *host.session_events.lock().unwrap() =
+        long_session_events(&sid, 1200, &[(201, raw_201.clone()), (1200, raw_1200.clone())]);
+    *stream.lock().unwrap() = vec![
+        (1, lead_mark(1, &raw_old, "evicted-input", &lead_id)),
+        (2, lead_mark(200, &raw_old, "evicted-input", &lead_id)),
+        (3, lead_mark(150, &raw_old, "evicted-input", &lead_id)),
+        (4, lead_mark(201, &raw_201, "first-retained-input", &lead_id)),
+        (5, lead_mark(1200, &raw_1200, "tail-retained-input", &lead_id)),
+        (6, lead_mark(1201, &raw_1201, "concurrent-future-input", &lead_id)),
+    ];
+
+    let cache = SessionEventsCache::default();
+    let loaded = history::load(&cache, &host, &sid).await;
+    assert_eq!(loaded.loaded_provenance_seqs(), vec![201, 1200, 1201]);
+    assert_eq!(loaded.loaded_prov_cursor(), 6);
+    assert_eq!(take_prov_calls(&prov_calls), vec![0, 2, 4, 6]);
+
+    let first = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![0, 2, 4, 6]);
+    assert_eq!(first.matches("\"user_bubble\"").count(), 0);
+    assert_eq!(first.matches("\"value\":\"platform-lead\"").count(), 2);
+    assert!(first.contains("first-retained-input") && first.contains("tail-retained-input"));
+
+    let warm = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![6]);
+    assert_eq!(warm.matches("\"value\":\"platform-lead\"").count(), 2);
+
+    host.session_events
+        .lock()
+        .unwrap()
+        .push(event(1201, &sid, "user_message", json!({ "content": raw_1201 })));
+    let after_append = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![6]);
+    assert_eq!(after_append.matches("\"user_bubble\"").count(), 0);
+    assert_eq!(after_append.matches("\"value\":\"platform-lead\"").count(), 2);
+    assert!(!after_append.contains("first-retained-input"));
+    assert!(after_append.contains("tail-retained-input") && after_append.contains("concurrent-future-input"));
+}
+
+#[tokio::test]
+async fn late_mark_for_retained_row_after_higher_seq_and_older_page_is_not_stopped_early() {
+    let stream: ProvStream = Arc::new(Mutex::new(Vec::new()));
+    let (host, prov_calls) = paged_provenance_host(Arc::clone(&stream), 2);
+    let (_, lead_id, sid) = setup_worker(&host).await;
+
+    let raw_old = lead_framed("evicted-row");
+    let raw_205 = lead_framed("retained-late-cold");
+    let raw_210 = lead_framed("retained-late-warm");
+    let raw_1200 = lead_framed("retained-tail-row");
+    *host.session_events.lock().unwrap() = long_session_events(
+        &sid,
+        1200,
+        &[
+            (205, raw_205.clone()),
+            (210, raw_210.clone()),
+            (1200, raw_1200.clone()),
+        ],
+    );
+    *stream.lock().unwrap() = vec![
+        (1, lead_mark(10, &raw_old, "evicted-row", &lead_id)),
+        (2, lead_mark(1200, &raw_1200, "retained-tail-row", &lead_id)),
+        (3, lead_mark(50, &raw_old, "evicted-row", &lead_id)),
+        (4, lead_mark(205, &raw_205, "retained-late-cold", &lead_id)),
+    ];
+
+    let first = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![0, 2, 4]);
+    assert_eq!(first.matches("\"value\":\"platform-lead\"").count(), 2);
+    assert_eq!(first.matches("\"user_bubble\"").count(), 1);
+    assert!(first.contains("retained-late-cold") && first.contains("retained-tail-row"));
+
+    stream.lock().unwrap().extend([
+        (5, lead_mark(20, &raw_old, "evicted-row", &lead_id)),
+        (6, lead_mark(210, &raw_210, "retained-late-warm", &lead_id)),
+    ]);
+    let second = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![4, 6]);
+    assert_eq!(second.matches("\"value\":\"platform-lead\"").count(), 3);
+    assert_eq!(second.matches("\"user_bubble\"").count(), 0);
+    assert!(second.contains("retained-late-warm"));
+}
+
+#[tokio::test]
+async fn empty_session_cold_load_retains_future_mark_until_first_event_arrives() {
+    let stream: ProvStream = Arc::new(Mutex::new(Vec::new()));
+    let (host, prov_calls) = paged_provenance_host(Arc::clone(&stream), 2);
+    let (_, lead_id, sid) = setup_worker(&host).await;
+
+    let raw_1 = lead_framed("first-concurrent-input");
+    stream
+        .lock()
+        .unwrap()
+        .push((1, lead_mark(1, &raw_1, "first-concurrent-input", &lead_id)));
+
+    let cache = SessionEventsCache::default();
+    let loaded = history::load(&cache, &host, &sid).await;
+    assert_eq!(loaded.loaded_provenance_seqs(), vec![1]);
+    assert_eq!(loaded.loaded_prov_cursor(), 1);
+    assert_eq!(take_prov_calls(&prov_calls), vec![0, 1]);
+
+    let empty = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![0, 1]);
+    assert!(empty.contains("No messages yet"));
+
+    host.session_events
+        .lock()
+        .unwrap()
+        .push(event(1, &sid, "user_message", json!({ "content": raw_1 })));
+    let arrived = page(&host).await;
+    assert_eq!(take_prov_calls(&prov_calls), vec![1]);
+    assert_eq!(arrived.matches("\"user_bubble\"").count(), 0);
+    assert_eq!(arrived.matches("\"value\":\"platform-lead\"").count(), 1);
+    assert!(arrived.contains("first-concurrent-input"));
 }
