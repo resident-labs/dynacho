@@ -91,6 +91,71 @@ async fn confirmed_switch_retries_proven_unsent_input_without_a_continuation_pro
     assert!(runtime.replies_owed.is_empty());
 }
 
+async fn switch_test_room_with_cli(state: &RoomsState, host: &FakeHost) -> CreateRoomRes {
+    let created = switch_test_room(state, host).await;
+    *host.profile_runtimes.lock().unwrap() = [("test".into(), "cli".into())].into();
+    *host.account_providers.lock().unwrap() = serde_json::from_value(json!([
+        {"id":"mock","name":"Mock","icon":"","service":ACP,"runtime_id":"cli"}
+    ]))
+    .unwrap();
+    created
+}
+
+#[tokio::test]
+async fn a_switch_during_prepare_keeps_the_queued_steers_when_the_claim_read_fails() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room_with_cli(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    complete_on(&host, sid, "acc-a");
+    post_dm(&state, &host, (room, sid), "Start on account A.").await;
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+    owner_call(
+        &state,
+        &host,
+        "steer_session",
+        json!({ "room_id": room, "session_id": sid, "text": "Also read the logs." }),
+    )
+    .await
+    .unwrap();
+
+    *host.acquire_switch_from.lock().unwrap() = Some("acc-a".into());
+    host.wakes.lock().unwrap().clear();
+    let barrier = host.barrier(&format!(
+        "{}.{}",
+        dyna_accounts_contracts::ACCOUNTS_SERVICE,
+        dyna_accounts_contracts::ACQUIRE_ACCOUNT
+    ));
+    let wake = wake::wake_session(&state, &host, room, sid);
+    let (wake_res, ()) = tokio::join!(wake, async {
+        barrier.entered.notified().await;
+        *host
+            .fail_next_session_list
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
+        barrier.release.notify_one();
+    });
+    wake_res.unwrap();
+
+    assert_eq!(
+        host.turn_reqs.lock().unwrap().len(),
+        1,
+        "the deferred turn still reached the model"
+    );
+    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert!(runtime.active_turn.is_none());
+    let steers: Vec<&str> = runtime
+        .queued_steers
+        .iter()
+        .map(|steer| steer.prompt.as_str())
+        .collect();
+    assert_eq!(
+        steers,
+        ["Also read the logs."],
+        "the switch settlement dropped the steers taken at the claim"
+    );
+}
+
 #[tokio::test]
 async fn failed_switch_marker_delete_does_not_reclassify_later_workspace_denial() {
     let state = RoomsState::new(RoomsConfig::default());

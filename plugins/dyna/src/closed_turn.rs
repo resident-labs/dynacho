@@ -8,7 +8,7 @@ pub(crate) async fn is_closed_room_session<H: Host + ?Sized>(host: &H, session_i
     let Ok(Some(room_id)) = store::get_session_room(host, session_id).await else {
         return false;
     };
-    let Ok(Some(tree)) = store::get_tree(host, &room_id).await else {
+    let Ok(Some(tree)) = store::get_stored_tree(host, &room_id).await else {
         return false;
     };
     tree.sessions
