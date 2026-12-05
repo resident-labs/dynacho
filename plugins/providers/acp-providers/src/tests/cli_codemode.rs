@@ -330,33 +330,40 @@ async fn a_reused_narrow_session_requires_the_boxed_contribution_again() {
 }
 
 #[tokio::test]
-async fn pending_narrow_bearer_lists_but_cannot_start_boxed_work() {
+async fn pending_cli_bearers_can_list_but_cannot_invoke_tools() {
     let host = Arc::new(FakeHost::new());
     let log = Arc::new(FakeAcpLog::default());
     let mut state = state(&log);
     let _server = start_bridge(&mut state, &host).await;
-    let (servers, pending) = crate::mcp_launch::prepare(
-        &state,
-        &*host,
-        &state.vendors[PROVIDER],
-        (SID, Some("code_exec")),
-        "pending-test-token".into(),
-    )
-    .await
-    .unwrap();
-    let local = &servers[0];
-    let (_, list) = rpc(local, "tools/list", Value::Null).await;
-    assert_eq!(list["result"]["tools"][0]["name"], "code_exec");
-    let (_, denied) = rpc(local, "tools/call", json!({"name":"code_exec"})).await;
-    assert!(
-        denied["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not ready")
-    );
-    assert!(host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
-    drop(pending);
-    assert_eq!(rpc(local, "ping", Value::Null).await.0, 401);
+    for (direct_tool, name) in [(None, "read_file"), (Some("code_exec"), "code_exec")] {
+        let (servers, pending) = crate::mcp_launch::prepare(
+            &state,
+            &*host,
+            &state.vendors[PROVIDER],
+            (SID, direct_tool),
+            "pending-test-token".into(),
+        )
+        .await
+        .unwrap();
+        let local = &servers[0];
+        assert_eq!(rpc(local, "initialize", Value::Null).await.0, 200);
+        let (_, list) = rpc(local, "tools/list", Value::Null).await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == name));
+        if direct_tool.is_some() {
+            assert_eq!(tools.len(), 1);
+        }
+        let (_, denied) = rpc(local, "tools/call", json!({"name":name})).await;
+        assert!(
+            denied["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not ready")
+        );
+        assert!(host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+        drop(pending);
+        assert_eq!(rpc(local, "ping", Value::Null).await.0, 401);
+    }
 }
 
 #[tokio::test]

@@ -215,16 +215,14 @@ impl Caller {
                 format!("tool '{name}' is excluded for this session"),
             ));
         }
-        if let Self::Cli(auth) = self
-            && let Some(tool) = auth.direct_tool.as_deref()
-        {
+        if let Self::Cli(auth) = self {
             if auth.owner.is_none() {
                 return Err(HostError::new(
                     "cli_setup_pending",
                     "The CLI conversation is not ready to run tools.",
                 ));
             }
-            if tool != name {
+            if auth.direct_tool.as_deref().is_some_and(|tool| tool != name) {
                 return Err(HostError::new(
                     "tool_not_declared",
                     format!("tool '{name}' is not declared for this CLI session"),
