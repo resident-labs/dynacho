@@ -16,7 +16,7 @@ use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
 mod registry;
-pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth, cli_busy};
+pub(crate) use registry::{CliRetirement, McpRegistry, PendingMcp, SessionMcpAuth, cli_busy};
 
 const MAX_TELEMETRY_OUTPUT_BYTES: usize = 16 * 1024;
 

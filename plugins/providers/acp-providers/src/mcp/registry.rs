@@ -22,6 +22,11 @@ pub(crate) struct SessionMcpAuth {
     pub telemetry: Option<Arc<ToolTelemetry>>,
 }
 
+pub(crate) enum CliRetirement {
+    VerifiedReset,
+    RequireIdle,
+}
+
 #[derive(Default)]
 pub(crate) struct McpRegistry {
     sessions: RwLock<HashMap<String, SessionMcpAuth>>,
@@ -97,11 +102,13 @@ impl McpRegistry {
         &self,
         session_id: &str,
         owner: Option<&NativeSessionOwner>,
+        reason: CliRetirement,
     ) -> Result<(), HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
         if let Some(auth) = sessions.get(session_id) {
             let busy = auth.owner.is_none() || auth.in_flight.load(Ordering::SeqCst) > 0;
-            if busy && auth.direct_tool.is_some() {
+            if busy && (auth.direct_tool.is_some() || matches!(reason, CliRetirement::RequireIdle))
+            {
                 return Err(cli_busy());
             }
             if auth.owner.is_some() && auth.owner.as_ref() != owner {
