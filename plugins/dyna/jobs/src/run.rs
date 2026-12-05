@@ -133,15 +133,14 @@ pub(crate) async fn run_job(
 ) -> Result<InvokeToolRes, HostError> {
     let session_id = spec.session_id;
     let args = spec.args;
-    let kind = spec.kind;
     check_capacity(host, session_id).await?;
     let started_ms = host.now_ms();
-    let spec = LaunchSpec {
+    let launch_spec = LaunchSpec {
         require_sandbox: spec.require_sandbox,
         cwd: args.cwd,
         script: spec.script,
         #[cfg(any(feature = "native", test))]
-        boxed_tool_exclusions: if kind == JobKind::BoxedScript {
+        boxed_tool_exclusions: if spec.kind == JobKind::BoxedScript {
             Some(crate::boxed_tools::tool_exclusions(host, session_id).await?)
         } else {
             None
@@ -167,16 +166,16 @@ pub(crate) async fn run_job(
         read_offset: 0,
         polls: 0,
         sandbox_service: None,
-        launch: Some(spec.clone()),
+        launch: Some(launch_spec.clone()),
         error: None,
         launch_ms: None,
-        kind,
+        kind: spec.kind,
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
     let target = WaitTarget { id: &id, session_id, started_ms: job.started_ms };
     let deadline = foreground_deadline(&job);
-    let work = launch(host, &mut job, &spec, false);
+    let work = launch(host, &mut job, &launch_spec, false);
     let mut response = match wait_work(host, target, deadline, work).await {
         Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
         Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
