@@ -38,9 +38,17 @@ async fn mount_cli(
 }
 
 async fn add_account(mounted: &Mounted, id: &str) -> TestResult {
-    let _: Value = call(&mounted.host.kernel, ACCOUNTS_SERVICE, UPSERT_ACCOUNT, json!({
+    write_account(mounted, UPSERT_ACCOUNT, json!({
         "id":id, "provider_id":"antigravity", "label":"ACP fixture", "identity":format!("{id}@local.test"), "state":"active"
-    })).await?;
+    })).await
+}
+
+async fn write_account(mounted: &Mounted, method: &str, body: Value) -> TestResult {
+    mounted
+        .host
+        .kernel
+        .call_service(ACCOUNTS_SERVICE, method, Payload::json(&body)?)
+        .await?;
     Ok(())
 }
 
@@ -275,9 +283,8 @@ async fn assert_narrow(narrow: &Value) -> TestResult {
 async fn mounted_cli_profile_admits_one_narrow_quota_continuation() -> TestResult {
     let (mounted, mut rx) = mount_cli(true, true).await?;
     add_account(&mounted, ALTERNATE).await?;
-    let _: Value = call(
-        &mounted.host.kernel,
-        ACCOUNTS_SERVICE,
+    write_account(
+        &mounted,
         ACCOUNT_SET_PREFERRED,
         json!({
             "account_id":ACCOUNT, "preferred":true
