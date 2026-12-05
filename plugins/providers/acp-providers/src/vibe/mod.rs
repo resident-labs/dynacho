@@ -61,6 +61,7 @@ impl AcpVendor for VibeVendor {
             capabilities: vec![
                 ProviderCapability::Preferred,
                 ProviderCapability::QuotaHandoff,
+                ProviderCapability::CliCodemodeOnly,
             ],
         }
     }

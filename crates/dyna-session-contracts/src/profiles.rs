@@ -26,6 +26,8 @@ pub struct ResolveProfileRes {
     pub runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_binding: Option<ApiProfileBinding>,
+    #[serde(default)]
+    pub acp_codemode_only: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

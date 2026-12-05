@@ -10,7 +10,22 @@ use nacho_contracts::services;
 use crate::handoff_state::{AdmittedTurn, BoundModel, Delivery};
 use crate::host::{Host, HostError, call_json, call_void};
 
-pub(crate) fn needs_fresh(
+pub(crate) fn fresh_reason(
+    previous: Option<&AdmittedTurn>,
+    checkpoint: Option<&LoopCheckpoint>,
+    native: &SessionBindingRes,
+    target: &BoundModel,
+    acp_direct_tool: Option<&str>,
+) -> Option<&'static str> {
+    if needs_fresh(previous, checkpoint, native, target) {
+        return Some(reason(previous, target, native));
+    }
+    let previous_tool = previous.and_then(|turn| turn.acp_direct_tool.as_deref());
+    (target.runtime.is_some() && previous_tool != acp_direct_tool)
+        .then_some("The CLI tool selection changed.")
+}
+
+fn needs_fresh(
     previous: Option<&AdmittedTurn>,
     checkpoint: Option<&LoopCheckpoint>,
     native: &SessionBindingRes,
@@ -59,7 +74,7 @@ pub(crate) fn needs_fresh(
     ) == Transition::CreateWithHandoff
 }
 
-pub(crate) fn reason(
+fn reason(
     previous: Option<&AdmittedTurn>,
     target: &BoundModel,
     native: &SessionBindingRes,

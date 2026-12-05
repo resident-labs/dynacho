@@ -52,16 +52,16 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
             runtime: None,
         }
     };
-    let had_prefix =
-        handoff_transition::needs_fresh(previous.as_ref(), checkpoint.as_ref(), &native, &target)
-            && prepare_fresh(
-                host,
-                request,
-                (checkpoint.as_ref(), source, &native),
-                cutoff,
-                handoff_transition::reason(previous.as_ref(), &target, &native),
-            )
-            .await?;
+    let acp_direct_tool =
+        crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
+    let had_prefix = prepare_handoff(
+        host,
+        request,
+        (previous.as_ref(), checkpoint.as_ref(), source, &native),
+        (&target, acp_direct_tool.as_deref()),
+        cutoff,
+    )
+    .await?;
     let proposed = checkpoint
         .as_ref()
         .map_or(1, |cp| cp.turn_id.saturating_add(1));
@@ -72,6 +72,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         loop_turn_id: proposed,
         route_provider: request.model_config.provider.clone(),
         route_model: request.model_config.model.clone(),
+        acp_direct_tool,
         delivery: Delivery::Pending,
         had_prefix,
     };
@@ -165,17 +166,23 @@ async fn admit<H: Host + ?Sized>(
     })
 }
 
-async fn prepare_fresh<H: Host + ?Sized>(
+async fn prepare_handoff<H: Host + ?Sized>(
     host: &H,
     request: &mut RunTurnReq,
-    (checkpoint, outgoing, native): (
+    (previous, checkpoint, outgoing, native): (
+        Option<&AdmittedTurn>,
         Option<&LoopCheckpoint>,
         Option<&AccountProvider>,
         &SessionBindingRes,
     ),
+    (target, direct_tool): (&BoundModel, Option<&str>),
     cutoff: u64,
-    reason: &str,
 ) -> Result<bool, HostError> {
+    let Some(reason) =
+        handoff_transition::fresh_reason(previous, checkpoint, native, target, direct_tool)
+    else {
+        return Ok(false);
+    };
     let inline = handoff_context::select(host, request, cutoff, Some(reason)).await?;
     if checkpoint.is_some() || native.owner.is_some() || native.in_flight {
         handoff_transition::reset(host, &request.session_id, outgoing, native).await?;
