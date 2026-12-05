@@ -48,3 +48,20 @@ async fn sandbox_declarations_require_an_explicit_language_with_or_without_boxed
     assert!(tool.description.starts_with("In a Linux sandbox, choose"));
     assert!(!tool.description.contains("tools.describe"));
 }
+
+#[tokio::test]
+async fn a_foreign_code_exec_declaration_is_left_unchanged_in_a_linux_sandbox() {
+    let (_, host) = rig();
+    host.set_sandbox("box-a");
+    let mut foreign = definition(false);
+    foreign.parameters = json!({"type": "object", "required": ["script"]});
+    let mut declaration = ToolDeclarations {
+        session_id: "s1".to_owned(),
+        tools: vec![foreign.clone()],
+    };
+    assert!(!contribute(host.as_ref(), &mut declaration).await);
+    host.set_boxed_tools_digest(&"0".repeat(64));
+    assert!(!contribute(host.as_ref(), &mut declaration).await);
+    assert_eq!(declaration.tools[0].description, foreign.description);
+    assert_eq!(declaration.tools[0].parameters, foreign.parameters);
+}

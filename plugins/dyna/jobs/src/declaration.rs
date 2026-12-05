@@ -14,9 +14,13 @@ pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclaratio
     else {
         return false;
     };
-    if !crate::sandbox::is_bound(host, &declaration.session_id)
-        .await
-        .unwrap_or(false)
+    let tool = &declaration.tools[index];
+    let registered = crate::code::definition(false);
+    if tool.description != registered.description
+        || tool.parameters != registered.parameters
+        || !crate::sandbox::is_bound(host, &declaration.session_id)
+            .await
+            .unwrap_or(false)
     {
         return false;
     }
