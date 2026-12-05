@@ -22,6 +22,7 @@ pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclaratio
         return false;
     }
     enrich(&mut declaration.tools, index);
+    declaration.boxed_tool = Some(CODE_EXEC.to_owned());
     true
 }
 

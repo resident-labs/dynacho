@@ -43,6 +43,7 @@ pub struct DynaAgentCliNativePlugin {
     default_data_dir: PathBuf,
     process_runtime: Arc<dyn ProcessRuntime>,
     sandbox_mcp_binding: Result<SocketAddr, String>,
+    require_rooms_admission: bool,
     mounted: Mutex<Option<MountedState>>,
 }
 
@@ -58,8 +59,14 @@ impl DynaAgentCliNativePlugin {
             default_data_dir,
             process_runtime,
             sandbox_mcp_binding,
+            require_rooms_admission: false,
             mounted: Mutex::new(None),
         }
+    }
+
+    pub fn with_required_rooms_admission(mut self) -> Self {
+        self.require_rooms_admission = true;
+        self
     }
 
     pub fn sandbox_mcp_router(self: Arc<Self>) -> Router {
@@ -163,6 +170,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 self.vendors.clone(),
                 Arc::clone(&self.process_runtime),
             );
+            state.require_rooms_admission = self.require_rooms_admission;
             state.mcp_addr = Some(sandbox_mcp_addr);
             state.boxed_mcp_base_url = cfg
                 .boxed_mcp_base_url

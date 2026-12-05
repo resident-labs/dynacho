@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::client::SessionClient;
 use crate::host::{Host, HostError, call_json, call_void, kv_delete, kv_get, kv_put};
 use crate::manifest::{ACCOUNTS_SERVICE, NS};
+use crate::mcp::McpRegistry;
 use crate::session_binding;
 
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -49,6 +50,16 @@ impl ManagedSession {
     pub(crate) fn is_in_flight(&self) -> bool {
         self.in_flight_prompts.load(Ordering::SeqCst) > 0
             || self.in_flight_mcp.load(Ordering::SeqCst) > 0
+    }
+
+    pub(crate) fn require_idle(&self) -> Result<(), HostError> {
+        if self.is_in_flight() {
+            return Err(HostError::new(
+                "provider_in_flight",
+                "CLI work is still in flight.",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn is_idle(&self, idle_timeout: Duration) -> bool {
@@ -248,6 +259,7 @@ impl Supervisor {
         &self,
         host: &H,
         req: ResetAccountConversationReq,
+        registry: &McpRegistry,
     ) -> Result<(), HostError> {
         let live = self.get(&req.session_id);
         if let Some(live) = &live {
@@ -255,12 +267,7 @@ impl Supervisor {
                 (&live.provider_id, &live.account_id),
                 (&req.provider_id, &req.account_id),
             )?;
-            if live.is_in_flight() {
-                return Err(HostError::new(
-                    "provider_in_flight",
-                    "CLI work is still in flight.",
-                ));
-            }
+            live.require_idle()?;
         }
         let persisted = persisted_acp_session(host, &req.session_id).await?;
         let owner = if let Some(record) = &persisted {
@@ -281,6 +288,7 @@ impl Supervisor {
         } else {
             live.as_ref().map(ManagedSession::owner)
         };
+        registry.retire_cli(&req.session_id, owner.as_ref())?;
         if let Some(owner) = &owner {
             session_binding::abandon(host, &req.session_id, owner).await?;
         }

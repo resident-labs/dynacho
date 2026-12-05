@@ -20,6 +20,7 @@ use nacho_contracts::storage::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
 
 use crate::acp::AcpClient;
 use crate::client::SessionClient;
@@ -34,6 +35,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
 mod acp_quota;
+mod cli_codemode;
 mod agy;
 mod agy_quota_warning;
 mod attachments;
@@ -47,6 +49,12 @@ mod process_stream;
 mod session_binding;
 mod usage_sync;
 mod vibe;
+
+#[derive(Default)]
+struct ToolInvokeGate {
+    entered: Notify,
+    release: Notify,
+}
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
@@ -63,10 +71,14 @@ struct FakeHost {
     runtimes: Mutex<Vec<Value>>,
     thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
+    tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
     code_description: Mutex<Option<String>>,
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
+    mcp_server_override: Mutex<Option<Vec<Value>>>,
+    mcp_exclusions: Mutex<Vec<String>>,
+    acp_admission_reply: Mutex<Option<Result<Value, HostError>>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -102,10 +114,14 @@ impl FakeHost {
                 "description": "host read",
                 "parameters": { "type": "object" }
             })]),
+            tool_invoke_gate: None,
             code_description: Mutex::new(None),
             boxed_call_reply: Mutex::new(None),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
+            mcp_server_override: Mutex::new(None),
+            mcp_exclusions: Mutex::new(Vec::new()),
+            acp_admission_reply: Mutex::new(None),
             pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
@@ -174,6 +190,10 @@ impl FakeHost {
             (RUNTIMES_SERVICE, "list") => Ok(json!({
                 "runtimes": self.runtimes.lock().unwrap().clone(),
                 "default_runtime_id": "local",
+            })),
+            (RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
+                "session_id": input["session_id"], "runtime_id": "fake-sandbox",
+                "ready": true, "instance_id": "fake-box",
             })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
@@ -403,6 +423,15 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push((service.to_owned(), method.to_owned(), input.clone()));
+        if (service, method) == (TOOLS_SERVICE, "invoke")
+            && let Some(gate) = &self.tool_invoke_gate
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                self.handle(service, method, input)
+            });
+        }
         let res = self.handle(service, method, input);
         Box::pin(async move { res })
     }
@@ -434,22 +463,23 @@ impl Host for FakeHost {
             return Box::pin(async move { reply });
         }
         if topic == dyna_session_contracts::TOPIC_TOOL_DECLARATIONS {
-            let mut out = data;
-            if let Some(description) = self.code_description.lock().unwrap().as_deref()
-                && let Some(tool) = out["tools"]
-                    .as_array_mut()
-                    .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "code_exec"))
-            {
-                tool["description"] = json!(description);
-            }
+            let out = cli_codemode::tool_declarations(self, data);
             return Box::pin(async move { Ok(out) });
+        }
+        if topic == dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION {
+            let response = cli_codemode::admission_response(self, data);
+            return Box::pin(async move { response });
         }
         if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
             let mut out = data;
+            if let Some(servers) = self.mcp_server_override.lock().unwrap().clone() {
+                out["servers"] = json!(servers);
+            }
             let extra = self.extra_mcp_servers.lock().unwrap().clone();
             if let Some(servers) = out.get_mut("servers").and_then(Value::as_array_mut) {
                 servers.extend(extra);
             }
+            out["exclude_sandbox_tools"] = json!(*self.mcp_exclusions.lock().unwrap());
             return Box::pin(async move { Ok(out) });
         }
         if topic == nacho_contracts::topics::AGENT_PRE_MODEL {
@@ -472,6 +502,7 @@ struct FakeVendor {
     id: String,
     mid_turn_steer: bool,
     use_prompt_meta: bool,
+    capabilities: Vec<ProviderCapability>,
 }
 
 impl FakeVendor {
@@ -480,6 +511,7 @@ impl FakeVendor {
             id: id.to_owned(),
             mid_turn_steer,
             use_prompt_meta: true,
+            capabilities: vec![ProviderCapability::Preferred],
         })
     }
 
@@ -488,6 +520,7 @@ impl FakeVendor {
             id: id.to_owned(),
             mid_turn_steer: false,
             use_prompt_meta: false,
+            capabilities: vec![ProviderCapability::Preferred],
         })
     }
 }
@@ -501,7 +534,7 @@ impl AcpVendor for FakeVendor {
             service: SERVICE.to_owned(),
             runtime_id: Some(crate::manifest::RUNTIME_ID.to_owned()),
             auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
-            capabilities: vec![ProviderCapability::Preferred],
+            capabilities: self.capabilities.clone(),
         }
     }
 
@@ -579,6 +612,7 @@ struct FakeAcpLog {
     permission_reply: tokio::sync::Notify,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     new_rpc_error: Option<Value>,
+    native_session_ids: Mutex<VecDeque<String>>,
     resume_rpc_error: Option<Value>,
     model_rpc_error: Mutex<Option<Value>>,
     agent_rpc_error: Option<Value>,
@@ -648,10 +682,11 @@ async fn run_fake_acp(
         match method.as_str() {
             "initialize" => fake_response(&mut writer, id, json!({"ok":true}), None).await,
             "session/new" => {
+                let native = log.native_session_ids.lock().unwrap().pop_front().unwrap_or_else(|| "acp_1".to_owned());
                 fake_response(
                     &mut writer,
                     id,
-                    json!({"sessionId":"acp_1"}),
+                    json!({"sessionId":native}),
                     log.new_rpc_error.as_ref(),
                 )
                 .await
@@ -784,9 +819,15 @@ pub(crate) async fn spawn_sandbox_test_server<H: crate::host::Host + 'static>(
     host: Arc<H>,
     registry: Arc<crate::mcp::McpRegistry>,
 ) -> TestSandboxServer {
+    spawn_mcp_test_server(crate::mcp::sandbox_router(move || {
+        Some((Arc::clone(&host), Arc::clone(&registry)))
+    }))
+    .await
+}
+
+async fn spawn_mcp_test_server(app: axum::Router) -> TestSandboxServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = crate::mcp::sandbox_router(move || Some((Arc::clone(&host), Arc::clone(&registry))));
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)

@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
-use dyna_session_contracts::{BoxedToolCall, JobWait, TOPIC_BOXED_TOOL_CALL, TOPIC_JOB_WAIT};
+use dyna_session_contracts::{
+    AcpToolAdmission, BoxedToolCall, JobWait, TOPIC_ACP_TOOL_ADMISSION, TOPIC_BOXED_TOOL_CALL,
+    TOPIC_JOB_WAIT,
+};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::topics;
 use nacho_kernel::{
@@ -137,6 +140,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
+            let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
@@ -263,6 +267,13 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
+            if topic == TOPIC_ACP_TOOL_ADMISSION {
+                let mut admission: AcpToolAdmission = data.parse_json()?;
+                admission.selection = crate::acp_admission::read(&state, &host, &admission)
+                    .await
+                    .map_err(kernel_error)?;
+                return Ok(InterceptOutcome::Halt(Payload::json(&admission)?));
+            }
             if topic == TOPIC_JOB_WAIT {
                 let mut event: JobWait = data.parse_json()?;
                 event.waiting = crate::job_wait::on_wait(&state, &host, &event)

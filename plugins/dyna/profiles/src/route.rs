@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
-    ListModelsRes, ModelOption,
+    ListModelsRes, ModelOption, ProviderCapability,
 };
 use dyna_session_contracts::{
     ApiProfileBinding, GetNodeReq, METHOD_GET_NODE, ResolveProfileRes, SESSION_TREE,
@@ -70,8 +70,8 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
     name: &str,
 ) -> Result<ResolveProfileRes, HostError> {
     let profile = require(host, name.trim()).await?;
-    let runtime_id = require_account_provider(host, &profile.provider)
-        .await?
+    let provider = require_account_provider(host, &profile.provider).await?;
+    let runtime_id = provider
         .runtime_id
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
@@ -80,6 +80,9 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         (Some(window), Some(budget)) => Some(window.min(budget)),
         (window, budget) => window.or(budget),
     };
+    let acp_codemode_only = profile.codemode_only
+        && runtime_id.is_some()
+        && provider.capabilities.contains(&ProviderCapability::CliCodemodeOnly);
     let (provider, model, api_binding) = if runtime_id.is_some() {
         (profile.provider, profile.model, None)
     } else {
@@ -106,6 +109,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         },
         supports_vision,
         context_window,
+        acp_codemode_only,
         runtime_id,
         api_binding,
     })
@@ -289,6 +293,7 @@ pub(crate) async fn forward_complete<H: Host + ?Sized>(
         let declarations = ToolDeclarations {
             session_id: session_id.clone(),
             tools: std::mem::take(&mut req.tools),
+            boxed_tool: None,
         };
         let output = host
             .emit_intercept(TOPIC_TOOL_DECLARATIONS, encode(&declarations)?)

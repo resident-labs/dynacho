@@ -39,6 +39,7 @@ mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
 mod activity;
+mod acp_admission;
 mod runtime_route;
 mod profiles;
 mod seams;

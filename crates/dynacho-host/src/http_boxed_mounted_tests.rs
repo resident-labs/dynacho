@@ -242,9 +242,6 @@ impl PluginInstance for Fixture {
                 (SANDBOX, METHOD_SANDBOX_LIST_TOOLS) => Payload::json(&json!({"tools": []})),
                 (SANDBOX, METHOD_SANDBOX_ENSURE) => {
                     let req: SandboxEnsureReq = input.parse_json()?;
-                    if let Some(profile) = &self.profile {
-                        profile.ensures.fetch_add(1, Ordering::SeqCst);
-                    }
                     Payload::json(&SandboxEnsureRes {
                         session_id: req.session_id,
                         runtime_id: RUNTIME.to_owned(),
@@ -252,7 +249,7 @@ impl PluginInstance for Fixture {
                         instance_id: self
                             .profile
                             .as_ref()
-                            .is_none_or(|profile| profile.has_box)
+                            .is_none_or(profiles::Control::ensure_has_box)
                             .then(|| "fixture-linux-box".to_owned()),
                         detail: None,
                     })
@@ -505,6 +502,13 @@ async fn mount_fixture(
     file.host.git_bind = Some(address.to_string());
     if profile.as_ref().is_none_or(|profile| profile.bridge) {
         file.plugins.agent_cli.boxed_mcp_base_url = Some(format!("http://{address}"));
+    }
+    if let Some(script) = profile.as_ref().and_then(|profile| profile.fake_cli) {
+        use std::os::unix::fs::PermissionsExt;
+        let binary = data.path().join("fake-acp");
+        std::fs::write(&binary, script)?;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+        file.plugins.agent_cli.agy_binary = Some(binary);
     }
     let config = ResolvedConfig::resolve(&args, file, None)?;
     let host = DynachoHost::boot(&config).await?;

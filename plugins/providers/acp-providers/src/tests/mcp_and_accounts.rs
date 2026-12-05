@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, NativeSessionOwner, REPORT_OUTCOME,
 };
 use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
@@ -45,10 +45,16 @@ pub(super) async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Valu
 
 fn make_mcp_auth() -> SessionMcpAuth {
     SessionMcpAuth {
-        bearer: "secret123".to_owned(),
+        bearer: Some("secret123".to_owned()),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
+        direct_tool: None,
+        owner: Some(NativeSessionOwner {
+            provider_id: "fake-agy".to_owned(),
+            account_id: "fixture-account".to_owned(),
+            native_session_id: "fixture-owner".to_owned(),
+        }),
         telemetry: Some(Arc::default()),
     }
 }
@@ -627,10 +633,10 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth_a = make_mcp_auth();
-    auth_a.bearer = "token_a".to_owned();
+    auth_a.bearer = Some("token_a".to_owned());
     auth_a.excluded_tools = vec!["github_*".to_owned()];
     let mut auth_b = make_mcp_auth();
-    auth_b.bearer = "token_b".to_owned();
+    auth_b.bearer = Some("token_b".to_owned());
     registry.insert("s_a".to_owned(), auth_a);
     registry.insert("s_b".to_owned(), auth_b);
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account_switch;
+mod acp_admission;
 mod activity;
 mod api;
 mod attachments;

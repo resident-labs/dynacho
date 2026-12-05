@@ -285,7 +285,7 @@ async fn boxed_call_policy_can_deny_but_cannot_rewrite_the_invocation() {
 async fn cli_and_box_listeners_do_not_accept_each_others_credentials() {
     let rig = rig().await;
     let auth = make_mcp_auth();
-    let cli_bearer = auth.bearer.clone();
+    let cli_bearer = auth.bearer.clone().unwrap();
     rig.state.mcp_registry.insert(SID.to_owned(), auth);
     let cli = crate::tests::spawn_sandbox_test_server(
         Arc::clone(&rig.host),
@@ -329,7 +329,7 @@ async fn declaration_hook_enriches_only_model_tools_after_exclusions() {
     *rig.host.code_description.lock().unwrap() = Some("Enriched description".to_owned());
     let mut auth = make_mcp_auth();
     auth.excluded_tools.push("external".to_owned());
-    let cli_bearer = auth.bearer.clone();
+    let cli_bearer = auth.bearer.clone().unwrap();
     rig.state.mcp_registry.insert(SID.to_owned(), auth);
     let cli = crate::tests::spawn_sandbox_test_server(
         Arc::clone(&rig.host),

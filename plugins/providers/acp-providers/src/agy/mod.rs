@@ -65,6 +65,7 @@ impl AcpVendor for AgyVendor {
             capabilities: vec![
                 ProviderCapability::Preferred,
                 ProviderCapability::QuotaHandoff,
+                ProviderCapability::CliCodemodeOnly,
             ],
         }
     }

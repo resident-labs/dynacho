@@ -1,7 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
@@ -13,11 +11,12 @@ use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
 
-use crate::boxed_mcp::{self, BoxedRuns, Grant, IssueReq, RunKey};
+use crate::boxed_mcp::{self, RunKey};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
-use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
-use crate::vendor::AcpVendor;
+use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
+mod registry;
+pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth};
 
 const MAX_TELEMETRY_OUTPUT_BYTES: usize = 16 * 1024;
 
@@ -35,15 +34,6 @@ pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
         names.push("sandbox".to_owned());
     }
     names
-}
-
-#[derive(Clone)]
-pub(crate) struct SessionMcpAuth {
-    pub bearer: String,
-    pub vendor: Arc<dyn AcpVendor>,
-    pub in_flight: Arc<AtomicUsize>,
-    pub excluded_tools: Vec<String>,
-    pub telemetry: Option<Arc<ToolTelemetry>>,
 }
 
 pub(crate) async fn discover_extra_mcp_tools(mcp_servers: &[Value]) -> Vec<String> {
@@ -128,7 +118,7 @@ fn extra_loopback_http_url(spec: &Value) -> Option<&str> {
     is_loopback.then_some(url)
 }
 
-fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
+pub(crate) fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pattern| {
         let trimmed = pattern.trim();
         if trimmed.is_empty() {
@@ -140,75 +130,6 @@ fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
             name == trimmed
         }
     })
-}
-
-#[derive(Default)]
-pub(crate) struct McpRegistry {
-    sessions: RwLock<HashMap<String, SessionMcpAuth>>,
-    pub(crate) boxed: BoxedRuns,
-}
-
-impl McpRegistry {
-    pub(crate) fn boxed_tool_exclusions(&self, session_id: &str) -> Vec<String> {
-        self.sessions
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(session_id)
-            .map_or_else(Vec::new, |auth| auth.excluded_tools.clone())
-    }
-
-    pub(crate) fn issue_boxed(&self, base_url: &str, input: IssueReq) -> Result<Grant, HostError> {
-        let _sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
-        self.boxed.issue(base_url, input)
-    }
-
-    pub(crate) fn insert(&self, session_id: String, auth: SessionMcpAuth) {
-        self.sessions
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id, auth);
-    }
-
-    pub(crate) fn remove(&self, session_id: &str) {
-        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        sessions.remove(session_id);
-        self.boxed.revoke_session(session_id);
-    }
-
-    fn get(&self, session_id: &str) -> Option<SessionMcpAuth> {
-        self.sessions
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn session_telemetry(&self, session_id: &str) -> Option<Arc<ToolTelemetry>> {
-        self.get(session_id)?.telemetry
-    }
-
-    pub(crate) fn reset_session_telemetry(&self, session_id: &str) -> Option<Arc<ToolTelemetry>> {
-        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        let telemetry = sessions.get_mut(session_id)?.telemetry.as_mut()?;
-        *telemetry = Arc::default();
-        Some(Arc::clone(telemetry))
-    }
-}
-
-struct InFlightGuard(Arc<AtomicUsize>);
-
-impl InFlightGuard {
-    fn enter(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(counter))
-    }
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 pub(crate) fn sandbox_router<H, F>(resolve: F) -> Router
@@ -237,7 +158,9 @@ where
             Json(json!({ "error": "sandbox_mcp_unavailable" })),
         );
     };
-    let auth = authorize(&registry, &sid, &headers).map(Caller::Cli);
+    let entered = bearer(&headers).and_then(|token| registry.enter_cli(&sid, token));
+    let (auth, _guard) = entered.unzip();
+    let auth = auth.map(Caller::Cli);
     handle_mcp(&*host, &sid, auth, body).await
 }
 
@@ -281,11 +204,32 @@ enum Caller {
 }
 
 impl Caller {
-    fn excludes(&self, name: &str) -> bool {
-        match self {
-            Self::Cli(auth) => tool_is_excluded(name, &auth.excluded_tools),
-            Self::Boxed(exclusions) => tool_is_excluded(name, exclusions),
+    fn verify_call(&self, name: &str) -> Result<(), HostError> {
+        let exclusions = match self {
+            Self::Cli(auth) => &auth.excluded_tools,
+            Self::Boxed(exclusions) => exclusions,
+        };
+        if tool_is_excluded(name, exclusions) {
+            return Err(HostError::new(
+                "tool_excluded",
+                format!("tool '{name}' is excluded for this session"),
+            ));
         }
+        if let Self::Cli(auth) = self {
+            if auth.owner.is_none() {
+                return Err(HostError::new(
+                    "cli_setup_pending",
+                    "The CLI conversation is not ready to run tools.",
+                ));
+            }
+            if auth.direct_tool.as_deref().is_some_and(|tool| tool != name) {
+                return Err(HostError::new(
+                    "tool_not_declared",
+                    format!("tool '{name}' is not declared for this CLI session"),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -300,10 +244,6 @@ async fn handle_mcp<H: Host + ?Sized>(
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),
         );
-    };
-    let _guard = match &caller {
-        Caller::Cli(auth) => Some(InFlightGuard::enter(&auth.in_flight)),
-        Caller::Boxed(_) => None,
     };
     let include_error_code = matches!(&caller, Caller::Boxed(_));
     let id = body.get("id").cloned().unwrap_or(Value::Null);
@@ -324,11 +264,6 @@ async fn handle_mcp<H: Host + ?Sized>(
         }
     };
     (StatusCode::OK, Json(reply))
-}
-
-fn authorize(registry: &McpRegistry, sid: &str, headers: &HeaderMap) -> Option<SessionMcpAuth> {
-    let auth = registry.get(sid)?;
-    constant_time_eq(bearer(headers)?.as_bytes(), auth.bearer.as_bytes()).then_some(auth)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -384,30 +319,60 @@ async fn sandbox_tools_list<H: Host + ?Sized>(
     sid: &str,
     caller: &Caller,
 ) -> Result<Value, HostError> {
+    let tools = match caller {
+        Caller::Cli(auth) => {
+            cli_tool_defs(host, sid, &auth.excluded_tools, auth.direct_tool.as_deref()).await?
+        }
+        Caller::Boxed(exclusions) => tool_defs(host, sid, exclusions).await?,
+    };
+    Ok(json!({ "tools": tools.into_iter().map(mcp_tool_json).collect::<Vec<_>>() }))
+}
+
+async fn tool_defs<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    exclusions: &[String],
+) -> Result<Vec<ToolDef>, HostError> {
     let req = ListToolsReq {
         session_id: Some(sid.to_owned()),
         host_only: false,
     };
-    let listed: ListToolsRes = call_json(host, TOOLS_SERVICE, "list_defs", &req).await?;
-    let tools: Vec<ToolDef> = listed
+    let mut listed: ListToolsRes = call_json(host, TOOLS_SERVICE, "list_defs", &req).await?;
+    listed
         .tools
-        .into_iter()
-        .filter(|def| !caller.excludes(&def.name))
-        .collect();
-    let tools = match caller {
-        Caller::Cli(_) => {
-            let payload = ToolDeclarations {
-                session_id: sid.to_owned(),
-                tools,
-            };
-            let result = host
-                .emit(TOPIC_TOOL_DECLARATIONS, encode(&payload)?)
-                .await?;
-            decode::<ToolDeclarations>(result)?.tools
-        }
-        Caller::Boxed(_) => tools,
+        .retain(|def| !tool_is_excluded(&def.name, exclusions));
+    Ok(listed.tools)
+}
+
+pub(crate) async fn cli_tool_defs<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    exclusions: &[String],
+    direct_tool: Option<&str>,
+) -> Result<Vec<ToolDef>, HostError> {
+    let payload = ToolDeclarations {
+        session_id: sid.to_owned(),
+        tools: tool_defs(host, sid, exclusions).await?,
+        boxed_tool: None,
     };
-    Ok(json!({ "tools": tools.into_iter().map(mcp_tool_json).collect::<Vec<_>>() }))
+    let result = host
+        .emit(TOPIC_TOOL_DECLARATIONS, encode(&payload)?)
+        .await?;
+    let ToolDeclarations {
+        mut tools,
+        boxed_tool,
+        ..
+    } = decode(result)?;
+    if let Some(tool) = direct_tool {
+        tools.retain(|def| def.name == tool && !tool_is_excluded(tool, exclusions));
+        if tools.len() != 1 || boxed_tool.as_deref() != Some(tool) {
+            return Err(HostError::new(
+                "tool_unavailable",
+                "The admitted CLI tool declaration is not available.",
+            ));
+        }
+    }
+    Ok(tools)
 }
 
 async fn sandbox_tools_call<H: Host + ?Sized>(
@@ -426,13 +391,11 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    if caller.excludes(&name) {
-        return Err(HostError::new(
-            "tool_excluded",
-            format!("tool '{name}' is excluded for this session"),
-        ));
-    }
-    let raw_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    caller.verify_call(&name)?;
+    let raw_args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let (arguments, cli) = match caller {
         Caller::Cli(auth) => (auth.vendor.strip_tool_args(raw_args), Some(auth)),
         Caller::Boxed(_) => (raw_args, None),
