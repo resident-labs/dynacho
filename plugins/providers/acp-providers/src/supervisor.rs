@@ -102,6 +102,35 @@ impl Drop for PromptGuard {
 #[derive(Default)]
 pub(crate) struct Supervisor {
     sessions: Mutex<HashMap<String, ManagedSession>>,
+    starting: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+pub(crate) struct StartupToken<'a> {
+    supervisor: &'a Supervisor,
+    session_id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl StartupToken<'_> {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for StartupToken<'_> {
+    fn drop(&mut self) {
+        let mut starting = self
+            .supervisor
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if starting
+            .get(&self.session_id)
+            .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancelled))
+        {
+            starting.remove(&self.session_id);
+        }
+    }
 }
 
 impl Supervisor {
@@ -164,12 +193,33 @@ impl Supervisor {
         reaped
     }
 
+    pub(crate) fn begin_startup(&self, session_id: &str) -> StartupToken<'_> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned(), Arc::clone(&cancelled));
+        StartupToken {
+            supervisor: self,
+            session_id: session_id.to_owned(),
+            cancelled,
+        }
+    }
+
     pub(crate) async fn cancel_turn(
         &self,
         session_id: &str,
         timeout: Duration,
     ) -> Result<(), HostError> {
         let Some(managed) = self.get(session_id) else {
+            if let Some(starting) = self
+                .starting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(session_id)
+            {
+                starting.store(true, Ordering::SeqCst);
+            }
             return Ok(());
         };
         managed.cancel_requested.store(true, Ordering::SeqCst);

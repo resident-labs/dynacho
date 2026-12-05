@@ -75,6 +75,9 @@ async fn setup_failure<H: Host + ?Sized>(
         PrepareTurnError::Local(err) => (err, false),
         PrepareTurnError::Refused(err) => (err, true),
     };
+    if err.code == "cancelled_before_start" {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let refusal_reason = match err.code.as_str() {
         "native_session_lost" => Some(PromptRefusalReason::NativeSessionLost),
         "model_switch_unsupported" => Some(PromptRefusalReason::ModelSwitchUnsupported),
@@ -123,7 +126,9 @@ async fn execute_external_prompt<H: Host + ?Sized>(
     turn: &ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
     let session_id = &turn.session_id;
-    ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
+    if ctx.managed.cancel_requested.swap(false, Ordering::SeqCst) {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let _guard = ctx.managed.enter_prompt();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut projection = TurnProjection::with_mcp(

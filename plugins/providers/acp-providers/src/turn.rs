@@ -283,7 +283,17 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         prompt_meta: prompt_meta.clone(),
         direct_tool: direct_tool.as_deref(),
     };
+    let startup = state.supervisor.begin_startup(input.session_id);
     let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
+    if startup.cancelled() {
+        if let Some(launched) = state.supervisor.remove(input.session_id) {
+            let _ = launched.client.kill().await;
+        }
+        return Err(PrepareTurnError::Refused(HostError::new(
+            "cancelled_before_start",
+            "The turn was cancelled before it started.",
+        )));
+    }
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let base_prompt = if is_new
         && prompt_meta.is_none()
