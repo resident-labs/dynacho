@@ -1,9 +1,9 @@
-use dyna_accounts_contracts::ModelOption;
+use dyna_accounts_contracts::{AccountProvider, AuthKind, ModelOption, ProviderCapability};
 use nacho_contracts::ui::UiActionReq;
 use serde_json::{Map, Value, json};
 
 use super::settings::{find, render, texts};
-use super::{FakeHost, call, seed};
+use super::{FakeHost, TEST_POOL_SERVICE, call, create, profile, seed};
 use crate::host::block_on;
 use crate::manifest::{ID, SERVICE};
 use crate::settings::{
@@ -551,4 +551,131 @@ fn editor_footer_uses_wrapping_row_with_spacer_before_delete() {
     let new_root = render(&host, &ui);
     let new_footer = find_action_row(&new_root, ACTION_SAVE).unwrap();
     assert_eq!(new_footer["children"].as_array().unwrap().len(), 2);
+}
+
+const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.";
+const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge. Use it to call other Dyna tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal Dyna tools.";
+
+fn test_provider(
+    id: &str,
+    name: &str,
+    runtime_id: Option<&str>,
+    capabilities: Vec<ProviderCapability>,
+) -> AccountProvider {
+    AccountProvider {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        icon: "sparkles".to_owned(),
+        service: if runtime_id.is_some() {
+            "mock.agent_cli".to_owned()
+        } else {
+            TEST_POOL_SERVICE.to_owned()
+        },
+        runtime_id: runtime_id.map(str::to_owned),
+        auth_kind: AuthKind::SignIn,
+        capabilities,
+    }
+}
+
+fn assert_codemode_switch(root: &Value, expected_copy: Option<&str>) {
+    let toggle = find(root, "action_id", ACTION_CODEMODE_ONLY);
+    let all = texts(root);
+    match expected_copy {
+        Some(copy) => {
+            assert_eq!(toggle.unwrap()["checked"], false);
+            assert!(all.iter().any(|t| t == copy));
+        }
+        None => assert!(toggle.is_none()),
+    }
+    for copy in [NATIVE_CODEMODE_COPY, CLI_CODEMODE_COPY] {
+        if expected_copy != Some(copy) {
+            assert!(!all.iter().any(|t| t == copy));
+        }
+    }
+}
+
+#[test]
+fn codemode_switch_follows_provider_capability_and_copy() {
+    use ProviderCapability::{CliCodemodeOnly, Preferred, QuotaHandoff, Usage};
+    let host = FakeHost::new();
+    host.set_account_providers(vec![
+        test_provider("fake-native", "Fake Native", None, vec![Usage]),
+        test_provider(
+            "fake-acp-capable",
+            "Fake Capable ACP",
+            Some("agent-cli"),
+            vec![Preferred, CliCodemodeOnly],
+        ),
+        test_provider(
+            "fake-acp-unsupported",
+            "Fake Unsupported ACP",
+            Some("agent-cli"),
+            vec![Preferred, QuotaHandoff],
+        ),
+        test_provider(
+            "antigravity",
+            "Antigravity",
+            Some("agent-cli"),
+            vec![Preferred],
+        ),
+    ]);
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_NEW, json!({})));
+    let g = generation(&ui);
+    assert_codemode_switch(&render(&host, &ui), Some(NATIVE_CODEMODE_COPY));
+
+    let cases = [
+        ("fake-acp-capable", Some(CLI_CODEMODE_COPY)),
+        ("fake-acp-unsupported", None),
+        ("antigravity", None),
+    ];
+    for (provider_id, expected_copy) in cases {
+        let pick = json!({ "generation": g, "provider": provider_id });
+        assert!(act(&host, &ui, ACTION_PROVIDER, pick));
+        assert_codemode_switch(&render(&host, &ui), expected_copy);
+    }
+}
+
+#[test]
+fn acp_codemode_switch_defaults_off_toggles_and_saves() {
+    let host = FakeHost::new();
+    host.set_account_providers(vec![test_provider(
+        "fake-acp-capable",
+        "Fake Capable ACP",
+        Some("agent-cli"),
+        vec![ProviderCapability::CliCodemodeOnly],
+    )]);
+    create(&host, profile("acp", "fake-acp-capable", "fake-model"));
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "acp" })));
+
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], false);
+    assert!(texts(&root).iter().any(|t| t == CLI_CODEMODE_COPY));
+
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_CODEMODE_ONLY,
+        toggle["payload"].clone()
+    ));
+    assert!(save(&host, &ui, &[("description", "narrow acp")]));
+    let stored = call(&host, "get", json!({ "name": "acp" })).unwrap();
+    assert_eq!(stored["profile"]["codemode_only"], true);
+
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], true);
+    assert_eq!(toggle["payload"]["checked"], false);
+
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_CODEMODE_ONLY,
+        toggle["payload"].clone()
+    ));
+    assert!(save(&host, &ui, &[("description", "ordinary acp")]));
+    let stored = call(&host, "get", json!({ "name": "acp" })).unwrap();
+    assert_eq!(stored["profile"]["codemode_only"], false);
 }

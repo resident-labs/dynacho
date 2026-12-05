@@ -9,8 +9,8 @@ use serde_json::json;
 use super::nodes::{self, Action, Dropdown, MenuItem, field_group};
 use super::{
     ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
-    ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, EditorStatus, Field,
-    field_id, is_native_completion_provider,
+    ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, CodemodeSupport, Data, Editor,
+    EditorStatus, Field, codemode_support, field_id,
 };
 use crate::manifest::{ID, SERVICE};
 use crate::models::Profile;
@@ -63,8 +63,8 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     children.push(provider_field(editor, data, error(Field::Provider)));
     children.push(model_field(editor, data, error(Field::Model)));
     children.push(thinking_field(editor));
-    if is_native_completion_provider(editor.provider.as_deref(), &data.account_providers) {
-        children.push(codemode_only_field(editor));
+    if let Some(support) = codemode_support(editor.provider.as_deref(), &data.account_providers) {
+        children.push(codemode_only_field(editor, support));
     }
     children.push(ratings_field(editor, profile, error(Field::Ratings)));
     if let Some(message) = error(Field::Form) {
@@ -220,8 +220,15 @@ fn thinking_field(editor: &Editor) -> UiNode {
     )
 }
 
-fn codemode_only_field(editor: &Editor) -> UiNode {
+const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.";
+const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge. Use it to call other Dyna tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal Dyna tools.";
+
+fn codemode_only_field(editor: &Editor, support: CodemodeSupport) -> UiNode {
     let g = editor.generation;
+    let description = match support {
+        CodemodeSupport::Native => NATIVE_CODEMODE_COPY,
+        CodemodeSupport::Cli => CLI_CODEMODE_COPY,
+    };
     let copy = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -231,11 +238,7 @@ fn codemode_only_field(editor: &Editor) -> UiNode {
         },
         vec![
             nodes::bold("Codemode only", TextSize::Xs, UiTone::Default),
-            nodes::text(
-                "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.",
-                TextSize::Xs,
-                UiTone::Muted,
-            ),
+            nodes::text(description, TextSize::Xs, UiTone::Muted),
         ],
     );
     let toggle = UiNode::ToggleSwitch {

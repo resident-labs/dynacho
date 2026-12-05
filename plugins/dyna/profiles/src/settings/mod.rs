@@ -5,7 +5,7 @@ mod view;
 
 use std::sync::Mutex;
 
-use dyna_accounts_contracts::{AccountProvider, ModelOption};
+use dyna_accounts_contracts::{AccountProvider, ModelOption, ProviderCapability};
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 use serde_json::{Value, json};
@@ -96,22 +96,36 @@ impl UiState {
     }
 }
 
-pub(super) fn is_native_completion_provider(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodemodeSupport {
+    Native,
+    Cli,
+}
+
+pub(super) fn codemode_support(
     provider_id: Option<&str>,
     providers: &[AccountProvider],
-) -> bool {
-    let Some(provider_id) = provider_id else {
-        return false;
-    };
-    providers.iter().any(|provider| {
-        provider.id == provider_id
-            && provider
-                .runtime_id
-                .as_deref()
-                .map(str::trim)
-                .is_none_or(str::is_empty)
-            && !provider.service.trim().is_empty()
-    })
+) -> Option<CodemodeSupport> {
+    let provider_id = provider_id?;
+    let provider = providers
+        .iter()
+        .find(|provider| provider.id == provider_id)?;
+    let has_runtime = provider
+        .runtime_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty());
+    if !has_runtime && !provider.service.trim().is_empty() {
+        Some(CodemodeSupport::Native)
+    } else if has_runtime
+        && provider
+            .capabilities
+            .contains(&ProviderCapability::CliCodemodeOnly)
+    {
+        Some(CodemodeSupport::Cli)
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
