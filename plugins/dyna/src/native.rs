@@ -17,8 +17,8 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED,
-    VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_AVAILABILITY, TOPIC_ROOMS_BATCH,
+    TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -145,6 +145,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
+            let _ = ctx.subscribe(TOPIC_ROOMS_AVAILABILITY)?;
+            let _ = ctx.subscribe(crate::availability::LIMIT_CLEARED_TOPIC)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
@@ -216,8 +218,10 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 topic,
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
+                    | TOPIC_ROOMS_AVAILABILITY
                     | TOPIC_SESSION_CLOSED
                     | TOPIC_ACCOUNT_SWITCH
+                    | crate::availability::LIMIT_CLEARED_TOPIC
                     | topics::UI_UPDATED
             );
             if !interested {
@@ -245,6 +249,14 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     if let Ok(value) = data.parse_json() {
                         wake::on_batch_wake(&host, value);
                     }
+                }
+                TOPIC_ROOMS_AVAILABILITY => {
+                    if let Ok(value) = data.parse_json() {
+                        crate::availability::on_retry_timer(&host, value);
+                    }
+                }
+                crate::availability::LIMIT_CLEARED_TOPIC => {
+                    crate::availability::on_limit_cleared(&state, &host).await;
                 }
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {

@@ -97,6 +97,7 @@ pub(crate) async fn render<H: Host + ?Sized>(
                 .collect(),
         },
     };
+    let clock = crate::ui::clock(host).await;
     let stage = stage::stage(
         state.session_events(),
         host,
@@ -105,6 +106,7 @@ pub(crate) async fn render<H: Host + ?Sized>(
             selected,
             room_runtime: active.runtime.as_deref(),
             panel: side,
+            clock,
         },
     )
     .await;

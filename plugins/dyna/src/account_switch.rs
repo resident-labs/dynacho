@@ -113,6 +113,7 @@ pub(crate) async fn on_session_closed<H: Host + ?Sized>(
         .map_err(|err| HostError::new("invalid_event", err.to_string()))?;
     for session_id in event.closed {
         let _ = clear_fresh(host, &session_id).await;
+        crate::availability::forget(host, &session_id).await;
     }
     Ok(())
 }

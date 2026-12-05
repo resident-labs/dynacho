@@ -363,6 +363,8 @@ pub struct SessionSummary {
     pub session: SessionRecord,
     pub depth: usize,
     pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_until_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

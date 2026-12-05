@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
 use dyna_room::types::{Principal, SessionState, Surface};
@@ -28,6 +29,7 @@ use crate::tools::{self, ToolTarget};
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
+    availability_signal: AtomicU64,
 }
 
 impl RoomsState {
@@ -35,7 +37,16 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
+            availability_signal: AtomicU64::new(0),
         }
+    }
+
+    pub(crate) fn availability_signal(&self) -> u64 {
+        self.availability_signal.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_availability_signal(&self) -> u64 {
+        self.availability_signal.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
