@@ -2069,7 +2069,7 @@ async fn emit_pre_turn(kernel: &Kernel, session_id: &str) -> Result<Value, Kerne
 }
 
 #[tokio::test]
-async fn e2e_ui_update_cancels_a_starting_turn_of_a_closed_room_session() {
+async fn e2e_close_session_requests_loop_cancel_without_ui_updated() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
     let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await.unwrap();
@@ -2080,54 +2080,20 @@ async fn e2e_ui_update_cancels_a_starting_turn_of_a_closed_room_session() {
     let spare_id = start_session_id(&kernel, &room_id, "spare", &root_id, "")
         .await
         .unwrap();
-    let quiet_id = start_session_id(&kernel, &room_id, "quiet", &root_id, "")
-        .await
-        .unwrap();
-    for id in [&worker_id, &quiet_id] {
-        let _: Value = call_json(
-            &kernel,
-            SERVICE_ROOMS,
-            "owner_close_session",
-            json!({ "room_id": &room_id, "session_id": id }),
-        )
-        .await
-        .unwrap();
-    }
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({ "room_id": &room_id, "session_id": &worker_id }),
+    )
+    .await
+    .unwrap();
 
-    emit_ui(&kernel, &worker_id, LoopPhase::PendingModel)
-        .await
-        .unwrap();
     assert_eq!(
         turn_detail(&kernel, &worker_id).await.unwrap(),
         Some("cancel requested".to_owned())
     );
-
-    emit_ui(&kernel, &spare_id, LoopPhase::PendingModel)
-        .await
-        .unwrap();
     assert_eq!(turn_detail(&kernel, &spare_id).await.unwrap(), None);
-
-    emit_ui(
-        &kernel,
-        &quiet_id,
-        LoopPhase::Completed {
-            answer: "done".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(turn_detail(&kernel, &quiet_id).await.unwrap(), None);
-}
-
-async fn emit_ui(kernel: &Kernel, session_id: &str, phase: LoopPhase) -> Result<(), KernelError> {
-    let payload = Payload::json(&json!({
-        "session_id": session_id,
-        "turn_id": 1,
-        "step": 0,
-        "phase": phase,
-    }))?;
-    let _ = kernel.emit(topics::UI_UPDATED, payload).await;
-    Ok(())
 }
 
 fn ran_tools_for(codemode: &MockCodeModePlugin, session_id: &str) -> bool {

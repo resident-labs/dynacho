@@ -147,7 +147,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
-            let _ = ctx.subscribe(topics::UI_UPDATED)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -218,7 +217,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     | TOPIC_ROOMS_BATCH
                     | TOPIC_SESSION_CLOSED
                     | TOPIC_ACCOUNT_SWITCH
-                    | topics::UI_UPDATED
             );
             if !interested {
                 return Ok(());
@@ -244,11 +242,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
                         wake::on_batch_wake(&host, value);
-                    }
-                }
-                topics::UI_UPDATED => {
-                    if let Ok(value) = data.parse_json() {
-                        crate::closed_turn::cancel_starting_turn(&host, &value).await;
                     }
                 }
                 _ => wake::on_tick(&state, &host).await,

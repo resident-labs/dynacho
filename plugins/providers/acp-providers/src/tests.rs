@@ -86,6 +86,7 @@ struct FakeHost {
     acp_admission_reply: Mutex<Option<Result<Value, HostError>>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
+    loop_turn_detail: Mutex<Option<String>>,
     now: AtomicI64,
 }
 
@@ -132,6 +133,7 @@ impl FakeHost {
             acp_admission_reply: Mutex::new(None),
             pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
+            loop_turn_detail: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
         }
     }
@@ -205,6 +207,11 @@ impl FakeHost {
             })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
+            (nacho_contracts::services::LOOP, "turn_status") => Ok(json!({
+                "session_id": input["session_id"],
+                "running": false,
+                "detail": self.loop_turn_detail.lock().unwrap().clone(),
+            })),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }

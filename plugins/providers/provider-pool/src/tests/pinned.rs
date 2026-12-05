@@ -38,6 +38,7 @@ fn pinned_state(prior: Option<(&str, &str)>) -> FakeAccountsState {
                 supports_vision: None,
                 context_window: None,
                 prompt_usage: None,
+                external_service: None,
             })
             .unwrap(),
         );

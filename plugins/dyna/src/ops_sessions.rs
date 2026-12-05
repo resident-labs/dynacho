@@ -292,9 +292,8 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
         paused,
         notices,
         tree,
-        turns,
     } = commit;
-    cancel_closed_turns(host, &turns).await;
+    cancel_closed_turns(host, &res.closed).await;
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
@@ -367,7 +366,6 @@ struct CloseCommit {
     paused: bool,
     notices: Vec<DroppedNotice>,
     tree: RoomTree,
-    turns: Vec<SessionId>,
 }
 
 fn close_plan(
@@ -417,7 +415,6 @@ async fn commit_close<H: Host + ?Sized>(
         }
     }
     let endpoints = tree.endpoints();
-    let turns = closing_turns(&tree, &runtimes);
     let mut dropped_total = 0usize;
     let mut notices = Vec::new();
     for (id, rt) in &mut runtimes {
@@ -439,19 +436,7 @@ async fn commit_close<H: Host + ?Sized>(
         paused: meta.paused,
         notices,
         tree,
-        turns,
     })
-}
-
-fn closing_turns(tree: &RoomTree, runtimes: &[(SessionId, Session)]) -> Vec<SessionId> {
-    runtimes
-        .iter()
-        .filter(|(id, rt)| {
-            rt.value.active_turn.is_some()
-                || tree.sessions.get(id).is_some_and(SessionRecord::has_handler)
-        })
-        .map(|(id, _)| id.clone())
-        .collect()
 }
 
 fn close_runtime_session(

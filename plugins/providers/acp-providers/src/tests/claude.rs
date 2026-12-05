@@ -335,7 +335,6 @@ async fn claude_stream_projects_events_and_switches_model() {
     )
     .unwrap();
     assert_eq!(res.answer, "");
-    assert!(res.error.is_none());
     assert_eq!(log.user_messages.lock().unwrap()[0]["message"]["content"], "say hi");
 
     let events = host.session_events.lock().unwrap().clone();
@@ -407,18 +406,15 @@ async fn claude_resume_failure_keeps_the_handle_without_prompt_and_clear_removes
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
     *log.fail_resume_init.lock().unwrap() = true;
-    let res: ExternalTurnRes = decode(
-        api::dispatch(
-            &state,
-            &host,
-            "run_external_turn",
-            claude_turn_input("ses_r", "sonnet", "t2"),
-        )
-        .await
-        .unwrap(),
+    let err = api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        claude_turn_input("ses_r", "sonnet", "t2"),
     )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("claude_control"));
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "claude_control");
 
     let spawns = log.spawn_args.lock().unwrap().clone();
     assert_eq!(spawns.len(), 2);
@@ -562,13 +558,10 @@ async fn claude_errors_and_rate_limit_trigger_account_switch() {
         }),
     ]);
     let (state, _dir) = claude_test_state("claude-rl", Arc::clone(&log));
-    let res: ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_rl", "sonnet", "hi"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
+    let err = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_rl", "sonnet", "hi"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "rate_limited");
 }
 
 #[tokio::test]
@@ -723,15 +716,11 @@ async fn claude_ignores_allowed_rate_limit_and_keeps_unstreamed_text_after_think
     )
     .unwrap();
     assert_eq!(ok.answer, "final answer");
-    assert!(ok.error.is_none());
 
-    let err: ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_mix", "sonnet", "fail"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(err.error_code.as_deref(), Some("acp_turn_failed"));
+    let err = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_mix", "sonnet", "fail"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "acp_turn_failed");
 }
 
 #[test]

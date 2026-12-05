@@ -4,13 +4,14 @@ use std::sync::atomic::Ordering;
 use dyna_accounts_contracts::{PromptDelivery, PromptOutcome, PromptRefusalReason};
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
-use nacho_contracts::tools::CancelTurnReq;
+use nacho_contracts::services;
+use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acp::PromptInput;
 use crate::events::{self, TurnProjection};
-use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::host::{Host, HostError, HostFuture, call_json, decode, encode};
 use crate::manifest::SERVICE;
 use crate::session_binding;
 use crate::turn::{
@@ -39,6 +40,9 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     req: ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
     let startup = state.supervisor.begin_startup(&req.session_id);
+    if loop_cancel_requested(host, &req.session_id).await {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let admission = crate::tool_admission::resolve(state, host, &req).await?;
     let input = TurnLaunchInput {
         session_id: &req.session_id,
@@ -99,14 +103,10 @@ async fn setup_failure<H: Host + ?Sized>(
     )
     .await;
     if refused && err.code == "account_restricted" {
-        return Ok(error_result(err.code, err.message));
+        return Err(err);
     }
     recorded?;
-    if refused {
-        Ok(error_result(err.code, err.message))
-    } else {
-        Err(err)
-    }
+    Err(err)
 }
 
 pub(crate) async fn cancel_external_turn<H: Host + ?Sized>(
@@ -175,18 +175,18 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         }
         return Ok(ok_result("Stopped.".to_owned()));
     }
-    Ok(match res {
+    match res {
         Ok(_) => {
             ctx.managed
                 .running_step
                 .store(projection.steps, Ordering::Relaxed);
             match completion_error {
-                Some(kind) => terminal_failure(now, kind),
-                None => ok_result(projection.segment_text),
+                Some(kind) => Err(terminal_failure(now, kind)),
+                None => Ok(ok_result(projection.segment_text)),
             }
         }
-        Err(err) => prompt_failure(state, vendor.as_ref(), ctx, now, err),
-    })
+        Err(err) => Err(prompt_failure(state, vendor.as_ref(), ctx, now, err)),
+    }
 }
 
 fn prompt_failure(
@@ -195,10 +195,10 @@ fn prompt_failure(
     ctx: &TurnContext,
     now: i64,
     err: HostError,
-) -> ExternalTurnRes {
+) -> HostError {
     if !err.is_vendor_reply() {
-        return error_result(
-            "acp_turn_failed".to_owned(),
+        return HostError::new(
+            "acp_turn_failed",
             crate::agy::errors::safe_message(&err.to_string()),
         );
     }
@@ -209,9 +209,9 @@ fn prompt_failure(
     )
 }
 
-fn terminal_failure(now: i64, kind: TurnErrorKind) -> ExternalTurnRes {
+fn terminal_failure(now: i64, kind: TurnErrorKind) -> HostError {
     let (code, message) = classify_terminal_error(now, kind);
-    error_result(code.to_owned(), message)
+    HostError::new(code, message)
 }
 
 async fn drive_prompt<H, F>(
@@ -317,18 +317,15 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn ok_result(answer: String) -> ExternalTurnRes {
-    ExternalTurnRes {
-        answer,
-        error: None,
-        error_code: None,
-    }
+async fn loop_cancel_requested<H: Host + ?Sized>(host: &H, session_id: &str) -> bool {
+    let req = TurnStatusReq {
+        session_id: session_id.to_owned(),
+    };
+    call_json::<_, _, TurnStatusRes>(host, services::LOOP, "turn_status", &req)
+        .await
+        .is_ok_and(|status| status.detail.as_deref() == Some("cancel requested"))
 }
 
-fn error_result(code: String, message: String) -> ExternalTurnRes {
-    ExternalTurnRes {
-        answer: String::new(),
-        error: Some(message),
-        error_code: Some(code),
-    }
+fn ok_result(answer: String) -> ExternalTurnRes {
+    ExternalTurnRes { answer }
 }

@@ -45,7 +45,6 @@ async fn run_external_turn_projects_acp_updates_into_session_events_and_returns_
     )
     .unwrap();
     assert_eq!(res.answer, "hello world");
-    assert!(res.error.is_none());
 
     let events = host.session_events.lock().unwrap().clone();
     let kinds: Vec<&str> = events
@@ -287,13 +286,12 @@ async fn deliberate_provider_change_uses_a_fresh_handle_warm_and_cold() {
             }
             let mut input = external_turn_input("ses_provider", provider, "m", "continue");
             input["model_config"]["account_id"] = json!("same-account-id");
-            let res: ExternalTurnRes = decode(
+            let _res: ExternalTurnRes = decode(
                 api::dispatch(&state, &host, "run_external_turn", input)
                     .await
                     .unwrap(),
             )
             .unwrap();
-            assert!(res.error.is_none());
         }
         assert_eq!(log.params_for("session/new").len(), 2);
         assert!(log.params_for("session/resume").is_empty());
@@ -380,23 +378,15 @@ async fn turn_error_returns_error_result_and_clears_running_status() {
         .push_back(Err("fatal backend boom".to_owned()));
     let state = test_state("err-ev", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: ExternalTurnRes = decode(
-        api::dispatch(
-            &state,
-            &host,
-            "run_external_turn",
-            external_turn_input("ses_err", "fake-agy", "m", "fail me"),
-        )
-        .await
-        .unwrap(),
+    let err = api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        external_turn_input("ses_err", "fake-agy", "m", "fail me"),
     )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("acp_turn_failed"));
-    assert!(
-        res.error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("fatal backend boom")
-    );
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "acp_turn_failed");
+    assert!(err.message.contains("fatal backend boom"));
     assert!(!state.supervisor.turn_status("ses_err").running);
 }

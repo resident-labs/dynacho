@@ -740,13 +740,10 @@ async fn usage_limit_returns_structured_rate_limited_without_reporting() {
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "rate_limited");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
 }
@@ -761,13 +758,10 @@ async fn restricted_error_returns_account_restricted_without_reporting() {
         .push_back(Err("RESTRICTED_403".to_owned()));
     let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "account_restricted");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 

@@ -159,11 +159,6 @@ async fn a_closed_room_session_is_recognised_without_listing_sessions() {
         crate::closed_turn::is_closed_room_session(&host, &worker_id).await,
         "a closed room session was not recognised"
     );
-    crate::closed_turn::cancel_starting_turn(
-        &host,
-        &json!({ "session_id": &worker_id, "phase": { "phase": "pending_model" } }),
-    )
-    .await;
     assert_eq!(
         *host
             .list_session_calls
@@ -181,6 +176,6 @@ async fn a_closed_room_session_is_recognised_without_listing_sessions() {
         cancels
             .iter()
             .any(|(_, input)| input["session_id"] == worker_id.as_str()),
-        "the starting turn of a closed session was not cancelled: {cancels:?}"
+        "closing a session did not cancel its turn: {cancels:?}"
     );
 }

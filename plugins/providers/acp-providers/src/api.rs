@@ -60,6 +60,27 @@ pub(crate) async fn unregister_services<H: Host + ?Sized>(
     .await;
 }
 
+pub async fn on_event<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    topic: &str,
+    payload: Value,
+) {
+    if topic == nacho_contracts::topics::AGENT_CANCEL_REQUESTED {
+        if let Ok(req) = decode(payload) {
+            let _ = external_turn::cancel_external_turn(state, host, req).await;
+        }
+        return;
+    }
+    if topic == crate::manifest::TOPIC_USAGE_REFRESH_REQUESTED {
+        let source_id = payload
+            .get("source_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        usage_sync::handle_refresh_requested(state, host, source_id.as_deref()).await;
+    }
+}
+
 pub async fn dispatch<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
@@ -88,10 +109,6 @@ pub async fn dispatch<H: Host + ?Sized>(
         }
         "run_external_turn" => {
             encode(&external_turn::run_external_turn(state, host, decode(input)?).await?)
-        }
-        "cancel_external_turn" => {
-            external_turn::cancel_external_turn(state, host, decode(input)?).await?;
-            Ok(Value::Null)
         }
         "resume" => encode(&turn::resume(state, host, decode(input)?).await?),
         "steer" => encode(&turn::steer(state, host, decode(input)?).await?),

@@ -61,6 +61,7 @@ async fn save_checkpoint_pin(host: &DynachoHost, pre: &mut PreTurnPayload, pinne
         supports_vision: None,
         context_window: None,
         prompt_usage: None,
+        external_service: None,
     };
     let req = CheckpointSaveReq {
         session_id: pre.session_id.clone(),
