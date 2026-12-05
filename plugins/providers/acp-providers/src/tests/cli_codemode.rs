@@ -107,32 +107,26 @@ async fn missing_or_failed_authority_does_not_touch_live_prompt_evidence() {
     selection(&host, None);
     run(&state, &host, 1).await.unwrap();
     let expected = Some(PromptDelivery::new(1, PromptOutcome::Accepted));
+    let no_account = json!({"selection":{"state":"admitted", "direct_tool":null}});
+    let mismatch = "acp_admission_mismatch";
     for (response, code) in [
         (None, "acp_admission_unanswered"),
+        (Some(Ok(no_account)), mismatch),
         (
-            Some(Ok(
-                json!({"selection":{"state":"admitted", "direct_tool":null}}),
-            )),
-            "acp_admission_mismatch",
-        ),
-        (
-            Some(Err(HostError::new(
-                "acp_admission_mismatch",
-                "stale record",
-            ))),
-            "acp_admission_mismatch",
+            Some(Err(HostError::new(mismatch, "stale record"))),
+            mismatch,
         ),
         (
             Some(Ok(
                 json!({"session_id":"wrong-session", "selection":{"state":"admitted", "direct_tool":null}}),
             )),
-            "acp_admission_mismatch",
+            mismatch,
         ),
         (
             Some(Ok(
                 json!({"loop_turn_id":1, "selection":{"state":"unmanaged"}}),
             )),
-            "acp_admission_mismatch",
+            mismatch,
         ),
     ] {
         *host.acp_admission_reply.lock().unwrap() = response;
