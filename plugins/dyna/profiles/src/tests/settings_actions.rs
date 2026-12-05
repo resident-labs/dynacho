@@ -677,5 +677,9 @@ fn acp_codemode_switch_defaults_off_toggles_and_saves() {
     ));
     assert!(save(&host, &ui, &[("description", "ordinary acp")]));
     let stored = call(&host, "get", json!({ "name": "acp" })).unwrap();
-    assert_eq!(stored["profile"]["codemode_only"], false);
+    assert!(stored["profile"].get("codemode_only").is_none());
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], false);
+    assert_eq!(toggle["payload"]["checked"], true);
 }
