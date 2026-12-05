@@ -94,19 +94,6 @@ pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) fn delete_credentials(
-    vendors: &HashMap<String, Arc<dyn AcpVendor>>,
-    data_dir: &Path,
-    account_id: &str,
-) {
-    for provider_id in vendors.keys() {
-        let dir = data_dir.join(provider_id).join("accounts").join(account_id);
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-}
-
 pub(crate) fn list_models(
     vendors: &HashMap<String, Arc<dyn AcpVendor>>,
     data_dir: &Path,

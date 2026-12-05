@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, LIST_MODELS, ListModelsRes, SIGNIN_CANCEL,
-    SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, DeleteAccountCredentialsReq, LIST_MODELS,
+    ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes,
+    SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::ProviderErrorKind;
@@ -225,7 +226,11 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
         .invoke_service(
             SERVICE_NAME,
             ACCOUNT_DELETE_CREDENTIALS,
-            Payload::json(&json!({ "account_id": &finished.account_id })).unwrap(),
+            Payload::json(&DeleteAccountCredentialsReq {
+                provider_id: Vendor::Codex.provider_id().to_owned(),
+                account_id: finished.account_id.clone(),
+            })
+            .unwrap(),
         )
         .await
         .unwrap();

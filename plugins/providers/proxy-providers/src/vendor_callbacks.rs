@@ -1,10 +1,9 @@
 use dyna_accounts_contracts::{
-    self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AccountState, AccountSummary,
-    AuthKind,
-    LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, ListModelsReq, ListModelsRes, ModelOption,
-    PendingSignIn, ProviderCapability, REGISTER_PROVIDER, RegisterProviderReq, SignInCancelReq,
-    SignInFinishReq, SignInFinishRes, SignInPendingRes, SignInStartReq, SignInStep,
-    UNREGISTER_PLUGIN, UnregisterPluginReq,
+    self as contracts, ACCOUNTS_SERVICE, AccountProvider, AccountState, AccountSummary, AuthKind,
+    DeleteAccountCredentialsReq, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, ListModelsReq,
+    ListModelsRes, ModelOption, PendingSignIn, ProviderCapability, REGISTER_PROVIDER,
+    RegisterProviderReq, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
+    SignInStartReq, SignInStep, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::json;
@@ -251,7 +250,7 @@ impl DynaModelPoolPlugin {
     }
 
     async fn handle_delete_credentials(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: AccountIdReq = input.parse_json()?;
+        let req: DeleteAccountCredentialsReq = input.parse_json()?;
         self.store
             .delete_credentials(&req.account_id)
             .await

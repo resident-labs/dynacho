@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, NativeSessionOwner, REPORT_OUTCOME,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, DeleteAccountCredentialsReq,
+    NativeSessionOwner, REPORT_OUTCOME,
 };
 use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
@@ -807,7 +808,7 @@ fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
 }
 
 #[tokio::test]
-async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_removes_dir() {
+async fn reconcile_marks_missing_credentials_expired() {
     let host = FakeHost::new();
     let dir = temp_data_dir("reconcile-creds");
     for (provider, prefix) in [
@@ -839,16 +840,59 @@ async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_remo
         assert_eq!(missing.state, AccountState::SignInExpired);
         assert_eq!(missing.reason.as_deref(), Some("Sign-in missing"));
     }
+}
 
-    let _ = api::dispatch(
-        &state,
-        &host,
-        ACCOUNT_DELETE_CREDENTIALS,
-        json!({ "account_id": "agy_ok" }),
+#[tokio::test]
+async fn delete_credentials_only_removes_the_owning_vendors_directory_and_usage_source() {
+    let id = "shared-id";
+    let vibe = crate::vibe::PROVIDER_ID;
+    let claude = crate::claude::PROVIDER_ID;
+    let host = FakeHost::new();
+    let state = test_state(
+        "delete-credential-owner",
+        vec![FakeVendor::arc(vibe, false), FakeVendor::arc(claude, false)],
+        Arc::default(),
+    );
+    for provider_id in [vibe, claude] {
+        write_cred_file(&state.data_dir, provider_id, id);
+    }
+    let remove = |body| api::dispatch(&state, &host, ACCOUNT_DELETE_CREDENTIALS, body);
+    for (body, code) in [
+        (json!({"account_id": id}), "decode"),
+        (
+            json!({"provider_id": "unknown", "account_id": id}),
+            "unknown_provider",
+        ),
+        (
+            json!({"provider_id": vibe, "account_id": ""}),
+            "invalid_account_id",
+        ),
+    ] {
+        assert_eq!(remove(body).await.unwrap_err().code, code);
+        assert!(state.account_dir(vibe, id).is_dir());
+        assert!(state.account_dir(claude, id).is_dir());
+    }
+
+    remove(
+        encode(&DeleteAccountCredentialsReq {
+            provider_id: vibe.to_owned(),
+            account_id: id.to_owned(),
+        })
+        .unwrap(),
     )
     .await
     .unwrap();
-    assert!(!dir.join("antigravity").join("accounts").join("agy_ok").exists());
+    assert!(!state.account_dir(vibe, id).exists());
+    assert!(
+        state
+            .account_dir(claude, id)
+            .join(crate::claude::config::CREDENTIALS_FILE)
+            .is_file()
+    );
+    assert_eq!(
+        host.calls_to(crate::usage_sync::MODEL_USAGE_SERVICE, "remove_source"),
+        [json!({"id": "account:mistral-vibe:shared-id"})]
+    );
 }
 
 async fn finish_signin(

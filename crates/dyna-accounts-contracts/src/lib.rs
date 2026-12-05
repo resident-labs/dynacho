@@ -214,6 +214,12 @@ pub struct AccountIdReq {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteAccountCredentialsReq {
+    pub provider_id: String,
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSetPreferredReq {
     pub account_id: String,
     pub preferred: bool,
