@@ -390,10 +390,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
             return Ok((existing, false));
         }
         if existing.is_in_flight() {
-            return Err(PrepareTurnError::Refused(HostError::new(
-                "provider_in_flight",
-                "CLI work is still in flight.",
-            )));
+            return Err(PrepareTurnError::Refused(crate::mcp::cli_busy()));
         }
     }
     let resume = supervisor
@@ -449,7 +446,20 @@ async fn reuse_live_session<H: Host + ?Sized>(
     if launch.direct_tool.is_some() {
         crate::mcp::cli_tool_defs(host, sid, &exclusions, launch.direct_tool).await?;
     }
-    sync_live_model(host, vendor, (existing, false), launch, account_dir).await
+    if let Err(error) = sync_live_model(host, vendor, (existing, false), launch, account_dir).await
+    {
+        if model_switch_refused(&error) {
+            let owner = existing.owner();
+            state.mcp_registry.retire_cli(sid, Some(&owner))?;
+            session_binding::abandon(host, sid, &owner).await?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn model_switch_refused(failure: &PrepareTurnError) -> bool {
+    matches!(failure, PrepareTurnError::Refused(error) if error.code == "model_switch_unsupported")
 }
 
 fn abandoned_conversation() -> PrepareTurnError {
@@ -629,7 +639,6 @@ async fn sync_live_model<H: Host + ?Sized>(
         );
         if !is_new && matches!(&failure, PrepareTurnError::Refused(err) if err.code == "acp_-32601")
         {
-            session_binding::abandon(host, launch.session_id, &managed.owner()).await?;
             return Err(PrepareTurnError::Refused(HostError::new(
                 "model_switch_unsupported",
                 "This CLI cannot switch models in the existing conversation.",
@@ -704,8 +713,24 @@ async fn finish_launch<H: Host + ?Sized>(
         is_new,
         pending,
     } = launched;
-    let ready = configure_launched_session(host, vendor, launch, (&managed, is_new), binding).await;
-    if let Err(error) = ready.and_then(|()| pending.finish(managed.owner()).map_err(Into::into)) {
+    let ready =
+        match configure_launched_session(host, vendor, launch, (&managed, is_new), binding).await {
+            Ok(()) => pending
+                .finish(managed.owner())
+                .map_err(PrepareTurnError::from),
+            Err(error) => {
+                drop(pending);
+                if model_switch_refused(&error) {
+                    session_binding::abandon(host, launch.session_id, &managed.owner())
+                        .await
+                        .map_err(PrepareTurnError::from)
+                        .and(Err(error))
+                } else {
+                    Err(error)
+                }
+            }
+        };
+    if let Err(error) = ready {
         let _ = managed.client.kill().await;
         return Err(error);
     }

@@ -293,6 +293,7 @@ pub(crate) async fn forward_complete<H: Host + ?Sized>(
         let declarations = ToolDeclarations {
             session_id: session_id.clone(),
             tools: std::mem::take(&mut req.tools),
+            boxed_tool: None,
         };
         let output = host
             .emit_intercept(TOPIC_TOOL_DECLARATIONS, encode(&declarations)?)

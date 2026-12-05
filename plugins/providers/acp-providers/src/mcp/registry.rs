@@ -167,7 +167,7 @@ impl McpRegistry {
     }
 }
 
-fn cli_busy() -> HostError {
+pub(crate) fn cli_busy() -> HostError {
     HostError::new("provider_in_flight", "CLI work is still in flight.")
 }
 

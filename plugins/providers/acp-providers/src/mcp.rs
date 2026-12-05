@@ -16,7 +16,7 @@ use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
 mod registry;
-pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth};
+pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth, cli_busy};
 
 const MAX_TELEMETRY_OUTPUT_BYTES: usize = 16 * 1024;
 
@@ -204,11 +204,34 @@ enum Caller {
 }
 
 impl Caller {
-    fn excludes(&self, name: &str) -> bool {
-        match self {
-            Self::Cli(auth) => tool_is_excluded(name, &auth.excluded_tools),
-            Self::Boxed(exclusions) => tool_is_excluded(name, exclusions),
+    fn verify_call(&self, name: &str) -> Result<(), HostError> {
+        let exclusions = match self {
+            Self::Cli(auth) => &auth.excluded_tools,
+            Self::Boxed(exclusions) => exclusions,
+        };
+        if tool_is_excluded(name, exclusions) {
+            return Err(HostError::new(
+                "tool_excluded",
+                format!("tool '{name}' is excluded for this session"),
+            ));
         }
+        if let Self::Cli(auth) = self
+            && let Some(tool) = auth.direct_tool.as_deref()
+        {
+            if auth.owner.is_none() {
+                return Err(HostError::new(
+                    "cli_setup_pending",
+                    "The CLI conversation is not ready to run tools.",
+                ));
+            }
+            if tool != name {
+                return Err(HostError::new(
+                    "tool_not_declared",
+                    format!("tool '{name}' is not declared for this CLI session"),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -332,14 +355,19 @@ pub(crate) async fn cli_tool_defs<H: Host + ?Sized>(
     let payload = ToolDeclarations {
         session_id: sid.to_owned(),
         tools: tool_defs(host, sid, exclusions).await?,
+        boxed_tool: None,
     };
     let result = host
         .emit(TOPIC_TOOL_DECLARATIONS, encode(&payload)?)
         .await?;
-    let mut tools = decode::<ToolDeclarations>(result)?.tools;
+    let ToolDeclarations {
+        mut tools,
+        boxed_tool,
+        ..
+    } = decode(result)?;
     if let Some(tool) = direct_tool {
         tools.retain(|def| def.name == tool && !tool_is_excluded(tool, exclusions));
-        if tools.len() != 1 {
+        if tools.len() != 1 || boxed_tool.as_deref() != Some(tool) {
             return Err(HostError::new(
                 "tool_unavailable",
                 "The admitted CLI tool declaration is not available.",
@@ -365,20 +393,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    if caller.excludes(&name) {
-        return Err(HostError::new(
-            "tool_excluded",
-            format!("tool '{name}' is excluded for this session"),
-        ));
-    }
-    if let Caller::Cli(auth) = &caller
-        && auth.direct_tool.as_deref().is_some_and(|tool| tool != name)
-    {
-        return Err(HostError::new(
-            "tool_not_declared",
-            format!("tool '{name}' is not declared for this CLI session"),
-        ));
-    }
+    caller.verify_call(&name)?;
     let raw_args = params
         .get("arguments")
         .cloned()

@@ -70,7 +70,7 @@ struct FakeHost {
     extra_mcp_servers: Mutex<Vec<Value>>,
     mcp_server_override: Mutex<Option<Vec<Value>>>,
     mcp_exclusions: Mutex<Vec<String>>,
-    acp_selection: Mutex<Option<Result<Value, HostError>>>,
+    acp_admission_reply: Mutex<Option<Result<Value, HostError>>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -112,7 +112,7 @@ impl FakeHost {
             extra_mcp_servers: Mutex::new(Vec::new()),
             mcp_server_override: Mutex::new(None),
             mcp_exclusions: Mutex::new(Vec::new()),
-            acp_selection: Mutex::new(None),
+            acp_admission_reply: Mutex::new(None),
             pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
@@ -448,15 +448,17 @@ impl Host for FakeHost {
                     .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "code_exec"))
             {
                 tool["description"] = json!(description);
+                out["boxed_tool"] = json!("code_exec");
             }
             return Box::pin(async move { Ok(out) });
         }
         if topic == dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION {
-            let selection = self.acp_selection.lock().unwrap().clone();
+            let selection = self.acp_admission_reply.lock().unwrap().clone();
             return Box::pin(async move {
                 let mut out = data;
                 if let Some(response) = selection {
-                    out["selection"] = response?;
+                    let response = response?;
+                    out.as_object_mut().unwrap().extend(response.as_object().unwrap().clone());
                 }
                 Ok(out)
             });
