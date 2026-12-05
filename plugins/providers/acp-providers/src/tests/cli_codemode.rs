@@ -1,0 +1,319 @@
+use dyna_accounts_contracts::{PromptDelivery, PromptOutcome, RESET_ACCOUNT_CONVERSATION};
+use dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION;
+use nacho_contracts::agent::ExternalTurnRes;
+
+use super::mcp_and_accounts::post_mcp;
+use super::*;
+use crate::api::dispatch;
+use crate::boxed_mcp::TOOL_EXCLUSIONS;
+
+const SID: &str = "ses_cli_modes";
+const PROVIDER: &str = "capable-cli";
+
+fn state(log: &Arc<FakeAcpLog>) -> AgentCliState {
+    let vendor = Arc::new(FakeVendor {
+        id: PROVIDER.into(),
+        mid_turn_steer: false,
+        use_prompt_meta: true,
+        capabilities: vec![
+            ProviderCapability::CliCodemodeOnly,
+            ProviderCapability::QuotaHandoff,
+        ],
+    });
+    let mut state = test_state(
+        "cli-codemode",
+        vec![vendor, FakeVendor::arc("other", false)],
+        Arc::clone(log),
+    );
+    state.require_rooms_admission = true;
+    state
+}
+
+fn selection(host: &FakeHost, direct_tool: Option<&str>) {
+    *host.acp_selection.lock().unwrap() =
+        Some(Ok(json!({"state":"admitted", "direct_tool":direct_tool})));
+}
+
+async fn turn(
+    state: &AgentCliState,
+    host: &FakeHost,
+    (provider, account): (&str, Option<&str>),
+    id: u64,
+) -> Result<ExternalTurnRes, HostError> {
+    decode(
+        dispatch(
+            state,
+            host,
+            "run_external_turn",
+            json!({
+                "session_id": SID,
+                "turn_id": id,
+                "prompt": format!("request {id}"),
+                "model_config": { "provider": provider, "model":"mock", "account_id": account }
+            }),
+        )
+        .await?,
+    )
+}
+
+async fn run(
+    state: &AgentCliState,
+    host: &FakeHost,
+    id: u64,
+) -> Result<ExternalTurnRes, HostError> {
+    turn(state, host, (PROVIDER, Some("account-a")), id).await
+}
+
+async fn reset(state: &AgentCliState, host: &FakeHost) -> Result<Value, HostError> {
+    dispatch(
+        state,
+        host,
+        RESET_ACCOUNT_CONVERSATION,
+        json!({
+            "session_id": SID, "provider_id": PROVIDER, "account_id": "account-a"
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn missing_or_failed_authority_does_not_touch_live_prompt_evidence() {
+    let host = FakeHost::new();
+    let log = Arc::new(FakeAcpLog::default());
+    let state = state(&log);
+    selection(&host, None);
+    run(&state, &host, 1).await.unwrap();
+    let expected = Some(PromptDelivery::new(1, PromptOutcome::Accepted));
+    for (response, code) in [
+        (None, "acp_admission_unanswered"),
+        (
+            Some(Err(HostError::new(
+                "acp_admission_mismatch",
+                "stale record",
+            ))),
+            "acp_admission_mismatch",
+        ),
+    ] {
+        *host.acp_selection.lock().unwrap() = response;
+        assert_eq!(
+            turn(&state, &host, (PROVIDER, None), 2)
+                .await
+                .unwrap_err()
+                .code,
+            code
+        );
+        let binding = crate::session_binding::read(
+            &state.supervisor,
+            &host,
+            dyna_accounts_contracts::SessionBindingReq {
+                session_id: SID.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(binding.last_prompt, expected);
+        assert_eq!(log.params_for("session/prompt").len(), 1);
+        let events = host.events.lock().unwrap();
+        let (_, read) = events
+            .iter()
+            .rev()
+            .find(|(topic, _)| topic == TOPIC_ACP_TOOL_ADMISSION)
+            .unwrap();
+        assert_eq!(read["account_id"], Value::Null);
+        assert_eq!(read["selection"]["state"], "unresolved");
+    }
+}
+
+#[tokio::test]
+async fn only_capable_composed_dispatches_require_rooms() {
+    let host = FakeHost::new();
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    turn(&state, &host, ("other", None), 1).await.unwrap();
+    state.require_rooms_admission = false;
+    run(&state, &host, 2).await.unwrap();
+    assert!(
+        !host
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(topic, _)| topic == TOPIC_ACP_TOOL_ADMISSION)
+    );
+    state.require_rooms_admission = true;
+    *host.acp_selection.lock().unwrap() = Some(Ok(json!({"state":"unmanaged"})));
+    run(&state, &host, 3).await.unwrap();
+    assert_eq!(log.params_for("session/prompt").len(), 3);
+}
+
+async fn start_bridge(state: &mut AgentCliState, host: &Arc<FakeHost>) -> TestSandboxServer {
+    let server = spawn_sandbox_test_server(Arc::clone(host), Arc::clone(&state.mcp_registry)).await;
+    state.mcp_addr = Some(server.addr);
+    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
+    host.tool_defs.lock().unwrap().push(
+        json!({"name":"code_exec", "description":"Run code", "parameters":{"type":"object"}}),
+    );
+    *host.code_description.lock().unwrap() = Some("Run code and discover tools.*".into());
+    server
+}
+
+fn descriptor(log: &FakeAcpLog, index: usize) -> Value {
+    log.params_for("session/new")[index]["mcpServers"][0].clone()
+}
+
+async fn rpc(server: &Value, method: &str, params: Value) -> (u16, Value) {
+    let url = server["url"].as_str().unwrap();
+    let token = server["headers"][0]["value"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    post_mcp(
+        url,
+        token,
+        json!({"jsonrpc":"2.0", "id":7, "method":method, "params":params}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn admitted_narrow_cli_has_only_the_enriched_tool_and_does_not_probe_extras() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    let extra = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    host.extra_mcp_servers.lock().unwrap().push(json!({"name":"extra", "type":"http", "url":format!("http://{}", extra.local_addr().unwrap())}));
+    *host.mcp_exclusions.lock().unwrap() = vec!["excluded*".into()];
+    selection(&host, Some("code_exec"));
+    run(&state, &host, 1).await.unwrap();
+    assert_eq!(
+        log.params_for("session/new")[0]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let local = descriptor(&log, 0);
+    assert_eq!(local["name"], "sandbox");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), extra.accept())
+            .await
+            .is_err()
+    );
+    let (_, listed) = rpc(&local, "tools/list", Value::Null).await;
+    assert_eq!(
+        listed["result"]["tools"],
+        json!([{
+            "name":"code_exec", "description":"Run code and discover tools.*", "inputSchema":{"type":"object"}
+        }])
+    );
+    assert!(host.events.lock().unwrap().iter().any(|(topic, body)| {
+        topic == dyna_session_contracts::TOPIC_TOOL_DECLARATIONS
+            && body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "read_file")
+    }));
+    let (_, denied) = rpc(&local, "tools/call", json!({"name":"read_file"})).await;
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not declared")
+    );
+    assert!(host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+    let (_, call) = rpc(
+        &local,
+        "tools/call",
+        json!({"name":"code_exec", "arguments":{"code":"return 1"}}),
+    )
+    .await;
+    assert_eq!(call["result"]["isError"], false);
+    assert_eq!(
+        dispatch(&state, &*host, TOOL_EXCLUSIONS, json!({"session_id": SID}))
+            .await
+            .unwrap(),
+        json!(["excluded*"])
+    );
+}
+
+#[tokio::test]
+async fn narrow_launch_refuses_removed_or_replaced_descriptors_and_missing_or_excluded_tools() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, Some("code_exec"));
+    for replaced in [
+        vec![],
+        vec![json!({"name":"sandbox", "type":"http", "url":"http://127.0.0.1:1"})],
+    ] {
+        *host.mcp_server_override.lock().unwrap() = Some(replaced);
+        assert_eq!(
+            run(&state, &host, 1).await.unwrap_err().code,
+            "cli_tool_bridge_unavailable"
+        );
+    }
+    *host.mcp_server_override.lock().unwrap() = None;
+    *host.mcp_exclusions.lock().unwrap() = vec!["code*".into()];
+    assert_eq!(
+        run(&state, &host, 2).await.unwrap_err().code,
+        "tool_excluded"
+    );
+    host.mcp_exclusions.lock().unwrap().clear();
+    host.tool_defs
+        .lock()
+        .unwrap()
+        .retain(|def| def["name"] != "code_exec");
+    assert_eq!(
+        run(&state, &host, 3).await.unwrap_err().code,
+        "tool_unavailable"
+    );
+    assert!(log.params_for("session/new").is_empty());
+    assert!(log.params_for("session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn abandonment_write_failure_retires_the_bearer_and_prevents_live_reuse() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, None);
+    run(&state, &host, 1).await.unwrap();
+    let local = descriptor(&log, 0);
+    assert_eq!(rpc(&local, "ping", Value::Null).await.0, 200);
+    *host.fail_kv_put.lock().unwrap() = Some(format!("abandoned_native:{SID}"));
+    assert_eq!(
+        reset(&state, &host).await.unwrap_err().code,
+        "storage_error"
+    );
+    assert_eq!(rpc(&local, "ping", Value::Null).await.0, 401);
+    assert_eq!(
+        run(&state, &host, 2).await.unwrap().error_code.as_deref(),
+        Some("conversation_reset_required")
+    );
+    assert_eq!(rpc(&local, "ping", Value::Null).await.0, 401);
+    assert_eq!(log.params_for("session/prompt").len(), 1);
+    assert_eq!(log.params_for("session/new").len(), 1);
+}
+
+#[tokio::test]
+async fn failed_cli_setup_drops_only_its_pending_credential() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog {
+        new_rpc_error: Some(json!({"code":-32000, "message":"failed setup"})),
+        ..Default::default()
+    });
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, Some("code_exec"));
+    assert!(run(&state, &host, 1).await.unwrap().error.is_some());
+    let failed = descriptor(&log, 0);
+    assert_eq!(rpc(&failed, "ping", Value::Null).await.0, 401);
+    assert!(log.params_for("session/prompt").is_empty());
+}
+
+mod turnover;

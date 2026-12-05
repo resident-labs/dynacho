@@ -49,6 +49,8 @@ fn make_mcp_auth() -> SessionMcpAuth {
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
+        direct_tool: None,
+        owner: None,
         telemetry: Some(Arc::default()),
     }
 }

@@ -106,7 +106,7 @@ pub async fn dispatch<H: Host + ?Sized>(
             turn::vendor_for(state, &req.provider_id)?;
             state
                 .supervisor
-                .reset_account_conversation(host, req)
+                .reset_account_conversation(host, req, &state.mcp_registry)
                 .await?;
             Ok(Value::Null)
         }

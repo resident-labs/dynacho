@@ -14,7 +14,8 @@ use nacho_contracts::topics;
 use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 
-pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
+#[cfg(test)]
+pub(crate) use crate::mcp_launch::TOPIC_AGENT_CLI_MCP_SERVERS;
 
 use crate::acp::AcpClient;
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
@@ -22,7 +23,7 @@ use crate::client::SessionClient;
 use crate::events;
 use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
-use crate::mcp::{McpRegistry, SessionMcpAuth};
+use crate::mcp::{McpRegistry, PendingMcp};
 use crate::supervisor::{DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, save_acp_session};
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
 use crate::{sandbox, session_binding};
@@ -40,6 +41,7 @@ pub struct AgentCliState {
     pub(crate) mcp_registry: Arc<McpRegistry>,
     pub(crate) mcp_addr: Option<SocketAddr>,
     pub(crate) boxed_mcp_base_url: Option<String>,
+    pub(crate) require_rooms_admission: bool,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
     process_runtime: Arc<dyn ProcessRuntime>,
@@ -52,10 +54,7 @@ impl AgentCliState {
         vendors: Vec<Arc<dyn AcpVendor>>,
         process_runtime: Arc<dyn ProcessRuntime>,
     ) -> Self {
-        let vendors = vendors
-            .into_iter()
-            .map(|v| (v.provider().id, v))
-            .collect();
+        let vendors = vendors.into_iter().map(|v| (v.provider().id, v)).collect();
         Self {
             data_dir,
             vendors,
@@ -63,6 +62,7 @@ impl AgentCliState {
             mcp_registry: Arc::new(McpRegistry::default()),
             mcp_addr: None,
             boxed_mcp_base_url: None,
+            require_rooms_admission: false,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
             process_runtime,
@@ -145,6 +145,7 @@ pub(crate) struct TurnLaunchInput<'a> {
     pub(crate) prompt: &'a str,
     pub(crate) account_id: Option<&'a str>,
     pub(crate) system_prompt: &'a str,
+    pub(crate) direct_tool: Option<&'a str>,
 }
 
 pub(crate) async fn resume<H: Host + ?Sized>(
@@ -239,6 +240,7 @@ struct LaunchInputs<'a> {
     model: &'a str,
     system_prompt: &'a str,
     prompt_meta: Option<Value>,
+    direct_tool: Option<&'a str>,
 }
 
 pub(crate) enum PrepareTurnError {
@@ -271,6 +273,7 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         model: &model,
         system_prompt,
         prompt_meta: prompt_meta.clone(),
+        direct_tool: input.direct_tool,
     };
     let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
@@ -376,10 +379,14 @@ async fn ensure_live_session<H: Host + ?Sized>(
         .map(|owner| owner.native_session_id.as_str());
     if let Some(existing) = supervisor.get(sid) {
         if existing.account_id == account && existing.provider_id == provider {
-            if Some(existing.acp_session_id.as_str()) == abandoned_id {
-                return Err(abandoned_conversation());
-            }
-            sync_live_model(host, vendor, (&existing, false), launch, &account_dir).await?;
+            reuse_live_session(
+                state,
+                host,
+                vendor,
+                launch,
+                (&existing, abandoned_id, &account_dir),
+            )
+            .await?;
             return Ok((existing, false));
         }
         if existing.is_in_flight() {
@@ -397,28 +404,52 @@ async fn ensure_live_session<H: Host + ?Sized>(
             vendor.provider().supports_quota_handoff(),
         )
         .await?;
-    if resume.is_some() && resume.as_deref() == abandoned_id {
+    if let Some(resume_id) = resume.as_deref()
+        && (Some(resume_id) == abandoned_id
+            || !state.mcp_registry.resume_matches(
+                sid,
+                (provider, account, resume_id),
+                launch.direct_tool,
+            ))
+    {
         return Err(abandoned_conversation());
     }
-    let (managed, is_new) = launch_session(state, host, vendor, launch, (bearer, resume))
+    let launched = launch_session(state, host, vendor, launch, (bearer, resume))
         .await
         .map_err(|err| pre_prompt_failure(&**vendor, &account_dir, "", err, host.now_secs()))?;
-    let ready = configure_launched_session(
+    let (managed, is_new) = finish_launch(
         host,
         vendor,
         launch,
-        (&managed, is_new),
+        launched,
         (&account_dir, abandoned.as_ref()),
     )
-    .await;
-    if let Err(err) = ready {
-        let _ = managed.client.kill().await;
-        return Err(err);
-    }
+    .await?;
     if let Some(old) = supervisor.insert(sid.to_owned(), managed.clone()) {
         let _ = old.client.kill().await;
     }
     Ok((managed, is_new))
+}
+
+async fn reuse_live_session<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    launch: &LaunchInputs<'_>,
+    (existing, abandoned_id, account_dir): (&ManagedSession, Option<&str>, &Path),
+) -> Result<(), PrepareTurnError> {
+    if Some(existing.acp_session_id.as_str()) == abandoned_id {
+        return Err(abandoned_conversation());
+    }
+    let sid = launch.session_id;
+    let exclusions = state
+        .mcp_registry
+        .reuse_exclusions(sid, &existing.in_flight_mcp, launch.direct_tool)
+        .ok_or_else(abandoned_conversation)?;
+    if launch.direct_tool.is_some() {
+        crate::mcp::cli_tool_defs(host, sid, &exclusions, launch.direct_tool).await?;
+    }
+    sync_live_model(host, vendor, (existing, false), launch, account_dir).await
 }
 
 fn abandoned_conversation() -> PrepareTurnError {
@@ -428,13 +459,19 @@ fn abandoned_conversation() -> PrepareTurnError {
     ))
 }
 
-async fn launch_session<H: Host + ?Sized>(
-    state: &AgentCliState,
+struct LaunchedSession<'a> {
+    managed: ManagedSession,
+    is_new: bool,
+    pending: PendingMcp<'a>,
+}
+
+async fn launch_session<'a, H: Host + ?Sized>(
+    state: &'a AgentCliState,
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
-    launch: &LaunchInputs<'_>,
+    launch: &LaunchInputs<'a>,
     credentials: (String, Option<String>),
-) -> Result<(ManagedSession, bool), HostError> {
+) -> Result<LaunchedSession<'a>, HostError> {
     let (bearer, resume) = credentials;
     let (sid, provider, account) = (launch.session_id, launch.provider_id, launch.account_id);
     let acct_dir = state.account_dir(provider, account);
@@ -442,9 +479,8 @@ async fn launch_session<H: Host + ?Sized>(
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
-    let (mcp_servers, mut excluded, local_only) = mcp_server_specs(state, host, sid, &bearer).await;
-    excluded.extend(crate::mcp::discover_extra_mcp_tools(&mcp_servers).await);
-    let in_flight_mcp = register_session_mcp(state, sid, vendor, bearer, (excluded, local_only));
+    let (mcp_servers, pending) =
+        crate::mcp_launch::prepare(state, host, vendor, (sid, launch.direct_tool), bearer).await?;
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
             let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers, resume);
@@ -469,13 +505,17 @@ async fn launch_session<H: Host + ?Sized>(
         provider_id: provider.to_owned(),
         applied_model: Arc::new(Mutex::new(initial_model)),
         in_flight_prompts: Arc::new(AtomicUsize::new(0)),
-        in_flight_mcp,
+        in_flight_mcp: Arc::clone(&pending.in_flight),
         last_activity: Arc::new(Mutex::new(Instant::now())),
         running_step: Arc::new(AtomicU32::new(0)),
         supports_vision: Arc::new(AtomicBool::new(false)),
         cancel_requested: Arc::new(AtomicBool::new(false)),
     };
-    Ok((managed, is_new))
+    Ok(LaunchedSession {
+        managed,
+        is_new,
+        pending,
+    })
 }
 
 async fn spawn_acp_session(
@@ -652,26 +692,24 @@ async fn configure_launched_session<H: Host + ?Sized>(
     Ok(())
 }
 
-fn register_session_mcp(
-    state: &AgentCliState,
-    session_id: &str,
+async fn finish_launch<H: Host + ?Sized>(
+    host: &H,
     vendor: &Arc<dyn AcpVendor>,
-    bearer: String,
-    mcp: (Vec<String>, bool),
-) -> Arc<AtomicUsize> {
-    let (excluded_tools, has_only_local_mcp) = mcp;
-    let in_flight = Arc::new(AtomicUsize::new(0));
-    state.mcp_registry.insert(
-        session_id.to_owned(),
-        SessionMcpAuth {
-            bearer,
-            vendor: Arc::clone(vendor),
-            in_flight: Arc::clone(&in_flight),
-            excluded_tools,
-            telemetry: has_only_local_mcp.then(Arc::default),
-        },
-    );
-    in_flight
+    launch: &LaunchInputs<'_>,
+    launched: LaunchedSession<'_>,
+    binding: (&Path, Option<&dyna_accounts_contracts::NativeSessionOwner>),
+) -> Result<(ManagedSession, bool), PrepareTurnError> {
+    let LaunchedSession {
+        managed,
+        is_new,
+        pending,
+    } = launched;
+    let ready = configure_launched_session(host, vendor, launch, (&managed, is_new), binding).await;
+    if let Err(error) = ready.and_then(|()| pending.finish(managed.owner()).map_err(Into::into)) {
+        let _ = managed.client.kill().await;
+        return Err(error);
+    }
+    Ok((managed, is_new))
 }
 
 async fn open_or_resume_acp(
@@ -693,7 +731,10 @@ async fn open_or_resume_acp(
     Ok((fresh, true))
 }
 
-pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'static str, String) {
+pub(crate) fn classify_terminal_error(
+    now_secs: i64,
+    kind: TurnErrorKind,
+) -> (&'static str, String) {
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
             let message = message.replace("retry_after_secs=", "retry after (s): ");
@@ -712,49 +753,6 @@ pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'
         | TurnErrorKind::BrokenSession { message }
         | TurnErrorKind::Other { message } => ("acp_turn_failed", message),
     }
-}
-
-async fn mcp_server_specs<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    session_id: &str,
-    bearer: &str,
-) -> (Vec<Value>, Vec<String>, bool) {
-    let mut servers = Vec::new();
-    if let Some(addr) = state.mcp_addr {
-        servers.push(json!({
-            "name": "sandbox",
-            "type": "http",
-            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
-            "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
-        }));
-    }
-    let local_sandbox = servers.first().cloned();
-    let payload = json!({ "session_id": session_id, "servers": servers });
-    let resolved = host
-        .emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone())
-        .await
-        .unwrap_or(payload);
-    let list = resolved
-        .get("servers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let excluded = resolved
-        .get("exclude_sandbox_tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let has_only_local_mcp = local_sandbox
-        .as_ref()
-        .is_some_and(|local| list.as_slice() == std::slice::from_ref(local));
-    (list, excluded, has_only_local_mcp)
 }
 
 pub(crate) fn vendor_for(
