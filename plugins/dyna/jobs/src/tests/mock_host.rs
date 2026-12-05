@@ -64,6 +64,7 @@ struct MockState {
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
     boxed_tools_digest: Option<String>,
+    boxed_tool_exclusions: Vec<String>,
     boxed_tools_calls: Vec<(String, Value)>,
 }
 
@@ -134,6 +135,7 @@ impl MockHost {
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
                 boxed_tools_digest: None,
+                boxed_tool_exclusions: Vec::new(),
                 boxed_tools_calls: Vec::new(),
             }),
             gate: Gate::default(),
@@ -147,6 +149,11 @@ impl MockHost {
 
     pub(crate) fn set_boxed_tools_digest(&self, digest: &str) {
         self.state.lock().unwrap().boxed_tools_digest = Some(digest.to_owned());
+    }
+
+    pub(crate) fn set_boxed_tool_exclusions(&self, exclusions: &[&str]) {
+        self.state.lock().unwrap().boxed_tool_exclusions =
+            exclusions.iter().map(|name| (*name).to_owned()).collect();
     }
 
     pub(crate) fn boxed_tools_calls(&self) -> Vec<(String, Value)> {
@@ -662,6 +669,7 @@ impl MockHost {
         let mut s = self.state.lock().unwrap();
         match method {
             "boxed_tools_available" => Ok(json!(s.boxed_tools_digest.is_some())),
+            "boxed_tool_exclusions" => Ok(json!(s.boxed_tool_exclusions)),
             "issue_boxed_run" | "revoke_boxed_run" => {
                 s.boxed_tools_calls.push((method.to_owned(), input));
                 if method == "issue_boxed_run" {

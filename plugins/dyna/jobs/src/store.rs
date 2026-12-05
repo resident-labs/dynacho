@@ -69,6 +69,22 @@ pub(crate) struct LaunchSpec {
     pub require_sandbox: bool,
     pub cwd: Option<String>,
     pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boxed_tool_exclusions: Option<Vec<String>>,
+}
+
+impl LaunchSpec {
+    #[cfg(any(feature = "native", test))]
+    pub(crate) fn boxed_exclusions(&self, kind: JobKind) -> Result<Option<&[String]>, HostError> {
+        match (kind, self.boxed_tool_exclusions.as_deref()) {
+            (JobKind::Workspace, _) => Ok(None),
+            (JobKind::BoxedScript, Some(exclusions)) => Ok(Some(exclusions)),
+            (JobKind::BoxedScript, None) => Err(HostError::new(
+                "boxed_tools_policy_missing",
+                "This boxed script cannot be launched without its original tool restrictions.",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

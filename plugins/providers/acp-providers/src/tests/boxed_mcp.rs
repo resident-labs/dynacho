@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use super::{FakeHost, make_mcp_auth, post_mcp};
 use crate::api::dispatch;
-use crate::boxed_mcp::{AVAILABLE, ISSUE, REVOKE};
+use crate::boxed_mcp::{AVAILABLE, ISSUE, REVOKE, TOOL_EXCLUSIONS};
 use crate::manifest::TOOLS_SERVICE;
 use crate::mcp;
 use crate::tests::temp_data_dir;
@@ -53,7 +53,7 @@ async fn rig() -> Rig {
     let listener = BoxListener(tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap()
     }));
-    let url = grant(&state, &host, SID, 10_000).await["url"]
+    let url = grant(&state, &host, SID, 10_000, &[]).await["url"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -65,7 +65,17 @@ async fn rig() -> Rig {
     }
 }
 
-async fn grant(state: &AgentCliState, host: &FakeHost, session_id: &str, ttl_ms: u64) -> Value {
+async fn grant(
+    state: &AgentCliState,
+    host: &FakeHost,
+    session_id: &str,
+    ttl_ms: u64,
+    snapshot: &[String],
+) -> Value {
+    let excluded_tools: Vec<_> = ["code_exec", "run_command"]
+        .into_iter()
+        .chain(snapshot.iter().map(String::as_str))
+        .collect();
     dispatch(
         state,
         host,
@@ -73,7 +83,7 @@ async fn grant(state: &AgentCliState, host: &FakeHost, session_id: &str, ttl_ms:
         json!({
             "session_id": session_id, "run_id": RUN, "ttl_ms": ttl_ms,
             "bearer_sha256": format!("{:x}", Sha256::digest(BEARER)),
-            "excluded_tools": ["code_exec"],
+            "excluded_tools": excluded_tools,
         }),
     )
     .await
@@ -129,7 +139,7 @@ async fn boxed_grant_is_bound_to_run_and_session_and_revocable() {
 #[tokio::test]
 async fn clearing_a_session_revokes_only_its_boxed_grants() {
     let rig = rig().await;
-    let survivor = grant(&rig.state, &rig.host, "other-session", 10_000).await;
+    let survivor = grant(&rig.state, &rig.host, "other-session", 10_000, &[]).await;
     let survivor_url = survivor["url"].as_str().unwrap();
     let ping = rpc("ping", Value::Null);
     assert_eq!(post_mcp(&rig.url, BEARER, ping.clone()).await.0, 200);
@@ -189,11 +199,24 @@ async fn boxed_registry_dispatch_keeps_session_and_typed_results() {
 }
 
 #[tokio::test]
-async fn boxed_grant_and_cli_exclusions_apply_before_dispatch() {
+async fn boxed_grant_uses_admitted_policy_not_replacement_cli_exclusions() {
     let rig = rig().await;
     let mut auth = make_mcp_auth();
-    auth.excluded_tools.push("external".to_owned());
+    auth.excluded_tools.push("extern*".to_owned());
     rig.state.mcp_registry.insert(SID.to_owned(), auth);
+    let snapshot = dispatch(
+        &rig.state,
+        &*rig.host,
+        TOOL_EXCLUSIONS,
+        json!({"session_id": SID}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot, json!(["extern*"]));
+    let snapshot: Vec<String> = serde_json::from_value(snapshot).unwrap();
+    let mut replacement = make_mcp_auth();
+    replacement.excluded_tools.push("post".to_owned());
+    rig.state.mcp_registry.insert(SID.to_owned(), replacement);
     dispatch(
         &rig.state,
         &*rig.host,
@@ -202,10 +225,11 @@ async fn boxed_grant_and_cli_exclusions_apply_before_dispatch() {
     )
     .await
     .unwrap();
-    grant(&rig.state, &rig.host, SID, 10_000).await;
+    grant(&rig.state, &rig.host, SID, 10_000, &snapshot).await;
     let (_, list) = post_mcp(&rig.url, BEARER, rpc("tools/list", Value::Null)).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    for name in ["code_exec", "external"] {
+    assert!(tools.iter().any(|tool| tool["name"] == "post"));
+    for name in ["code_exec", "run_command", "external"] {
         assert!(!tools.iter().any(|tool| tool["name"] == name));
         let reply = invoke(&rig, name, json!({})).await;
         assert_eq!(reply["error"]["data"]["code"], "tool_excluded");
@@ -219,6 +243,10 @@ async fn boxed_grant_and_cli_exclusions_apply_before_dispatch() {
             .any(|(topic, _)| topic == dyna_session_contracts::TOPIC_BOXED_TOOL_CALL)
     );
     assert!(rig.host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+    assert_eq!(
+        invoke(&rig, "post", json!({"text": "still allowed"})).await["result"]["ok"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -358,7 +386,18 @@ async fn boxed_availability_and_expiry_do_not_require_a_vendor() {
             .unwrap(),
         true
     );
-    assert!(grant(&state, &host, SID, 1).await.get("bearer").is_none());
+    assert_eq!(
+        dispatch(&state, &host, TOOL_EXCLUSIONS, json!({"session_id": SID}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert!(
+        grant(&state, &host, SID, 1, &[])
+            .await
+            .get("bearer")
+            .is_none()
+    );
     tokio::time::sleep(Duration::from_millis(5)).await;
     let key = serde_json::from_value(json!({ "session_id": SID, "run_id": RUN })).unwrap();
     assert!(state.mcp_registry.boxed.authorize(&key, BEARER).is_none());

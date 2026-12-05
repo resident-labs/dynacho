@@ -20,6 +20,19 @@ pub(crate) async fn available(host: &dyn Host) -> bool {
     .unwrap_or(false)
 }
 
+pub(crate) async fn tool_exclusions(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Vec<String>, HostError> {
+    call_json(
+        host,
+        SERVICE,
+        "boxed_tool_exclusions",
+        &json!({ "session_id": session_id }),
+    )
+    .await
+}
+
 pub(crate) fn bootstrap_error() -> HostError {
     HostError::new(
         "boxed_tools_bootstrap",
@@ -56,7 +69,12 @@ pub(crate) async fn issue(
     job: &Job,
     attempt: BoxedBootstrap,
     script: &str,
+    exclusions: &[String],
 ) -> Result<String, HostError> {
+    let excluded_tools: Vec<_> = EXCLUDED_TOOLS
+        .into_iter()
+        .chain(exclusions.iter().map(String::as_str))
+        .collect();
     let ttl_ms = job
         .timeout_ms
         .unwrap_or(TIMEOUT_CAP_MS)
@@ -72,7 +90,7 @@ pub(crate) async fn issue(
         "issue_boxed_run",
         &json!({
             "session_id": job.session_id, "run_id": job.id, "ttl_ms": ttl_ms,
-            "bearer_sha256": attempt.digest, "excluded_tools": EXCLUDED_TOOLS,
+            "bearer_sha256": attempt.digest, "excluded_tools": excluded_tools,
         }),
     )
     .await

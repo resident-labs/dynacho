@@ -18,6 +18,7 @@ use crate::mcp::constant_time_eq;
 pub(crate) const ISSUE: &str = "issue_boxed_run";
 pub(crate) const REVOKE: &str = "revoke_boxed_run";
 pub(crate) const AVAILABLE: &str = "boxed_tools_available";
+pub(crate) const TOOL_EXCLUSIONS: &str = "boxed_tool_exclusions";
 pub(crate) const ROUTE: &str = "/mcp/boxed/{sid}/{run_id}";
 const MAX_TTL_MS: u64 = 7_200_000;
 const MAX_RUNS: usize = 1024;
@@ -25,10 +26,10 @@ const MAX_RUNS: usize = 1024;
 #[derive(Deserialize)]
 pub(crate) struct IssueReq {
     #[serde(flatten)]
-    pub run: RunKey,
+    run: RunKey,
     ttl_ms: u64,
     bearer_sha256: String,
-    pub excluded_tools: Vec<String>,
+    excluded_tools: Vec<String>,
 }
 
 impl IssueReq {
