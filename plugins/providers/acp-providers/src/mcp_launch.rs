@@ -44,22 +44,7 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     if let (Some(url), Some(local)) = (url, local.as_mut())
         && vendor.provider().id == crate::vibe::PROVIDER_ID
     {
-        let catalog = if direct_tool.is_some() {
-            "codemode"
-        } else {
-            "ordinary"
-        };
-        let tagged_url = Value::from(format!("{url}?catalog={catalog}"));
-        let mut tagged = false;
-        for server in &mut servers {
-            if server == local {
-                server["url"] = tagged_url.clone();
-                tagged = true;
-            }
-        }
-        if tagged {
-            local["url"] = tagged_url;
-        }
+        tag_vibe_catalog(local, &mut servers, &url, direct_tool.is_some());
     }
     let only_local = local
         .as_ref()
@@ -82,6 +67,21 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         "prepared CLI launch"
     );
     Ok((servers, pending))
+}
+
+fn tag_vibe_catalog(local: &mut Value, servers: &mut [Value], url: &str, codemode: bool) {
+    let catalog = if codemode { "codemode" } else { "ordinary" };
+    let tagged_url = Value::from(format!("{url}?catalog={catalog}"));
+    let mut tagged = false;
+    for server in servers {
+        if server == local {
+            server["url"] = tagged_url.clone();
+            tagged = true;
+        }
+    }
+    if tagged {
+        local["url"] = tagged_url;
+    }
 }
 
 async fn narrow_exclusions<H: Host + ?Sized>(
