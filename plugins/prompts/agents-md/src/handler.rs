@@ -41,9 +41,9 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let mut payload: SystemPromptPayload = decode(input)?;
     let config = load_config(host).await;
-    let paths = collect_paths(host, &payload.session_id, &config).await;
+    let sources = collect_paths(host, &payload.session_id, &config).await;
     let mut blocks = Vec::new();
-    for path in paths {
+    for (source, path) in sources {
         if let Some(content) = read_file(host, &path).await {
             let trimmed = content.trim();
             if trimmed.is_empty() {
@@ -51,7 +51,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
             }
             let capped = truncate_utf8_bytes(trimmed, config.max_bytes_per_file);
             blocks.push(format!(
-                "<project_instructions path=\"{path}\">\n{capped}\n</project_instructions>"
+                "<project_instructions source=\"{source}\">\n{capped}\n</project_instructions>"
             ));
         }
     }
@@ -82,19 +82,19 @@ async fn collect_paths<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     config: &AgentsMdConfig,
-) -> Vec<String> {
+) -> Vec<(&'static str, String)> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for raw in &config.extra_paths {
         let trimmed = raw.trim();
         if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            out.push(trimmed.to_owned());
+            out.push(("standing", trimmed.to_owned()));
         }
     }
     if let Some(project_root) = session_project_root(host, session_id).await {
         let candidate = join_agents_md(&project_root);
         if seen.insert(candidate.clone()) {
-            out.push(candidate);
+            out.push(("project", candidate));
         }
     }
     out

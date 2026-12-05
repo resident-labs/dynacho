@@ -30,9 +30,7 @@ const GIT: &str = r#"# Git and shared work
 
 Commit and push often. Stage by name. Investigate unfamiliar changes; leave others' work and main alone. Force-push only your branch.
 
-Open PRs with pr and describe every commit. Merges follow AGENTS.md. For repositories the owner doesn't own, get agent review before opening or updating the upstream PR, and never merge it there.
-
-Put large results in /box/shared under clear names."#;
+Open PRs with pr and describe every commit. Merges follow AGENTS.md. For repositories the owner doesn't own, get agent review before opening or updating the upstream PR, and never merge it there."#;
 
 const DELEGATION: &str = r#"# Delegation
 

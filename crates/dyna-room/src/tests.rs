@@ -517,3 +517,25 @@ fn batch_deadline_ms_and_serde_defaults() {
     .unwrap();
     assert!(legacy_entry.immediate);
 }
+
+#[test]
+fn post_tool_spec_omits_paths_and_shared_mount_advice() {
+    let post = crate::tools::tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "post")
+        .unwrap();
+    assert!(!post.description.contains("/box/shared"));
+    assert!(!post.description.contains("paths"));
+    let props = post.parameters["properties"].as_object().unwrap();
+    assert!(!props.contains_key("paths"));
+    for expected in [
+        "text",
+        "forward",
+        "mentions",
+        "reply_to",
+        "end_turn",
+        "client_id",
+    ] {
+        assert!(props.contains_key(expected), "{expected}");
+    }
+}

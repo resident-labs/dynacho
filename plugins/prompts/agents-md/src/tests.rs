@@ -163,8 +163,44 @@ fn loads_extra_and_project_paths_deduplicated_and_ignores_missing() {
     let text = &out.sections[0].content;
     assert_eq!(
         text,
-        "<project_instructions path=\"/box/pi/AGENTS.md\">\nGlobal rules.\n</project_instructions>\n\n\
-         <project_instructions path=\"/work/demo/AGENTS.md\">\nProject rules.\n</project_instructions>"
+        "<project_instructions source=\"standing\">\nGlobal rules.\n</project_instructions>\n\n\
+         <project_instructions source=\"standing\">\nProject rules.\n</project_instructions>"
+    );
+    assert!(!text.contains("/box/pi/AGENTS.md"));
+    assert!(!text.contains("/work/demo/AGENTS.md"));
+}
+
+#[test]
+fn labels_standing_and_bound_project_without_host_paths() {
+    let host = FakeHost {
+        project_root: Some("/work/demo".to_owned()),
+        projects_available: true,
+        ..FakeHost::default()
+    };
+    host.add_file("/box/pi/AGENTS.md", "Global rules.");
+    host.add_file("/work/demo/AGENTS.md", "Project rules.");
+
+    let cfg = encode(&AgentsMdConfig {
+        extra_paths: vec!["/box/pi/AGENTS.md".to_owned()],
+        max_bytes_per_file: 32_768,
+    })
+    .unwrap();
+    block_on(handler::apply_mount_config(&host, cfg));
+
+    let payload = encode(&SystemPromptPayload {
+        session_id: "s1".to_owned(),
+        base: String::new(),
+        sections: Vec::new(),
+    })
+    .unwrap();
+    let out: SystemPromptPayload =
+        decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
+    assert_eq!(out.sections.len(), 1);
+    assert_eq!(out.sections[0].id, ID);
+    assert_eq!(
+        out.sections[0].content,
+        "<project_instructions source=\"standing\">\nGlobal rules.\n</project_instructions>\n\n\
+         <project_instructions source=\"project\">\nProject rules.\n</project_instructions>"
     );
 }
 
