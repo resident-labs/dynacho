@@ -236,17 +236,21 @@ async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
         usage_calls: Mutex::new(Vec::new()),
     };
     let runtime = AgentCliHost::new();
-    sync_claude_summary(
-        &host,
-        UsageProbeConfig {
-            data_dir: &data_dir,
-            binary: Some(claude_bin),
-            timeout: Duration::from_secs(5),
-            runtime: &runtime,
-        },
-        &sample_claude_account(),
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        sync_claude_summary(
+            &host,
+            UsageProbeConfig {
+                data_dir: &data_dir,
+                binary: Some(claude_bin),
+                timeout: Duration::from_secs(5),
+                runtime: &runtime,
+            },
+            &sample_claude_account(),
+        ),
     )
-    .await;
+    .await
+    .expect("mock Claude should not need the full shutdown grace");
     let calls = host.usage_calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "update_source");
@@ -269,24 +273,42 @@ async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
     assert_eq!(windows[2]["label"], "Weekly \u{00b7} Opus");
     assert_eq!(windows[3]["id"], "monthly_spend");
     assert_eq!(windows[3]["used_percent"], 25.0);
+    assert!(
+        data_dir
+            .join("claude-code/accounts/claude_acct_1/probe-finished")
+            .is_file(),
+        "mock Claude should receive EOF and finish writing before the probe returns"
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn claude_stdio_probe_times_out_and_handles_unavailable_rate_limits() {
+async fn claude_stdio_probe_allows_exit_after_reply_timeout() {
     let data_dir = temp_data_dir("claude-timeout");
+    std::fs::write(data_dir.join("no-usage-reply"), b"").unwrap();
     let runtime = AgentCliHost::new();
-    let err = fetch_claude_usage(
-        &runtime,
-        Path::new(SILENT_USAGE_PROBE),
-        &data_dir,
-        Duration::from_millis(120),
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        fetch_claude_usage(
+            &runtime,
+            Path::new(CLAUDE_USAGE_FIXTURE),
+            &data_dir,
+            Duration::from_millis(120),
+        ),
     )
     .await
+    .expect("mock Claude should not need the full shutdown grace")
     .unwrap_err();
     assert_eq!(err, ClaudeUsageError::TimedOut, "{}", err.message());
     assert_eq!(err.reason(), "probe_failed");
+    assert!(
+        data_dir.join("probe-finished").is_file(),
+        "mock Claude should receive EOF and finish writing even when the request times out"
+    );
+}
 
+#[test]
+fn claude_usage_parser_handles_unavailable_rate_limits_and_zero_spend_cap() {
     let unavail = parse_claude_get_usage(&json!({
         "subscription_type": "pro",
         "rate_limits_available": false,
@@ -410,13 +432,15 @@ struct SilentGuard {
 
 impl ProcessGuard for SilentGuard {
     fn kill(&self) -> ProcessFuture<'_, io::Result<()>> {
-        self.killed.store(true, Ordering::SeqCst);
-        *self.peers.lock().unwrap() = None;
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            *self.peers.lock().unwrap() = None;
+            self.killed.store(true, Ordering::SeqCst);
+            Ok(())
+        })
     }
 
     fn wait(&self) -> ProcessFuture<'_, io::Result<bool>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(std::future::pending())
     }
 }
 
@@ -446,24 +470,37 @@ impl ProcessRuntime for SilentRuntime {
     }
 }
 
-#[tokio::test]
-async fn usage_probe_timeout_calls_process_guard_kill() {
-    let data_dir = temp_data_dir("usage-guard-kill");
-    let claude_killed = Arc::new(AtomicBool::new(false));
-    let claude_runtime = SilentRuntime {
-        killed: claude_killed.clone(),
+#[tokio::test(start_paused = true)]
+async fn claude_usage_probe_reaps_stuck_child_after_shutdown_grace() {
+    let data_dir = temp_data_dir("claude-usage-guard-kill");
+    let killed = Arc::new(AtomicBool::new(false));
+    let runtime = SilentRuntime {
+        killed: killed.clone(),
     };
-    let claude_err = fetch_claude_usage(
-        &claude_runtime,
-        Path::new("claude"),
-        &data_dir,
-        Duration::from_millis(50),
+    let reply_timeout = Duration::from_millis(50);
+    let grace = Duration::from_secs(60);
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        reply_timeout + grace + Duration::from_secs(1),
+        fetch_claude_usage(&runtime, Path::new("claude"), &data_dir, reply_timeout),
     )
     .await
+    .expect("a stuck probe must finish after bounded grace")
     .unwrap_err();
-    assert_eq!(claude_err, ClaudeUsageError::TimedOut);
-    assert!(claude_killed.load(Ordering::SeqCst));
+    assert_eq!(err, ClaudeUsageError::TimedOut);
+    assert!(
+        started.elapsed() >= reply_timeout + grace,
+        "killed before grace expired"
+    );
+    assert!(
+        killed.load(Ordering::SeqCst),
+        "force kill must finish before returning"
+    );
+}
 
+#[tokio::test]
+async fn vibe_usage_probe_timeout_calls_process_guard_kill() {
+    let data_dir = temp_data_dir("vibe-usage-guard-kill");
     let vibe_killed = Arc::new(AtomicBool::new(false));
     let vibe_runtime = SilentRuntime {
         killed: vibe_killed.clone(),

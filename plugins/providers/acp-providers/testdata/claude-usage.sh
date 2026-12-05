@@ -5,6 +5,9 @@ while IFS= read -r line; do
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}}\n'
       ;;
     *'"subtype":"get_usage"'*)
+      if [ -f "$CLAUDE_CONFIG_DIR/no-usage-reply" ]; then
+        continue
+      fi
       if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$DISABLE_AUTOUPDATER" != "1" ] || [ "$DISABLE_TELEMETRY" != "1" ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; then
         printf '{"type":"control_response","response":{"subtype":"error","request_id":"req_usage","error":"bad env"}}\n'
       else
@@ -13,3 +16,6 @@ while IFS= read -r line; do
       ;;
   esac
 done
+# Exercise backpressure after EOF: the probe must read more than a pipe buffer.
+dd if=/dev/zero bs=65536 count=64 2>/dev/null || exit 1
+: > "$CLAUDE_CONFIG_DIR/probe-finished"
