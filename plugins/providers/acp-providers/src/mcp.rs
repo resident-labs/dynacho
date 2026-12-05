@@ -152,16 +152,44 @@ where
     H: Host + 'static,
     F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
 {
-    let Some((host, registry)) = resolve() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "sandbox_mcp_unavailable" })),
-        );
+    let trace_list = tracing::enabled!(target: "dyna_acp_cli", tracing::Level::DEBUG)
+        && body["method"] == "tools/list";
+    let (reply, setup_pending) = if let Some((host, registry)) = resolve() {
+        let entered = bearer(&headers).and_then(|token| registry.enter_cli(&sid, token));
+        let (auth, _guard) = entered.unzip();
+        let setup_pending = auth.as_ref().map(|auth| auth.owner.is_none());
+        let reply = handle_mcp(&*host, &sid, auth.map(Caller::Cli), body).await;
+        (reply, setup_pending)
+    } else {
+        (
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "sandbox_mcp_unavailable" })),
+            ),
+            None,
+        )
     };
-    let entered = bearer(&headers).and_then(|token| registry.enter_cli(&sid, token));
-    let (auth, _guard) = entered.unzip();
-    let auth = auth.map(Caller::Cli);
-    handle_mcp(&*host, &sid, auth, body).await
+    if trace_list {
+        trace_cli_tools_list(&sid, &reply, setup_pending);
+    }
+    reply
+}
+
+fn trace_cli_tools_list(
+    session_id: &str,
+    (status, Json(reply)): &(StatusCode, Json<Value>),
+    setup_pending: Option<bool>,
+) {
+    let tools = reply["result"]["tools"].as_array();
+    tracing::debug!(
+        target: "dyna_acp_cli",
+        session_id,
+        http_status = status.as_u16(),
+        ?setup_pending,
+        tool_count = ?tools.map(Vec::len),
+        has_session = ?tools.map(|tools| tools.iter().any(|tool| tool["name"] == "session")),
+        "CLI tools/list reply"
+    );
 }
 
 pub(crate) fn boxed_router<H, F>(resolve: F) -> Router

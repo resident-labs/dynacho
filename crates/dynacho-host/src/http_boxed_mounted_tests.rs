@@ -508,7 +508,8 @@ async fn mount_fixture(
         let binary = data.path().join("fake-acp");
         std::fs::write(&binary, script)?;
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
-        file.plugins.agent_cli.agy_binary = Some(binary);
+        file.plugins.agent_cli.agy_binary = Some(binary.clone());
+        file.plugins.agent_cli.vibe_binary = Some(binary);
     }
     let config = ResolvedConfig::resolve(&args, file, None)?;
     let host = DynachoHost::boot(&config).await?;

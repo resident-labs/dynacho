@@ -50,7 +50,15 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         owner: None,
         telemetry: only_local.then(Arc::default),
     };
-    Ok((servers, state.mcp_registry.begin_launch(session_id, auth)?))
+    let pending = state.mcp_registry.begin_launch(session_id, auth)?;
+    tracing::debug!(
+        target: "dyna_acp_cli",
+        session_id,
+        direct_tool = ?direct_tool,
+        local_descriptor = only_local || local.as_ref().is_some_and(|local| servers.contains(local)),
+        "prepared CLI launch"
+    );
+    Ok((servers, pending))
 }
 
 async fn narrow_exclusions<H: Host + ?Sized>(

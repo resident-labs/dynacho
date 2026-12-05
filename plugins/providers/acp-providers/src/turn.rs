@@ -495,8 +495,13 @@ async fn launch_session<'a, H: Host + ?Sized>(
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
-    let (mcp_servers, pending) =
-        crate::mcp_launch::prepare(state, host, vendor, (sid, launch.direct_tool), bearer).await?;
+    let launch_span =
+        tracing::debug_span!(target: "dyna_acp_cli", "cli_launch", resume = resume.is_some());
+    let (mcp_servers, pending) = tracing::Instrument::instrument(
+        crate::mcp_launch::prepare(state, host, vendor, (sid, launch.direct_tool), bearer),
+        launch_span,
+    )
+    .await?;
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
             let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers, resume);
