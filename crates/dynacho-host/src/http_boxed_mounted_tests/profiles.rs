@@ -93,6 +93,12 @@ impl Control {
                         "missing {name}"
                     );
                 }
+                let code = req
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name == "code_exec")
+                    .unwrap();
+                assert_linux_languages(&code.parameters);
                 answer(NORMAL)
             }
             _ => Err(fixture_error("unexpected profile fixture completion")),
@@ -108,12 +114,24 @@ fn assert_only_code(req: &CompleteReq) {
     assert_eq!(req.tools.len(), 1);
     let tool = &req.tools[0];
     assert_eq!(tool.name, "code_exec");
+    assert_linux_languages(&tool.parameters);
     assert!(tool.description.contains("- history:"));
     assert!(tool.description.contains("tools.describe"));
     assert!(
         !req.messages.iter().any(|message| {
             message.role == "system" && message.content.contains("tools.describe")
         })
+    );
+}
+
+fn assert_linux_languages(schema: &Value) {
+    assert_eq!(
+        schema["required"],
+        json!(["code", "description", "language"])
+    );
+    assert_eq!(
+        schema["properties"]["language"]["enum"],
+        json!(["js", "sh"])
     );
 }
 

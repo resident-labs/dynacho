@@ -6,6 +6,9 @@ use crate::host::Host;
 use crate::state::JobsState;
 use crate::tests::mock_host::{MockHost, rig, tool};
 
+#[cfg(feature = "native")]
+mod declaration;
+
 fn decoded_source(script: &str) -> String {
     let encoded = script
         .split("printf %s ")
@@ -64,6 +67,10 @@ async fn boxed_tools_issue_only_a_digest_and_revoke_after_background_completion(
     assert_eq!(host.boxed_tools_calls()[0].1["bearer_sha256"], DIGEST);
     assert_eq!(host.boxed_tools_calls()[0].1["session_id"], "s1");
     assert_eq!(&host.boxed_tools_calls()[0].1["run_id"], id.as_str());
+    assert_eq!(
+        host.boxed_tools_calls()[0].1["excluded_tools"],
+        json!(["code_exec", "run_command"])
+    );
     let shells = host.shells();
     let script = decoded_source(&shells[1]);
     assert!(script.starts_with("export DYNA_BOXED_TOOLS_URL="));
@@ -360,6 +367,35 @@ async fn host_fallback_never_receives_a_boxed_tools_grant() {
             .iter()
             .all(|(method, _)| method != "issue_boxed_run")
     );
+}
+
+#[tokio::test]
+async fn sandbox_invocation_accepts_explicit_languages_and_legacy_aliases() {
+    for (language, code) in [
+        ("js", "return 1;"),
+        ("javascript", "return 1;"),
+        ("sh", "echo ok"),
+        ("shell", "echo ok"),
+        ("bash", "echo ok"),
+    ] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        host.finish_on_start(0, "ok");
+        let res = tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({"code": code, "language": language}),
+        )
+        .await;
+        assert!(res.ok, "{language}: {}", res.output);
+        let script = decoded_source(&host.shells()[0]);
+        if matches!(language, "js" | "javascript") {
+            assert_eq!(decoded_source(&script), sandbox_codemode::node_source(code));
+        } else {
+            assert_eq!(script, code);
+        }
+    }
 }
 
 #[tokio::test]
