@@ -212,7 +212,7 @@ async fn assert_other_caller_cannot_read(
         "issue_boxed_run",
         json!({
             "session_id": outsider, "run_id": "other-run", "ttl_ms": 10_000,
-            "bearer_sha256": format!("{:x}", Sha256::digest(BEARER)), "excluded_tools": []
+            "bearer_sha256": format!("{:x}", Sha256::digest(BEARER)), "excluded_tools": ["code_exec", "run_command"]
         }),
     )
     .await?;

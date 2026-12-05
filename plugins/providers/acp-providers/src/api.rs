@@ -65,6 +65,14 @@ pub async fn dispatch<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         boxed_mcp::AVAILABLE => encode(&state.boxed_mcp_base_url.is_some()),
+        boxed_mcp::TOOL_EXCLUSIONS => {
+            #[derive(serde::Deserialize)]
+            struct SessionReq {
+                session_id: String,
+            }
+            let SessionReq { session_id } = decode(input)?;
+            encode(&state.mcp_registry.boxed_tool_exclusions(&session_id))
+        }
         boxed_mcp::ISSUE => {
             let base_url = state.boxed_mcp_base_url.as_deref().ok_or_else(|| {
                 HostError::new("boxed_mcp_unavailable", "boxed MCP is not configured")

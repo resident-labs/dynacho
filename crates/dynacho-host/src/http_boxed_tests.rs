@@ -54,7 +54,7 @@ async fn boot_boxed_host() -> (tempfile::TempDir, DynachoHost) {
 fn grant_request(bearer: &str) -> Value {
     json!({
         "session_id": "s1", "run_id": "r1", "ttl_ms": 10_000,
-        "bearer_sha256": format!("{:x}", Sha256::digest(bearer)), "excluded_tools": [],
+        "bearer_sha256": format!("{:x}", Sha256::digest(bearer)), "excluded_tools": ["code_exec", "run_command"],
     })
 }
 
@@ -83,7 +83,13 @@ async fn boxed_mcp_uses_only_the_box_listener_and_never_accepts_browser_control(
         json!({"url": format!("{BOXED_URL}{RUN_PATH}")})
     );
     for prefix in ["/owner/service", "/sessions/s1/service"] {
-        for method in ["issue_boxed_run", "revoke_boxed_run", "%72evoke_boxed_run"] {
+        for method in [
+            "issue_boxed_run",
+            "revoke_boxed_run",
+            "%72evoke_boxed_run",
+            "boxed_tool_exclusions",
+            "%62oxed_tool_exclusions",
+        ] {
             let path = format!("{prefix}/{SERVICE}/{method}");
             assert_eq!(
                 post(&public, &path, "owner-token", grant_request(BEARER))

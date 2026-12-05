@@ -131,20 +131,24 @@ pub(crate) async fn run_job(
     host: &dyn Host,
     spec: RunSpec<'_>,
 ) -> Result<InvokeToolRes, HostError> {
-    let RunSpec {
-        session_id,
-        require_sandbox,
-        args,
-        script,
-        kind,
-    } = spec;
+    let session_id = spec.session_id;
+    let args = spec.args;
+    let kind = spec.kind;
     check_capacity(host, session_id).await?;
-    let spec = LaunchSpec {
-        require_sandbox,
-        cwd: args.cwd,
-        script,
-    };
     let started_ms = host.now_ms();
+    let spec = LaunchSpec {
+        require_sandbox: spec.require_sandbox,
+        cwd: args.cwd,
+        script: spec.script,
+        #[cfg(any(feature = "native", test))]
+        boxed_tool_exclusions: if kind == JobKind::BoxedScript {
+            Some(crate::boxed_tools::tool_exclusions(host, session_id).await?)
+        } else {
+            None
+        },
+        #[cfg(not(any(feature = "native", test)))]
+        boxed_tool_exclusions: None,
+    };
     let mut job = Job {
         id: state.next_id(started_ms),
         session_id: session_id.to_owned(),
@@ -202,6 +206,8 @@ pub(crate) async fn launch(
     spec: &LaunchSpec,
     resumed: bool,
 ) -> Result<Launch, HostError> {
+    #[cfg(any(feature = "native", test))]
+    let boxed_exclusions = spec.boxed_exclusions(job.kind)?;
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if !prepare_sandbox(host, job, spec.require_sandbox, resumed).await? {
@@ -224,13 +230,13 @@ pub(crate) async fn launch(
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     #[cfg(any(feature = "native", test))]
-    let attempt = if job.kind == JobKind::BoxedScript {
+    let attempt = if let Some(exclusions) = boxed_exclusions {
         let Some((credential, until)) =
             crate::boxed_tools::bootstrap(host, job, place, &dir).await?
         else {
             return Ok(Launch::TimedOut);
         };
-        Some((credential, until, script))
+        Some((credential, until, script, exclusions))
     } else {
         None
     };
@@ -318,7 +324,12 @@ async fn claim_launch(
     job: &Job,
     dir: &str,
     resumed: bool,
-    #[cfg(any(feature = "native", test))] attempt: Option<(shell::BoxedBootstrap, i64, &str)>,
+    #[cfg(any(feature = "native", test))] attempt: Option<(
+        shell::BoxedBootstrap,
+        i64,
+        &str,
+        &[String],
+    )>,
 ) -> Result<Claim, HostError> {
     let _hold = host.gate().hold().await;
     let Some(mut row) = get_job(host, &job.id).await? else {
@@ -332,7 +343,7 @@ async fn claim_launch(
         return Ok(Claim::TimedOut);
     }
     #[cfg(any(feature = "native", test))]
-    let boxed_script = if let Some((credential, until, script)) = attempt {
+    let boxed_script = if let Some((credential, until, script, exclusions)) = attempt {
         let now = host.now_ms();
         if row.timed_out(now) {
             return Ok(Claim::TimedOut);
@@ -340,7 +351,7 @@ async fn claim_launch(
         if now >= until {
             return Err(crate::boxed_tools::bootstrap_error());
         }
-        Some(crate::boxed_tools::issue(host, job, credential, script).await?)
+        Some(crate::boxed_tools::issue(host, job, credential, script, exclusions).await?)
     } else {
         None
     };

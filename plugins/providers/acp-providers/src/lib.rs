@@ -41,7 +41,11 @@ pub use vendor::{
 pub use vibe::VibeVendor;
 
 pub fn is_boxed_mcp_control(service: &str, method: &str) -> bool {
-    service == SERVICE && matches!(method, boxed_mcp::ISSUE | boxed_mcp::REVOKE)
+    service == SERVICE
+        && matches!(
+            method,
+            boxed_mcp::TOOL_EXCLUSIONS | boxed_mcp::ISSUE | boxed_mcp::REVOKE
+        )
 }
 
 #[derive(Debug, Clone, Default)]

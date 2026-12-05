@@ -149,17 +149,17 @@ pub(crate) struct McpRegistry {
 }
 
 impl McpRegistry {
-    pub(crate) fn issue_boxed(
-        &self,
-        base_url: &str,
-        mut input: IssueReq,
-    ) -> Result<Grant, HostError> {
-        let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
-        if let Some(auth) = sessions.get(&input.run.session_id) {
-            input
-                .excluded_tools
-                .extend(auth.excluded_tools.iter().cloned());
-        }
+    pub(crate) fn boxed_tool_exclusions(&self, session_id: &str) -> Vec<String> {
+        self.sessions
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(session_id)
+            .map_or_else(Vec::new, |auth| auth.excluded_tools.clone())
+    }
+
+    pub(crate) fn issue_boxed(&self, base_url: &str, input: IssueReq) -> Result<Grant, HostError> {
+        // Serialize with remove(), but issue from the saved policy, not the current CLI.
+        let _sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
         self.boxed.issue(base_url, input)
     }
 

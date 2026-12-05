@@ -3,7 +3,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
 use crate::host::Host;
-use crate::tests::mock_host::{rig, tool};
+use crate::state::JobsState;
+use crate::tests::mock_host::{MockHost, rig, tool};
 
 fn decoded_source(script: &str) -> String {
     let encoded = script
@@ -110,55 +111,147 @@ async fn malformed_credential_bootstrap_output_is_never_reflected() {
     );
 }
 
+async fn interrupt_boxed_launch(
+    state: &JobsState,
+    host: &std::sync::Arc<MockHost>,
+    step: &'static str,
+) -> String {
+    let pause = host.pause_next(step);
+    let run = tool(
+        (state, host),
+        "s1",
+        "code_exec",
+        json!({"code": "return 1"}),
+    );
+    let message = async {
+        pause.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (result, ()) = tokio::join!(run, message);
+    assert!(
+        result
+            .output
+            .contains("Your parent root sent you a message")
+    );
+    let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+        .await
+        .unwrap();
+    let id = jobs[0].id.clone();
+    assert!(host.row(&id)["dir"].is_null());
+    assert!(host.row(&id)["launch"].is_object());
+    assert!(host.started().is_empty());
+    id
+}
+
 #[tokio::test(start_paused = true)]
-async fn an_interrupted_boxed_launch_resumes_once_with_a_fresh_grant() {
-    for step in ["server.listen(", "issue_boxed_run"] {
+async fn an_interrupted_boxed_launch_resumes_once_with_fresh_credentials_and_admitted_policy() {
+    for (step, policy, expected) in [
+        (
+            "server.listen(",
+            &["post", "github_*"][..],
+            json!(["code_exec", "run_command", "post", "github_*"]),
+        ),
+        (
+            "issue_boxed_run",
+            &[][..],
+            json!(["code_exec", "run_command"]),
+        ),
+    ] {
         let (state, host) = rig();
         host.set_sandbox("box-a");
         host.set_boxed_tools_digest(&"0".repeat(64));
-        let pause = host.pause_next(step);
-        let run = tool(
-            (&state, &host),
-            "s1",
-            "code_exec",
-            json!({"code": "return 1"}),
-        );
-        let message = async {
-            pause.entered.notified().await;
-            host.set_interrupt("Your parent root");
-        };
-        let (result, ()) = tokio::join!(run, message);
-        assert!(
-            result
-                .output
-                .contains("Your parent root sent you a message")
-        );
-        let jobs = crate::store::session_jobs(host.as_ref(), "s1")
-            .await
-            .unwrap();
-        let id = &jobs[0].id;
+        host.set_boxed_tool_exclusions(policy);
+        let id = interrupt_boxed_launch(&state, &host, step).await;
         let before = host.boxed_tools_calls();
         assert_eq!(before.last().unwrap().0, "revoke_boxed_run");
         assert_eq!(before.len(), if step == "issue_boxed_run" { 2 } else { 1 });
-        assert!(host.row(id)["dir"].is_null());
-        assert!(host.row(id)["launch"].is_object());
-        assert!(host.started().is_empty());
-        host.set_boxed_tools_digest(&"1".repeat(64));
-        crate::poll::poll(host.as_ref(), id).await.unwrap();
-        assert_eq!(host.started(), std::slice::from_ref(id));
-        assert!(host.row(id)["launch"].is_null());
-        assert_eq!(host.boxed_tools_calls()[before.len()].0, "issue_boxed_run");
         assert_eq!(
-            host.boxed_tools_calls()[before.len()].1["bearer_sha256"],
-            "1".repeat(64)
+            host.row(&id)["launch"]["boxed_tool_exclusions"],
+            json!(policy)
         );
+        host.set_boxed_tool_exclusions(&["history"]);
+        host.set_boxed_tools_digest(&"1".repeat(64));
+        crate::poll::poll(host.as_ref(), &id).await.unwrap();
+        assert_eq!(host.started(), std::slice::from_ref(&id));
+        assert!(host.row(&id)["launch"].is_null());
+        let calls = host.boxed_tools_calls();
+        let issued = &calls[before.len()];
+        assert_eq!(issued.0, "issue_boxed_run");
+        assert_eq!(issued.1["bearer_sha256"], "1".repeat(64));
+        assert_eq!(issued.1["excluded_tools"], expected);
         assert!(host.kills().is_empty());
-        host.finish_job(id, 0, "finished");
-        crate::poll::poll(host.as_ref(), id).await.unwrap();
-        crate::poll::poll(host.as_ref(), id).await.unwrap();
+        host.finish_job(&id, 0, "finished");
+        crate::poll::poll(host.as_ref(), &id).await.unwrap();
+        crate::poll::poll(host.as_ref(), &id).await.unwrap();
         assert_eq!(host.notices().len(), 1);
-        assert_eq!(host.started(), std::slice::from_ref(id));
+        assert_eq!(host.started(), std::slice::from_ref(&id));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_message_during_boxed_policy_lookup_still_interrupts_launch() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.set_boxed_tools_digest(&"0".repeat(64));
+    let started = host.now_ms();
+    let lookup = host.pause_next("boxed_tool_exclusions");
+    let (result, ()) = tokio::join!(
+        tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({"code": "return 1"})
+        ),
+        async {
+            lookup.entered.notified().await;
+            assert_eq!(host.row_count(), 0);
+            host.set_interrupt("Your parent root");
+            host.advance(1);
+            lookup.resume.notify_one();
+        },
+    );
+    assert!(
+        result
+            .output
+            .contains("Your parent root sent you a message")
+    );
+    assert_eq!(host.interrupt_calls()[0]["since_ms"], started);
+    assert!(host.shells().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_boxed_launch_without_saved_policy_fails_without_issuing() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.set_boxed_tools_digest(&"0".repeat(64));
+    let id = interrupt_boxed_launch(&state, &host, "server.listen(").await;
+    let mut row = host.row(&id);
+    assert_eq!(
+        row["launch"]
+            .as_object_mut()
+            .unwrap()
+            .remove("boxed_tool_exclusions"),
+        Some(json!([]))
+    );
+    host.put_row(&id, row);
+    let shells = host.shells();
+    for _ in 0..2 {
+        crate::poll::poll(host.as_ref(), &id).await.unwrap();
+    }
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert!(host.started().is_empty());
+    assert_eq!(host.shells(), shells);
+    assert!(
+        host.boxed_tools_calls()
+            .iter()
+            .all(|(method, _)| method != "issue_boxed_run")
+    );
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("without its original tool restrictions")
+    );
 }
 
 #[tokio::test(start_paused = true)]
