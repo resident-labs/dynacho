@@ -206,6 +206,7 @@ fn the_base_names_only_tools_dynacho_registers() {
         "endTurn",
         "skill",
         "/box/cache",
+        "/box/shared",
         "GiB",
         " box",
         " rg",
