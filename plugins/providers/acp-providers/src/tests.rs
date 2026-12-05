@@ -34,6 +34,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
 mod acp_quota;
+mod cli_codemode;
 mod agy;
 mod agy_quota_warning;
 mod attachments;
@@ -67,6 +68,9 @@ struct FakeHost {
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
+    mcp_server_override: Mutex<Option<Vec<Value>>>,
+    mcp_exclusions: Mutex<Vec<String>>,
+    acp_selection: Mutex<Option<Result<Value, HostError>>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -106,6 +110,9 @@ impl FakeHost {
             boxed_call_reply: Mutex::new(None),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
+            mcp_server_override: Mutex::new(None),
+            mcp_exclusions: Mutex::new(Vec::new()),
+            acp_selection: Mutex::new(None),
             pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
@@ -444,12 +451,26 @@ impl Host for FakeHost {
             }
             return Box::pin(async move { Ok(out) });
         }
+        if topic == dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION {
+            let selection = self.acp_selection.lock().unwrap().clone();
+            return Box::pin(async move {
+                let mut out = data;
+                if let Some(response) = selection {
+                    out["selection"] = response?;
+                }
+                Ok(out)
+            });
+        }
         if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
             let mut out = data;
+            if let Some(servers) = self.mcp_server_override.lock().unwrap().clone() {
+                out["servers"] = json!(servers);
+            }
             let extra = self.extra_mcp_servers.lock().unwrap().clone();
             if let Some(servers) = out.get_mut("servers").and_then(Value::as_array_mut) {
                 servers.extend(extra);
             }
+            out["exclude_sandbox_tools"] = json!(*self.mcp_exclusions.lock().unwrap());
             return Box::pin(async move { Ok(out) });
         }
         if topic == nacho_contracts::topics::AGENT_PRE_MODEL {
@@ -472,6 +493,7 @@ struct FakeVendor {
     id: String,
     mid_turn_steer: bool,
     use_prompt_meta: bool,
+    capabilities: Vec<ProviderCapability>,
 }
 
 impl FakeVendor {
@@ -480,6 +502,7 @@ impl FakeVendor {
             id: id.to_owned(),
             mid_turn_steer,
             use_prompt_meta: true,
+            capabilities: vec![ProviderCapability::Preferred],
         })
     }
 
@@ -488,6 +511,7 @@ impl FakeVendor {
             id: id.to_owned(),
             mid_turn_steer: false,
             use_prompt_meta: false,
+            capabilities: vec![ProviderCapability::Preferred],
         })
     }
 }
@@ -501,7 +525,7 @@ impl AcpVendor for FakeVendor {
             service: SERVICE.to_owned(),
             runtime_id: Some(crate::manifest::RUNTIME_ID.to_owned()),
             auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
-            capabilities: vec![ProviderCapability::Preferred],
+            capabilities: self.capabilities.clone(),
         }
     }
 
@@ -579,6 +603,7 @@ struct FakeAcpLog {
     permission_reply: tokio::sync::Notify,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     new_rpc_error: Option<Value>,
+    native_session_ids: Mutex<VecDeque<String>>,
     resume_rpc_error: Option<Value>,
     model_rpc_error: Mutex<Option<Value>>,
     agent_rpc_error: Option<Value>,
@@ -648,10 +673,11 @@ async fn run_fake_acp(
         match method.as_str() {
             "initialize" => fake_response(&mut writer, id, json!({"ok":true}), None).await,
             "session/new" => {
+                let native = log.native_session_ids.lock().unwrap().pop_front().unwrap_or_else(|| "acp_1".to_owned());
                 fake_response(
                     &mut writer,
                     id,
-                    json!({"sessionId":"acp_1"}),
+                    json!({"sessionId":native}),
                     log.new_rpc_error.as_ref(),
                 )
                 .await

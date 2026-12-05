@@ -501,12 +501,10 @@ async fn build_agent_cli(
         .unwrap_or("127.0.0.1:0");
     let bound = bind_sandbox_mcp_listener(bind_addr).await;
     let binding = bound.as_ref().map(|(_, addr)| *addr).map_err(Clone::clone);
-    let plugin = Arc::new(DynaAgentCliNativePlugin::new(
-        data_dir.clone(),
-        vendors,
-        process_runtime,
-        binding,
-    ));
+    let plugin = Arc::new(
+        DynaAgentCliNativePlugin::new(data_dir.clone(), vendors, process_runtime, binding)
+            .with_required_rooms_admission(),
+    );
     let sandbox_mcp_shutdown = match bound {
         Ok((listener, _)) => {
             let (tx, rx) = tokio::sync::oneshot::channel();
