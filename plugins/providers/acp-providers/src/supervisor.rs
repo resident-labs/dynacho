@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::client::SessionClient;
 use crate::host::{Host, HostError, call_json, call_void, kv_delete, kv_get, kv_put};
 use crate::manifest::{ACCOUNTS_SERVICE, NS};
+use crate::mcp::McpRegistry;
 use crate::session_binding;
 
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -248,6 +249,7 @@ impl Supervisor {
         &self,
         host: &H,
         req: ResetAccountConversationReq,
+        registry: &McpRegistry,
     ) -> Result<(), HostError> {
         let live = self.get(&req.session_id);
         if let Some(live) = &live {
@@ -281,6 +283,7 @@ impl Supervisor {
         } else {
             live.as_ref().map(ManagedSession::owner)
         };
+        registry.retire_cli(&req.session_id, owner.as_ref())?;
         if let Some(owner) = &owner {
             session_binding::abandon(host, &req.session_id, owner).await?;
         }

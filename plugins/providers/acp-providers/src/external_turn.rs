@@ -38,6 +38,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     host: &H,
     req: ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
+    let direct_tool = crate::tool_admission::direct_tool(state, host, &req).await?;
     let input = TurnLaunchInput {
         session_id: &req.session_id,
         turn_id: req.turn_id,
@@ -46,6 +47,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         prompt: &req.prompt,
         account_id: req.model_config.account_id.as_deref(),
         system_prompt: req.system_prompt.as_deref().unwrap_or_default(),
+        direct_tool: direct_tool.as_deref(),
     };
     session_binding::record_prompt(
         host,
