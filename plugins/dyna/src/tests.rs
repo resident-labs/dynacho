@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use dyna_session_contracts::{
@@ -99,11 +99,65 @@ struct FakeHost {
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
+    barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    timeline: Mutex<Vec<String>>,
+    deliver_post_hook: Mutex<Option<Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>>>,
+}
+
+#[derive(Default)]
+struct Barrier {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 impl FakeHost {
     fn set_now_ms(&self, ms: i64) {
         *self.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
+    }
+
+    fn barrier(&self, key: &str) -> Arc<Barrier> {
+        let barrier = Arc::new(Barrier::default());
+        self.barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), Arc::clone(&barrier));
+        barrier
+    }
+
+    async fn wait_at_barrier(&self, key: &str) {
+        let barrier = self
+            .barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        let Some(barrier) = barrier else {
+            return;
+        };
+        let released = barrier.release.notified();
+        barrier.entered.notify_one();
+        released.await;
+    }
+
+    fn mark(&self, event: String) {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+    }
+
+    fn has_marked(&self, event: &str) -> bool {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|e| e == event)
+    }
+
+    fn marks(&self) -> Vec<String> {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn add_resp_hold(&self, session_id: &str, kind: &str, id: &str, label: &str) {
@@ -545,7 +599,15 @@ impl FakeHost {
         self.handler_calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((svc.to_owned(), input));
+            .push((svc.to_owned(), input.clone()));
+        let hook = self
+            .deliver_post_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hook) = hook.as_ref() {
+            return hook(&input);
+        }
+        drop(hook);
         self.handler_results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -602,6 +664,8 @@ impl FakeHost {
 
     fn log_append(&self, input: Value) -> Result<Value, HostError> {
         let req: LogAppendReq = decode(input)?;
+        let id = req.data.get("id").and_then(Value::as_str).unwrap_or("");
+        self.mark(format!("append:{id}"));
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let list = guard.entry(req.stream).or_default();
         let cur = list.last().map_or(0, |e| e.seq);
@@ -688,8 +752,10 @@ impl Host for FakeHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        let res = self.handle(service, method, input);
-        Box::pin(async move { res })
+        Box::pin(async move {
+            self.wait_at_barrier(&format!("{service}.{method}")).await;
+            self.handle(service, method, input)
+        })
     }
 
     fn emit<'a>(
@@ -701,6 +767,7 @@ impl Host for FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((topic.to_owned(), data));
+        self.mark(format!("emit:{topic}"));
         Box::pin(async { Ok(()) })
     }
 
@@ -709,7 +776,30 @@ impl Host for FakeHost {
         topic: &'a str,
         data: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        let res = if topic == TOPIC_APPROVAL_CHECK {
+        Box::pin(async move {
+            self.wait_at_barrier(&format!("topic:{topic}")).await;
+            self.intercept(topic, data)
+        })
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.now_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(1_700_000_000_000)
+    }
+
+    fn spawn_wake(&self, room_id: String, session_id: String) {
+        self.wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((room_id, session_id));
+    }
+}
+
+impl FakeHost {
+    fn intercept(&self, topic: &str, data: Value) -> Result<Value, HostError> {
+        if topic == TOPIC_APPROVAL_CHECK {
             match &self.ops_submit {
                 Some(hook) => hook(data),
                 None => Ok(data),
@@ -756,22 +846,7 @@ impl Host for FakeHost {
             }
         } else {
             Ok(data)
-        };
-        Box::pin(async move { res })
-    }
-
-    fn now_ms(&self) -> i64 {
-        self.now_ms
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unwrap_or(1_700_000_000_000)
-    }
-
-    fn spawn_wake(&self, room_id: String, session_id: String) {
-        self.wakes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((room_id, session_id));
+        }
     }
 }
 
@@ -1662,6 +1737,8 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 
 mod account_switch;
 mod client_id;
+mod close_races;
+mod close_wake;
 mod commands;
 mod dm_home;
 mod escalate_replies;

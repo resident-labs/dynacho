@@ -36,6 +36,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 mod acp_and_turn;
 mod acp_quota;
 mod cli_codemode;
+mod cold_cancel;
 mod agy;
 mod agy_quota_warning;
 mod attachments;
@@ -621,6 +622,7 @@ struct FakeAcpLog {
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
     prompt_gate: Option<Arc<tokio::sync::Notify>>,
+    new_gate: Option<Arc<ToolInvokeGate>>,
     ask_permissions: Mutex<Vec<Value>>,
 }
 
@@ -656,6 +658,15 @@ fn fake_acp_factory(log: Arc<FakeAcpLog>) -> ClientFactory {
     })
 }
 
+async fn hold_new_session(log: &FakeAcpLog) {
+    let Some(gate) = &log.new_gate else {
+        return;
+    };
+    let released = gate.release.notified();
+    gate.entered.notify_one();
+    released.await;
+}
+
 async fn run_fake_acp(
     reader: tokio::io::DuplexStream,
     mut writer: tokio::io::DuplexStream,
@@ -683,6 +694,7 @@ async fn run_fake_acp(
         match method.as_str() {
             "initialize" => fake_response(&mut writer, id, json!({"ok":true}), None).await,
             "session/new" => {
+                hold_new_session(&log).await;
                 let native = log.native_session_ids.lock().unwrap().pop_front().unwrap_or_else(|| "acp_1".to_owned());
                 fake_response(
                     &mut writer,
