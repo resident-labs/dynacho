@@ -22,7 +22,7 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     let url = state
         .mcp_addr
         .map(|addr| format!("http://{addr}/mcp/{session_id}/sandbox"));
-    let mut local = url.as_ref().map(|url| {
+    let local = url.as_ref().map(|url| {
         json!({
             "name": "sandbox",
             "type": "http",
@@ -41,11 +41,6 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     } else {
         ordinary_servers(host, payload).await
     };
-    if let (Some(url), Some(local)) = (url, local.as_mut())
-        && vendor.provider().id == crate::vibe::PROVIDER_ID
-    {
-        tag_vibe_catalog(local, &mut servers, &url, direct_tool.is_some());
-    }
     let only_local = local
         .as_ref()
         .is_some_and(|local| servers.as_slice() == std::slice::from_ref(local));
@@ -66,21 +61,21 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         local_descriptor = only_local || local.as_ref().is_some_and(|local| servers.contains(local)),
         "prepared CLI launch"
     );
+    if let (Some(url), Some(local)) = (url.as_deref(), local.as_ref())
+        && vendor.provider().id == crate::vibe::PROVIDER_ID
+    {
+        tag_vibe_catalog(local, &mut servers, url, direct_tool.is_some());
+    }
     Ok((servers, pending))
 }
 
-fn tag_vibe_catalog(local: &mut Value, servers: &mut [Value], url: &str, codemode: bool) {
+fn tag_vibe_catalog(local: &Value, servers: &mut [Value], url: &str, codemode: bool) {
     let catalog = if codemode { "codemode" } else { "ordinary" };
     let tagged_url = Value::from(format!("{url}?catalog={catalog}"));
-    let mut tagged = false;
     for server in servers {
         if server == local {
             server["url"] = tagged_url.clone();
-            tagged = true;
         }
-    }
-    if tagged {
-        local["url"] = tagged_url;
     }
 }
 
