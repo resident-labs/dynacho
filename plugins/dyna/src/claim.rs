@@ -231,6 +231,19 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
         schedule_batch_wake(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
+    let profile_name = sess.profile.clone();
+    drop(rt);
+    if crate::availability::defer_start(state, host, room_id, session_id, &profile_name).await? {
+        return Ok(None);
+    }
+    let rt = load_session(state, host, room_id, session_id).await?;
+    if meta.paused
+        || rt.value.paused
+        || rt.value.active_turn.is_some()
+        || !has_pending_wake(&rt.value)
+    {
+        return Ok(None);
+    }
     claim_fresh_turn(
         host,
         &tree,

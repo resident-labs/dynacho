@@ -88,6 +88,8 @@ pub(crate) struct SessionRuntime {
     pub continuation: Option<crate::account_switch::Continuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_model_cache: Option<PreModelDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_wait: Option<crate::availability::AvailabilityWait>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

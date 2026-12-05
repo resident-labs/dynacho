@@ -5,6 +5,7 @@ mod acp_admission;
 mod activity;
 mod api;
 mod attachments;
+mod availability;
 mod claim;
 mod closed_turn;
 mod commands;

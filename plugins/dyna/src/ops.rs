@@ -501,10 +501,20 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
     let mut sessions = Vec::with_capacity(room_tree.sessions.len());
     for session in room_tree.sessions.values() {
         let busy = standing(host, &session.id).await?.busy;
+        let runtime = crate::store::get_kv::<_, crate::models::SessionRuntime>(
+            host,
+            crate::store::NS_SESS,
+            &crate::store::sess_key(&session.id),
+        )
+        .await?;
+        let deferred_until_ms = runtime
+            .and_then(|runtime| runtime.availability_wait)
+            .map(|wait| wait.retry_at_ms);
         sessions.push(SessionSummary {
             depth: tree.depth(&session.id),
             busy,
             session: session.clone(),
+            deferred_until_ms,
         });
     }
     Ok(ListSessionsRes {

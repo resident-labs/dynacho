@@ -16,6 +16,11 @@ pub const TOPIC_SESSION_STEP: &str = "session.step";
 pub const TOPIC_SESSION_TURN_SETTLED: &str = "session.turn_settled";
 pub const TOPIC_ROOMS_TICK: &str = "dyna.rooms.tick";
 pub const TOPIC_ROOMS_BATCH: &str = "dyna.rooms.batch";
+pub const TOPIC_ROOMS_AVAILABILITY: &str = "dyna.rooms.availability";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;
+
+pub fn availability_timer_id(session_id: &str) -> String {
+    format!("{TOPIC_ROOMS_AVAILABILITY}.{session_id}")
+}

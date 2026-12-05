@@ -96,7 +96,7 @@ async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
             },
             steps_executed: 1,
         }));
-    let barrier = host.barrier(&format!("topic:{TOPIC_PROFILES_LOOKUP}"));
+    let barrier = host.barrier_after(&format!("topic:{TOPIC_PROFILES_LOOKUP}"), 2);
 
     let wake = wake::wake_session(&state, &host, &room_id, &worker_id);
     let (wake_res, ()) = tokio::join!(

@@ -338,6 +338,38 @@ async fn a_failed_lookup_starts_the_turn_as_usual() {
 }
 
 #[tokio::test]
+async fn the_retry_timer_a_lift_and_a_new_post_resume_the_session_once() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(timed_quota(host.now_ms() + 600_000));
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+
+    host.set_availability_default(not_deferred());
+    owner_dm(&state, &host, &room_id, &root_id, "still there?").await;
+    queue_turn(&host, &root_id, 1, "done");
+    let (a, b, c) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        wake::wake_session(&state, &host, &room_id, &root_id),
+    );
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+
+    assert_eq!(
+        turn_requests(&host).len(),
+        1,
+        "the timer, the lift and a posting that arrive together start one turn"
+    );
+    assert_eq!(runtime_wait(&host, &root_id).await, Value::Null);
+}
+
+#[tokio::test]
 async fn a_still_spent_limit_keeps_the_earliest_retry_and_starts_nothing() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

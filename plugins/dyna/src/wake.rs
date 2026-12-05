@@ -551,7 +551,9 @@ async fn reconcile_session<H: Host + ?Sized>(
         return reconcile_active(state, host, room_id, &sess.id, active).await;
     }
     if !room_paused && !rt.paused && has_pending_wake(&rt) {
-        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+        if let Some(wait) = &rt.availability_wait {
+            crate::availability::schedule_retry(host, room_id, &sess.id, wait.retry_at_ms).await;
+        } else if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
@@ -570,15 +572,18 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     if let Some(mut rt) = found
         && (rt.active_turn.is_some()
             || !rt.open_deliveries.is_empty()
-            || !rt.replies_owed.is_empty())
+            || !rt.replies_owed.is_empty()
+            || rt.availability_wait.is_some())
     {
         rt.active_turn = None;
         rt.open_deliveries.clear();
         rt.replies_owed.clear();
+        rt.availability_wait = None;
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
     }
     resp::discard_job_holds(host, session_id).await?;
     drop(held);
+    crate::availability::cancel_retry(host, session_id).await;
     state.drop_gate(&sess_key(session_id));
     state.drop_gate(&executor_key(session_id));
     let _ = crate::account_switch::clear_fresh(host, session_id).await;
@@ -869,7 +874,9 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
         return Ok(());
     }
     if has_pending_wake(rt) {
-        if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
+        if let Some(wait) = &rt.availability_wait {
+            crate::availability::schedule_retry(host, room_id, &sess.id, wait.retry_at_ms).await;
+        } else if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
