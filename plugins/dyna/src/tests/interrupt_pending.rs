@@ -164,6 +164,7 @@ async fn seed_binding(rig: &Rig, session_id: &str, room_turn_id: &str, runtime: 
             loop_turn_id: 1,
             route_provider: "mock".into(),
             route_model: "default".into(),
+            acp_direct_tool: None,
             delivery: Delivery::Pending,
             had_prefix: false,
         },

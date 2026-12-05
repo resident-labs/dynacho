@@ -61,6 +61,7 @@ pub enum ProviderCapability {
     Preferred,
     Serves,
     QuotaHandoff,
+    CliCodemodeOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
