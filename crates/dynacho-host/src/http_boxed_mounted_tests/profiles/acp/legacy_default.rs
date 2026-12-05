@@ -45,7 +45,6 @@ async fn mounted_ordinary_cli_profile_accepts_the_registered_default_account() -
     std::fs::create_dir_all(accounts.join("different-account"))?;
     let default_dir = accounts.join(DEFAULT_ACCOUNT_ID);
     assert!(!default_dir.exists());
-    // Startup signs the credential-less fixture out; the mock CLI does not need credentials.
     write_account(
         &mounted,
         SET_ACCOUNT_STATE,

@@ -25,7 +25,6 @@ async fn reconnect_to_reserved_account_is_refused_before_vendor_dispatch() {
     assert!(host.calls.lock().unwrap().is_empty());
     assert!(host.events.lock().unwrap().is_empty());
 
-    // A non-reserved ID reaches FakeVendor's default sign-in handler instead.
     let err = crate::api::dispatch(
         &state,
         &host,
