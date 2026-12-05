@@ -137,14 +137,8 @@ impl AcpVendor for AgyVendor {
         errors::classify_completion(answer)
     }
 
-    fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption> {
-        if let Some(dir) = account_dir
-            && let Some(models) = read_cached_models(dir)
-            && !models.is_empty()
-        {
-            return models;
-        }
-        default_models()
+    fn list_models(&self, _account_dir: Option<&Path>) -> Vec<ModelOption> {
+        Vec::new()
     }
 
     fn system_prompt_meta(&self, system_prompt: &str) -> Option<Value> {
@@ -257,23 +251,4 @@ impl AcpVendor for AgyVendor {
             self.login.cancel_login(&req.attempt_id).await
         })
     }
-}
-
-fn read_cached_models(account_dir: &Path) -> Option<Vec<ModelOption>> {
-    let bytes = std::fs::read(account_dir.join("models.json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-fn default_models() -> Vec<ModelOption> {
-    [
-        ("gemini-3-pro", "Gemini 3 Pro"),
-        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-    ]
-    .into_iter()
-    .map(|(id, label)| ModelOption {
-        id: id.to_owned(),
-        label: Some(label.to_owned()),
-    })
-    .collect()
 }

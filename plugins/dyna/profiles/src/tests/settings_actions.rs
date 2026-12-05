@@ -452,6 +452,38 @@ fn model_picker_handles_custom_value_empty_list_and_provider_switch() {
     );
 }
 
+#[test]
+fn antigravity_profile_keeps_manual_model_id_with_no_catalogue() {
+    let host = FakeHost::new();
+    host.set_account_providers(vec![test_provider(
+        "antigravity",
+        "Antigravity",
+        Some("agent-cli"),
+        vec![],
+    )]);
+    host.set_models("antigravity", vec![]);
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_NEW, json!({})));
+    let g = generation(&ui);
+    assert!(
+        texts(&render(&host, &ui))
+            .iter()
+            .any(|t| t == "No list from this provider; type the model ID")
+    );
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_MODEL,
+        json!({ "generation": g, "value": "gemini-4-neon" }),
+    ));
+    assert!(save(&host, &ui, &[("name", "neon")]));
+    let resolved = call(&host, "resolve", json!({ "name": "neon" })).unwrap();
+    assert_eq!(resolved["model_config"]["model"], "gemini-4-neon");
+    let root = render(&host, &ui);
+    let id = format!("profile-model-{}-antigravity", generation(&ui));
+    assert_eq!(find(&root, "id", &id).unwrap()["label"], "gemini-4-neon");
+}
+
 fn find_matching<'a>(node: &'a Value, matches: &impl Fn(&Value) -> bool) -> Option<&'a Value> {
     if matches(node) {
         return Some(node);
