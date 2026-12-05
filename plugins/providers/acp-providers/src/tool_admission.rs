@@ -7,22 +7,31 @@ use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::RUNTIMES_SERVICE;
 use crate::turn::{AgentCliState, vendor_for};
 
-pub(crate) async fn direct_tool<H: Host + ?Sized>(
+pub(crate) enum TurnAdmission<'a> {
+    Unmanaged(Option<&'a str>),
+    Managed {
+        account_id: &'a str,
+        direct_tool: Option<String>,
+    },
+}
+
+pub(crate) async fn resolve<'a, H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
-    req: &ExternalTurnReq,
-) -> Result<Option<String>, HostError> {
-    if !state.require_rooms_admission {
-        return Ok(None);
-    }
+    req: &'a ExternalTurnReq,
+) -> Result<TurnAdmission<'a>, HostError> {
     let config = &req.model_config;
+    let unmanaged = TurnAdmission::Unmanaged(config.account_id.as_deref());
+    if !state.require_rooms_admission {
+        return Ok(unmanaged);
+    }
     let vendor = vendor_for(state, config.provider.trim())?;
     if !vendor
         .provider()
         .capabilities
         .contains(&ProviderCapability::CliCodemodeOnly)
     {
-        return Ok(None);
+        return Ok(unmanaged);
     }
     let read = AcpToolAdmission {
         session_id: req.session_id.clone(),
@@ -42,12 +51,21 @@ pub(crate) async fn direct_tool<H: Host + ?Sized>(
         ));
     }
     match selection {
-        AcpToolSelection::Unmanaged => Ok(None),
+        AcpToolSelection::Unmanaged => Ok(unmanaged),
         AcpToolSelection::Admitted { direct_tool } => {
+            let account_id = config.account_id.as_deref().ok_or_else(|| {
+                HostError::new(
+                    "acp_admission_mismatch",
+                    "The admitted CLI turn has no account.",
+                )
+            })?;
             if direct_tool.is_some() {
                 require_box(host, &req.session_id).await?;
             }
-            Ok(direct_tool)
+            Ok(TurnAdmission::Managed {
+                account_id,
+                direct_tool,
+            })
         }
         AcpToolSelection::Unresolved => Err(HostError::new(
             "acp_admission_unanswered",

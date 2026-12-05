@@ -120,8 +120,10 @@ async fn matching_pending_turn_cannot_use_a_local_account_fallback() {
     legacy_admission(&host, "one").await;
     let mut admitted = handoff_state::read(&host, "one").await.unwrap().unwrap();
     for (saved, requested) in [
-        ("", None),
-        ("default", Some("default")),
+        ("", Some("")),
+        (" ", Some(" ")),
+        ("default", None),
+        ("default", Some("default ")),
         (" account-a", Some(" account-a")),
     ] {
         admitted.binding.account = saved.into();

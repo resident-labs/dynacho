@@ -1,6 +1,7 @@
 use dyna_accounts_contracts::{PromptDelivery, PromptOutcome, RESET_ACCOUNT_CONVERSATION};
 use dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION;
 use nacho_contracts::agent::ExternalTurnRes;
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 
 use super::mcp_and_accounts::post_mcp;
 use super::*;
@@ -109,6 +110,12 @@ async fn missing_or_failed_authority_does_not_touch_live_prompt_evidence() {
     for (response, code) in [
         (None, "acp_admission_unanswered"),
         (
+            Some(Ok(
+                json!({"selection":{"state":"admitted", "direct_tool":null}}),
+            )),
+            "acp_admission_mismatch",
+        ),
+        (
             Some(Err(HostError::new(
                 "acp_admission_mismatch",
                 "stale record",
@@ -179,7 +186,11 @@ async fn only_capable_composed_dispatches_require_rooms() {
     state.require_rooms_admission = true;
     *host.acp_admission_reply.lock().unwrap() =
         Some(Ok(json!({"selection":{"state":"unmanaged"}})));
-    run(&state, &host, 3).await.unwrap();
+    std::fs::create_dir_all(state.account_dir(PROVIDER, "account-a")).unwrap();
+    turn(&state, &host, (SID, PROVIDER, Some(DEFAULT_ACCOUNT_ID)), 3)
+        .await
+        .unwrap();
+    assert_eq!(state.supervisor.get(SID).unwrap().account_id, "account-a");
     assert_eq!(log.params_for("session/prompt").len(), 3);
     assert!(
         host.calls_to(RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE)

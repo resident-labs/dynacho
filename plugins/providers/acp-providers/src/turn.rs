@@ -25,6 +25,7 @@ use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
 use crate::mcp::{McpRegistry, PendingMcp};
 use crate::supervisor::{DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, save_acp_session};
+use crate::tool_admission::TurnAdmission;
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
 use crate::{sandbox, session_binding};
 
@@ -143,9 +144,8 @@ pub(crate) struct TurnLaunchInput<'a> {
     pub(crate) provider: &'a str,
     pub(crate) model: &'a str,
     pub(crate) prompt: &'a str,
-    pub(crate) account_id: Option<&'a str>,
     pub(crate) system_prompt: &'a str,
-    pub(crate) direct_tool: Option<&'a str>,
+    pub(crate) admission: TurnAdmission<'a>,
 }
 
 pub(crate) async fn resume<H: Host + ?Sized>(
@@ -262,7 +262,15 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     let provider_id = input.provider.trim().to_owned();
     let model = input.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
-    let account_id = resolve_single_account(state, &provider_id, input.account_id);
+    let (account_id, direct_tool) = match input.admission {
+        TurnAdmission::Unmanaged(account) => {
+            (resolve_single_account(state, &provider_id, account), None)
+        }
+        TurnAdmission::Managed {
+            account_id,
+            direct_tool,
+        } => (account_id.to_owned(), direct_tool),
+    };
     let system_prompt = input.system_prompt;
     let prompt_meta = vendor.system_prompt_meta(system_prompt);
     let mcp_bearer = random_hex(24)?;
@@ -273,7 +281,7 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         model: &model,
         system_prompt,
         prompt_meta: prompt_meta.clone(),
-        direct_tool: input.direct_tool,
+        direct_tool: direct_tool.as_deref(),
     };
     let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     let has_session_agent = vendor.session_agent(input.session_id).is_some();

@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, SESSION_BINDING, SessionBindingRes};
 use dyna_acp_providers::agy::PROVIDER_ID;
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 
 use super::*;
 
@@ -206,6 +207,34 @@ async fn mounted_cli_profile_defaults_to_ordinary_without_real_box_or_bridge() -
         assert_ordinary(&list(&launches[0].descriptor).await?);
         mounted.host.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mounted_ordinary_cli_profile_accepts_the_registered_default_account() -> TestResult {
+    let (mounted, mut rx) = mount_case(Case::Normal, true, true, Some(CLI)).await?;
+    let accounts = mounted
+        ._data
+        .path()
+        .join("agent-cli")
+        .join(PROVIDER_ID)
+        .join("accounts");
+    std::fs::create_dir_all(accounts.join("different-account"))?;
+    let default_dir = accounts.join(DEFAULT_ACCOUNT_ID);
+    assert!(!default_dir.exists());
+    add_account(&mounted, DEFAULT_ACCOUNT_ID).await?;
+    configure_cli(&mounted, None).await?;
+    let sid = &mounted.session_id;
+    post(&mounted, sid, HISTORY).await?;
+    let event = settle(&mut rx, sid).await?;
+    assert_eq!(event["outcome"], "completed", "{event}");
+    assert_eq!(event["final_text"], "Fixture answered.");
+    assert_eq!(owner(&mounted, sid).await?.account_id, DEFAULT_ACCOUNT_ID);
+    assert!(default_dir.is_dir());
+    let launches = launches(&mounted, sid)?;
+    assert_eq!(launches.len(), 1);
+    assert_ordinary(&list(&launches[0].descriptor).await?);
+    mounted.host.shutdown().await;
     Ok(())
 }
 
