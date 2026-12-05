@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_void, decode, encode};
 use crate::manifest::{
-    ERR_NEEDS_VM, HOST_FALLBACK_RUNTIME_ID, ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE,
-    TOPIC_TICK, USAGE_PREFIX,
+    ERR_NEEDS_VM, ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX,
 };
-use crate::policy::{MonthlyUsage, PinRecord, RouterPolicy, pin_key, tool_requires_vm};
+use crate::policy::{
+    MonthlyUsage, PinRecord, RouterPolicy, is_disallowed_sandbox_runtime, pin_key,
+    tool_requires_vm,
+};
 use crate::router;
 use crate::store;
 
@@ -107,24 +109,15 @@ async fn list_tools<H: Host>(
         return list_tools_on_pin(host, &pin, &req).await;
     }
     let policy = router::load_policy(host).await?;
-    if !policy.isolate_first {
-        let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
-        return list_tools_on_pin(host, &pin, &req).await;
+    if policy.isolate_first
+        && let Some(service) = router::resolve_isolate_service(host, &policy).await
+    {
+        return host
+            .call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
+            .await;
     }
-    match router::resolve_isolate_service(host, &policy).await {
-        Some(service) => {
-            host.call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
-                .await
-        }
-        None if router::allows_host_isolate(&policy) => {
-            host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
-                .await
-        }
-        None => {
-            let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
-            list_tools_on_pin(host, &pin, &req).await
-        }
-    }
+    let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+    list_tools_on_pin(host, &pin, &req).await
 }
 
 async fn list_tools_on_pin<H: Host>(
@@ -132,13 +125,11 @@ async fn list_tools_on_pin<H: Host>(
     pin: &PinRecord,
     req: &SandboxListToolsReq,
 ) -> Result<Value, HostError> {
-    if pin.is_host_fallback() {
-        host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
-            .await
-    } else {
-        host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(req)?)
-            .await
+    if pin.is_legacy_host_pin() {
+        return Err(router::legacy_host_pin_error(pin));
     }
+    host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(req)?)
+        .await
 }
 
 async fn invoke_tool<H: Host>(
@@ -171,28 +162,17 @@ async fn invoke_isolate_or_promote<H: Host>(
     sid: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    let isolate_service = router::resolve_isolate_service(host, policy).await;
-    if isolate_service.is_none() && !router::allows_host_isolate(policy) {
+    let Some(service) = router::resolve_isolate_service(host, policy).await else {
         let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
         return invoke_on_pin(host, &pin, input).await;
-    }
-    let first = match isolate_service.as_deref() {
-        Some(service) => {
-            host.call(service, METHOD_SANDBOX_INVOKE_TOOL, input.clone())
-                .await
-        }
-        None => {
-            host.call(services::TOOLS, "invoke", with_host_only(input.clone()))
-                .await
-        }
     };
-    match first {
+    match host
+        .call(&service, METHOD_SANDBOX_INVOKE_TOOL, input.clone())
+        .await
+    {
         Ok(val) => Ok(val),
         Err(err) if is_promotion_error(&err) => {
             let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
-            if pin.is_host_fallback() && isolate_service.is_none() {
-                return Err(err);
-            }
             invoke_on_pin(host, &pin, input).await
         }
         Err(err) => Err(err),
@@ -204,20 +184,11 @@ async fn invoke_on_pin<H: Host>(
     pin: &PinRecord,
     input: Value,
 ) -> Result<Value, HostError> {
-    if pin.is_host_fallback() {
-        host.call(services::TOOLS, "invoke", with_host_only(input))
-            .await
-    } else {
-        host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
-            .await
+    if pin.is_legacy_host_pin() {
+        return Err(router::legacy_host_pin_error(pin));
     }
-}
-
-fn with_host_only(mut input: Value) -> Value {
-    if let Some(map) = input.as_object_mut() {
-        map.insert("host_only".to_owned(), Value::Bool(true));
-    }
-    input
+    host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
+        .await
 }
 
 fn is_promotion_error(err: &HostError) -> bool {
@@ -269,8 +240,8 @@ async fn unpin_session<H: Host>(
     {
         let _guard = locks.lock_session(&req.session_id).await;
         if let Some(mut pin) = router::load_pin(host, &req.session_id).await? {
-            let _ = router::settle_active_usage(host, &mut pin, false).await;
-            if !pin.is_host_fallback() {
+            if !pin.is_legacy_host_pin() {
+                let _ = router::settle_active_usage(host, &mut pin, false).await;
                 let _ = host
                     .call(
                         &pin.service,
@@ -302,13 +273,8 @@ async fn sleep_compute<H: Host>(
             ..ComputeStatus::default()
         });
     };
-    if pin.is_host_fallback() {
-        return encode(&ComputeStatus {
-            session_id: sid,
-            runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
-            state: ComputeState::None,
-            ..ComputeStatus::default()
-        });
+    if pin.is_legacy_host_pin() {
+        return Err(router::legacy_host_pin_error(&pin));
     }
     let reply = host.call(&pin.service, "sleep_compute", input).await?;
     let _ = router::settle_active_usage(host, &mut pin, false).await;
@@ -325,10 +291,10 @@ async fn clear_session<H: Host>(
     {
         let _guard = locks.lock_session(&sid).await;
         if let Some(mut pin) = router::load_pin(host, &sid).await? {
-            if !pin.is_host_fallback() {
+            if !pin.is_legacy_host_pin() {
                 host.call(&pin.service, "clear", input).await?;
+                let _ = router::settle_active_usage(host, &mut pin, false).await;
             }
-            let _ = router::settle_active_usage(host, &mut pin, false).await;
             store::delete(host, NAMESPACE, &pin_key(&sid)).await?;
         }
     }
@@ -346,25 +312,20 @@ async fn forward_pinned<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let sid = session_id_of(&input)?;
-    let pin = router::load_pin(host, &sid).await?;
-    if let Some(ref record) = pin
-        && !record.is_host_fallback()
-    {
+    if let Some(record) = router::load_pin(host, &sid).await? {
+        if record.is_legacy_host_pin() {
+            return Err(router::legacy_host_pin_error(&record));
+        }
         return host.call(&record.service, method, input).await;
     }
     match method {
         "compute_status" => {
             let policy = router::load_policy(host).await.unwrap_or_default();
-            let is_host_pin = pin.is_some();
             encode(&ComputeStatus {
                 session_id: sid,
-                runtime_id: if is_host_pin {
-                    HOST_FALLBACK_RUNTIME_ID.to_owned()
-                } else {
-                    RUNTIME_ID.to_owned()
-                },
+                runtime_id: RUNTIME_ID.to_owned(),
                 state: ComputeState::None,
-                tier: (!is_host_pin && policy.isolate_first).then(|| "isolate".to_owned()),
+                tier: policy.isolate_first.then(|| "isolate".to_owned()),
                 ..ComputeStatus::default()
             })
         }
@@ -380,13 +341,14 @@ async fn capacity<H: Host>(host: &H) -> Result<Value, HostError> {
     let ready = router::list_ready_runtimes(host).await;
     let pins = router::list_pins(host).await?;
     let active_sessions = u32::try_from(
-        pins.iter().filter(|p| p.active_since_ms.is_some()).count(),
+        pins.iter()
+            .filter(|p| !p.is_legacy_host_pin() && p.active_since_ms.is_some())
+            .count(),
     )
     .unwrap_or(u32::MAX);
-    let healthy = policy.fallback_local
-        || router::effective_vm_tiers(&policy, &ready)
-            .iter()
-            .any(|t| ready.iter().any(|rt| rt.id == t.runtime_id));
+    let healthy = router::effective_vm_tiers(&policy, &ready)
+        .iter()
+        .any(|t| ready.iter().any(|rt| rt.id == t.runtime_id));
     encode(&SandboxCapacityRes {
         available_slots: None,
         active_sessions,
@@ -398,7 +360,9 @@ async fn register_target<H: Host>(host: &H) -> Result<(), HostError> {
     let policy = router::load_policy(host).await?;
     let pins = router::list_pins(host).await.unwrap_or_default();
     let active = u32::try_from(
-        pins.iter().filter(|p| p.active_since_ms.is_some()).count(),
+        pins.iter()
+            .filter(|p| !p.is_legacy_host_pin() && p.active_since_ms.is_some())
+            .count(),
     )
     .unwrap_or(u32::MAX);
     let total = u32::try_from(pins.len()).unwrap_or(u32::MAX);
@@ -406,7 +370,11 @@ async fn register_target<H: Host>(host: &H) -> Result<(), HostError> {
         let ready = router::list_ready_runtimes(host).await;
         router::effective_vm_tiers(&policy, &ready).len()
     } else {
-        policy.tiers.iter().filter(|t| t.enabled).count()
+        policy
+            .tiers
+            .iter()
+            .filter(|t| t.enabled && !is_disallowed_sandbox_runtime(&t.runtime_id))
+            .count()
     };
     let target = RuntimeTarget {
         id: RUNTIME_ID.to_owned(),

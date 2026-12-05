@@ -1,19 +1,18 @@
 use nacho_contracts::runtime::{
     ComputeSessionReq, ComputeState, ComputeStatus, ListRuntimesRes, METHOD_SANDBOX_CAPACITY,
     METHOD_SANDBOX_ENSURE, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes, SandboxEnsureReq,
-    SandboxEnsureRes,
 };
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_json, encode};
 use crate::manifest::{
-    HOST_FALLBACK_RUNTIME_ID, ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE,
+    ERR_SANDBOX_UNAVAILABLE, ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE,
     TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK,
 };
 use crate::policy::{
     MonthlyUsage, PinRecord, RouterPolicy, SandboxTier, TierConfig, accrue_usage,
-    elapsed_billable_secs, is_over_budget, pin_key, usage_key,
+    elapsed_billable_secs, is_disallowed_sandbox_runtime, is_over_budget, pin_key, usage_key,
 };
 use crate::store;
 
@@ -44,6 +43,8 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
         if rt.readiness != RuntimeReadiness::Ready
             || rt.id == RUNTIME_ID
             || rt.service == SERVICE
+            || is_disallowed_sandbox_runtime(&rt.id)
+            || rt.service.trim().is_empty()
         {
             continue;
         }
@@ -62,13 +63,14 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
     capable
 }
 
-pub(crate) fn allows_host_isolate(policy: &RouterPolicy) -> bool {
-    policy.fallback_local
-        && policy
-            .isolate_runtime_id
-            .as_deref()
-            .map(str::trim)
-            .is_none_or(str::is_empty)
+pub(crate) fn legacy_host_pin_error(pin: &PinRecord) -> HostError {
+    HostError::new(
+        ERR_SANDBOX_UNAVAILABLE,
+        format!(
+            "session '{}' has a legacy local/host pin ('{}'); call unpin_session or assign a real sandbox runtime",
+            pin.session_id, pin.runtime_id
+        ),
+    )
 }
 
 pub(crate) async fn resolve_isolate_service<H: Host>(
@@ -117,8 +119,8 @@ async fn wake_existing_pin<H: Host>(
     ready: &[RuntimeTarget],
     pin: &mut PinRecord,
 ) -> Result<(PinRecord, Value), HostError> {
-    if pin.is_host_fallback() {
-        return Ok((pin.clone(), host_fallback_ensure_reply(&pin.session_id)?));
+    if pin.is_legacy_host_pin() {
+        return Err(legacy_host_pin_error(pin));
     }
     if !ready.iter().any(|rt| rt.id == pin.runtime_id) {
         return Err(HostError::new(
@@ -147,7 +149,11 @@ pub(crate) fn effective_vm_tiers(policy: &RouterPolicy, ready: &[RuntimeTarget])
         let mut tiers: Vec<TierConfig> = policy
             .tiers
             .iter()
-            .filter(|tier| tier.enabled && tier.tier == SandboxTier::Vm)
+            .filter(|tier| {
+                tier.enabled
+                    && tier.tier == SandboxTier::Vm
+                    && !is_disallowed_sandbox_runtime(&tier.runtime_id)
+            })
             .cloned()
             .collect();
         tiers.sort_by_key(|tier| tier.priority);
@@ -204,40 +210,10 @@ async fn place_new_session<H: Host>(
         store::put(host, NAMESPACE, &pin_key(session_id), &pin).await?;
         return Ok((pin, reply));
     }
-    if policy.fallback_local {
-        return pin_host_fallback(host, session_id, now_ms).await;
-    }
     Err(HostError::new(
-        "no_sandbox_capacity",
+        ERR_SANDBOX_UNAVAILABLE,
         "no configured sandbox backend has available capacity or remaining budget",
     ))
-}
-
-async fn pin_host_fallback<H: Host>(
-    host: &H,
-    session_id: &str,
-    now_ms: u64,
-) -> Result<(PinRecord, Value), HostError> {
-    let pin = PinRecord {
-        session_id: session_id.to_owned(),
-        runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
-        service: String::new(),
-        host_fallback: true,
-        pinned_at_ms: now_ms,
-        active_since_ms: None,
-    };
-    store::put(host, NAMESPACE, &pin_key(session_id), &pin).await?;
-    Ok((pin, host_fallback_ensure_reply(session_id)?))
-}
-
-fn host_fallback_ensure_reply(session_id: &str) -> Result<Value, HostError> {
-    encode(&SandboxEnsureRes {
-        session_id: session_id.to_owned(),
-        runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
-        ready: true,
-        instance_id: None,
-        detail: Some("fallback_local".to_owned()),
-    })
 }
 
 async fn tier_has_capacity<H: Host>(
@@ -309,14 +285,14 @@ pub(crate) async fn reconcile_tick<H: Host>(host: &H, locks: &SessionLocks) {
         return;
     };
     for pin in pins {
-        if pin.active_since_ms.is_none() {
+        if pin.active_since_ms.is_none() || pin.is_legacy_host_pin() {
             continue;
         }
         let _guard = locks.lock_session(&pin.session_id).await;
         let Ok(Some(mut current)) = load_pin(host, &pin.session_id).await else {
             continue;
         };
-        if current.active_since_ms.is_none() {
+        if current.active_since_ms.is_none() || current.is_legacy_host_pin() {
             continue;
         }
         let req = ComputeSessionReq {

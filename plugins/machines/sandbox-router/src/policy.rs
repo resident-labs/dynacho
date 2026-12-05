@@ -60,8 +60,6 @@ pub(crate) struct TierConfig {
 pub(crate) struct RouterPolicy {
     #[serde(default)]
     pub tiers: Vec<TierConfig>,
-    #[serde(default)]
-    pub fallback_local: bool,
     #[serde(default = "default_true")]
     pub isolate_first: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,12 +72,18 @@ impl Default for RouterPolicy {
     fn default() -> Self {
         Self {
             tiers: Vec::new(),
-            fallback_local: false,
             isolate_first: true,
             isolate_runtime_id: None,
             vm_tools: None,
         }
     }
+}
+
+pub(crate) fn is_disallowed_sandbox_runtime(runtime_id: &str) -> bool {
+    matches!(
+        runtime_id.trim().to_ascii_lowercase().as_str(),
+        "local" | "host"
+    )
 }
 
 pub(crate) fn tool_requires_vm(policy: &RouterPolicy, tool_name: &str, arguments: &Value) -> bool {
@@ -121,7 +125,7 @@ pub(crate) struct PinRecord {
     pub session_id: String,
     pub runtime_id: String,
     pub service: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub host_fallback: bool,
     #[serde(default)]
     pub pinned_at_ms: u64,
@@ -130,8 +134,10 @@ pub(crate) struct PinRecord {
 }
 
 impl PinRecord {
-    pub(crate) fn is_host_fallback(&self) -> bool {
-        self.host_fallback || self.service.is_empty()
+    pub(crate) fn is_legacy_host_pin(&self) -> bool {
+        self.host_fallback
+            || self.service.trim().is_empty()
+            || is_disallowed_sandbox_runtime(&self.runtime_id)
     }
 }
 

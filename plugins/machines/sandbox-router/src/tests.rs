@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, SessionLocks, decode};
-use crate::manifest::{ERR_NEEDS_VM, SERVICE, TOPIC_TICK};
-use crate::policy::{MonthlyUsage, PinRecord, year_month_utc};
+use crate::manifest::{ERR_NEEDS_VM, ERR_SANDBOX_UNAVAILABLE, NAMESPACE, POLICY_KEY, SERVICE, TOPIC_TICK};
+use crate::policy::{MonthlyUsage, PinRecord, pin_key, year_month_utc};
 
 mod clear;
 
@@ -209,13 +209,8 @@ impl Host for FakeHost {
             })),
             (services::RUNTIMES, "register" | "unregister")
             | (services::TIMER, "schedule" | "cancel") => Ok(Value::Null),
-            (services::TOOLS, "list_defs") => {
-                assert_eq!(input["host_only"], Value::Bool(true));
-                Ok(json!({ "tools": [{ "name": "local_read" }] }))
-            }
-            (services::TOOLS, "invoke") => {
-                assert_eq!(input["host_only"], Value::Bool(true));
-                Ok(json!({ "ok": true, "summary": "local", "output": "local_ok" }))
+            (services::TOOLS, _) => {
+                panic!("sandbox-router must never call service.tools ({method}): {input}");
             }
             _ => self.handle_backend(service, method, input),
         };
@@ -359,37 +354,149 @@ fn unavailable_pinned_backend_errors_until_unpinned() {
     assert_eq!(moved.runtime_id, "boat");
 }
 
+fn assert_no_host_fallback_calls(host: &FakeHost) {
+    let calls = host.calls.lock().unwrap();
+    for (service, method, input) in calls.iter() {
+        assert_ne!(
+            service,
+            services::TOOLS,
+            "unexpected host tools call {service}.{method}: {input}"
+        );
+        assert_ne!(
+            input.get("host_only"),
+            Some(&Value::Bool(true)),
+            "unexpected host_only=true call {service}.{method}: {input}"
+        );
+    }
+}
+
 #[test]
-fn fallback_local_routes_when_tiers_exhausted_and_evicts_session_locks() {
+fn legacy_fallback_local_policy_deserializes_and_fails_closed() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.store.lock().unwrap().insert(
+        (NAMESPACE.to_owned(), POLICY_KEY.to_owned()),
+        json!({
+            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }],
+            "fallback_local": true,
+            "isolate_first": true
+        }),
+    );
+
+    let policy_val = call(&host, "get_policy", Value::Null).unwrap();
+    assert!(policy_val.get("fallback_local").is_none());
+    let cap: SandboxCapacityRes =
+        decode(call(&host, METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
+    assert!(!cap.healthy);
+
+    let ensure_err =
+        call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-loc" })).unwrap_err();
+    assert_eq!(ensure_err.code, ERR_SANDBOX_UNAVAILABLE);
+
+    let list_err =
+        call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-loc" })).unwrap_err();
+    assert_eq!(list_err.code, ERR_SANDBOX_UNAVAILABLE);
+
+    let invoke_err = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-loc", "tool_name": "read_file", "arguments": {} }),
+    )
+    .unwrap_err();
+    assert_eq!(invoke_err.code, ERR_SANDBOX_UNAVAILABLE);
+
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+    assert_no_host_fallback_calls(&host);
+}
+
+#[test]
+fn legacy_persisted_host_pins_fail_closed_until_unpinned() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+
+    let cases = [
+        (
+            "s-flag",
+            json!({ "session_id": "s-flag", "runtime_id": "podman", "service": "service.runtime.podman", "host_fallback": true, "pinned_at_ms": 1 }),
+        ),
+        (
+            "s-empty-svc",
+            json!({ "session_id": "s-empty-svc", "runtime_id": "podman", "service": "", "host_fallback": false, "pinned_at_ms": 1 }),
+        ),
+        (
+            "s-local-rt",
+            json!({ "session_id": "s-local-rt", "runtime_id": "local", "service": "service.runtime.local", "host_fallback": false, "pinned_at_ms": 1 }),
+        ),
+        (
+            "s-host-rt",
+            json!({ "session_id": "s-host-rt", "runtime_id": "host", "service": "service.runtime.host", "host_fallback": false, "pinned_at_ms": 1 }),
+        ),
+    ];
+
+    for (sid, raw_pin) in cases {
+        host.store
+            .lock()
+            .unwrap()
+            .insert((NAMESPACE.to_owned(), pin_key(sid)), raw_pin);
+
+        assert_eq!(
+            call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid }))
+                .unwrap_err()
+                .code,
+            ERR_SANDBOX_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": sid }))
+                .unwrap_err()
+                .code,
+            ERR_SANDBOX_UNAVAILABLE
+        );
+        assert_eq!(
+            call(
+                &host,
+                METHOD_SANDBOX_INVOKE_TOOL,
+                json!({ "session_id": sid, "tool_name": "read_file", "arguments": {} }),
+            )
+            .unwrap_err()
+            .code,
+            ERR_SANDBOX_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&host, "compute_status", json!({ "session_id": sid }))
+                .unwrap_err()
+                .code,
+            ERR_SANDBOX_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&host, "sleep_compute", json!({ "session_id": sid }))
+                .unwrap_err()
+                .code,
+            ERR_SANDBOX_UNAVAILABLE
+        );
+
+        call(&host, "unpin_session", json!({ "session_id": sid })).unwrap();
+        let recovered: SandboxEnsureRes =
+            decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).unwrap())
+                .unwrap();
+        assert_eq!(recovered.runtime_id, "podman");
+    }
+
+    assert_no_host_fallback_calls(&host);
+}
+
+#[test]
+fn clear_and_unpin_evict_session_locks() {
     let host = FakeHost::default();
     let locks = SessionLocks::default();
     *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
     let dispatch = |method, input| run(api::dispatch(&host, &locks, SERVICE, method, input));
-    let policy = json!({
-        "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }],
-        "fallback_local": true
-    });
-    dispatch("configure", policy).unwrap();
 
-    let cap: SandboxCapacityRes = decode(dispatch(METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
-    assert!(cap.healthy);
-
-    let ensured: SandboxEnsureRes =
-        decode(dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-loc" })).unwrap()).unwrap();
-    assert_eq!(ensured.runtime_id, "host");
-    assert!(ensured.ready);
+    dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-clear" })).unwrap();
     assert_eq!(locks.len(), 1);
-
-    let tools = dispatch(METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-loc" })).unwrap();
-    assert_eq!(tools["tools"][0]["name"], "local_read");
-    let invoked = dispatch(
-        METHOD_SANDBOX_INVOKE_TOOL,
-        json!({ "session_id": "s-loc", "tool_name": "local_read", "arguments": {} }),
-    )
-    .unwrap();
-    assert_eq!(invoked["output"], "local_ok");
-
-    dispatch("clear", json!({ "session_id": "s-loc" })).unwrap();
+    dispatch("clear", json!({ "session_id": "s-clear" })).unwrap();
     assert_eq!(locks.len(), 0);
 
     dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-unpin" })).unwrap();
@@ -402,20 +509,23 @@ fn fallback_local_routes_when_tiers_exhausted_and_evicts_session_locks() {
 fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
     let host = FakeHost::default();
     *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("cf-isolate", "service.runtime.cf_iso", RuntimeReadiness::Ready);
     host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
     call(
         &host,
         "configure",
         json!({
             "isolate_first": true,
-            "fallback_local": true,
-            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
+            "tiers": [
+                { "runtime_id": "cf-isolate", "priority": 5, "enabled": true, "tier": "isolate" },
+                { "runtime_id": "podman", "priority": 10, "enabled": true, "tier": "vm" }
+            ]
         }),
     )
     .unwrap();
 
     let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-iso" })).unwrap();
-    assert_eq!(tools["tools"][0]["name"], "local_read");
+    assert_eq!(tools["tools"][0]["name"], "run_command");
     let status: ComputeStatus =
         decode(call(&host, "compute_status", json!({ "session_id": "s-iso" })).unwrap()).unwrap();
     assert_eq!(status.state, ComputeState::None);
@@ -427,14 +537,14 @@ fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
         json!({ "session_id": "s-iso", "tool_name": "read_file", "arguments": { "path": "a.rs" } }),
     )
     .unwrap();
-    assert_eq!(read["summary"], "local");
+    assert_eq!(read["summary"], "service.runtime.cf_iso");
     let js = call(
         &host,
         METHOD_SANDBOX_INVOKE_TOOL,
         json!({ "session_id": "s-iso", "tool_name": "code_exec", "arguments": { "language": "js", "code": "1+1" } }),
     )
     .unwrap();
-    assert_eq!(js["summary"], "local");
+    assert_eq!(js["summary"], "service.runtime.cf_iso");
     let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
     assert!(pins.is_empty());
 
@@ -456,6 +566,7 @@ fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
     let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].runtime_id, "podman");
+    assert_no_host_fallback_calls(&host);
 }
 
 #[test]
@@ -571,11 +682,17 @@ fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
     assert!(policy.isolate_first);
     assert!(policy.tiers.is_empty());
 
-    host.add_non_sandbox_runtime_with_priority(
+    host.add_runtime_with_priority(
         "local",
         "service.runtime.local",
         RuntimeReadiness::Ready,
         50,
+    );
+    host.add_runtime_with_priority(
+        "host",
+        "service.runtime.host",
+        RuntimeReadiness::Ready,
+        55,
     );
     host.add_runtime_with_priority(
         "cloudflare",
@@ -587,7 +704,7 @@ fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
         decode(call(&host, METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
     assert!(!cap_empty.healthy);
     let err = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s0" })).unwrap_err();
-    assert_eq!(err.code, "no_sandbox_capacity");
+    assert_eq!(err.code, ERR_SANDBOX_UNAVAILABLE);
 
     host.add_runtime_with_priority("boat", "service.runtime.boat", RuntimeReadiness::Ready, 60);
     host.add_runtime_with_priority("incus", "service.runtime.incus", RuntimeReadiness::Ready, 70);
