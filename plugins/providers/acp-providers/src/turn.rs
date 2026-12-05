@@ -23,7 +23,7 @@ use crate::client::SessionClient;
 use crate::events;
 use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
-use crate::mcp::{McpRegistry, PendingMcp};
+use crate::mcp::{CliRetirement, McpRegistry, PendingMcp};
 use crate::supervisor::{DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, save_acp_session};
 use crate::tool_admission::TurnAdmission;
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
@@ -458,7 +458,9 @@ async fn reuse_live_session<H: Host + ?Sized>(
     {
         if model_switch_refused(&error) {
             let owner = existing.owner();
-            state.mcp_registry.retire_cli(sid, Some(&owner))?;
+            state
+                .mcp_registry
+                .retire_cli(sid, Some(&owner), CliRetirement::RequireIdle)?;
             session_binding::abandon(host, sid, &owner).await?;
         }
         return Err(error);
