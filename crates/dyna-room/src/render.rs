@@ -5,7 +5,9 @@ use crate::types::{
 };
 
 mod parse_input;
-pub use parse_input::{InputPart, InputSender, ParsedInputFrame, parse_input};
+pub use parse_input::{
+    InputPart, InputSender, ParsedInputFrame, SessionRelation, parse_input,
+};
 
 const INPUT_PREFIX: &str = "[Dyna] From ";
 const INPUT_SEPARATOR: &str = "\n\n";

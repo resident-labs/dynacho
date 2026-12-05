@@ -6,16 +6,35 @@ use crate::chat::header::clean_title;
 use crate::chat::nodes;
 
 const DEFAULT_TITLE: &str = "Engine notice";
+const ENGINE_PREFIX: &str = "Engine · ";
 const RECIPIENT_CHARS: usize = 24;
 const SCROLL_LINE_THRESHOLD: usize = 16;
 const MAX_BODY_HEIGHT: u16 = 320;
 
 pub(crate) fn engine_notice(id: String, recipient: Option<String>, text: &str) -> UiNode {
-    let heading = title(text);
+    render_engine_notice(id, recipient, text, false)
+}
+
+pub(crate) fn session_engine_notice(id: String, text: &str) -> UiNode {
+    render_engine_notice(id, None, text, true)
+}
+
+fn render_engine_notice(
+    id: String,
+    recipient: Option<String>,
+    text: &str,
+    label_engine: bool,
+) -> UiNode {
+    let raw_heading = title(text);
+    let heading = if label_engine {
+        format!("{ENGINE_PREFIX}{raw_heading}")
+    } else {
+        raw_heading.clone()
+    };
     let trailing = recipient
         .map(|label| clean_title(&label, RECIPIENT_CHARS))
         .filter(|label| !label.is_empty());
-    if !has_body_beyond_title(text, &heading) {
+    if !has_body_beyond_title(text, &raw_heading) {
         return plain_notice_row(heading, trailing);
     }
     UiNode::Collapsible {

@@ -118,7 +118,7 @@ async fn notice_only_wake_renders_plain_single_line_and_collapsed_multiline_with
     .await;
 
     assert!(!raw.contains("user_bubble"));
-    assert!(raw.contains("\"value\":\"Box started\""));
+    assert!(raw.contains("\"value\":\"Engine · Box started\""));
     assert!(!raw.contains(&format!("session-notice-{sid}-1-0")));
 
     let id = format!("session-notice-{sid}-2-0");
@@ -134,7 +134,7 @@ async fn notice_only_wake_renders_plain_single_line_and_collapsed_multiline_with
     else {
         unreachable!();
     };
-    assert_eq!(title, "Job j9 finished (exit 0)");
+    assert_eq!(title, "Engine · Job j9 finished (exit 0)");
     assert_eq!(subtitle, &None);
     assert_eq!(trailing, &None);
     assert_eq!(icon.as_deref(), Some("info"));
@@ -171,12 +171,13 @@ async fn mixed_wake_renders_ordered_bubbles_and_distinct_engine_disclosures() {
 
     assert!(!raw.contains("[Dyna] From"));
     let pos_owner = raw.find("owner ask").unwrap();
-    let pos_box = raw.find("Box started").unwrap();
+    let pos_box = raw.find("Engine · Box started").unwrap();
     let notice_id = format!("session-notice-{sid}-4-2");
     let pos_multi = raw.find(&notice_id).unwrap();
     let pos_parent = raw.find("parent follow-up").unwrap();
     assert!(pos_owner < pos_box && pos_box < pos_multi && pos_multi < pos_parent);
-    assert_eq!(raw.matches("\"user_bubble\"").count(), 2);
+    assert_eq!(raw.matches("\"user_bubble\"").count(), 1);
+    assert!(raw.contains("\"value\":\"rooms-lead\""));
 
     let UiNode::Collapsible {
         title,
@@ -187,7 +188,7 @@ async fn mixed_wake_renders_ordered_bubbles_and_distinct_engine_disclosures() {
     else {
         unreachable!();
     };
-    assert_eq!(title, &long_heading);
+    assert_eq!(title, &format!("Engine · {long_heading}"));
     assert!(!default_open);
     assert_eq!(
         children.as_slice(),

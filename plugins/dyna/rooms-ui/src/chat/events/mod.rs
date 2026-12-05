@@ -1,5 +1,6 @@
 mod activity;
 mod context;
+mod incoming;
 mod post;
 mod tools;
 mod work;
@@ -180,7 +181,7 @@ impl<'a> TranscriptBuilder<'a> {
     }
 
     fn emit_user_message(&mut self, event: &SessionEvent, prefix_bytes: Option<usize>) {
-        let parts = user_message_parts(self.place.session_id, event, prefix_bytes);
+        let parts = user_message_parts(self.place, event, prefix_bytes);
         let mut boundary_group: Vec<UiNode> = Vec::new();
         for part in parts {
             match part {
@@ -488,7 +489,7 @@ fn flush_user_boundaries(items: &mut Vec<UiNode>, nodes: &mut Vec<UiNode>) {
 }
 
 fn user_message_parts(
-    session_id: &str,
+    place: &PostPlace<'_>,
     event: &SessionEvent,
     prefix_bytes: Option<usize>,
 ) -> Vec<UserPart> {
@@ -506,30 +507,30 @@ fn user_message_parts(
     if let [part] = parts.as_slice()
         && !is_engine_part(part)
     {
-        out.push(UserPart::Boundary(user_bubble(
+        out.push(UserPart::Boundary(incoming::user_boundary(
+            place,
             &event.seq.to_string(),
-            part.body,
+            *part,
             images,
-            None,
         )));
         return out;
     }
     let had_parts = !parts.is_empty();
     for (idx, part) in parts.iter().enumerate() {
         if is_engine_part(part) {
-            let id = format!("session-notice-{session_id}-{}-{idx}", event.seq);
+            let id = format!("session-notice-{}-{}-{idx}", place.session_id, event.seq);
             out.push(UserPart::Work(WorkEvent {
                 seq: event.seq,
                 part: Some(idx),
                 title: notice::title(part.body),
-                node: notice::engine_notice(id, None, part.body),
+                node: notice::session_engine_notice(id, part.body),
             }));
         } else {
-            out.push(UserPart::Boundary(user_bubble(
+            out.push(UserPart::Boundary(incoming::user_boundary(
+                place,
                 &format!("{}-{idx}", event.seq),
-                part.body,
+                *part,
                 Vec::new(),
-                None,
             )));
         }
     }

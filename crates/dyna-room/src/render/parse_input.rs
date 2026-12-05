@@ -5,21 +5,35 @@ use super::{
 use crate::types::Surface;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputSender {
-    Engine,
+pub enum SessionRelation {
+    Parent,
+    Child,
     Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParsedInputFrame {
-    pub sender: InputSender,
+pub enum InputSender<'a> {
+    Owner,
+    Engine,
+    Session {
+        name: &'a str,
+        relation: SessionRelation,
+    },
+    Sibling(&'a str),
+    Service(&'a str),
+    Subscription(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedInputFrame<'a> {
+    pub sender: InputSender<'a>,
     pub surface: Surface,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputPart<'a> {
     pub body: &'a str,
-    pub frame: Option<ParsedInputFrame>,
+    pub frame: Option<ParsedInputFrame<'a>>,
 }
 
 pub fn parse_input(input: &str) -> Vec<InputPart<'_>> {
@@ -60,7 +74,7 @@ pub fn parse_input(input: &str) -> Vec<InputPart<'_>> {
     parts
 }
 
-fn parse_header_fields(fields: &str) -> Option<ParsedInputFrame> {
+fn parse_header_fields(fields: &str) -> Option<ParsedInputFrame<'_>> {
     for (comma, separator) in fields.match_indices(", ") {
         let Some(sender) = parse_sender(&fields[..comma]) else {
             continue;
@@ -85,28 +99,45 @@ fn parse_header_fields(fields: &str) -> Option<ParsedInputFrame> {
     None
 }
 
-fn parse_sender(label: &str) -> Option<InputSender> {
+fn parse_sender(label: &str) -> Option<InputSender<'_>> {
     if label == ENGINE_SENDER {
         return Some(InputSender::Engine);
     }
-    let session = label
-        .strip_prefix("your parent ")
-        .or_else(|| label.strip_prefix("your child "))
-        .unwrap_or(label);
-    let quoted = session
+    if label == "the owner" {
+        return Some(InputSender::Owner);
+    }
+    let (relation, session) = if let Some(rest) = label.strip_prefix("your parent ") {
+        (SessionRelation::Parent, rest)
+    } else if let Some(rest) = label.strip_prefix("your child ") {
+        (SessionRelation::Child, rest)
+    } else {
+        (SessionRelation::Other, label)
+    };
+    if let Some(name) = session
         .strip_prefix('"')
-        .is_some_and(|name| name.ends_with('"'));
-    let named = ["service ", "the script of subscription "]
-        .iter()
-        .any(|&prefix| {
-            label
-                .strip_prefix(prefix)
-                .is_some_and(|name| !name.is_empty())
-        });
-    let sibling = label
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        return Some(InputSender::Session { name, relation });
+    }
+    if let Some(name) = label
+        .strip_prefix("service ")
+        .filter(|name| !name.is_empty())
+    {
+        return Some(InputSender::Service(name));
+    }
+    if let Some(name) = label
+        .strip_prefix("the script of subscription ")
+        .filter(|name| !name.is_empty())
+    {
+        return Some(InputSender::Subscription(name));
+    }
+    if let Some(source) = label
         .strip_prefix("your sibling ")
-        .is_some_and(|source| source.contains(':'));
-    (label == "the owner" || quoted || named || sibling).then_some(InputSender::Other)
+        .filter(|source| source.contains(':'))
+    {
+        return Some(InputSender::Sibling(source));
+    }
+    None
 }
 
 fn valid_header_tail(tail: &str) -> bool {
