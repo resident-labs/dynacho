@@ -278,6 +278,10 @@ pub fn input_frame_for_delivery(
 }
 
 pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
+    render_input_with_body_span(frame, post).0
+}
+
+pub fn render_input_with_body_span(frame: &InputFrame, post: &PostCreated) -> (String, usize, usize) {
     let mut header = format!(
         "{INPUT_PREFIX}{}, {}.",
         frame_field(&frame.sender),
@@ -293,9 +297,12 @@ pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
     }
     let body = render_post(post);
     if body.is_empty() {
-        header
+        let end = header.len();
+        (header, end, end)
     } else {
-        format!("{header}{INPUT_SEPARATOR}{body}")
+        let body_start = header.len() + INPUT_SEPARATOR.len();
+        let body_end = body_start + body.len();
+        (format!("{header}{INPUT_SEPARATOR}{body}"), body_start, body_end)
     }
 }
 
