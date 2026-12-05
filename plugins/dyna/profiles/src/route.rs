@@ -71,7 +71,8 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
 ) -> Result<ResolveProfileRes, HostError> {
     let profile = require(host, name.trim()).await?;
     let provider = require_account_provider(host, &profile.provider).await?;
-    let runtime_id = provider.runtime_id
+    let runtime_id = provider
+        .runtime_id
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
     let (supports_vision, catalog_window) = catalog_caps(host, &profile).await;
@@ -79,6 +80,9 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         (Some(window), Some(budget)) => Some(window.min(budget)),
         (window, budget) => window.or(budget),
     };
+    let acp_codemode_only = profile.codemode_only
+        && runtime_id.is_some()
+        && provider.capabilities.contains(&ProviderCapability::CliCodemodeOnly);
     let (provider, model, api_binding) = if runtime_id.is_some() {
         (profile.provider, profile.model, None)
     } else {
@@ -105,9 +109,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         },
         supports_vision,
         context_window,
-        acp_codemode_only: profile.codemode_only
-            && runtime_id.is_some()
-            && provider.capabilities.contains(&ProviderCapability::CliCodemodeOnly),
+        acp_codemode_only,
         runtime_id,
         api_binding,
     })
