@@ -370,3 +370,45 @@ async fn overlapping_refresh_retains_marks_not_yet_present_in_event_view() {
     assert!(second.contains("\"value\":\"platform-lead\""));
     assert!(second.contains("arriving next"));
 }
+
+#[tokio::test]
+async fn mounted_dyna_rooms_service_round_trip_serves_input_provenance_marks() {
+    // Uses real mounted DynaRoomsNativePlugin + SqliteStoragePlugin with NO get_input_provenance stub.
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "platform-lead", &created.root_session.id).await;
+    let worker = start_child(&host, room_id, "worker", &lead.session.id).await;
+    let sid = &worker.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+
+    let raw = "[Dyna] From your parent \"platform-lead\", in the room feed.\n\nmounted round trip";
+    let mark = single_span_mark(
+        1,
+        raw,
+        "mounted round trip",
+        InputOrigin::Session {
+            session_id: lead.session.id.clone(),
+            name: "platform-lead".to_owned(),
+        },
+        Surface::Feed,
+    );
+    let _ = host
+        .kernel_call(
+            services::STORAGE,
+            "log_append",
+            json!({
+                "stream": format!("dyna.session.{sid}.input_prov"),
+                "data": serde_json::to_value(&mark).unwrap(),
+            }),
+        )
+        .await
+        .unwrap();
+    *host.session_events.lock().unwrap() =
+        vec![event(1, sid, "user_message", json!({ "content": raw }))];
+
+    let rendered = page(&host).await;
+    assert_eq!(rendered.matches("\"user_bubble\"").count(), 0);
+    assert!(rendered.contains("\"value\":\"platform-lead\""));
+    assert!(rendered.contains("mounted round trip"));
+}

@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_room::handoff::compose_inline;
-use dyna_room::input_provenance::{InputOrigin, InputProvenanceReq, InputSpan};
+use dyna_room::input_provenance::{
+    InputOrigin, InputProvenanceReq, InputProvenanceRes, InputSpan,
+};
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::topics;
 
@@ -148,15 +150,23 @@ async fn wake_records_exact_spans_for_quoted_frame_body_and_multi_delivery_batch
         .await
         .unwrap();
 
-    let res = input_provenance::get_marks(
-        &host,
-        InputProvenanceReq {
-            session_id: worker.session.id.clone(),
-            after_mark_seq: 0,
-            limit: None,
-        },
+    // Exercise the public service dispatch entrypoint (`api::dispatch`), not just the internal module.
+    let res: InputProvenanceRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            CallMeta {
+                service: SERVICE,
+                method: "get_input_provenance",
+            },
+            json!({
+                "session_id": worker.session.id,
+                "after_mark_seq": 0,
+            }),
+        )
+        .await
+        .unwrap(),
     )
-    .await
     .unwrap();
     assert_eq!(res.marks.len(), 1);
     assert_eq!(res.next_cursor, 1);
