@@ -1,5 +1,6 @@
 mod activity;
 mod context;
+mod incoming;
 mod post;
 mod tools;
 mod work;
@@ -7,6 +8,7 @@ mod work;
 use std::collections::BTreeMap;
 
 use dyna_room::handoff::{could_carry_inline, split_marked_input};
+use dyna_room::input_provenance::{InputOrigin, InputProvenance, InputSpan};
 use dyna_room::render::{InputPart, InputSender, ParsedInputFrame, parse_input};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::session::SessionEvent;
@@ -70,12 +72,18 @@ pub(crate) fn is_handoff_candidate(event: &SessionEvent) -> bool {
 pub(crate) fn build(
     events: &[SessionEvent],
     marks: &BTreeMap<u64, usize>,
+    provenance: &BTreeMap<u64, InputProvenance>,
     place: &PostPlace<'_>,
     keep_trailing_open: bool,
 ) -> Vec<UiNode> {
     let mut builder = TranscriptBuilder::new(events, place);
     for (idx, event) in events.iter().enumerate() {
-        builder.push(event, &events[idx + 1..], marks.get(&event.seq).copied());
+        builder.push(
+            event,
+            &events[idx + 1..],
+            marks.get(&event.seq).copied(),
+            provenance.get(&event.seq),
+        );
     }
     builder.finish(keep_trailing_open)
 }
@@ -124,6 +132,7 @@ impl<'a> TranscriptBuilder<'a> {
         event: &'a SessionEvent,
         rest: &[SessionEvent],
         prefix_bytes: Option<usize>,
+        provenance: Option<&InputProvenance>,
     ) {
         match event.kind.as_str() {
             "tool_call" => self.push_tool_call(event),
@@ -132,7 +141,7 @@ impl<'a> TranscriptBuilder<'a> {
                 if self.pending_has_tools {
                     self.flush_work(false);
                 }
-                self.emit_user_message(event, prefix_bytes);
+                self.emit_user_message(event, prefix_bytes, provenance);
             }
             "assistant_message" => {
                 self.push_boundary(assistant_message(event, !next_in_same_turn(rest)));
@@ -179,8 +188,13 @@ impl<'a> TranscriptBuilder<'a> {
         }
     }
 
-    fn emit_user_message(&mut self, event: &SessionEvent, prefix_bytes: Option<usize>) {
-        let parts = user_message_parts(self.place.session_id, event, prefix_bytes);
+    fn emit_user_message(
+        &mut self,
+        event: &SessionEvent,
+        prefix_bytes: Option<usize>,
+        provenance: Option<&InputProvenance>,
+    ) {
+        let parts = user_message_parts(self.place, event, prefix_bytes, provenance);
         let mut boundary_group: Vec<UiNode> = Vec::new();
         for part in parts {
             match part {
@@ -488,20 +502,29 @@ fn flush_user_boundaries(items: &mut Vec<UiNode>, nodes: &mut Vec<UiNode>) {
 }
 
 fn user_message_parts(
-    session_id: &str,
+    place: &PostPlace<'_>,
     event: &SessionEvent,
     prefix_bytes: Option<usize>,
+    provenance: Option<&InputProvenance>,
 ) -> Vec<UserPart> {
     let images = user_images(&event.payload);
     let raw = content(&event.payload);
-    let (handoff, input) = match prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes)) {
-        Some((prefix, rest)) => (Some(prefix), rest),
-        None => (None, raw.as_str()),
-    };
+    let (handoff, input, effective_prefix) =
+        match prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes).map(|s| (bytes, s))) {
+            Some((bytes, (prefix, rest))) => (Some(prefix), rest, bytes),
+            None => (None, raw.as_str(), 0),
+        };
     let mut out = Vec::new();
     if let Some(prefix) = handoff {
         out.push(UserPart::Boundary(handoff_disclosure(event.seq, prefix)));
     }
+    if let Some((spans, suffix)) =
+        provenance.and_then(|mark| mark.validated_spans(&raw, effective_prefix))
+    {
+        push_marked_parts(place, event.seq, &raw, spans, suffix, images, &mut out);
+        return out;
+    }
+    let session_id = place.session_id;
     let parts = parse_input(input);
     if let [part] = parts.as_slice()
         && !is_engine_part(part)
@@ -542,6 +565,60 @@ fn user_message_parts(
         out.push(UserPart::Boundary(user_bubble(&key, "", images, None)));
     }
     out
+}
+
+fn push_marked_parts(
+    place: &PostPlace<'_>,
+    seq: u64,
+    raw: &str,
+    spans: &[InputSpan],
+    suffix: &str,
+    images: Vec<ImageAttachment>,
+    out: &mut Vec<UserPart>,
+) {
+    if let [span] = spans
+        && span.origin != InputOrigin::Engine
+    {
+        let body = incoming::append_suffix(&raw[span.body_start..span.body_end], suffix);
+        out.push(UserPart::Boundary(incoming::render_span(
+            place,
+            &seq.to_string(),
+            &span.origin,
+            span.surface,
+            &body,
+            images,
+        )));
+        return;
+    }
+    for (idx, span) in spans.iter().enumerate() {
+        let body = &raw[span.body_start..span.body_end];
+        if span.origin == InputOrigin::Engine {
+            let id = format!("session-notice-{}-{seq}-{idx}", place.session_id);
+            out.push(UserPart::Work(WorkEvent {
+                seq,
+                part: Some(idx),
+                title: notice::title(body),
+                node: notice::session_engine_notice(id, body),
+            }));
+        } else {
+            out.push(UserPart::Boundary(incoming::render_span(
+                place,
+                &format!("{seq}-{idx}"),
+                &span.origin,
+                span.surface,
+                body,
+                Vec::new(),
+            )));
+        }
+    }
+    if !images.is_empty() || !suffix.is_empty() {
+        out.push(UserPart::Boundary(user_bubble(
+            &format!("{seq}-images"),
+            suffix,
+            images,
+            None,
+        )));
+    }
 }
 
 fn is_engine_part(part: &InputPart<'_>) -> bool {
