@@ -19,16 +19,19 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     (session_id, direct_tool): (&'a str, Option<&str>),
     bearer: String,
 ) -> Result<(Vec<Value>, PendingMcp<'a>), HostError> {
-    let local = state.mcp_addr.map(|addr| {
+    let url = state
+        .mcp_addr
+        .map(|addr| format!("http://{addr}/mcp/{session_id}/sandbox"));
+    let mut local = url.as_ref().map(|url| {
         json!({
             "name": "sandbox",
             "type": "http",
-            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
+            "url": url,
             "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
         })
     });
     let payload = json!({ "session_id": session_id, "servers": local.as_slice() });
-    let (servers, excluded_tools) = if let Some(tool) = direct_tool {
+    let (mut servers, excluded_tools) = if let Some(tool) = direct_tool {
         let local = local
             .as_ref()
             .filter(|_| state.boxed_mcp_base_url.is_some())
@@ -38,6 +41,26 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     } else {
         ordinary_servers(host, payload).await
     };
+    if let (Some(url), Some(local)) = (url, local.as_mut())
+        && vendor.provider().id == crate::vibe::PROVIDER_ID
+    {
+        let catalog = if direct_tool.is_some() {
+            "codemode"
+        } else {
+            "ordinary"
+        };
+        let tagged_url = Value::from(format!("{url}?catalog={catalog}"));
+        let mut tagged = false;
+        for server in &mut servers {
+            if server == local {
+                server["url"] = tagged_url.clone();
+                tagged = true;
+            }
+        }
+        if tagged {
+            local["url"] = tagged_url;
+        }
+    }
     let only_local = local
         .as_ref()
         .is_some_and(|local| servers.as_slice() == std::slice::from_ref(local));

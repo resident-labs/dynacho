@@ -162,10 +162,14 @@ fn assert_launches(sid: &str, [first, second]: [&Value; 2], agents: [&Value; 2])
         assert_eq!(launch["server"], "sandbox");
         assert_eq!(launch["account"], ACCOUNT);
     }
-    let endpoint = first["endpoint"].as_str().unwrap();
+    let endpoint = first["endpoint"]
+        .as_str()
+        .unwrap()
+        .strip_suffix("?catalog=codemode")
+        .unwrap();
     assert!(endpoint.starts_with("http://127.0.0.1:"));
     assert!(endpoint.ends_with(&format!("/mcp/{sid}/sandbox")));
-    assert_eq!(first["endpoint"], second["endpoint"]);
+    assert_eq!(second["endpoint"], format!("{endpoint}?catalog=ordinary"));
     assert_ne!(first["native"], second["native"]);
     assert!(
         first["fingerprint"] != second["fingerprint"],
