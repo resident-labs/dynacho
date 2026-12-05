@@ -1,6 +1,7 @@
 use dyna_session_contracts::{
     AcpToolAdmission, AcpToolSelection, CodemodeAdmission, TOPIC_CODEMODE_ADMISSION,
 };
+use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, normalize_account_id};
 
 use crate::account_switch::{FreshSwitchRecord, fresh_key};
 use crate::api::RoomsState;
@@ -52,8 +53,9 @@ pub(crate) async fn read<H: Host + ?Sized>(
         && turn.route_provider == req.route_provider
         && turn.route_model == req.route_model
         && turn.binding.runtime.is_some()
-        && (!turn.binding.account.is_empty()).then_some(turn.binding.account.as_str())
-            == req.account_id.as_deref()
+        && req.account_id.as_deref() == Some(turn.binding.account.as_str())
+        && turn.binding.account != DEFAULT_ACCOUNT_ID
+        && normalize_account_id(req.account_id.as_deref()) == turn.binding.account
         && turn.delivery == Delivery::Pending
     {
         return Ok(AcpToolSelection::Admitted {
