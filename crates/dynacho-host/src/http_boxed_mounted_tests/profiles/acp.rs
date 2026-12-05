@@ -5,6 +5,8 @@ use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use super::*;
 #[path = "acp/forced_cancel.rs"]
 mod forced_cancel;
+#[path = "acp/vibe_toggle.rs"]
+mod vibe_toggle;
 
 const CLI: &str = include_str!("acp/fake-acp.sh");
 const ACCOUNT: &str = "acp-codemode-fixture";
@@ -15,7 +17,15 @@ const NARROW: &str = "Now run only through the admitted CLI tool.";
 const ORDINARY: &str = "Now bring back the ordinary CLI tools.";
 
 async fn configure_cli(mounted: &Mounted, enabled: Option<bool>) -> TestResult {
-    let mut profile = json!({"name":"boxed", "provider":PROVIDER_ID, "model":"gemini-3-pro"});
+    configure_cli_profile(mounted, (PROVIDER_ID, "gemini-3-pro"), enabled).await
+}
+
+async fn configure_cli_profile(
+    mounted: &Mounted,
+    (provider, model): (&str, &str),
+    enabled: Option<bool>,
+) -> TestResult {
+    let mut profile = json!({"name":"boxed", "provider":provider, "model":model});
     if let Some(enabled) = enabled {
         profile["codemode_only"] = json!(enabled);
     }
