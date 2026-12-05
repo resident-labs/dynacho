@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use dyna_accounts_contracts::{
     self as contracts, AccountOutcome, AccountProvider, AccountState, AuthKind, BalanceState,
-    ClearSoftPinReq, LIMIT_CLEARED_EVENT, ProviderCapability, PublishReadingReq, QuotaReading,
-    QuotaWindow, ReportOutcomeReq, SetSoftPinReq, StartAvailability, StartAvailabilityRequest,
+    AcquireAccountRes, ClearSoftPinReq, LIMIT_CLEARED_EVENT, ProviderCapability,
+    PublishReadingReq, QuotaReading, QuotaWindow, ReportOutcomeReq, SetSoftPinReq, StartAvailability,
+    StartAvailabilityRequest, TOPIC_ACCOUNT_SWITCH,
 };
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use nacho_kernel::Payload;
@@ -759,6 +760,412 @@ async fn an_excluded_account_is_not_counted_in_the_wait() {
             retry_at_ms: limit_retry_at_ms(&plugin, "a2")
         }
     );
+}
+
+enum ExpectAcquire {
+    Use(&'static str),
+    Switch(&'static str),
+    Cooldown,
+    Unavailable {
+        code: &'static str,
+        retry_ms: Option<u64>,
+    },
+}
+
+enum ExpectStart {
+    NotDeferred,
+    TimedOf(&'static str),
+    TimedAboveNow,
+}
+
+struct Fixture {
+    name: &'static str,
+    handoff: bool,
+    quarantined: Option<&'static str>,
+    affinity: Option<&'static str>,
+    limits: &'static [(&'static str, u64)],
+    cooldowns: &'static [(&'static str, u64)],
+    undated: &'static [&'static str],
+    pin: Option<&'static str>,
+    previous: Option<&'static str>,
+    requested: Option<&'static str>,
+    continuing: bool,
+    excluded: Option<&'static str>,
+    acquire: ExpectAcquire,
+    start: ExpectStart,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProbeState {
+    pin: Option<String>,
+    affinity: Option<String>,
+    limits: Vec<Option<i64>>,
+    switches: usize,
+}
+
+fn probe_state(host: &TestHost, plugin: &DynaAccountsPlugin) -> ProbeState {
+    ProbeState {
+        pin: plugin.store().get_soft_pin("s1", PROVIDER).unwrap(),
+        affinity: plugin.store().get_session_affinity("s1", PROVIDER).unwrap(),
+        limits: ["a1", "a2"]
+            .iter()
+            .map(|id| plugin.store().get_limit(id).unwrap().map(|limit| limit.until))
+            .collect(),
+        switches: host.events.events_on(TOPIC_ACCOUNT_SWITCH).len(),
+    }
+}
+
+fn acquire_matches(expected: &ExpectAcquire, actual: &AcquireAccountRes) -> bool {
+    match (expected, actual) {
+        (ExpectAcquire::Use(id), AcquireAccountRes::Use { account_id }) => account_id.as_str() == *id,
+        (ExpectAcquire::Switch(id), AcquireAccountRes::Switch { from_account_id }) => {
+            from_account_id.as_str() == *id
+        }
+        (ExpectAcquire::Cooldown, AcquireAccountRes::Cooldown { retry_after_ms }) => {
+            *retry_after_ms > 0
+        }
+        (
+            ExpectAcquire::Unavailable { code, retry_ms },
+            AcquireAccountRes::Unavailable {
+                code: actual_code,
+                retry_after_ms,
+                ..
+            },
+        ) => actual_code.as_str() == *code && retry_after_ms == retry_ms,
+        _ => false,
+    }
+}
+
+fn start_matches(
+    expected: &ExpectStart,
+    actual: StartAvailability,
+    plugin: &DynaAccountsPlugin,
+) -> bool {
+    match (expected, actual) {
+        (ExpectStart::NotDeferred, StartAvailability::NotDeferred) => true,
+        (ExpectStart::TimedOf(id), StartAvailability::TimedQuota { retry_at_ms }) => {
+            retry_at_ms == limit_retry_at_ms(plugin, id)
+        }
+        (ExpectStart::TimedAboveNow, StartAvailability::TimedQuota { retry_at_ms }) => {
+            retry_at_ms > now_unix_secs().saturating_mul(1000)
+        }
+        _ => false,
+    }
+}
+
+async fn run_fixture(fixture: &Fixture) {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    if fixture.handoff {
+        host.register_provider("dyna.model-pool", handoff_provider())
+            .await;
+    }
+    for id in ["a1", "a2"] {
+        host.upsert_account(id, PROVIDER, id, AccountState::Active)
+            .await;
+    }
+    if let Some(pin) = fixture.pin {
+        let req = SetSoftPinReq {
+            session_id: "s1".to_owned(),
+            provider_id: PROVIDER.to_owned(),
+            account_id: pin.to_owned(),
+        };
+        host.call(contracts::SET_SOFT_PIN, serde_json::to_value(req).unwrap())
+            .await;
+    }
+    if let Some(affinity) = fixture.affinity {
+        succeed(&host, affinity, "s1").await;
+    }
+    if let Some(quarantined) = fixture.quarantined {
+        host.set_state(quarantined, AccountState::Quarantined, Some("restricted"))
+            .await;
+    }
+    for &(id, secs) in fixture.limits {
+        refuse(&host, id, None, Some(secs)).await;
+    }
+    for &(id, ms) in fixture.cooldowns {
+        cool(&host, id, "", ms).await;
+    }
+    for id in fixture.undated {
+        publish_reading(&host, &plugin, id, 100.0, None).await;
+    }
+
+    let acquire: AcquireAccountRes = host
+        .call(
+            contracts::ACQUIRE_ACCOUNT,
+            json!({
+                "provider_id": PROVIDER,
+                "model": MODEL,
+                "session_id": "s1",
+                "previous_account_id": fixture.previous,
+                "requested_account_id": fixture.requested,
+                "continuing": fixture.continuing,
+                "tried": fixture.excluded.into_iter().collect::<Vec<_>>(),
+            }),
+        )
+        .await
+        .parse_json()
+        .unwrap();
+    assert!(
+        acquire_matches(&fixture.acquire, &acquire),
+        "{}: acquire {acquire:?}",
+        fixture.name
+    );
+
+    let after_acquire = probe_state(&host, &plugin);
+    let request = json!({
+        "provider_id": PROVIDER,
+        "model": MODEL,
+        "session_id": "s1",
+        "previous_account_id": fixture.previous,
+        "requested_account_id": fixture.requested,
+        "continuing": fixture.continuing,
+        "excluded_account_id": fixture.excluded,
+    });
+    let first: StartAvailability = host
+        .call(contracts::START_AVAILABILITY, request.clone())
+        .await
+        .parse_json()
+        .unwrap();
+    let second: StartAvailability = host
+        .call(contracts::START_AVAILABILITY, request)
+        .await
+        .parse_json()
+        .unwrap();
+    assert!(
+        start_matches(&fixture.start, first, &plugin),
+        "{}: start {first:?}",
+        fixture.name
+    );
+    assert_eq!(first, second, "{}: probe was not stable", fixture.name);
+    assert_eq!(
+        after_acquire,
+        probe_state(&host, &plugin),
+        "{}: probe changed acquired state",
+        fixture.name
+    );
+}
+
+#[tokio::test]
+async fn acquire_and_availability_fixture_table() {
+    let fixtures = [
+        Fixture {
+            name: "free alternate",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[("a1", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Use("a2"),
+            start: ExpectStart::NotDeferred,
+        },
+        Fixture {
+            name: "all limited",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[("a1", 600), ("a2", 300)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: Some(300_000),
+            },
+            start: ExpectStart::TimedOf("a2"),
+        },
+        Fixture {
+            name: "undated pool",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[],
+            cooldowns: &[],
+            undated: &["a1", "a2"],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: None,
+            },
+            start: ExpectStart::NotDeferred,
+        },
+        Fixture {
+            name: "handoff pin timed",
+            handoff: true,
+            quarantined: None,
+            affinity: None,
+            limits: &[("a1", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: Some("a1"),
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "account_pin_unavailable",
+                retry_ms: None,
+            },
+            start: ExpectStart::TimedOf("a1"),
+        },
+        Fixture {
+            name: "paused owner",
+            handoff: true,
+            quarantined: Some("a1"),
+            affinity: None,
+            limits: &[("a2", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: Some("a1"),
+            requested: None,
+            continuing: true,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "account_paused",
+                retry_ms: None,
+            },
+            start: ExpectStart::NotDeferred,
+        },
+        Fixture {
+            name: "continuing owner later, alternate earlier",
+            handoff: true,
+            quarantined: None,
+            affinity: None,
+            limits: &[("a1", 7_200), ("a2", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: Some("a1"),
+            requested: None,
+            continuing: true,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: Some(7_200_000),
+            },
+            start: ExpectStart::TimedOf("a2"),
+        },
+        Fixture {
+            name: "owner cooldown with ready alternate",
+            handoff: true,
+            quarantined: None,
+            affinity: None,
+            limits: &[],
+            cooldowns: &[("a1", 5_000)],
+            undated: &[],
+            pin: None,
+            previous: Some("a1"),
+            requested: None,
+            continuing: true,
+            excluded: None,
+            acquire: ExpectAcquire::Cooldown,
+            start: ExpectStart::TimedAboveNow,
+        },
+        Fixture {
+            name: "pool cooldown over undated spend",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[],
+            cooldowns: &[("a1", 5_000)],
+            undated: &["a1", "a2"],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Cooldown,
+            start: ExpectStart::NotDeferred,
+        },
+        Fixture {
+            name: "excluded account",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[("a1", 300), ("a2", 900)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: false,
+            excluded: Some("a1"),
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: Some(900_000),
+            },
+            start: ExpectStart::TimedOf("a2"),
+        },
+        Fixture {
+            name: "legacy affinity defers",
+            handoff: false,
+            quarantined: None,
+            affinity: Some("a1"),
+            limits: &[("a1", 7_200), ("a2", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: true,
+            excluded: None,
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: Some(7_200_000),
+            },
+            start: ExpectStart::TimedOf("a2"),
+        },
+        Fixture {
+            name: "legacy affinity switch",
+            handoff: false,
+            quarantined: None,
+            affinity: Some("a1"),
+            limits: &[("a1", 600)],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: None,
+            continuing: true,
+            excluded: None,
+            acquire: ExpectAcquire::Switch("a1"),
+            start: ExpectStart::NotDeferred,
+        },
+        Fixture {
+            name: "legacy missing explicit pin bypasses acquire",
+            handoff: false,
+            quarantined: None,
+            affinity: None,
+            limits: &[],
+            cooldowns: &[],
+            undated: &[],
+            pin: None,
+            previous: None,
+            requested: Some("gone"),
+            continuing: false,
+            excluded: None,
+            acquire: ExpectAcquire::Use("a1"),
+            start: ExpectStart::NotDeferred,
+        },
+    ];
+    for fixture in &fixtures {
+        run_fixture(fixture).await;
+    }
 }
 
 #[tokio::test]

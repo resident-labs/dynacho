@@ -1,6 +1,7 @@
 pub mod continuing;
 mod handoff;
 pub mod rank;
+mod recheck;
 mod start;
 pub mod status;
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
-    AccountState, BalanceState, QuotaReading, QuotaWindow, RoutingAccountView,
+    AccountState, AcquireAccountRes, BalanceState, QuotaReading, QuotaWindow, RoutingAccountView,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -52,6 +53,61 @@ pub enum SelectionReason {
 pub struct RouteSelection {
     pub account: AccountRecord,
     pub reason: SelectionReason,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SwitchEffect {
+    pub session_id: String,
+    pub provider_id: String,
+    pub from_account_id: String,
+    pub loop_turn_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    NotDeferred,
+    Deferred(i64),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AcquireDecision {
+    pub res: AcquireAccountRes,
+    pub recheck: Recheck,
+    pub effect: Option<SwitchEffect>,
+}
+
+impl AcquireDecision {
+    pub(crate) fn new(res: AcquireAccountRes) -> Self {
+        Self {
+            res,
+            recheck: Recheck::NotDeferred,
+            effect: None,
+        }
+    }
+
+    pub(crate) fn recheck(mut self, recheck: Recheck) -> Self {
+        self.recheck = recheck;
+        self
+    }
+
+    pub(crate) fn switch(
+        mut self,
+        session_id: &str,
+        provider_id: &str,
+        loop_turn_id: Option<u64>,
+    ) -> Self {
+        let from_account_id = match &self.res {
+            AcquireAccountRes::Switch { from_account_id } => from_account_id.clone(),
+            _ => return self,
+        };
+        self.effect = Some(SwitchEffect {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            from_account_id,
+            loop_turn_id,
+        });
+        self
+    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
