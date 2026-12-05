@@ -206,6 +206,70 @@ async fn closing_during_launch_keeps_the_row_until_the_timer_stops_the_group() {
 }
 
 #[tokio::test]
+async fn closing_during_inline_collect_stops_only_the_recorded_group_without_a_wake() {
+    for (completed, reused) in [(false, false), (false, true), (true, false)] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        if completed {
+            host.finish_on_start(0, "finished\n");
+            host.map_sandbox_launch_stdout(|frame| {
+                assert!(frame.contains(" ZmluaXNoZWQK@dyna-job-result:"));
+                frame
+            });
+        }
+        let pause = host.pause_inline_collect();
+        let run = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "work" }),
+        );
+        let close = async {
+            pause.entered.notified().await;
+            let started = host.started();
+            assert_eq!(started.len(), 1);
+            assert_eq!(host.sandbox_calls().len(), 1);
+            let id = started[0].clone();
+            let row = host.row(&id);
+            assert_eq!(row["state"], "launching");
+            assert_eq!(row["dir"], format!("/tmp/dyna-jobs/{id}"));
+            assert!(row["launch"].is_null());
+            if reused {
+                host.mark_group_reused(&id);
+            }
+            host.mark_closed("s1");
+            on_event(
+                host.as_ref(),
+                TOPIC_SESSION_CLOSED,
+                json!({ "closed": ["s1"] }),
+            )
+            .await;
+            assert_eq!(host.row(&id)["state"], "stopping");
+            assert!(host.removed().is_empty());
+            pause.resume.notify_one();
+            id
+        };
+        let (result, id) = tokio::join!(run, close);
+        assert!(!result.ok);
+        assert_eq!(result.output, "Command cancelled.");
+        assert_eq!(host.row(&id)["state"], "stopping");
+        assert!(host.kills().is_empty());
+        poll(host.as_ref(), &id).await;
+        if completed || reused {
+            assert!(host.kills().is_empty());
+        } else {
+            assert_eq!(host.kills(), [host.pgid(&id)]);
+            assert_eq!(host.row(&id)["state"], "stopping");
+        }
+        poll(host.as_ref(), &id).await;
+        assert_eq!(host.started().as_slice(), std::slice::from_ref(&id));
+        assert_eq!(host.row_count(), 0);
+        assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{id}")]);
+        assert!(host.notices().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn no_pid_is_lost_only_after_launch_expiry_and_skew() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
@@ -237,7 +301,7 @@ async fn no_pid_is_lost_only_after_launch_expiry_and_skew() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
+async fn stopping_during_inline_collect_does_not_touch_background_jobs() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
     let args = json!({ "command": "sleep 90" });
@@ -246,7 +310,7 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
             .await
             .ok
     );
-    let pause = host.pause_next("timeout ");
+    let pause = host.pause_inline_collect();
     let before = tokio::time::Instant::now();
     let run = tool((&state, &host), "s1", "run_command", args);
     let cancel = async {
@@ -270,35 +334,49 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_message_hands_off_while_the_remote_wait_is_still_pending() {
-    let (state, host) = rig();
-    host.set_sandbox("box-a");
-    let pause = host.pause_next("timeout ");
-    let before = tokio::time::Instant::now();
-    let run = tool(
-        (&state, &host),
-        "s1",
-        "run_command",
-        json!({ "command": "sleep 90" }),
-    );
-    let message = async {
-        pause.entered.notified().await;
-        host.set_interrupt("The owner");
-    };
-    let (result, ()) = tokio::join!(run, message);
-    assert!(before.elapsed().as_secs() < 30);
-    assert!(result.output.contains("The owner sent you a message"));
-    assert!(result.output.contains("moved to the background"));
-    assert_eq!(host.row(&host.started()[0])["state"], "running");
-    assert_eq!(host.sandbox_calls().len(), 1);
-    assert!(host.kills().is_empty());
+async fn a_message_hands_off_while_inline_collect_is_still_pending() {
+    for who in ["The owner", "An ancestor"] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        let pause = host.pause_inline_collect();
+        let before = tokio::time::Instant::now();
+        let run = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "sleep 90" }),
+        );
+        let message = async {
+            pause.entered.notified().await;
+            let started = host.started();
+            assert_eq!(started.len(), 1);
+            let row = host.row(&started[0]);
+            assert!(row["launch"].is_null());
+            assert_eq!(row["dir"], format!("/tmp/dyna-jobs/{}", started[0]));
+            host.set_interrupt(who);
+        };
+        let (result, ()) = tokio::join!(run, message);
+        assert!(before.elapsed().as_secs() < 30);
+        assert!(result.output.contains(&format!("{who} sent you a message")));
+        assert!(result.output.contains("launching in the background"));
+        let started = host.started();
+        let id = &started[0];
+        assert_eq!(host.row(id)["state"], "launching");
+        assert_eq!(host.sandbox_calls().len(), 1);
+        assert!(host.kills().is_empty());
+        host.finish_job(id, 0, "finished\n");
+        poll(host.as_ref(), id).await;
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.started(), started);
+        assert_eq!(host.notices().len(), 1);
+    }
 }
 
 #[tokio::test]
-async fn a_sandbox_job_that_exits_during_the_wait_returns_inline() {
+async fn a_sandbox_job_that_exits_during_the_fallback_wait_returns_inline() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("timeout ");
+    let pause = host.pause_next("timeout 30 sh");
     let run = tool(
         (&state, &host),
         "s1",
@@ -318,10 +396,10 @@ async fn a_sandbox_job_that_exits_during_the_wait_returns_inline() {
 }
 
 #[tokio::test]
-async fn the_single_sandbox_wait_uses_the_time_left_after_launch() {
+async fn inline_collect_and_legacy_fallback_use_the_remaining_foreground_budget() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("setsid");
+    let pause = host.pause_next(nacho_contracts::runtime::METHOD_SANDBOX_ENSURE);
     let run = tool(
         (&state, &host),
         "s1",
@@ -336,6 +414,7 @@ async fn the_single_sandbox_wait_uses_the_time_left_after_launch() {
     let (result, ()) = tokio::join!(run, launch);
     assert!(result.output.contains("stopped by its timeout after 12s"));
     assert_eq!(host.sandbox_calls().len(), 2);
+    assert!(host.shells()[0].contains("timeout 7.000s "));
     assert!(host.shells()[1].starts_with("timeout 7 "));
 }
 
@@ -504,6 +583,58 @@ async fn a_lost_sandbox_launch_reply_hands_off_without_signalling_or_relaunching
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0]["dedupe_key"], *id);
+    assert!(notices[0]["text"].as_str().unwrap().contains("finished\n"));
+}
+
+#[tokio::test]
+async fn remount_observes_a_claimed_launch_after_the_foreground_wait_is_dropped() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_inline_collect();
+    {
+        let run = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "work" }),
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            () = pause.entered.notified() => {}
+            _ = &mut run => panic!("foreground result was already returned"),
+        }
+    }
+    let started = host.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(host.sandbox_calls().len(), 1);
+    let id = &started[0];
+    let row = host.row(id);
+    assert_eq!(row["state"], "launching");
+    assert_eq!(row["dir"], format!("/tmp/dyna-jobs/{id}"));
+    assert!(row["launch"].is_null());
+    assert_eq!(row["background"], false);
+    assert!(host.timers().is_empty());
+    mounted(host.as_ref()).await;
+    assert_eq!(host.row(id)["state"], "launching");
+    assert_eq!(host.row(id)["background"], true);
+    assert_eq!(host.sandbox_calls().len(), 1);
+    let timers = host.timers();
+    assert_eq!(timers.len(), 1);
+    let scheduled = &timers[0]["input"];
+    assert_eq!(scheduled["topic"], TOPIC_POLL);
+    assert_eq!(scheduled["delay_ms"], 0);
+    assert_eq!(scheduled["payload"]["job_id"].as_str(), Some(id.as_str()));
+    on_event(host.as_ref(), TOPIC_POLL, scheduled["payload"].clone()).await;
+    assert_eq!(host.row(id)["state"], "running");
+    host.finish_job(id, 0, "finished\n");
+    poll(host.as_ref(), id).await;
+    poll(host.as_ref(), id).await;
+    assert_eq!(host.row(id)["state"], "done");
+    assert_eq!(host.started(), started);
+    assert!(host.kills().is_empty());
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["dedupe_key"].as_str(), Some(id.as_str()));
     assert!(notices[0]["text"].as_str().unwrap().contains("finished\n"));
 }
 

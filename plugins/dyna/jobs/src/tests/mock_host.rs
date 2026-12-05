@@ -78,6 +78,7 @@ pub(crate) struct MockHost {
 pub(crate) struct Pause {
     pub entered: Notify,
     pub resume: Notify,
+    after_sandbox_dispatch: bool,
 }
 
 fn quoted(command: &str) -> String {
@@ -161,7 +162,18 @@ impl MockHost {
     }
 
     pub(crate) fn pause_next(&self, contains: &'static str) -> Arc<Pause> {
-        let pause = Arc::new(Pause::default());
+        self.pause_command(contains, false)
+    }
+
+    pub(crate) fn pause_inline_collect(&self) -> Arc<Pause> {
+        self.pause_command("inline-tail.XXXXXX", true)
+    }
+
+    fn pause_command(&self, contains: &'static str, after_sandbox_dispatch: bool) -> Arc<Pause> {
+        let pause = Arc::new(Pause {
+            after_sandbox_dispatch,
+            ..Pause::default()
+        });
         *self.paused_command.lock().unwrap() = Some((contains, Arc::clone(&pause)));
         pause
     }
@@ -771,8 +783,15 @@ impl Host for MockHost {
                 }
             };
             if let Some(pause) = pause {
-                if service == "service.dyna_acp_agent" && method == "issue_boxed_run" {
-                    let response = self.boxed_tools(method, input);
+                if pause.after_sandbox_dispatch
+                    || (service == "service.dyna_acp_agent" && method == "issue_boxed_run")
+                {
+                    let response = if pause.after_sandbox_dispatch {
+                        assert_eq!(method, METHOD_SANDBOX_INVOKE_TOOL);
+                        self.sandbox_exec(service, input)
+                    } else {
+                        self.boxed_tools(method, input)
+                    };
                     pause.entered.notify_one();
                     pause.resume.notified().await;
                     return response;

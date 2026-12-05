@@ -126,13 +126,7 @@ impl Fixture {
                 .ok_or_else(|| fixture_error("unexpected stop probe"))?;
             return control.finish_stop_probe().await;
         }
-        let command = if let Some(control) = &self.lifecycle {
-            control
-                .before_shell(&self.workspace.join(id), command)
-                .await
-        } else {
-            command
-        };
+        let launch = command.contains("setsid sh -c");
         let command = command.replace(JOB_PREFIX, &format!("{}/", self.workspace.display()));
         let output = Command::new("sh")
             .arg("-c")
@@ -146,6 +140,9 @@ impl Fixture {
             .await
             .map_err(|_| fixture_error("could not execute a fixture command"))?;
         let stdout = String::from_utf8(output.stdout).unwrap_or_default();
+        if launch && let Some(control) = &self.lifecycle {
+            control.after_launch(&stdout).await;
+        }
         if bootstrap && output.status.success() {
             let (socket_name, digest) = stdout
                 .split_once(' ')

@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use crate::shell::{free_space_command, probe_command, start_command};
+use crate::shell::{free_space_command, probe_command, sandbox_start_command, start_command};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -17,6 +17,35 @@ async fn shell_output(shell: &str, command: &str) -> Result<String, Box<dyn Erro
     let out = timeout(WAIT, process.output()).await??;
     assert!(out.status.success(), "{shell}: {command}: {:?}", out.stderr);
     Ok(String::from_utf8(out.stdout)?)
+}
+
+#[tokio::test]
+async fn foreground_launch_collects_a_delayed_exit_in_the_same_shell_exec()
+-> Result<(), Box<dyn Error>> {
+    for code in [0, 7] {
+        let dir = shell_output("sh", "mktemp -d").await?;
+        let dir = dir.trim();
+        let expiry = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?
+            + Duration::from_secs(30);
+        let launch = start_command(
+            dir,
+            &format!("sleep 0.5; printf 'late output\\n'; exit {code}"),
+            i64::try_from(expiry.as_millis())?,
+        );
+        let marker = "@dyna-job-result:fixture@";
+        let command = sandbox_start_command(&launch, marker, Some(3_000));
+        let result = shell_output("sh", &command).await;
+        let record = fs::read_to_string(format!("{dir}/exit"));
+        fs::remove_dir_all(dir)?;
+        let record = record?;
+        let (exit_code, _) = record.split_once(' ').ok_or("missing exit timestamp")?;
+        assert_eq!(exit_code.parse::<i32>()?, code);
+        assert_eq!(
+            result?.trim_end(),
+            format!("{marker}{} bGF0ZSBvdXRwdXQK{marker}", record.trim_end())
+        );
+    }
+    Ok(())
 }
 
 fn waiting_child(group: i32) -> std::io::Result<Child> {

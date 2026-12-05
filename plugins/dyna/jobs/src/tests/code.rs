@@ -338,6 +338,8 @@ async fn failed_boxed_script_revokes_its_grant() {
     )
     .await;
     assert_eq!(result.exit_code, Some(1));
+    assert_eq!(result.output, "SyntaxError");
+    assert_eq!(host.sandbox_calls().len(), 2);
     let id = &host.started()[0];
     assert_eq!(host.row(id)["state"], "failed");
     assert_eq!(host.boxed_tools_calls()[1].0, "revoke_boxed_run");
