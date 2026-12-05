@@ -5,8 +5,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dyna_accounts_contracts::{
-    AccountState, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
-    SignInStep,
+    AccountState, LIST_MODELS, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes,
+    SignInPendingRes, SignInStep,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
@@ -319,6 +319,30 @@ fn binary_manifest_url_download_url_and_sha512_verification() {
     fs::write(&bin, payload).unwrap();
     assert!(verify_binary_file(&bin, &digest).is_ok());
     assert!(verify_binary_file(&bin, &"f".repeat(128)).is_err());
+}
+
+#[tokio::test]
+async fn antigravity_model_list_does_not_advertise_unverified_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity/accounts");
+    let vendor = Arc::new(AgyVendor::new(dir.path().join("no-agy"), "dyna-agy-hook"));
+    let state = AgentCliState::new(dir.path().to_owned(), vec![vendor], test_process_runtime());
+    let host = FakeHost::new();
+    for file in [None, Some("not JSON"), Some(r#"[{"id":"old-model"}]"#)] {
+        if let Some(contents) = file {
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("models.json"), contents).unwrap();
+        }
+        let result = api::dispatch(
+            &state,
+            &host,
+            LIST_MODELS,
+            json!({ "provider_id": "antigravity" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({ "models": [] }), "{file:?}");
+    }
 }
 
 #[test]

@@ -35,6 +35,10 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 
 Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
 
+### `service.dyna_accounts` `list_models`
+
+An empty list means the provider has no model choices to offer. Antigravity does not start the CLI for this request or guess its model IDs. In Settings > Profiles, enter a model ID manually or keep the saved one; the CLI checks it when a turn starts.
+
 ### Job process-group probes
 
 Keep `plugins/dyna/jobs/src/shell.rs`'s probe using a shell builtin `kill` without `--`: BusyBox ash rejects the delimiter, and external procps 4.0.2 misparses a bare negative group.
