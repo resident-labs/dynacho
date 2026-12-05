@@ -608,11 +608,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
         return Err(HostError::new("session_closed", "cannot steer closed session"));
     }
     let mut runtime = load_session(state, host, &req.room_id, &target_id).await?;
-    runtime.value.queued_steers.push(SteerItem {
-        prompt: req.text,
-        images: Vec::new(),
-        attachments: Vec::new(),
-    });
+    runtime.value.queued_steers.push(SteerItem::plain(req.text));
     runtime.save(host).await?;
     Ok(SteerSessionRes {
         session_id: target_id,

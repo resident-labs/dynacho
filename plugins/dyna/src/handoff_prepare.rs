@@ -19,12 +19,12 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     room_turn_id: &str,
     profile: TurnModel,
     request: &mut RunTurnReq,
-) -> Result<(), HostError> {
+) -> Result<usize, HostError> {
     let cutoff = handoff_boundary::ensure(host, session_id).await?;
     let previous = handoff_state::read(host, session_id).await?;
     let managed = profile.api_binding.is_some() || profile.runtime_id.is_some();
     if previous.is_none() && !managed {
-        return Ok(());
+        return Ok(0);
     }
     let providers = handoff_admission::providers(host).await?;
     let checkpoint = handoff_admission::checkpoint(host, session_id).await?;
@@ -34,27 +34,17 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     } else {
         SessionBindingRes::default()
     };
-    let target = if managed {
-        admit(
-            host,
-            &providers,
-            (previous.as_ref(), checkpoint.as_ref(), &native),
-            &profile,
-            (session_id, room_turn_id),
-        )
-        .await?
-    } else {
-        BoundModel {
-            provider: request.model_config.provider.clone(),
-            model: request.model_config.model.clone(),
-            account: request.model_config.account_id.clone().unwrap_or_default(),
-            reasoning: request.model_config.reasoning_effort,
-            runtime: None,
-        }
-    };
+    let target = resolve_target(
+        host,
+        &providers,
+        (previous.as_ref(), checkpoint.as_ref(), &native),
+        &profile,
+        (session_id, room_turn_id, request),
+    )
+    .await?;
     let acp_direct_tool =
         crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
-    let had_prefix = prepare_handoff(
+    let prefix_bytes = prepare_handoff(
         host,
         request,
         (previous.as_ref(), checkpoint.as_ref(), source, &native),
@@ -62,6 +52,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         cutoff,
     )
     .await?;
+    let had_prefix = prefix_bytes > 0;
     let proposed = checkpoint
         .as_ref()
         .map_or(1, |cp| cp.turn_id.saturating_add(1));
@@ -76,7 +67,31 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         delivery: Delivery::Pending,
         had_prefix,
     };
-    handoff_state::save(host, session_id, &turn).await
+    handoff_state::save(host, session_id, &turn).await?;
+    Ok(prefix_bytes)
+}
+
+async fn resolve_target<H: Host + ?Sized>(
+    host: &H,
+    providers: &[AccountProvider],
+    state: (
+        Option<&AdmittedTurn>,
+        Option<&LoopCheckpoint>,
+        &SessionBindingRes,
+    ),
+    profile: &TurnModel,
+    (session_id, room_turn_id, request): (&str, &str, &RunTurnReq),
+) -> Result<BoundModel, HostError> {
+    if profile.api_binding.is_some() || profile.runtime_id.is_some() {
+        return admit(host, providers, state, profile, (session_id, room_turn_id)).await;
+    }
+    Ok(BoundModel {
+        provider: request.model_config.provider.clone(),
+        model: request.model_config.model.clone(),
+        account: request.model_config.account_id.clone().unwrap_or_default(),
+        reasoning: request.model_config.reasoning_effort,
+        runtime: None,
+    })
 }
 
 fn outgoing<'a>(
@@ -177,18 +192,18 @@ async fn prepare_handoff<H: Host + ?Sized>(
     ),
     (target, direct_tool): (&BoundModel, Option<&str>),
     cutoff: u64,
-) -> Result<bool, HostError> {
+) -> Result<usize, HostError> {
     let Some(reason) =
         handoff_transition::fresh_reason(previous, checkpoint, native, target, direct_tool)
     else {
-        return Ok(false);
+        return Ok(0);
     };
     let inline = handoff_context::select(host, request, cutoff, Some(reason)).await?;
     if checkpoint.is_some() || native.owner.is_some() || native.in_flight {
         handoff_transition::reset(host, &request.session_id, outgoing, native).await?;
     }
     let Some(inline) = inline else {
-        return Ok(false);
+        return Ok(0);
     };
     handoff_log::prepare(
         host,
@@ -199,7 +214,7 @@ async fn prepare_handoff<H: Host + ?Sized>(
     )
     .await?;
     request.prompt = inline.prompt;
-    Ok(true)
+    Ok(inline.prefix_bytes)
 }
 
 async fn stage<H: Host + ?Sized>(

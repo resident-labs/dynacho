@@ -35,6 +35,7 @@ use crate::wake;
 
 mod handoff_boundary;
 mod handoff_log;
+mod input_provenance;
 mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;

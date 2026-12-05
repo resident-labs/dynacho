@@ -5,6 +5,7 @@ pub mod api;
 pub mod batch;
 pub mod deliver;
 pub mod handoff;
+pub mod input_provenance;
 pub mod render;
 pub mod route;
 pub mod settle;

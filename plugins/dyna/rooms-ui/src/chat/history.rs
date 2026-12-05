@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use dyna_room::handoff::HANDOFF_MARKS_PAGE;
+use dyna_room::input_provenance::{INPUT_PROVENANCE_PAGE, InputProvenance};
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::ui::{TextSize, UiNode, UiTone};
@@ -63,12 +64,16 @@ struct EventDelta {
     events: VecDeque<SessionEvent>,
     cursor: u64,
     marks: BTreeMap<u64, usize>,
+    provenance: BTreeMap<u64, InputProvenance>,
+    prov_cursor: u64,
 }
 
 struct SessionEntry {
     cursor: u64,
     events: VecDeque<SessionEvent>,
     handoff_marks: BTreeMap<u64, usize>,
+    prov_cursor: u64,
+    input_provenance: BTreeMap<u64, InputProvenance>,
 }
 
 pub(crate) struct HistoryView {
@@ -84,6 +89,8 @@ impl SessionEntry {
             cursor: 0,
             events: VecDeque::new(),
             handoff_marks: BTreeMap::new(),
+            prov_cursor: 0,
+            input_provenance: BTreeMap::new(),
         }
     }
 
@@ -101,6 +108,7 @@ impl SessionEntry {
             }
         }
         self.apply_marks(delta.marks);
+        self.apply_provenance(delta.provenance, delta.prov_cursor);
     }
 
     fn apply_marks(&mut self, marks: BTreeMap<u64, usize>) {
@@ -110,6 +118,15 @@ impl SessionEntry {
             self.handoff_marks.retain(|&seq, _| seq >= min_seq);
         } else {
             self.handoff_marks.clear();
+        }
+    }
+
+    fn apply_provenance(&mut self, provenance: BTreeMap<u64, InputProvenance>, prov_cursor: u64) {
+        self.prov_cursor = self.prov_cursor.max(prov_cursor);
+        self.input_provenance.extend(provenance);
+        if let Some(first) = self.events.front() {
+            let min_seq = first.seq;
+            self.input_provenance.retain(|&seq, _| seq >= min_seq);
         }
     }
 
@@ -137,7 +154,13 @@ impl SessionEntry {
         }
         let slice = self.events.make_contiguous();
         HistoryView {
-            nodes: events::build(slice, &self.handoff_marks, place, keep_trailing_open),
+            nodes: events::build(
+                slice,
+                &self.handoff_marks,
+                &self.input_provenance,
+                place,
+                keep_trailing_open,
+            ),
             last_error: events::last_error_message(slice),
             empty_log: false,
             refresh_notice: error.map(|_| refresh_error_notice()),
@@ -184,6 +207,8 @@ impl LoadedHistory {
                     events: entry.events,
                     cursor: entry.cursor,
                     marks: entry.handoff_marks,
+                    provenance: entry.input_provenance,
+                    prov_cursor: entry.prov_cursor,
                 },
                 self.error.as_deref(),
                 place,
@@ -199,8 +224,9 @@ pub(crate) async fn load<H: Host + ?Sized>(
     session_id: &str,
 ) -> LoadedHistory {
     let slot = cache.get(session_id);
-    let mut cursor = slot.as_ref().map_or(0, |entry| {
-        entry.lock().unwrap_or_else(|e| e.into_inner()).cursor
+    let (mut cursor, initial_prov_cursor) = slot.as_ref().map_or((0, 0), |entry| {
+        let guard = entry.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.cursor, guard.prov_cursor)
     });
     let mut events = VecDeque::new();
     let mut error = None;
@@ -227,6 +253,8 @@ pub(crate) async fn load<H: Host + ?Sized>(
 
     let missing = missing_candidate_seqs(slot.as_ref(), &events);
     let marks = fetch_handoff_markers(host, session_id, &missing).await;
+    let (provenance, prov_cursor) =
+        fetch_input_provenance(host, session_id, initial_prov_cursor).await;
 
     LoadedHistory {
         session_id: session_id.to_owned(),
@@ -235,6 +263,8 @@ pub(crate) async fn load<H: Host + ?Sized>(
             events,
             cursor,
             marks,
+            provenance,
+            prov_cursor,
         },
         error,
     }
@@ -291,6 +321,31 @@ async fn fetch_handoff_markers<H: Host + ?Sized>(
         }
     }
     marks
+}
+
+async fn fetch_input_provenance<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_mark_seq: u64,
+) -> (BTreeMap<u64, InputProvenance>, u64) {
+    let mut marks = BTreeMap::new();
+    let mut cursor = after_mark_seq;
+    loop {
+        let Ok(res) =
+            rooms::get_input_provenance(host, session_id, cursor, Some(INPUT_PROVENANCE_PAGE))
+                .await
+        else {
+            break;
+        };
+        if res.next_cursor <= cursor {
+            break;
+        }
+        for mark in res.marks {
+            marks.insert(mark.seq, mark);
+        }
+        cursor = res.next_cursor;
+    }
+    (marks, cursor)
 }
 
 fn commit_existing(

@@ -1,6 +1,7 @@
 use dyna_room::handoff::{
     HANDOFF_MARKS_PAGE, HandoffMark, HandoffMarkersReq, HandoffMarkersRes, could_carry_inline,
 };
+use nacho_contracts::session::SessionEvent;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -24,8 +25,40 @@ fn mark_key(session_id: &str, seq: u64) -> String {
     format!("handoff_mark/{session_id}/{seq}")
 }
 
-fn digest(text: &str) -> [u8; 32] {
+pub(crate) fn prompt_digest(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+pub(crate) fn matches_prompt_content(
+    content: &str,
+    prompt_bytes: usize,
+    expected_digest: &[u8; 32],
+) -> bool {
+    let Some((prompt, suffix)) = content.split_at_checked(prompt_bytes) else {
+        return false;
+    };
+    (suffix.is_empty() || (suffix.starts_with("\n\n[Attachments: ") && suffix.ends_with(']')))
+        && prompt_digest(prompt) == *expected_digest
+}
+
+pub(crate) async fn find_first_user_message<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    mut after_seq: u64,
+) -> Result<Option<SessionEvent>, HostError> {
+    loop {
+        let events = read_page(host, session_id, after_seq, HANDOFF_MARKS_PAGE).await?;
+        let Some(last_seq) = events.last().map(|event| event.seq) else {
+            return Ok(None);
+        };
+        if let Some(event) = events.into_iter().find(|event| event.kind == "user_message") {
+            return Ok(Some(event));
+        }
+        if last_seq <= after_seq {
+            return Ok(None);
+        }
+        after_seq = last_seq;
+    }
 }
 
 pub(crate) async fn prepare<H: Host + ?Sized>(
@@ -39,7 +72,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         after_seq,
         prefix_bytes,
         prompt_bytes: prompt.len(),
-        prompt_digest: digest(prompt),
+        prompt_digest: prompt_digest(prompt),
     };
     put_kv(host, NS_SESS, &pending_key(session_id), &pending).await
 }
@@ -69,29 +102,16 @@ async fn find_input<H: Host + ?Sized>(
     session_id: &str,
     pending: &PendingInput,
 ) -> Result<Option<HandoffMark>, HostError> {
-    let mut after_seq = pending.after_seq;
-    loop {
-        let events = read_page(host, session_id, after_seq, HANDOFF_MARKS_PAGE).await?;
-        if let Some(event) = events.iter().find(|event| event.kind == "user_message") {
-            return Ok(event.payload["content"]
-                .as_str()
-                .and_then(|text| {
-                    let (prompt, suffix) = text.split_at_checked(pending.prompt_bytes)?;
-                    (suffix.is_empty()
-                        || (suffix.starts_with("\n\n[Attachments: ") && suffix.ends_with(']')))
-                    .then_some(prompt)
-                })
-                .filter(|text| digest(text) == pending.prompt_digest)
-                .map(|_| HandoffMark {
-                    seq: event.seq,
-                    prefix_bytes: pending.prefix_bytes,
-                }));
-        }
-        let Some(last) = events.last() else {
-            return Ok(None);
-        };
-        after_seq = last.seq;
-    }
+    let Some(event) = find_first_user_message(host, session_id, pending.after_seq).await? else {
+        return Ok(None);
+    };
+    Ok(event.payload["content"]
+        .as_str()
+        .filter(|text| matches_prompt_content(text, pending.prompt_bytes, &pending.prompt_digest))
+        .map(|_| HandoffMark {
+            seq: event.seq,
+            prefix_bytes: pending.prefix_bytes,
+        }))
 }
 
 pub(crate) async fn mark_for_input<H: Host + ?Sized>(

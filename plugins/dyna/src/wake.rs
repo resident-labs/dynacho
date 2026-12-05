@@ -321,22 +321,20 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     rt.save(host).await?;
     drop(rt);
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
-    crate::activity::append(host, session_id, activity).await;
-    let mut prompts = Vec::with_capacity(items.len());
-    let mut images = Vec::new();
-    let mut attachments = Vec::new();
-    for item in items {
-        prompts.push(item.prompt);
-        images.extend(item.images);
-        attachments.extend(item.attachments);
-    }
+    let anchor_seq = crate::activity::append(host, session_id, activity).await;
+    let (prompt, spans, images, attachments) =
+        crate::input_provenance::collect_turn_items(items);
+    let provenance = anchor_seq
+        .filter(|_| !spans.is_empty())
+        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
     Ok(Some(WakeAction::Start {
         turn_id: turn_id.to_owned(),
-        prompt: prompts.join("\n\n"),
+        prompt,
         direct_steers,
         images,
         attachments,
         step_budget,
+        provenance,
     }))
 }
 

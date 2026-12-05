@@ -112,7 +112,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session"
-        | "get_handoff_markers" => dispatch_satellite(host, meta.method, input).await,
+        | "get_handoff_markers" | "get_input_provenance" => {
+            dispatch_satellite(host, meta.method, input).await
+        }
         "interrupt_pending" => encode(&interrupt::interrupt_pending(host, decode(input)?).await?),
         "clear_context" => {
             let req: SessionIdReq = decode(input)?;
@@ -401,6 +403,9 @@ async fn dispatch_satellite<H: Host + ?Sized>(
         }
         "get_handoff_markers" => {
             encode(&crate::handoff_log::get_marks(host, decode(input)?).await?)
+        }
+        "get_input_provenance" => {
+            encode(&crate::input_provenance::get_marks(host, decode(input)?).await?)
         }
         _ => Err(HostError::new(
             "unknown_method",

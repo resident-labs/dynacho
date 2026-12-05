@@ -3,6 +3,7 @@ use dyna_room::api::{
     ReadFeedReq, ReadFeedTailReq, ReadFeedTailRes, SetPausedReq,
 };
 use dyna_room::handoff::{HandoffMarkersReq, HandoffMarkersRes};
+use dyna_room::input_provenance::{InputProvenanceReq, InputProvenanceRes};
 use nacho_contracts::commands::RunCommandRes;
 use serde_json::{Value, json};
 
@@ -127,6 +128,20 @@ pub(crate) async fn get_handoff_markers<H: Host + ?Sized>(
         seqs: seqs.to_vec(),
     };
     call_json(host, ROOMS_SERVICE, "get_handoff_markers", &req).await
+}
+
+pub(crate) async fn get_input_provenance<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_mark_seq: u64,
+    limit: Option<usize>,
+) -> Result<InputProvenanceRes, HostError> {
+    let req = InputProvenanceReq {
+        session_id: session_id.to_owned(),
+        after_mark_seq,
+        limit,
+    };
+    call_json(host, ROOMS_SERVICE, "get_input_provenance", &req).await
 }
 
 pub(crate) async fn clear_context<H: Host + ?Sized>(

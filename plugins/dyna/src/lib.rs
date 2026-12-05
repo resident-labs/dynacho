@@ -18,6 +18,7 @@ mod handoff_state;
 mod handoff_transition;
 mod history;
 mod host;
+mod input_provenance;
 mod interrupt;
 mod job_wait;
 mod link;

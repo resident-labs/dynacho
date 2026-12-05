@@ -1,10 +1,10 @@
 use dyna_room::render::frame_field;
 use dyna_room::types::{SessionWaiting, Surface, WaitKind};
 use nacho_contracts::services;
-use nacho_contracts::session::AppendEventReq;
+use nacho_contracts::session::{AppendEventReq, SessionEvent};
 use serde_json::json;
 
-use crate::host::{Host, call_void};
+use crate::host::{Host, call_json};
 
 pub(crate) struct ClaimedPost {
     pub sender: String,
@@ -55,13 +55,20 @@ pub(crate) async fn steered<H: Host + ?Sized>(host: &H, session_id: &str, posts:
     }
 }
 
-pub(crate) async fn append<H: Host + ?Sized>(host: &H, session_id: &str, text: String) {
+pub(crate) async fn append<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    text: String,
+) -> Option<u64> {
     let req = AppendEventReq {
         session_id: session_id.to_owned(),
         kind: "activity".to_owned(),
         payload: json!({ "text": text }),
     };
-    let _ = call_void(host, services::SESSION, "append_event", &req).await;
+    call_json::<_, _, SessionEvent>(host, services::SESSION, "append_event", &req)
+        .await
+        .ok()
+        .map(|event| event.seq)
 }
 
 pub(crate) fn wait_text(wait: &SessionWaiting) -> Option<String> {
