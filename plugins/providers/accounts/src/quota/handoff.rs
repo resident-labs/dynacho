@@ -9,6 +9,13 @@ use super::continuing::{
 use super::recheck::{account_recheck, duration_ms};
 use super::{AcquireDecision, QuotaError, QuotaRouter, Recheck, account_pauses_session};
 
+struct HandoffStatus<'a> {
+    req: &'a AcquireAccountReq,
+    pinned: bool,
+    account: &'a str,
+    now_ms: i64,
+}
+
 impl QuotaRouter {
     pub(super) fn quota_handoff_decision(
         &self,
@@ -36,19 +43,26 @@ impl QuotaRouter {
         };
         let status =
             self.continuing_account_status(&req.provider_id, &req.model, account, now_ms)?;
-        Ok(Some(
-            self.handoff_status_decision(req, exact.is_some(), account, status, now_ms)?,
-        ))
+        let branch = HandoffStatus {
+            req,
+            pinned: exact.is_some(),
+            account,
+            now_ms,
+        };
+        Ok(Some(self.handoff_status_decision(branch, status)?))
     }
 
     fn handoff_status_decision(
         &self,
-        req: &AcquireAccountReq,
-        pinned: bool,
-        account: &str,
+        branch: HandoffStatus<'_>,
         status: ContinuingAccountStatus,
-        now_ms: i64,
     ) -> Result<AcquireDecision, QuotaError> {
+        let HandoffStatus {
+            req,
+            pinned,
+            account,
+            now_ms,
+        } = branch;
         Ok(match status {
             ContinuingAccountStatus::Ready(acc) => {
                 AcquireDecision::new(AcquireAccountRes::Use { account_id: acc.id })
