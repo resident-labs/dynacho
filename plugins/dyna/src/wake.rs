@@ -94,6 +94,7 @@ async fn run_claimed_turn<H: Host + ?Sized>(
         Err(error) => {
             let mut pending = PendingSettlement::failed(error.message);
             pending.input_recorded = resumed;
+            pending.deferred_pre_dispatch = !resumed;
             return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending)
                 .await;
         }
@@ -404,6 +405,9 @@ async fn commit_settle<H: Host + ?Sized>(
     let settle_meta = settle_meta(&tree, req);
     let settle_in = build_settle_input(host, &tree, &rt.value, Some(&active), &settle_meta).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
+    if req.cause == TurnCause::InputUnsent {
+        requeue_session_input(&mut rt.value, req);
+    }
     rt.value.replies_owed = out.next_owed.clone();
     let now = host.now_ms();
     rt.value.last_activity_ms = now;
@@ -438,6 +442,20 @@ async fn commit_settle<H: Host + ?Sized>(
         targets,
         parent,
     }))
+}
+
+fn requeue_session_input(rt: &mut SessionRuntime, req: &SettleRequest) {
+    for d in rt.open_deliveries.iter_mut().filter(|d| {
+        d.to.session_id() == Some(req.session_id.as_str())
+            && d.turn.as_deref() == Some(req.turn_id.as_str())
+            && d.surface == Surface::Session
+            && matches!(d.state, DeliveryState::Taken | DeliveryState::Read)
+    }) {
+        d.state = DeliveryState::Pending;
+        d.turn = None;
+        d.wake = false;
+        d.steered = false;
+    }
 }
 
 async fn finish_reply_targets<H: Host + ?Sized>(
