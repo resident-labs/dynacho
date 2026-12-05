@@ -83,6 +83,7 @@ impl ManagedSession {
         PromptGuard {
             counter: Arc::clone(&self.in_flight_prompts),
             last_activity: Arc::clone(&self.last_activity),
+            cancel_requested: Arc::clone(&self.cancel_requested),
         }
     }
 }
@@ -90,11 +91,13 @@ impl ManagedSession {
 pub(crate) struct PromptGuard {
     counter: Arc<AtomicUsize>,
     last_activity: Arc<Mutex<Instant>>,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 impl Drop for PromptGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::SeqCst);
+        self.cancel_requested.store(false, Ordering::SeqCst);
         *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 }
@@ -229,6 +232,9 @@ impl Supervisor {
         };
         if managed.in_flight_prompts.load(Ordering::SeqCst) > 0 {
             managed.cancel_requested.store(true, Ordering::SeqCst);
+            if managed.in_flight_prompts.load(Ordering::SeqCst) == 0 {
+                managed.cancel_requested.store(false, Ordering::SeqCst);
+            }
         }
         let _ = managed.client.session_cancel(&managed.acp_session_id).await;
         let deadline = Instant::now() + timeout;

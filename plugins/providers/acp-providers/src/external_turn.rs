@@ -55,6 +55,9 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         PromptDelivery::new(req.turn_id, PromptOutcome::Uncertain),
     )
     .await?;
+    if startup.cancelled() {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let ctx = match prepare_turn(state, host, input, &startup).await {
         Ok(ctx) => ctx,
         Err(error) => return setup_failure(host, &req, error).await,
