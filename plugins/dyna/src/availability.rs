@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
+use crate::handoff_admission::Selection;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{ID, TOPIC_ROOMS_AVAILABILITY, availability_timer_id};
 use crate::models::SessionRuntime;
-use crate::handoff_admission::Selection;
 use crate::profile;
 use crate::redraw;
 use crate::store::{self, NS_SESS, get_kv, get_meta, get_tree_for_room, sess_key};
@@ -19,6 +19,8 @@ pub(crate) const LIMIT_CLEARED_TOPIC: &str = "dyna.accounts.limit_cleared";
 
 const WAIT_REDRAW_KIND: &str = "quota_wait";
 const CLEARED_REDRAW_KIND: &str = "quota_cleared";
+const MIN_RETRY_DELAY_MS: i64 = 1_000;
+pub(crate) const STARTUP_RECHECK_DELAY_MS: i64 = 1_000;
 
 #[derive(Serialize)]
 struct StartAvailabilityRequest<'a> {
@@ -48,10 +50,17 @@ pub(crate) struct AvailabilityWait {
     pub retry_at_ms: i64,
 }
 
-struct Retained<'a> {
+struct Wait<'a> {
     provider_id: &'a str,
     model: &'a str,
     retry_at_ms: i64,
+    signal: u64,
+}
+
+enum Registration {
+    Persisted,
+    Stale,
+    Stop,
 }
 
 pub(crate) async fn defer_start<H: Host + ?Sized>(
@@ -72,25 +81,26 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     else {
         return Ok(false);
     };
-    let signal = state.availability_signal();
-    let mut reply = probe(host, &selection, session_id).await;
-    if matches!(reply, Ok(Some(_))) && state.availability_signal() != signal {
-        reply = probe(host, &selection, session_id).await;
-    }
-    match reply {
-        Ok(Some(retry_at_ms)) => {
-            let retained = Retained {
-                provider_id: &selection.provider_id,
-                model: &selection.model,
-                retry_at_ms,
-            };
-            retain(state, host, room_id, session_id, retained).await
-        }
-        _ => {
+    for _ in 0..2 {
+        let signal = state.availability_signal();
+        let reply = probe(host, &selection, session_id).await;
+        let Ok(Some(retry_at_ms)) = reply else {
             release(state, host, room_id, session_id).await?;
-            Ok(false)
+            return Ok(false);
+        };
+        let wait = Wait {
+            provider_id: &selection.provider_id,
+            model: &selection.model,
+            retry_at_ms,
+            signal,
+        };
+        match retain(state, host, (room_id, session_id), wait).await? {
+            Registration::Persisted | Registration::Stop => return Ok(true),
+            Registration::Stale => continue,
         }
     }
+    release(state, host, room_id, session_id).await?;
+    Ok(false)
 }
 
 async fn probe<H: Host + ?Sized>(
@@ -123,41 +133,40 @@ async fn probe<H: Host + ?Sized>(
 async fn retain<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    room_id: &str,
-    session_id: &str,
-    retained: Retained<'_>,
-) -> Result<bool, HostError> {
+    (room_id, session_id): (&str, &str),
+    wait: Wait<'_>,
+) -> Result<Registration, HostError> {
     if !startable(host, room_id, session_id).await? {
-        return Ok(true);
+        return Ok(Registration::Stop);
     }
     let mut rt = load_session(state, host, room_id, session_id).await?;
     if rt.value.paused || rt.value.active_turn.is_some() {
-        return Ok(true);
+        return Ok(Registration::Stop);
     }
-    let now = host.now_ms();
-    let retry_at_ms = match rt.value.availability_wait.as_ref() {
-        Some(wait)
-            if wait.provider_id == retained.provider_id
-                && wait.model == retained.model
-                && wait.retry_at_ms > now =>
-        {
-            wait.retry_at_ms.min(retained.retry_at_ms)
-        }
-        _ => retained.retry_at_ms,
-    };
-    let entering = rt.value.availability_wait.is_none();
+    let retry_at_ms = wait.retry_at_ms.max(host.now_ms() + MIN_RETRY_DELAY_MS);
+    let previous = rt.value.availability_wait.take();
+    let changed = previous.as_ref().is_none_or(|previous| {
+        previous.provider_id != wait.provider_id
+            || previous.model != wait.model
+            || previous.retry_at_ms != retry_at_ms
+    });
     rt.value.availability_wait = Some(AvailabilityWait {
-        provider_id: retained.provider_id.to_owned(),
-        model: retained.model.to_owned(),
+        provider_id: wait.provider_id.to_owned(),
+        model: wait.model.to_owned(),
         retry_at_ms,
     });
     rt.save(host).await?;
+    if state.availability_signal() != wait.signal {
+        rt.value.availability_wait = None;
+        rt.save(host).await?;
+        return Ok(Registration::Stale);
+    }
     drop(rt);
     schedule_retry(host, room_id, session_id, retry_at_ms).await;
-    if entering {
+    if changed {
         redraw::emit_ui_updated(host, WAIT_REDRAW_KIND).await;
     }
-    Ok(true)
+    Ok(Registration::Persisted)
 }
 
 async fn startable<H: Host + ?Sized>(

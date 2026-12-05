@@ -63,12 +63,7 @@ async fn listed_deferred(state: &RoomsState, host: &FakeHost, room_id: &str) -> 
     listed["sessions"]
         .as_array()
         .and_then(|sessions| sessions.first())
-        .map(|session| {
-            session
-                .get("deferred_until_ms")
-                .cloned()
-                .unwrap_or(Value::Null)
-        })
+        .and_then(|session| session.get("deferred").cloned())
         .unwrap_or(Value::Null)
 }
 
@@ -190,7 +185,9 @@ async fn a_timed_quota_reply_defers_the_start_and_keeps_the_input_queued() {
     assert_eq!(timers[0].delay_ms, 3_600_000);
     assert_eq!(timers[0].payload["session_id"], root_id);
 
-    assert_eq!(listed_deferred(&state, &host, &room_id).await, retry_at);
+    let listed = listed_deferred(&state, &host, &room_id).await;
+    assert_eq!(listed["retry_at_ms"], retry_at);
+    assert_eq!(listed["provider_id"], "mock");
     assert_eq!(
         quota_redraws(&host).len(),
         1,
@@ -376,19 +373,21 @@ async fn the_retry_timer_a_lift_and_a_new_post_resume_the_session_once() {
 }
 
 #[tokio::test]
-async fn a_still_spent_limit_keeps_the_earliest_retry_and_starts_nothing() {
+async fn a_reply_that_moves_the_reset_rewrites_the_wait_and_its_timer() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
     let first = host.now_ms() + 3_600_000;
     let earlier = host.now_ms() + 900_000;
+    let later = host.now_ms() + 5_400_000;
     host.push_availability(timed_quota(first));
     owner_dm(&state, &host, &room_id, &root_id, "go").await;
     wake::wake_session(&state, &host, &room_id, &root_id)
         .await
         .unwrap();
     assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], first);
+    assert_eq!(availability_delay(&host), Some(3_600_000));
 
     host.push_availability(timed_quota(earlier));
     wake::wake_session(&state, &host, &room_id, &root_id)
@@ -398,21 +397,27 @@ async fn a_still_spent_limit_keeps_the_earliest_retry_and_starts_nothing() {
     assert_eq!(
         availability_delay(&host),
         Some(900_000),
-        "the timer follows the earliest retry time"
+        "an earlier reply shortens the timer"
     );
 
-    host.push_availability(timed_quota(host.now_ms() + 5_400_000));
+    host.push_availability(timed_quota(later));
     wake::wake_session(&state, &host, &room_id, &root_id)
         .await
         .unwrap();
     assert_eq!(
         runtime_wait(&host, &root_id).await["retry_at_ms"],
-        earlier,
-        "a later retry estimate does not push the wait out"
+        later,
+        "the latest reply is what the row advertises, never a stale earlier time"
     );
+    assert_eq!(availability_delay(&host), Some(5_400_000));
     assert!(
         turn_requests(&host).is_empty(),
         "usage that is still spent starts no turn"
+    );
+    assert_eq!(
+        quota_redraws(&host).len(),
+        3,
+        "every deadline the row shows is redrawn"
     );
 }
 
@@ -461,7 +466,7 @@ async fn a_deferred_provider_leaves_another_provider_untouched() {
 }
 
 #[tokio::test]
-async fn a_deferred_wait_survives_a_restart_and_rearms_its_timer() {
+async fn a_deferred_wait_survives_a_restart_and_rechecks_at_once() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -478,30 +483,25 @@ async fn a_deferred_wait_survives_a_restart_and_rearms_its_timer() {
         .clear();
 
     let restarted = RoomsState::new(RoomsConfig::default());
-    host.timers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+    host.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let recovered = wake::reconcile_startup(&restarted, &host).await.unwrap();
     assert_eq!(recovered, 0);
 
     let timers = host.availability_timers();
-    assert_eq!(
-        timers.len(),
-        1,
-        "the stored wait rearms its timer: {timers:?}"
-    );
-    assert_eq!(timers[0].delay_ms, 3_600_000);
+    assert_eq!(timers.len(), 1, "the stored wait rechecks on startup: {timers:?}");
     assert!(
-        host.availability_asks().is_empty(),
-        "reconstruction trusts the stored wait instead of probing again"
-    );
-    assert!(
-        turn_requests(&host).is_empty(),
-        "a restart does not start the turn early"
+        timers[0].delay_ms <= 1_000,
+        "startup re-probes at once instead of trusting the stored time: {timers:?}"
     );
     assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], retry_at);
+
+    wake::wake_session(&restarted, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert_eq!(host.availability_asks().len(), 1, "the restart rechecks");
+    assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], retry_at);
+    assert!(turn_requests(&host).is_empty(), "a restart does not start early");
 
     host.set_availability_default(not_deferred());
     host.set_now_ms(retry_at);
@@ -510,6 +510,93 @@ async fn a_deferred_wait_survives_a_restart_and_rearms_its_timer() {
         .await
         .unwrap();
     assert_eq!(turn_requests(&host).len(), 1);
+}
+
+#[tokio::test]
+async fn a_clear_while_rooms_was_down_is_seen_on_the_restart_recheck() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(timed_quota(host.now_ms() + 3_600_000));
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+
+    // the limit is cleared while Rooms is down, so no limit-cleared event arrives
+    host.set_availability_default(not_deferred());
+    let restarted = RoomsState::new(RoomsConfig::default());
+    host.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    wake::reconcile_startup(&restarted, &host).await.unwrap();
+    let timers = host.availability_timers();
+    assert_eq!(timers.len(), 1, "startup arms one recheck: {timers:?}");
+    assert!(timers[0].delay_ms <= 1_000, "{timers:?}");
+    queue_turn(&host, &root_id, 1, "done");
+
+    wake::wake_session(&restarted, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert_eq!(turn_requests(&host).len(), 1, "the cleared quota resumes at once");
+    assert_eq!(runtime_wait(&host, &root_id).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(timed_quota(host.now_ms() + 3_600_000));
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+
+    host.push_availability(timed_quota(host.now_ms() + 7_200_000));
+    let barrier = host.barrier(&format!("{}.kv_put", services::STORAGE));
+    let (woke, observed) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let entered = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                barrier.entered.notified(),
+            )
+            .await
+            .is_ok();
+            assert_eq!(
+                host.availability_asks().len(),
+                2,
+                "the clear lands after the probe, not before it"
+            );
+            assert_eq!(
+                runtime_wait(&host, &root_id).await["retry_at_ms"],
+                host.now_ms() + 3_600_000,
+                "the new registration has not reached storage yet"
+            );
+            crate::availability::on_limit_cleared(&state, &host).await;
+            host.set_availability_default(not_deferred());
+            queue_turn(&host, &root_id, 1, "done");
+            barrier.release.notify_one();
+            entered
+        }
+    );
+
+    assert!(
+        observed,
+        "the wait is registered through a storage write the clear can interrupt"
+    );
+    woke.unwrap();
+    assert_eq!(
+        runtime_wait(&host, &root_id).await,
+        Value::Null,
+        "a wait written under a cleared signal is dropped"
+    );
+    assert_eq!(
+        turn_requests(&host).len(),
+        1,
+        "the now-clear quota resumes the turn at once instead of waiting out a stale time"
+    );
 }
 
 #[tokio::test]
