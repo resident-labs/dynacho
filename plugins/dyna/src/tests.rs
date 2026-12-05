@@ -186,7 +186,7 @@ impl FakeHost {
         {
             return Ok(reply);
         }
-        Ok(json!({ "state": "not_deferred" }))
+        Ok(json!({ "kind": "not_deferred" }))
     }
 
     fn availability_asks(&self) -> Vec<Value> {

@@ -9,7 +9,8 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{ID, TOPIC_ROOMS_AVAILABILITY, availability_timer_id};
 use crate::models::SessionRuntime;
-use crate::profile::{self, TurnModel};
+use crate::handoff_admission::Selection;
+use crate::profile;
 use crate::redraw;
 use crate::store::{self, NS_SESS, get_kv, get_meta, get_tree_for_room, sess_key};
 
@@ -24,10 +25,17 @@ struct StartAvailabilityRequest<'a> {
     provider_id: &'a str,
     model: &'a str,
     session_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_account_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_account_id: Option<&'a str>,
+    continuing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excluded_account_id: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum StartAvailability {
     NotDeferred,
     TimedQuota { retry_at_ms: i64 },
@@ -60,17 +68,20 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     let Ok(model) = profile::resolve_profile(host, profile_name).await else {
         return Ok(false);
     };
-    let (provider, requested) = target_model(&model);
+    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
+    else {
+        return Ok(false);
+    };
     let signal = state.availability_signal();
-    let mut reply = probe(host, &provider, &requested, session_id).await;
+    let mut reply = probe(host, &selection, session_id).await;
     if matches!(reply, Ok(Some(_))) && state.availability_signal() != signal {
-        reply = probe(host, &provider, &requested, session_id).await;
+        reply = probe(host, &selection, session_id).await;
     }
     match reply {
         Ok(Some(retry_at_ms)) => {
             let retained = Retained {
-                provider_id: &provider,
-                model: &requested,
+                provider_id: &selection.provider_id,
+                model: &selection.model,
                 retry_at_ms,
             };
             retain(state, host, room_id, session_id, retained).await
@@ -82,26 +93,19 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     }
 }
 
-fn target_model(profile: &TurnModel) -> (String, String) {
-    match &profile.api_binding {
-        Some(binding) => (binding.provider_id.clone(), binding.model.clone()),
-        None => (
-            profile.model_config.provider.clone(),
-            profile.model_config.model.clone(),
-        ),
-    }
-}
-
 async fn probe<H: Host + ?Sized>(
     host: &H,
-    provider_id: &str,
-    model: &str,
+    selection: &Selection,
     session_id: &str,
 ) -> Result<Option<i64>, HostError> {
     let request = StartAvailabilityRequest {
-        provider_id,
-        model,
+        provider_id: &selection.provider_id,
+        model: &selection.model,
         session_id,
+        previous_account_id: selection.previous_account_id.as_deref(),
+        requested_account_id: selection.requested_account_id.as_deref(),
+        continuing: selection.continuing,
+        excluded_account_id: selection.excluded_account_id.as_deref(),
     };
     let reply: StartAvailability = call_json(
         host,
