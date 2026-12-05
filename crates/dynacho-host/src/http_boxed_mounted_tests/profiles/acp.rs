@@ -84,15 +84,58 @@ fn wire(mounted: &Mounted, method: &str) -> TestResult<Vec<Value>> {
         .collect())
 }
 
-fn descriptor(mounted: &Mounted, index: usize) -> TestResult<Value> {
-    let frames = wire(mounted, "session/new")?;
-    let frame = frames.get(index).ok_or("missing session/new frame")?;
-    let servers = frame["params"]["mcpServers"]
-        .as_array()
-        .ok_or("missing CLI descriptors")?;
-    assert_eq!(servers.len(), 1);
-    assert_eq!(servers[0]["name"], "sandbox");
-    Ok(servers[0].clone())
+struct Launch {
+    native_id: String,
+    descriptor: Value,
+}
+
+fn launches(mounted: &Mounted, sid: &str) -> TestResult<Vec<Launch>> {
+    let path = format!("mcp/{sid}/sandbox");
+    let mut launches = Vec::new();
+    for frame in wire(mounted, "session/new")? {
+        let servers = frame["params"]["mcpServers"]
+            .as_array()
+            .ok_or("missing CLI descriptors")?;
+        let Some(local) = servers.iter().find(|server| {
+            server["url"]
+                .as_str()
+                .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
+                .and_then(|origin| origin.split_once('/'))
+                .is_some_and(|(_, target)| target == path)
+        }) else {
+            continue;
+        };
+        assert_eq!(servers.len(), 1, "unexpected descriptor count for {sid}");
+        assert_eq!(local["name"], "sandbox");
+        launches.push(Launch {
+            native_id: frame["fixture_native"]
+                .as_str()
+                .ok_or("missing fixture native ID")?
+                .to_owned(),
+            descriptor: local.clone(),
+        });
+    }
+    Ok(launches)
+}
+
+fn prompt_sequence(
+    mounted: &Mounted,
+    launches: &[Launch],
+    expected: &[usize],
+) -> TestResult<Vec<Value>> {
+    let prompts: Vec<_> = wire(mounted, "session/prompt")?
+        .into_iter()
+        .filter(|frame| {
+            launches
+                .iter()
+                .any(|launch| frame["fixture_native"] == launch.native_id)
+        })
+        .collect();
+    assert_eq!(prompts.len(), expected.len());
+    for (prompt, &index) in prompts.iter().zip(expected) {
+        assert_eq!(prompt["params"]["sessionId"], launches[index].native_id);
+    }
+    Ok(prompts)
 }
 
 async fn rpc(descriptor: &Value, method: &str, params: Value) -> TestResult<(u16, Value)> {
@@ -135,10 +178,14 @@ async fn list(descriptor: &Value) -> TestResult<Vec<Value>> {
 }
 
 fn assert_ordinary(tools: &[Value]) {
+    let names: Vec<_> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
     for name in ["code_exec", "history", "post"] {
         assert!(
-            tools.iter().any(|tool| tool["name"] == name),
-            "missing {name}"
+            names.contains(&name),
+            "missing {name} in ordinary catalogue: {names:?}"
         );
     }
 }
@@ -153,7 +200,9 @@ async fn mounted_cli_profile_defaults_to_ordinary_without_real_box_or_bridge() -
         let (mounted, mut rx) = mount_cli(bridge, has_box).await?;
         configure_cli(&mounted, requested).await?;
         say(&mounted, &mut rx, &mounted.session_id, HISTORY).await?;
-        assert_ordinary(&list(&descriptor(&mounted, 0)?).await?);
+        let launches = launches(&mounted, &mounted.session_id)?;
+        assert_eq!(launches.len(), 1);
+        assert_ordinary(&list(&launches[0].descriptor).await?);
         mounted.host.shutdown().await;
     }
     Ok(())
@@ -167,7 +216,8 @@ async fn mounted_cli_profile_reopens_both_ways_and_reuses_unchanged_mode() -> Te
         .start_child("acp-worker", &mounted.session_id)
         .await?;
     say(&mounted, &mut rx, &sid, HISTORY).await?;
-    let original = descriptor(&mounted, 0)?;
+    let original = &launches(&mounted, &sid)?[0].descriptor;
+    assert_ordinary(&list(original).await?);
     let _: Value = call(
         &mounted.host.kernel,
         services::STORAGE,
@@ -179,28 +229,22 @@ async fn mounted_cli_profile_reopens_both_ways_and_reuses_unchanged_mode() -> Te
     .await?;
     configure_cli(&mounted, Some(true)).await?;
     say(&mounted, &mut rx, &sid, NARROW).await?;
-    let narrow = descriptor(&mounted, 1)?;
-    assert_eq!(rpc(&original, "ping", Value::Null).await?.0, 401);
-    assert_narrow_and_boxed(&mounted, &narrow).await?;
+    let narrow = &launches(&mounted, &sid)?[1].descriptor;
+    assert_eq!(rpc(original, "ping", Value::Null).await?.0, 401);
+    assert_narrow_and_boxed(&mounted, narrow).await?;
     say(&mounted, &mut rx, &sid, "Keep the current tool selection.").await?;
     configure_cli(&mounted, Some(false)).await?;
     say(&mounted, &mut rx, &sid, ORDINARY).await?;
-    assert_eq!(rpc(&narrow, "ping", Value::Null).await?.0, 401);
-    assert_ordinary(&list(&descriptor(&mounted, 2)?).await?);
-    assert_handoff_prompts(&mounted)?;
+    assert_eq!(rpc(narrow, "ping", Value::Null).await?.0, 401);
+    let launches = launches(&mounted, &sid)?;
+    assert_eq!(launches.len(), 3);
+    assert_ordinary(&list(&launches[2].descriptor).await?);
+    assert_handoff_prompts(&prompt_sequence(&mounted, &launches, &[0, 1, 1, 2])?)?;
     mounted.host.shutdown().await;
     Ok(())
 }
 
-fn assert_handoff_prompts(mounted: &Mounted) -> TestResult {
-    let prompts = wire(mounted, "session/prompt")?;
-    assert_eq!(prompts.len(), 4);
-    for (index, native) in [1, 2, 2, 3].into_iter().enumerate() {
-        assert_eq!(
-            prompts[index]["params"]["sessionId"],
-            format!("fixture-native-{native}")
-        );
-    }
+fn assert_handoff_prompts(prompts: &[Value]) -> TestResult {
     for (index, input) in [(1, NARROW), (3, ORDINARY)] {
         let text = prompts[index]["params"]["prompt"][0]["text"]
             .as_str()
@@ -307,22 +351,19 @@ async fn mounted_cli_profile_admits_one_narrow_quota_continuation() -> TestResul
     assert_eq!(completed["outcome"], "completed", "{completed}");
     assert_ne!(refused["turn_id"], completed["turn_id"]);
     assert_eq!(owner(&mounted, sid).await?.account_id, ALTERNATE);
-    let prompts = wire(&mounted, "session/prompt")?;
-    assert_eq!(prompts.len(), 3);
-    assert_eq!(prompts[0]["params"]["sessionId"], "fixture-native-1");
-    assert_eq!(prompts[1]["params"]["sessionId"], "fixture-native-1");
-    assert_eq!(prompts[2]["params"]["sessionId"], "fixture-native-2");
+    let launches = launches(&mounted, sid)?;
+    assert_eq!(launches.len(), 2);
+    let prompts = prompt_sequence(&mounted, &launches, &[0, 0, 1])?;
     let continuation = prompts[2]["params"]["prompt"][0]["text"]
         .as_str()
         .ok_or("missing continuation prompt")?;
     assert_eq!(continuation.matches(QUOTA).count(), 1);
     assert!(continuation.ends_with("\n\nUser message:\nContinue where you left off."));
-    assert_eq!(wire(&mounted, "session/new")?.len(), 2);
     assert_eq!(
-        rpc(&descriptor(&mounted, 0)?, "ping", Value::Null).await?.0,
+        rpc(&launches[0].descriptor, "ping", Value::Null).await?.0,
         401
     );
-    assert_narrow(&descriptor(&mounted, 1)?).await?;
+    assert_narrow(&launches[1].descriptor).await?;
     mounted.host.shutdown().await;
     Ok(())
 }
@@ -354,8 +395,9 @@ async fn mounted_cli_profile_refuses_host_fallback_after_narrow_admission() -> T
     let after = binding(&mounted, sid).await?;
     assert_eq!(after.last_prompt, before.last_prompt);
     assert_eq!(after.owner, before.owner);
-    assert_eq!(wire(&mounted, "session/prompt")?.len(), 1);
-    assert_eq!(wire(&mounted, "session/new")?.len(), 1);
+    let launches = launches(&mounted, sid)?;
+    assert_eq!(launches.len(), 1);
+    let _ = prompt_sequence(&mounted, &launches, &[0])?;
     let control = mounted
         .fixture
         .profile

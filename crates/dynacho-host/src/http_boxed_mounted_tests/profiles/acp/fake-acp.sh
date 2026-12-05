@@ -1,15 +1,9 @@
 #!/bin/sh
 set -eu
 root=${0%/*}
-count=0
-if test -f "$root/native-count"; then
-    IFS= read -r count < "$root/native-count"
-fi
-count=$((count + 1))
-printf '%s\n' "$count" > "$root/native-count"
-sid=fixture-native-$count
+sid=fixture-native-$$
 while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$root/acp-wire.jsonl"
+    printf '{"fixture_native":"%s",%s\n' "$sid" "${line#\{}" >> "$root/acp-wire.jsonl"
     id=${line#*\"id\":}
     id=${id%%,*}
     case "$line" in
