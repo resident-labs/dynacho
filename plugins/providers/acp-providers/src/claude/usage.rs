@@ -132,8 +132,6 @@ pub(crate) async fn fetch_claude_usage(
     let outcome =
         tokio::time::timeout(timeout, run_control_probe(&mut proc.stdin, &mut stdout)).await;
 
-    // Give Claude a chance to finish any in-flight credential refresh. Drain
-    // stdout so a final write can't block its exit after stdin closes.
     drop(proc.stdin);
     let mut sink = tokio::io::sink();
     let waited = tokio::time::timeout(SHUTDOWN_GRACE, async {
