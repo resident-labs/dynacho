@@ -25,7 +25,7 @@ struct Rig {
     _listener: BoxListener,
 }
 
-struct BoxListener(JoinHandle<()>);
+pub(super) struct BoxListener(JoinHandle<()>);
 
 impl Drop for BoxListener {
     fn drop(&mut self) {
@@ -33,14 +33,25 @@ impl Drop for BoxListener {
     }
 }
 
-async fn rig() -> Rig {
+pub(super) async fn spawn_boxed_listener(
+    host: &Arc<FakeHost>,
+    state: &mut AgentCliState,
+) -> BoxListener {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.boxed_mcp_base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let (boxed_host, registry) = (Arc::clone(host), Arc::clone(&state.mcp_registry));
+    let app = mcp::boxed_router(move || Some((Arc::clone(&boxed_host), Arc::clone(&registry))));
+    BoxListener(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }))
+}
+
+async fn rig() -> Rig {
     let mut state = AgentCliState::new(
         temp_data_dir("boxed-mcp"),
         Vec::new(),
         crate::tests::test_process_runtime(),
     );
-    state.boxed_mcp_base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
     let host = Arc::new(FakeHost::new());
     host.tool_defs
         .lock()
@@ -48,11 +59,7 @@ async fn rig() -> Rig {
         .extend(["code_exec", "post", "external"].map(
             |name| json!({ "name": name, "description": name, "parameters": { "type": "object" } }),
         ));
-    let (boxed_host, registry) = (Arc::clone(&host), Arc::clone(&state.mcp_registry));
-    let app = mcp::boxed_router(move || Some((Arc::clone(&boxed_host), Arc::clone(&registry))));
-    let listener = BoxListener(tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap()
-    }));
+    let listener = spawn_boxed_listener(&host, &mut state).await;
     let url = grant(&state, &host, SID, 10_000, &[]).await["url"]
         .as_str()
         .unwrap()
