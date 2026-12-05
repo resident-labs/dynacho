@@ -23,8 +23,7 @@ async fn a_deferred_session_shows_one_waiting_for_quota_row() {
             "availability_wait": {
                 "provider_id": "mock",
                 "model": "default",
-                "retry_at_ms": retry_at,
-                "signal": 0
+                "retry_at_ms": retry_at
             }
         }),
     )

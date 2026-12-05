@@ -108,7 +108,8 @@ struct FakeHost {
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
-    barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    barriers: Mutex<BTreeMap<String, (usize, Arc<Barrier>)>>,
+    barrier_hits: Mutex<BTreeMap<String, usize>>,
     fail_next_session_list: Mutex<bool>,
     list_session_calls: Mutex<usize>,
     timeline: Mutex<Vec<String>>,
@@ -215,20 +216,36 @@ impl FakeHost {
     }
 
     fn barrier(&self, key: &str) -> Arc<Barrier> {
+        self.barrier_after(key, 1)
+    }
+
+    fn barrier_after(&self, key: &str, nth: usize) -> Arc<Barrier> {
         let barrier = Arc::new(Barrier::default());
         self.barriers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key.to_owned(), Arc::clone(&barrier));
+            .insert(key.to_owned(), (nth, Arc::clone(&barrier)));
+        self.barrier_hits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), 0);
         barrier
     }
 
     async fn wait_at_barrier(&self, key: &str) {
-        let barrier = self
-            .barriers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        let hit = {
+            let mut hits = self.barrier_hits.lock().unwrap_or_else(|e| e.into_inner());
+            let hit = hits.entry(key.to_owned()).or_insert(0);
+            *hit += 1;
+            *hit
+        };
+        let barrier = {
+            let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+            match barriers.get(key) {
+                Some((nth, _)) if *nth == hit => barriers.remove(key).map(|(_, barrier)| barrier),
+                _ => None,
+            }
+        };
         let Some(barrier) = barrier else {
             return;
         };

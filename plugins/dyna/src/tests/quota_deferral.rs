@@ -102,6 +102,29 @@ fn turn_requests(host: &FakeHost) -> Vec<nacho_contracts::agent::RunTurnReq> {
         .clone()
 }
 
+fn assert_nothing_started(host: &FakeHost) {
+    assert!(
+        turn_requests(host).is_empty(),
+        "a deferred start must not dispatch a turn"
+    );
+    assert!(
+        host.sandbox_ensures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "a deferred start must not touch a sandbox"
+    );
+    assert!(
+        !host
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED),
+        "a deferred start must not settle a turn"
+    );
+}
+
 fn availability_delay(host: &FakeHost) -> Option<u64> {
     host.availability_timers()
         .last()
@@ -132,26 +155,7 @@ async fn a_timed_quota_reply_defers_the_start_and_keeps_the_input_queued() {
     assert_eq!(asks[0]["provider_id"], "mock");
     assert_eq!(asks[0]["model"], "default");
     assert_eq!(asks[0]["session_id"], root_id);
-    assert!(
-        turn_requests(&host).is_empty(),
-        "a deferred start must not dispatch a turn"
-    );
-    assert!(
-        host.sandbox_ensures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty(),
-        "a deferred start must not touch a sandbox"
-    );
-    assert!(
-        !host
-            .events
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED),
-        "a deferred start must not settle a turn"
-    );
+    assert_nothing_started(&host);
     let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
     assert_eq!(feed_texts(&feed), vec!["go".to_owned()]);
     assert!(feed.iter().all(|entry| entry.from == Principal::Owner));

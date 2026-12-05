@@ -21,6 +21,7 @@ struct MockAccountsPlugin {
     calls: Mutex<Vec<Value>>,
     entered: Mutex<Option<Arc<Notify>>>,
     release: Mutex<Option<Arc<Notify>>>,
+    holding: Mutex<bool>,
 }
 
 impl PluginInstance for MockAccountsPlugin {
@@ -59,21 +60,27 @@ impl PluginInstance for MockAccountsPlugin {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(input);
-            let release = self
-                .release
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if let Some(release) = release {
-                if let Some(entered) = self
+            let holding = std::mem::replace(
+                &mut *self.holding.lock().unwrap_or_else(|e| e.into_inner()),
+                false,
+            );
+            if holding {
+                let entered = self
                     .entered
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
+                    .clone();
+                if let Some(entered) = entered {
                     entered.notify_one();
                 }
-                release.notified().await;
+                let release = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(release) = release {
+                    release.notified().await;
+                }
             }
             let reply = self
                 .replies
@@ -107,6 +114,7 @@ impl MockAccountsPlugin {
     fn hold_next_call(&self) {
         *self.entered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Notify::new()));
         *self.release.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Notify::new()));
+        *self.holding.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
     fn entered(&self) -> Option<Arc<Notify>> {
@@ -140,41 +148,49 @@ fn retry_time_ms() -> i64 {
     now + 3_600_000
 }
 
-async fn stored_wait(kernel: &Kernel, session_id: &str) -> Value {
+async fn stored_wait(kernel: &Kernel, session_id: &str) -> Result<Value, KernelError> {
     let res: Value = call_json(
         kernel,
         services::STORAGE,
         "kv_get",
         json!({ "namespace": SESSION_NS, "key": format!("sess:{session_id}") }),
     )
-    .await
-    .unwrap();
-    res.get("value")
+    .await?;
+    Ok(res
+        .get("value")
         .and_then(|value| value.get("availability_wait"))
         .cloned()
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null))
 }
 
-async fn wait_for_wait_record(kernel: &Kernel, session_id: &str) -> Value {
+async fn wait_for_wait_record(
+    kernel: &Kernel,
+    session_id: &str,
+) -> Result<Value, KernelError> {
     for _ in 0..300 {
-        let wait = stored_wait(kernel, session_id).await;
+        let wait = stored_wait(kernel, session_id).await?;
         if !wait.is_null() {
-            return wait;
+            return Ok(wait);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Value::Null
+    Ok(Value::Null)
 }
 
-async fn owner_dm(kernel: &Kernel, room_id: &str, session_id: &str, text: &str) {
+async fn owner_dm(
+    kernel: &Kernel,
+    room_id: &str,
+    session_id: &str,
+    text: &str,
+) -> Result<(), KernelError> {
     let _: Value = call_json(
         kernel,
         SERVICE_ROOMS,
         "owner_dm",
         json!({ "room_id": room_id, "session_id": session_id, "text": text }),
     )
-    .await
-    .unwrap();
+    .await?;
+    Ok(())
 }
 
 async fn wait_until<F>(mut check: F) -> bool
@@ -207,11 +223,11 @@ async fn a_limit_cleared_signal_lifts_a_stored_wait_and_resumes_once() {
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    owner_dm(&kernel, &room_id, &root_id, "go").await;
+    owner_dm(&kernel, &room_id, &root_id, "go").await.unwrap();
 
     let probed = wait_until(|| accounts.calls().len() == 1).await;
     assert!(probed, "a fresh start asks the accounts service first");
-    let wait = wait_for_wait_record(&kernel, &root_id).await;
+    let wait = wait_for_wait_record(&kernel, &root_id).await.unwrap();
     assert_eq!(wait["retry_at_ms"], retry_at, "the stall is stored: {wait}");
     assert!(
         llm.recorded().is_empty(),
@@ -228,7 +244,7 @@ async fn a_limit_cleared_signal_lifts_a_stored_wait_and_resumes_once() {
     assert!(resumed, "the lift resumes the stored wait");
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(llm.recorded().len(), 1, "the lift resumes the turn once");
-    assert_eq!(stored_wait(&kernel, &root_id).await, Value::Null);
+    assert_eq!(stored_wait(&kernel, &root_id).await.unwrap(), Value::Null);
 }
 
 #[tokio::test]
@@ -252,7 +268,7 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    owner_dm(&kernel, &room_id, &root_id, "go").await;
+    owner_dm(&kernel, &room_id, &root_id, "go").await.unwrap();
 
     let entered = accounts.entered().expect("the held call keeps its notify");
     let seen = tokio::time::timeout(Duration::from_secs(2), entered.notified()).await;
@@ -271,7 +287,7 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(llm.recorded().len(), 1, "the turn starts once");
     assert_eq!(
-        stored_wait(&kernel, &root_id).await,
+        stored_wait(&kernel, &root_id).await.unwrap(),
         Value::Null,
         "no stale wait outlives the clear"
     );
