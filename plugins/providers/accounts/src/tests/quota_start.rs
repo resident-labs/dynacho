@@ -805,7 +805,7 @@ struct ProbeState {
 
 fn probe_state(host: &TestHost, plugin: &DynaAccountsPlugin) -> ProbeState {
     ProbeState {
-        pin: plugin.store().get_soft_pin("s1", PROVIDER).unwrap(),
+        pin: plugin.quota().get_soft_pin("s1", PROVIDER).unwrap(),
         affinity: plugin.store().get_session_affinity("s1", PROVIDER).unwrap(),
         limits: ["a1", "a2"]
             .iter()
