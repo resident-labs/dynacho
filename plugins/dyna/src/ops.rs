@@ -246,6 +246,7 @@ async fn post_message_inner<H: Host + ?Sized>(
     let event_id = generate_id("evt")?;
     let meta = load_meta(host, &input.room_id).await?;
     let room_tree = load_tree(host, &input.room_id).await?;
+    refuse_closed_sender(&room_tree, &input.from)?;
     let tree = room_tree.tree();
     let endpoints = room_tree.endpoints();
     let from_id = input.from.session_id().unwrap_or("");
@@ -299,6 +300,23 @@ async fn post_message_inner<H: Host + ?Sized>(
     }
     redraw::emit_ui_updated(host, "post_created").await;
     Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
+}
+
+fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), HostError> {
+    let Some(session_id) = from.session_id() else {
+        return Ok(());
+    };
+    if room_tree
+        .sessions
+        .get(session_id)
+        .is_some_and(|session| session.state == SessionState::Closed)
+    {
+        return Err(HostError::new(
+            "session_closed",
+            "a closed session cannot post",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
