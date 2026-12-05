@@ -42,7 +42,7 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         .as_ref()
         .is_some_and(|local| servers.as_slice() == std::slice::from_ref(local));
     let auth = SessionMcpAuth {
-        bearer,
+        bearer: Some(bearer),
         vendor: Arc::clone(vendor),
         in_flight: Arc::default(),
         excluded_tools,

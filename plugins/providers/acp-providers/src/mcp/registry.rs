@@ -13,18 +13,13 @@ use super::constant_time_eq;
 
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
-    pub bearer: String,
+    pub bearer: Option<String>,
     pub vendor: Arc<dyn AcpVendor>,
     pub in_flight: Arc<AtomicUsize>,
     pub excluded_tools: Vec<String>,
     pub direct_tool: Option<String>,
     pub owner: Option<NativeSessionOwner>,
     pub telemetry: Option<Arc<ToolTelemetry>>,
-}
-
-pub(crate) enum CliRetirement {
-    VerifiedReset,
-    RequireIdle,
 }
 
 #[derive(Default)]
@@ -72,7 +67,8 @@ impl McpRegistry {
             .unwrap_or_else(|err| err.into_inner())
             .get(session_id)
             .filter(|auth| {
-                Arc::ptr_eq(&auth.in_flight, in_flight)
+                auth.bearer.is_some()
+                    && Arc::ptr_eq(&auth.in_flight, in_flight)
                     && auth.direct_tool.as_deref() == direct_tool
             })
             .map(|auth| auth.excluded_tools.clone())
@@ -89,7 +85,8 @@ impl McpRegistry {
             .unwrap_or_else(|err| err.into_inner())
             .get(session_id)
             .is_none_or(|auth| {
-                auth.direct_tool.as_deref() == direct_tool
+                auth.bearer.is_some()
+                    && auth.direct_tool.as_deref() == direct_tool
                     && auth.owner.as_ref().is_some_and(|owner| {
                         owner.provider_id == provider
                             && owner.account_id == account
@@ -102,23 +99,20 @@ impl McpRegistry {
         &self,
         session_id: &str,
         owner: Option<&NativeSessionOwner>,
-        reason: CliRetirement,
     ) -> Result<(), HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        if let Some(auth) = sessions.get(session_id) {
-            let busy = auth.owner.is_none() || auth.in_flight.load(Ordering::SeqCst) > 0;
-            if busy && (auth.direct_tool.is_some() || matches!(reason, CliRetirement::RequireIdle))
-            {
-                return Err(cli_busy());
-            }
+        if let Some(auth) = sessions.get_mut(session_id) {
+            check_turnover(auth, None)?;
             if auth.owner.is_some() && auth.owner.as_ref() != owner {
                 return Err(HostError::new(
                     "conversation_owner_mismatch",
                     "The CLI bearer belongs to a different conversation.",
                 ));
             }
-            if !busy {
+            if auth.in_flight.load(Ordering::SeqCst) == 0 {
                 sessions.remove(session_id);
+            } else {
+                auth.bearer = None;
             }
         }
         Ok(())
@@ -130,11 +124,8 @@ impl McpRegistry {
         auth: SessionMcpAuth,
     ) -> Result<PendingMcp<'a>, HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        if sessions.get(session_id).is_some_and(|old| {
-            (old.direct_tool.is_some() || auth.direct_tool.is_some())
-                && (old.owner.is_none() || old.in_flight.load(Ordering::SeqCst) > 0)
-        }) {
-            return Err(cli_busy());
+        if let Some(old) = sessions.get(session_id) {
+            check_turnover(old, auth.direct_tool.as_deref())?;
         }
         let in_flight = Arc::clone(&auth.in_flight);
         sessions.insert(session_id.to_owned(), auth);
@@ -153,7 +144,7 @@ impl McpRegistry {
     ) -> Option<(SessionMcpAuth, InFlightGuard)> {
         let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
         let auth = sessions.get(sid)?;
-        if !constant_time_eq(token.as_bytes(), auth.bearer.as_bytes()) {
+        if !constant_time_eq(token.as_bytes(), auth.bearer.as_deref()?.as_bytes()) {
             return None;
         }
         Some((auth.clone(), InFlightGuard::enter(&auth.in_flight)))
@@ -177,8 +168,17 @@ impl McpRegistry {
     }
 }
 
-pub(crate) fn cli_busy() -> HostError {
-    HostError::new("provider_in_flight", "CLI work is still in flight.")
+fn check_turnover(auth: &SessionMcpAuth, incoming_tool: Option<&str>) -> Result<(), HostError> {
+    if (auth.direct_tool.is_some() || incoming_tool.is_some())
+        && ((auth.bearer.is_some() && auth.owner.is_none())
+            || auth.in_flight.load(Ordering::SeqCst) > 0)
+    {
+        return Err(HostError::new(
+            "provider_in_flight",
+            "CLI work is still in flight.",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct PendingMcp<'a> {
@@ -197,7 +197,7 @@ impl PendingMcp<'_> {
             .unwrap_or_else(|err| err.into_inner());
         let Some(auth) = sessions
             .get_mut(self.session_id)
-            .filter(|auth| Arc::ptr_eq(&auth.in_flight, &self.in_flight))
+            .filter(|auth| auth.bearer.is_some() && Arc::ptr_eq(&auth.in_flight, &self.in_flight))
         else {
             return Err(HostError::new(
                 "cli_bearer_retired",
@@ -220,10 +220,9 @@ impl Drop for PendingMcp<'_> {
             .sessions
             .write()
             .unwrap_or_else(|err| err.into_inner());
-        if sessions
-            .get(self.session_id)
-            .is_some_and(|auth| Arc::ptr_eq(&auth.in_flight, &self.in_flight))
-        {
+        if sessions.get(self.session_id).is_some_and(|auth| {
+            auth.bearer.is_some() && Arc::ptr_eq(&auth.in_flight, &self.in_flight)
+        }) {
             sessions.remove(self.session_id);
         }
     }

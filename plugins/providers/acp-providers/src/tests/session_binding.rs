@@ -272,12 +272,16 @@ async fn assert_failed_open_keeps_abandonment(
 }
 
 #[tokio::test]
-async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without_prompt() {
+async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_held() {
     use super::mcp_and_accounts::post_mcp;
     use crate::boxed_mcp::{ISSUE, RunKey};
     use sha2::{Digest, Sha256};
 
-    let host = Arc::new(FakeHost::new());
+    let gate = Arc::new(ToolInvokeGate::default());
+    let host = Arc::new(FakeHost {
+        tool_invoke_gate: Some(Arc::clone(&gate)),
+        ..FakeHost::new()
+    });
     let log = Arc::new(FakeAcpLog::default());
     let mut state = fake_state(&log);
     let server =
@@ -305,12 +309,58 @@ async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without
         "bearer_sha256":format!("{:x}", Sha256::digest(BOXED_BEARER)), "excluded_tools":["code_exec"]
     })).await.unwrap();
     *log.model_rpc_error.lock().unwrap() = Some(json!({"code":-32601,"message":"no such method"}));
-    let refused = turn(&state, &host, "a", "large", 2).await.unwrap();
+    let held_call = hold_loopback_call(url.to_owned(), bearer.to_owned(), &gate).await;
+    assert_warm_model_refusal(&state, &host).await;
+    assert!(!held_call.is_finished());
+    assert_eq!(post_mcp(url, bearer, ping).await.0, 401);
+    assert!(
+        state
+            .mcp_registry
+            .boxed
+            .authorize(&key, BOXED_BEARER)
+            .is_some()
+    );
+    gate.release.notify_one();
+    let (status, response) = tokio::time::timeout(Duration::from_secs(5), held_call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(log.params_for("session/prompt").len(), 1);
+    assert_eq!(log.params_for("session/new").len(), 1);
+}
+
+async fn hold_loopback_call(
+    url: String,
+    bearer: String,
+    gate: &ToolInvokeGate,
+) -> tokio::task::JoinHandle<(u16, Value)> {
+    let call = tokio::spawn(async move {
+        super::mcp_and_accounts::post_mcp(
+            &url,
+            &bearer,
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":"read_file", "arguments":{"path":"fixture.txt"}},
+            }),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+        .await
+        .unwrap();
+    call
+}
+
+async fn assert_warm_model_refusal(state: &AgentCliState, host: &FakeHost) {
+    assert!(facts(state, host).await.unwrap().in_flight);
+    let refused = turn(state, host, "a", "large", 2).await.unwrap();
     assert_eq!(
         refused.error_code.as_deref(),
         Some("model_switch_unsupported")
     );
-    let binding = facts(&state, &host).await.unwrap();
+    let binding = facts(state, host).await.unwrap();
     assert_eq!(binding.owner, Some(owner("a", "acp_1")));
     assert_eq!(binding.abandoned_native, binding.owner);
     assert_eq!(
@@ -321,17 +371,7 @@ async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without
             refusal_reason: Some(PromptRefusalReason::ModelSwitchUnsupported),
         })
     );
-    assert_eq!(post_mcp(url, bearer, ping).await.0, 401);
-    assert!(
-        state
-            .mcp_registry
-            .boxed
-            .authorize(&key, BOXED_BEARER)
-            .is_some()
-    );
     assert!(binding.unusable);
-    assert_eq!(log.params_for("session/prompt").len(), 1);
-    assert_eq!(log.params_for("session/new").len(), 1);
 }
 
 #[tokio::test]

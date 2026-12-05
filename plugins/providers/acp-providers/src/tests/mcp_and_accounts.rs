@@ -45,7 +45,7 @@ pub(super) async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Valu
 
 fn make_mcp_auth() -> SessionMcpAuth {
     SessionMcpAuth {
-        bearer: "secret123".to_owned(),
+        bearer: Some("secret123".to_owned()),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),

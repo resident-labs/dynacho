@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::NativeSessionOwner;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -90,4 +91,124 @@ async fn boxed_call(url: &str, name: &str, arguments: Value) -> Value {
     })).await;
     assert_eq!(status, 200);
     reply
+}
+
+#[tokio::test]
+async fn busy_retirement_rejects_narrow_and_mismatched_owners_but_revokes_matching_ordinary() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    let owner = NativeSessionOwner {
+        provider_id: PROVIDER.to_owned(),
+        account_id: "account-a".to_owned(),
+        native_session_id: "original".to_owned(),
+    };
+    let wrong = NativeSessionOwner {
+        native_session_id: "different".to_owned(),
+        ..owner.clone()
+    };
+    for (direct_tool, expected, error) in [
+        (Some("code_exec"), &owner, Some("provider_in_flight")),
+        (None, &wrong, Some("conversation_owner_mismatch")),
+        (None, &owner, None),
+    ] {
+        assert_busy_retirement(&state, &host, &owner, (direct_tool, expected, error)).await;
+    }
+}
+
+async fn assert_busy_retirement(
+    state: &AgentCliState,
+    host: &FakeHost,
+    owner: &NativeSessionOwner,
+    (direct_tool, expected, error): (Option<&str>, &NativeSessionOwner, Option<&str>),
+) {
+    let registry = &state.mcp_registry;
+    let (servers, pending) = crate::mcp_launch::prepare(
+        state,
+        host,
+        &state.vendors[PROVIDER],
+        (SID, direct_tool),
+        "retirement-credential".into(),
+    )
+    .await
+    .unwrap();
+    let counter = Arc::clone(&pending.in_flight);
+    pending.finish(owner.clone()).unwrap();
+    counter.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        registry
+            .retire_cli(SID, Some(expected))
+            .err()
+            .map(|e| e.code)
+            .as_deref(),
+        error,
+    );
+    if error.is_some() {
+        assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 200);
+    } else {
+        assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 401);
+        assert_narrow_turnover_waits(state, host).await;
+    }
+    counter.fetch_sub(1, Ordering::SeqCst);
+    registry.retire_cli(SID, Some(owner)).unwrap();
+    assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 401);
+}
+
+async fn assert_narrow_turnover_waits(state: &AgentCliState, host: &FakeHost) {
+    let Err(error) = crate::mcp_launch::prepare(
+        state,
+        host,
+        &state.vendors[PROVIDER],
+        (SID, Some("code_exec")),
+        "narrow-credential".into(),
+    )
+    .await
+    else {
+        panic!("narrow turnover replaced an occupied registration")
+    };
+    assert_eq!(error.code, "provider_in_flight");
+}
+
+#[tokio::test]
+async fn retiring_pending_ordinary_setup_cannot_attach_or_drop_its_held_counter() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    let vendor = &state.vendors[PROVIDER];
+    let (old, pending) = crate::mcp_launch::prepare(
+        &state,
+        &*host,
+        vendor,
+        (SID, None),
+        "pending-credential".into(),
+    )
+    .await
+    .unwrap();
+    let counter = Arc::clone(&pending.in_flight);
+    counter.fetch_add(1, Ordering::SeqCst);
+    state.mcp_registry.retire_cli(SID, None).unwrap();
+    assert_eq!(rpc(&old[0], "ping", Value::Null).await.0, 401);
+    let owner = NativeSessionOwner {
+        provider_id: PROVIDER.to_owned(),
+        account_id: "account-a".to_owned(),
+        native_session_id: "retired".to_owned(),
+    };
+    assert_eq!(
+        pending.finish(owner).unwrap_err().code,
+        "cli_bearer_retired"
+    );
+    assert_narrow_turnover_waits(&state, &host).await;
+    counter.fetch_sub(1, Ordering::SeqCst);
+    let (narrow, _pending) = crate::mcp_launch::prepare(
+        &state,
+        &*host,
+        vendor,
+        (SID, Some("code_exec")),
+        "narrow-credential".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rpc(&narrow[0], "ping", Value::Null).await.0, 200);
 }

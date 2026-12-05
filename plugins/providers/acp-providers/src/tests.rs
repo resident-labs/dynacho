@@ -20,6 +20,7 @@ use nacho_contracts::storage::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
 
 use crate::acp::AcpClient;
 use crate::client::SessionClient;
@@ -49,6 +50,12 @@ mod session_binding;
 mod usage_sync;
 mod vibe;
 
+#[derive(Default)]
+struct ToolInvokeGate {
+    entered: Notify,
+    release: Notify,
+}
+
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     accounts: Mutex<BTreeMap<String, AccountSummary>>,
@@ -64,6 +71,7 @@ struct FakeHost {
     runtimes: Mutex<Vec<Value>>,
     thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
+    tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
     code_description: Mutex<Option<String>>,
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
@@ -106,6 +114,7 @@ impl FakeHost {
                 "description": "host read",
                 "parameters": { "type": "object" }
             })]),
+            tool_invoke_gate: None,
             code_description: Mutex::new(None),
             boxed_call_reply: Mutex::new(None),
             session_tool_modes: Mutex::new(BTreeMap::new()),
@@ -414,6 +423,15 @@ impl Host for FakeHost {
             .lock()
             .unwrap()
             .push((service.to_owned(), method.to_owned(), input.clone()));
+        if (service, method) == (TOOLS_SERVICE, "invoke")
+            && let Some(gate) = &self.tool_invoke_gate
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                self.handle(service, method, input)
+            });
+        }
         let res = self.handle(service, method, input);
         Box::pin(async move { res })
     }
