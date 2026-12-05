@@ -192,6 +192,11 @@ fn assert_ordinary(tools: &[Value]) {
             "missing {name} in ordinary catalogue: {names:?}"
         );
     }
+    let code = tools
+        .iter()
+        .find(|tool| tool["name"] == "code_exec")
+        .unwrap();
+    assert_linux_languages(&code["inputSchema"]);
 }
 
 #[tokio::test]
@@ -326,7 +331,7 @@ async fn assert_narrow_and_boxed(mounted: &Mounted, narrow: &Value) -> TestResul
         narrow,
         "tools/call",
         json!({"name":"code_exec", "arguments":{
-            "code": code, "description":"Read history and request a child"
+            "code": code, "description":"Read history and request a child", "language":"js"
         }}),
     )
     .await?;
@@ -357,6 +362,7 @@ async fn assert_narrow(narrow: &Value) -> TestResult {
     let tools = list(narrow).await?;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "code_exec");
+    assert_linux_languages(&tools[0]["inputSchema"]);
     let description = tools[0]["description"]
         .as_str()
         .ok_or("missing declaration")?;

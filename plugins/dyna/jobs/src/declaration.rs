@@ -1,7 +1,7 @@
 use dyna_session_contracts::ToolDeclarations;
 use nacho_contracts::llm::ToolDef;
 
-use crate::code::CODE_EXEC;
+use crate::code::{CODE_EXEC, definition};
 use crate::host::Host;
 
 const SUMMARY_CHARS: usize = 160;
@@ -14,15 +14,21 @@ pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclaratio
     else {
         return false;
     };
-    if !crate::sandbox::is_bound(host, &declaration.session_id)
-        .await
-        .unwrap_or(false)
-        || !crate::boxed_tools::available(host).await
+    let tool = &declaration.tools[index];
+    let registered = definition(false);
+    if tool.description != registered.description
+        || tool.parameters != registered.parameters
+        || !crate::sandbox::is_bound(host, &declaration.session_id)
+            .await
+            .unwrap_or(false)
     {
         return false;
     }
-    enrich(&mut declaration.tools, index);
-    declaration.boxed_tool = Some(CODE_EXEC.to_owned());
+    declaration.tools[index] = definition(true);
+    if crate::boxed_tools::available(host).await {
+        enrich(&mut declaration.tools, index);
+        declaration.boxed_tool = Some(CODE_EXEC.to_owned());
+    }
     true
 }
 

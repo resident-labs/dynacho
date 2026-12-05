@@ -46,7 +46,7 @@ fn tool_defs() -> Vec<ToolDef> {
     #[cfg(any(feature = "native", test))]
     let defs = defs
         .into_iter()
-        .chain([crate::code::definition()])
+        .chain([crate::code::definition(false)])
         .collect();
     defs
 }

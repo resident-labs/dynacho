@@ -10,7 +10,7 @@ fn discovery_changes_only_code_description_and_uses_bounded_authored_text()
             description: "Read past v1.2\nturns. More details.".to_owned(),
             parameters: json!({"type": "object"}),
         },
-        crate::code::definition(),
+        crate::code::definition(true),
         ToolDef {
             name: "other".to_owned(),
             description: format!("{}EXCESS", "é".repeat(SUMMARY_CHARS)),
