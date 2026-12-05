@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::tests::{ACTIVITY_SENTINEL, append_activity_sentinel};
 
+mod forced_cancel;
 mod late_dm;
 mod steer_history;
 
