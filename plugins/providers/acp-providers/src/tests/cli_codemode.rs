@@ -30,14 +30,15 @@ fn state(log: &Arc<FakeAcpLog>) -> AgentCliState {
 }
 
 fn selection(host: &FakeHost, direct_tool: Option<&str>) {
-    *host.acp_selection.lock().unwrap() =
-        Some(Ok(json!({"state":"admitted", "direct_tool":direct_tool})));
+    *host.acp_admission_reply.lock().unwrap() = Some(Ok(
+        json!({"selection":{"state":"admitted", "direct_tool":direct_tool}}),
+    ));
 }
 
 async fn turn(
     state: &AgentCliState,
     host: &FakeHost,
-    (provider, account): (&str, Option<&str>),
+    (sid, provider, account): (&str, &str, Option<&str>),
     id: u64,
 ) -> Result<ExternalTurnRes, HostError> {
     decode(
@@ -46,7 +47,7 @@ async fn turn(
             host,
             "run_external_turn",
             json!({
-                "session_id": SID,
+                "session_id": sid,
                 "turn_id": id,
                 "prompt": format!("request {id}"),
                 "model_config": { "provider": provider, "model":"mock", "account_id": account }
@@ -61,7 +62,7 @@ async fn run(
     host: &FakeHost,
     id: u64,
 ) -> Result<ExternalTurnRes, HostError> {
-    turn(state, host, (PROVIDER, Some("account-a")), id).await
+    turn(state, host, (SID, PROVIDER, Some("account-a")), id).await
 }
 
 async fn reset(state: &AgentCliState, host: &FakeHost) -> Result<Value, HostError> {
@@ -93,10 +94,22 @@ async fn missing_or_failed_authority_does_not_touch_live_prompt_evidence() {
             ))),
             "acp_admission_mismatch",
         ),
+        (
+            Some(Ok(
+                json!({"session_id":"wrong-session", "selection":{"state":"admitted", "direct_tool":null}}),
+            )),
+            "acp_admission_mismatch",
+        ),
+        (
+            Some(Ok(
+                json!({"loop_turn_id":1, "selection":{"state":"unmanaged"}}),
+            )),
+            "acp_admission_mismatch",
+        ),
     ] {
-        *host.acp_selection.lock().unwrap() = response;
+        *host.acp_admission_reply.lock().unwrap() = response;
         assert_eq!(
-            turn(&state, &host, (PROVIDER, None), 2)
+            turn(&state, &host, (SID, PROVIDER, None), 2)
                 .await
                 .unwrap_err()
                 .code,
@@ -129,7 +142,9 @@ async fn only_capable_composed_dispatches_require_rooms() {
     let host = FakeHost::new();
     let log = Arc::new(FakeAcpLog::default());
     let mut state = state(&log);
-    turn(&state, &host, ("other", None), 1).await.unwrap();
+    turn(&state, &host, ("ses_unsupported_cli", "other", None), 1)
+        .await
+        .unwrap();
     state.require_rooms_admission = false;
     run(&state, &host, 2).await.unwrap();
     assert!(
@@ -141,7 +156,8 @@ async fn only_capable_composed_dispatches_require_rooms() {
             .any(|(topic, _)| topic == TOPIC_ACP_TOOL_ADMISSION)
     );
     state.require_rooms_admission = true;
-    *host.acp_selection.lock().unwrap() = Some(Ok(json!({"state":"unmanaged"})));
+    *host.acp_admission_reply.lock().unwrap() =
+        Some(Ok(json!({"selection":{"state":"unmanaged"}})));
     run(&state, &host, 3).await.unwrap();
     assert_eq!(log.params_for("session/prompt").len(), 3);
 }
@@ -263,16 +279,59 @@ async fn narrow_launch_refuses_removed_or_replaced_descriptors_and_missing_or_ex
         "tool_excluded"
     );
     host.mcp_exclusions.lock().unwrap().clear();
-    host.tool_defs
-        .lock()
-        .unwrap()
-        .retain(|def| def["name"] != "code_exec");
+    *host.code_description.lock().unwrap() = None;
     assert_eq!(
         run(&state, &host, 3).await.unwrap_err().code,
         "tool_unavailable"
     );
     assert!(log.params_for("session/new").is_empty());
     assert!(log.params_for("session/prompt").is_empty());
+}
+
+#[tokio::test]
+async fn a_reused_narrow_session_requires_the_boxed_contribution_again() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, Some("code_exec"));
+    run(&state, &host, 1).await.unwrap();
+    *host.code_description.lock().unwrap() = None;
+    assert_eq!(
+        run(&state, &host, 2).await.unwrap_err().code,
+        "tool_unavailable"
+    );
+    assert_eq!(log.params_for("session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn pending_narrow_bearer_lists_but_cannot_start_boxed_work() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    let (servers, pending) = crate::mcp_launch::prepare(
+        &state,
+        &*host,
+        &state.vendors[PROVIDER],
+        (SID, Some("code_exec")),
+        "pending-test-token".into(),
+    )
+    .await
+    .unwrap();
+    let local = &servers[0];
+    let (_, list) = rpc(local, "tools/list", Value::Null).await;
+    assert_eq!(list["result"]["tools"][0]["name"], "code_exec");
+    let (_, denied) = rpc(local, "tools/call", json!({"name":"code_exec"})).await;
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not ready")
+    );
+    assert!(host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+    drop(pending);
+    assert_eq!(rpc(local, "ping", Value::Null).await.0, 401);
 }
 
 #[tokio::test]

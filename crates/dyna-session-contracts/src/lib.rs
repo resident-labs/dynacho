@@ -45,6 +45,8 @@ pub struct CodemodeAdmission {
 pub struct ToolDeclarations {
     pub session_id: String,
     pub tools: Vec<ToolDef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boxed_tool: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

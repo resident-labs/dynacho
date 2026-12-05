@@ -30,9 +30,16 @@ pub(crate) async fn direct_tool<H: Host + ?Sized>(
         account_id: config.account_id.clone(),
         selection: AcpToolSelection::Unresolved,
     };
-    let response: AcpToolAdmission =
+    let mut response: AcpToolAdmission =
         decode(host.emit(TOPIC_ACP_TOOL_ADMISSION, encode(&read)?).await?)?;
-    match response.selection {
+    let selection = std::mem::replace(&mut response.selection, AcpToolSelection::Unresolved);
+    if response != read {
+        return Err(HostError::new(
+            "acp_admission_mismatch",
+            "The CLI tool selection was not returned for this turn.",
+        ));
+    }
+    match selection {
         AcpToolSelection::Unmanaged => Ok(None),
         AcpToolSelection::Admitted { direct_tool } => Ok(direct_tool),
         AcpToolSelection::Unresolved => Err(HostError::new(
