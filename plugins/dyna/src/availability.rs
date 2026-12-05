@@ -99,8 +99,9 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
             Registration::Stale => continue,
         }
     }
-    release(state, host, room_id, session_id).await?;
-    Ok(false)
+    // Two clears raced both registrations: never spend a wait's clearance as
+    // permission to start. Leave the input queued for the next recheck.
+    Ok(true)
 }
 
 async fn probe<H: Host + ?Sized>(
@@ -271,12 +272,3 @@ pub(crate) async fn on_limit_cleared<H: Host + ?Sized>(state: &RoomsState, host:
     }
 }
 
-pub(crate) async fn forget<H: Host + ?Sized>(host: &H, session_id: &str) {
-    if let Ok(Some(mut rt)) =
-        get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await
-        && rt.availability_wait.take().is_some()
-    {
-        let _ = store::put_kv(host, NS_SESS, &sess_key(session_id), &rt).await;
-    }
-    cancel_retry(host, session_id).await;
-}
