@@ -38,6 +38,9 @@ pub enum TurnErrorKind {
     Restricted {
         message: String,
     },
+    AuthExpired {
+        message: String,
+    },
     BrokenSession {
         message: String,
     },

@@ -128,6 +128,13 @@ impl AcpVendor for ClaudeVendor {
         error: &HostError,
         now_secs: i64,
     ) -> TurnErrorKind {
+        if error.code == "claude_result_error"
+            && error.message == "Failed to authenticate: OAuth session expired and could not be refreshed"
+        {
+            return TurnErrorKind::AuthExpired {
+                message: error.message.clone(),
+            };
+        }
         errors::classify_text(&error.to_string(), now_secs)
     }
 
