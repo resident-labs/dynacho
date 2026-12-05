@@ -182,6 +182,10 @@ impl FakeHost {
                 "runtimes": self.runtimes.lock().unwrap().clone(),
                 "default_runtime_id": "local",
             })),
+            (RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
+                "session_id": input["session_id"], "runtime_id": "fake-sandbox",
+                "ready": true, "instance_id": "fake-box",
+            })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
@@ -441,27 +445,12 @@ impl Host for FakeHost {
             return Box::pin(async move { reply });
         }
         if topic == dyna_session_contracts::TOPIC_TOOL_DECLARATIONS {
-            let mut out = data;
-            if let Some(description) = self.code_description.lock().unwrap().as_deref()
-                && let Some(tool) = out["tools"]
-                    .as_array_mut()
-                    .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "code_exec"))
-            {
-                tool["description"] = json!(description);
-                out["boxed_tool"] = json!("code_exec");
-            }
+            let out = cli_codemode::tool_declarations(self, data);
             return Box::pin(async move { Ok(out) });
         }
         if topic == dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION {
-            let selection = self.acp_admission_reply.lock().unwrap().clone();
-            return Box::pin(async move {
-                let mut out = data;
-                if let Some(response) = selection {
-                    let response = response?;
-                    out.as_object_mut().unwrap().extend(response.as_object().unwrap().clone());
-                }
-                Ok(out)
-            });
+            let response = cli_codemode::admission_response(self, data);
+            return Box::pin(async move { response });
         }
         if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
             let mut out = data;
@@ -812,9 +801,15 @@ pub(crate) async fn spawn_sandbox_test_server<H: crate::host::Host + 'static>(
     host: Arc<H>,
     registry: Arc<crate::mcp::McpRegistry>,
 ) -> TestSandboxServer {
+    spawn_mcp_test_server(crate::mcp::sandbox_router(move || {
+        Some((Arc::clone(&host), Arc::clone(&registry)))
+    }))
+    .await
+}
+
+async fn spawn_mcp_test_server(app: axum::Router) -> TestSandboxServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = crate::mcp::sandbox_router(move || Some((Arc::clone(&host), Arc::clone(&registry))));
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)

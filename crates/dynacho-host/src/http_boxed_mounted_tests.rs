@@ -242,9 +242,6 @@ impl PluginInstance for Fixture {
                 (SANDBOX, METHOD_SANDBOX_LIST_TOOLS) => Payload::json(&json!({"tools": []})),
                 (SANDBOX, METHOD_SANDBOX_ENSURE) => {
                     let req: SandboxEnsureReq = input.parse_json()?;
-                    if let Some(profile) = &self.profile {
-                        profile.ensures.fetch_add(1, Ordering::SeqCst);
-                    }
                     Payload::json(&SandboxEnsureRes {
                         session_id: req.session_id,
                         runtime_id: RUNTIME.to_owned(),
@@ -252,7 +249,7 @@ impl PluginInstance for Fixture {
                         instance_id: self
                             .profile
                             .as_ref()
-                            .is_none_or(|profile| profile.has_box)
+                            .is_none_or(profiles::Control::ensure_has_box)
                             .then(|| "fixture-linux-box".to_owned()),
                         detail: None,
                     })

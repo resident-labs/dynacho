@@ -2,7 +2,6 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::boxed_mcp::ISSUE;
-use crate::tests::boxed_mcp::spawn_boxed_listener;
 
 const BOXED_SECRET: &str = "0123456789abcdef000000000000000000000000000000000000000000000000";
 
@@ -28,7 +27,12 @@ async fn resets_retire_each_cli_bearer_without_changing_existing_or_saved_boxed_
     });
     let mut state = state(&log);
     let _server = start_bridge(&mut state, &host).await;
-    let _boxed = spawn_boxed_listener(&host, &mut state).await;
+    let (boxed_host, registry) = (Arc::clone(&host), Arc::clone(&state.mcp_registry));
+    let boxed = spawn_mcp_test_server(crate::mcp::boxed_router(move || {
+        Some((Arc::clone(&boxed_host), Arc::clone(&registry)))
+    }))
+    .await;
+    state.boxed_mcp_base_url = Some(format!("http://{}", boxed.addr));
     *host.mcp_exclusions.lock().unwrap() = vec!["post".into()];
     selection(&host, None);
     run(&state, &host, 1).await.unwrap();

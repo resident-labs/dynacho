@@ -56,14 +56,20 @@ async fn owner(
     mounted: &Mounted,
     sid: &str,
 ) -> TestResult<dyna_accounts_contracts::NativeSessionOwner> {
-    let binding: SessionBindingRes = call(
+    Ok(binding(mounted, sid)
+        .await?
+        .owner
+        .ok_or("missing CLI owner")?)
+}
+
+async fn binding(mounted: &Mounted, sid: &str) -> TestResult<SessionBindingRes> {
+    Ok(call(
         &mounted.host.kernel,
         dyna_acp_providers::SERVICE,
         SESSION_BINDING,
         json!({"session_id":sid}),
     )
-    .await?;
-    Ok(binding.owner.ok_or("missing CLI owner")?)
+    .await?)
 }
 
 fn wire(mounted: &Mounted, method: &str) -> TestResult<Vec<Value>> {
@@ -318,6 +324,44 @@ async fn mounted_cli_profile_admits_one_narrow_quota_continuation() -> TestResul
         401
     );
     assert_narrow(&descriptor(&mounted, 1)?).await?;
+    mounted.host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mounted_cli_profile_refuses_host_fallback_after_narrow_admission() -> TestResult {
+    let (mounted, mut rx) = mount_case(Case::BoxLost, true, true, Some(CLI)).await?;
+    add_account(&mounted, ACCOUNT).await?;
+    configure_cli(&mounted, Some(true)).await?;
+    let sid = &mounted.session_id;
+    say(&mounted, &mut rx, sid, HISTORY).await?;
+    let before = binding(&mounted, sid).await?;
+    assert!(before.last_prompt.is_some());
+    post(
+        &mounted,
+        sid,
+        "Do not send this prompt to the CLI after box loss.",
+    )
+    .await?;
+    let failed = settle(&mut rx, sid).await?;
+    assert_eq!(failed["outcome"], "failed", "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("require a ready Linux session box")),
+        "{failed}"
+    );
+    let after = binding(&mounted, sid).await?;
+    assert_eq!(after.last_prompt, before.last_prompt);
+    assert_eq!(after.owner, before.owner);
+    assert_eq!(wire(&mounted, "session/prompt")?.len(), 1);
+    assert_eq!(wire(&mounted, "session/new")?.len(), 1);
+    let control = mounted
+        .fixture
+        .profile
+        .as_ref()
+        .ok_or("missing profile control")?;
+    assert_eq!(control.ensures.load(Ordering::SeqCst), 4);
     mounted.host.shutdown().await;
     Ok(())
 }

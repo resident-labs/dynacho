@@ -29,6 +29,27 @@ fn state(log: &Arc<FakeAcpLog>) -> AgentCliState {
     state
 }
 
+pub(super) fn tool_declarations(host: &FakeHost, mut out: Value) -> Value {
+    if let Some(description) = host.code_description.lock().unwrap().as_deref()
+        && let Some(tool) = out["tools"]
+            .as_array_mut()
+            .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "code_exec"))
+    {
+        tool["description"] = json!(description);
+        out["boxed_tool"] = json!("code_exec");
+    }
+    out
+}
+
+pub(super) fn admission_response(host: &FakeHost, mut read: Value) -> Result<Value, HostError> {
+    if let Some(response) = host.acp_admission_reply.lock().unwrap().clone() {
+        read.as_object_mut()
+            .unwrap()
+            .extend(response?.as_object().unwrap().clone());
+    }
+    Ok(read)
+}
+
 fn selection(host: &FakeHost, direct_tool: Option<&str>) {
     *host.acp_admission_reply.lock().unwrap() = Some(Ok(
         json!({"selection":{"state":"admitted", "direct_tool":direct_tool}}),
@@ -160,6 +181,10 @@ async fn only_capable_composed_dispatches_require_rooms() {
         Some(Ok(json!({"selection":{"state":"unmanaged"}})));
     run(&state, &host, 3).await.unwrap();
     assert_eq!(log.params_for("session/prompt").len(), 3);
+    assert!(
+        host.calls_to(RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE)
+            .is_empty()
+    );
 }
 
 async fn start_bridge(state: &mut AgentCliState, host: &Arc<FakeHost>) -> TestSandboxServer {

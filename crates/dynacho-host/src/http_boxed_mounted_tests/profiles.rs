@@ -29,12 +29,13 @@ enum Case {
     Resume,
     Reject,
     Normal,
+    BoxLost,
 }
 
 pub(super) struct Control {
     case: Case,
     pub(super) bridge: bool,
-    pub(super) has_box: bool,
+    has_box: bool,
     pub(super) fake_cli: Option<&'static str>,
     pub(super) ensures: AtomicUsize,
     first_model: Notify,
@@ -43,6 +44,13 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub(super) fn ensure_has_box(&self) -> bool {
+        let call = self.ensures.fetch_add(1, Ordering::SeqCst);
+        // A successful narrow turn and the next Rooms admission see a real box.
+        // The following ACP dispatch sees the same runtime after it fell back to the host.
+        self.has_box && (!matches!(self.case, Case::BoxLost) || call < 3)
+    }
+
     pub(super) async fn complete(
         &self,
         req: CompleteReq,
@@ -185,11 +193,15 @@ async fn post(mounted: &Mounted, session: &str, text: &str) -> TestResult {
 }
 
 async fn settle(rx: &mut mpsc::UnboundedReceiver<Value>, session: &str) -> TestResult<Value> {
-    let event = timeout(LIMIT, rx.recv())
-        .await?
-        .ok_or("missing room settlement")?;
-    assert_eq!(event["session_id"], session);
-    Ok(event)
+    timeout(LIMIT, async {
+        while let Some(event) = rx.recv().await {
+            if event["session_id"] == session {
+                return Ok(event);
+            }
+        }
+        Err("missing room settlement".into())
+    })
+    .await?
 }
 
 async fn feed(mounted: &Mounted) -> TestResult<Vec<Value>> {

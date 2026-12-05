@@ -65,7 +65,7 @@ Profiles emits this hook once for an opted-in native room turn when workspace pr
 
 ### `dyna.tools.acp_admission`
 
-ACP asks for the effective CLI tool selection before delivery with `{session_id, loop_turn_id, route_provider, route_model, account_id, selection: {state: "unresolved"}}`. Rooms correlates the route and optional account with its pending admission for the current active room turn. It answers `selection: {state: "admitted", direct_tool}` (`null` means ordinary), or `{state: "unmanaged"}` for a session with no Rooms state. A missing answer is not an unmanaged answer. Rooms selects the direct tool on Start through `dyna.tools.codemode_admission`, only for a request resolved from a capable ACP profile with a prepared Linux box. Changing the effective selection reopens the conversation on the admitted account.
+ACP asks for the effective CLI tool selection before delivery with `{session_id, loop_turn_id, route_provider, route_model, account_id, selection: {state: "unresolved"}}`. Rooms correlates the route and optional account with its pending admission for the current active room turn. It answers `selection: {state: "admitted", direct_tool}` (`null` means ordinary), or `{state: "unmanaged"}` for a session with no Rooms state. A missing answer is not an unmanaged answer. Rooms selects the direct tool on Start through `dyna.tools.codemode_admission`, only for a request resolved from a capable ACP profile with a prepared Linux box. Before recording prompt delivery, ACP checks that the runtime still reports a ready box with a real instance ID for a narrow selection. It refuses rather than falling back at dispatch. Changing the effective selection reopens the conversation on the admitted account.
 
 ### Boxed tool grants
 

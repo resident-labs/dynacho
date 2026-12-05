@@ -1,8 +1,10 @@
 use dyna_accounts_contracts::ProviderCapability;
 use dyna_session_contracts::{AcpToolAdmission, AcpToolSelection, TOPIC_ACP_TOOL_ADMISSION};
 use nacho_contracts::agent::ExternalTurnReq;
+use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
 
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::manifest::RUNTIMES_SERVICE;
 use crate::turn::{AgentCliState, vendor_for};
 
 pub(crate) async fn direct_tool<H: Host + ?Sized>(
@@ -41,10 +43,39 @@ pub(crate) async fn direct_tool<H: Host + ?Sized>(
     }
     match selection {
         AcpToolSelection::Unmanaged => Ok(None),
-        AcpToolSelection::Admitted { direct_tool } => Ok(direct_tool),
+        AcpToolSelection::Admitted { direct_tool } => {
+            if direct_tool.is_some() {
+                require_box(host, &req.session_id).await?;
+            }
+            Ok(direct_tool)
+        }
         AcpToolSelection::Unresolved => Err(HostError::new(
             "acp_admission_unanswered",
             "Rooms did not verify the CLI tool selection for this turn.",
         )),
     }
+}
+
+async fn require_box<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<(), HostError> {
+    let sandbox: SandboxEnsureRes = call_json(
+        host,
+        RUNTIMES_SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        &SandboxEnsureReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await?;
+    if !sandbox.ready
+        || sandbox
+            .instance_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err(HostError::new(
+            "boxed_tools_need_box",
+            "The selected CLI tools require a ready Linux session box, not host fallback or an isolate.",
+        ));
+    }
+    Ok(())
 }
