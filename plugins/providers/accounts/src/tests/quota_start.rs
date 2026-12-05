@@ -1258,10 +1258,10 @@ fn pin_fixtures() -> Vec<Fixture> {
             ..Fixture::default()
         },
         Fixture {
-            name: "legacy pin stale spent",
+            name: "legacy pin stale spent bypasses acquire",
             requested: Some("a1"),
             aged_spent: &[("a1", 1_200)],
-            acquire: ExpectAcquire::Use("a1"),
+            acquire: ExpectAcquire::Use("a2"),
             start: ExpectStart::TimedAboveNow,
             ..Fixture::default()
         },
