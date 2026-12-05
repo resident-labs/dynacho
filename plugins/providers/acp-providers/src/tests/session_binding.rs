@@ -273,10 +273,37 @@ async fn assert_failed_open_keeps_abandonment(
 
 #[tokio::test]
 async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without_prompt() {
-    let host = FakeHost::new();
+    use super::mcp_and_accounts::post_mcp;
+    use crate::boxed_mcp::{ISSUE, RunKey};
+    use sha2::{Digest, Sha256};
+
+    let host = Arc::new(FakeHost::new());
     let log = Arc::new(FakeAcpLog::default());
-    let state = fake_state(&log);
+    let mut state = fake_state(&log);
+    let server =
+        spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&state.mcp_registry)).await;
+    state.mcp_addr = Some(server.addr);
+    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
     turn(&state, &host, "a", "small", 1).await.unwrap();
+    let frame = log.params_for("session/new");
+    let local = &frame[0]["mcpServers"][0];
+    let url = local["url"].as_str().unwrap();
+    let bearer = local["headers"][0]["value"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let ping = json!({"jsonrpc":"2.0", "id":1, "method":"ping"});
+    assert_eq!(post_mcp(url, bearer, ping.clone()).await.0, 200);
+    const BOXED_BEARER: &str = "warm-switch-boxed-fixture";
+    let key = RunKey {
+        session_id: SESSION.into(),
+        run_id: "warm-switch".into(),
+    };
+    api::dispatch(&state, &*host, ISSUE, json!({
+        "session_id":SESSION, "run_id":key.run_id, "ttl_ms":10_000,
+        "bearer_sha256":format!("{:x}", Sha256::digest(BOXED_BEARER)), "excluded_tools":["code_exec"]
+    })).await.unwrap();
     *log.model_rpc_error.lock().unwrap() = Some(json!({"code":-32601,"message":"no such method"}));
     let refused = turn(&state, &host, "a", "large", 2).await.unwrap();
     assert_eq!(
@@ -293,6 +320,14 @@ async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without
             outcome: PromptOutcome::RefusedBeforePrompt,
             refusal_reason: Some(PromptRefusalReason::ModelSwitchUnsupported),
         })
+    );
+    assert_eq!(post_mcp(url, bearer, ping).await.0, 401);
+    assert!(
+        state
+            .mcp_registry
+            .boxed
+            .authorize(&key, BOXED_BEARER)
+            .is_some()
     );
     assert!(binding.unusable);
     assert_eq!(log.params_for("session/prompt").len(), 1);
