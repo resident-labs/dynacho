@@ -3,6 +3,8 @@ use dyna_acp_providers::agy::PROVIDER_ID;
 use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 
 use super::*;
+#[path = "acp/forced_cancel.rs"]
+mod forced_cancel;
 
 const CLI: &str = include_str!("acp/fake-acp.sh");
 const ACCOUNT: &str = "acp-codemode-fixture";
