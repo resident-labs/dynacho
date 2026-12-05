@@ -268,6 +268,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     let codemode = Arc::new(MockCodeModePlugin {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
+        ..MockCodeModePlugin::default()
     });
     let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode)
         .await
@@ -1647,6 +1648,7 @@ async fn e2e_restart_mid_turn_redelivers_once_with_restart_notice() {
     let cm1 = Arc::new(MockCodeModePlugin {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
+        ..MockCodeModePlugin::default()
     });
     let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1)
         .await
@@ -1692,6 +1694,7 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
     let cm1 = Arc::new(MockCodeModePlugin {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
+        ..MockCodeModePlugin::default()
     });
     let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1)
         .await
@@ -1730,4 +1733,410 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
     let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
     assert_eq!(reply_posts, 1);
     assert!(!feed.iter().any(|e| e["from"]["kind"] == "engine"));
+}
+
+#[derive(Default)]
+struct CloseDuringPreparation {
+    ctx: Mutex<Option<Context>>,
+    target: Mutex<Option<(String, String)>>,
+}
+
+impl PluginInstance for CloseDuringPreparation {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.close-during-preparation".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![SERVICE_PROFILES.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(SERVICE_PROFILES)?;
+            let _ = ctx.intercept("dyna.profiles.lookup", 0)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != "dyna.profiles.lookup" {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let input: Value = if data.body.is_empty() {
+                Value::Null
+            } else {
+                data.parse_json()?
+            };
+            let method = input["method"].as_str().unwrap_or_default().to_owned();
+            if method == "resolve" {
+                self.close_target().await?;
+            }
+            let out = match method.as_str() {
+                "resolve" => json!({ "model_config": mock_model_config() }),
+                "get" => json!({ "profile": { "name": input["name"] } }),
+                other => return Err(KernelError::plugin("unknown_method", other)),
+            };
+            Ok(InterceptOutcome::Halt(Payload::json(&out)?))
+        })
+    }
+}
+
+impl CloseDuringPreparation {
+    fn arm(&self, room_id: &str, session_id: &str) {
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((room_id.to_owned(), session_id.to_owned()));
+    }
+
+    async fn close_target(&self) -> Result<(), KernelError> {
+        let armed = self
+            .target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some((room_id, session_id)) = armed else {
+            return Ok(());
+        };
+        let ctx = self
+            .ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| KernelError::plugin("not_mounted", "closer is not mounted"))?;
+        let body = Payload::json(&json!({ "room_id": room_id, "session_id": session_id }))?;
+        let _ = ctx
+            .call_service("service.test_owner", "owner_close_session", body)
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CloseAtPreTurn {
+    ctx: Mutex<Option<Context>>,
+    target: Mutex<Option<(String, String)>>,
+}
+
+impl PluginInstance for CloseAtPreTurn {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.close-at-pre-turn".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.intercept(topics::AGENT_PRE_TURN, 1)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != topics::AGENT_PRE_TURN {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let input: Value = if data.body.is_empty() {
+                Value::Null
+            } else {
+                data.parse_json()?
+            };
+            let session_id = input["session_id"].as_str().unwrap_or_default();
+            let armed = self.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mounted = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((room_id, target)) = armed
+                && target == session_id
+                && let Some(ctx) = mounted
+            {
+                *self.target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let body = Payload::json(&json!({ "room_id": room_id, "session_id": target }))?;
+                let _ = ctx
+                    .call_service("service.test_owner", "owner_close_session", body)
+                    .await?;
+            }
+            Ok(InterceptOutcome::Pass(data))
+        })
+    }
+}
+
+impl CloseAtPreTurn {
+    fn arm(&self, room_id: &str, session_id: &str) {
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((room_id.to_owned(), session_id.to_owned()));
+    }
+}
+
+async fn mount_close_on_prepare_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+) -> Result<(Kernel, Arc<CloseDuringPreparation>), KernelError> {
+    let kernel = Kernel::new();
+    let _ = kernel
+        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel.register_plugin(llm, Payload::empty()).await?;
+    let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
+        .await?;
+    let closer = Arc::new(CloseDuringPreparation::default());
+    let _ = kernel
+        .register_plugin(Arc::clone(&closer) as Arc<dyn PluginInstance>, Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(
+            Arc::new(DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
+            Payload::empty(),
+        )
+        .await?;
+    Ok((kernel, closer))
+}
+
+async fn read_checkpoint(kernel: &Kernel, session_id: &str) -> Result<Value, KernelError> {
+    let res: Value = call_json(
+        kernel,
+        services::SESSION,
+        "get_checkpoint",
+        json!({ "session_id": session_id }),
+    )
+    .await?;
+    Ok(res["checkpoint"].clone())
+}
+
+fn checkpoint_phase(checkpoint: &Value) -> String {
+    checkpoint["phase"]["phase"].as_str().unwrap_or("").to_owned()
+}
+
+async fn wait_for_terminal_checkpoint(kernel: &Kernel, session_id: &str) -> Result<Value, KernelError> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let checkpoint = read_checkpoint(kernel, session_id).await?;
+        if matches!(
+            checkpoint_phase(&checkpoint).as_str(),
+            "completed" | "failed" | "idle"
+        ) {
+            return Ok(checkpoint);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(KernelError::plugin(
+                "timeout",
+                format!("no terminal checkpoint for {session_id}"),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+#[tokio::test]
+async fn e2e_close_during_turn_preparation_leaves_the_model_and_tools_idle() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, closer) =
+        mount_close_on_prepare_kernel(Arc::clone(&llm), Arc::clone(&codemode))
+            .await
+            .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    closer.arm(&room_id, &worker_id);
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_post",
+        json!({ "room_id": &room_id, "text": "go", "mentions": ["@worker"] }),
+    )
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        llm.recorded().is_empty(),
+        "the model ran after the session closed during preparation"
+    );
+    assert_eq!(
+        *codemode.runs.lock().unwrap_or_else(|e| e.into_inner()),
+        0,
+        "a tool ran after the session closed during preparation"
+    );
+    let checkpoint = read_checkpoint(&kernel, &worker_id).await.unwrap();
+    assert!(
+        checkpoint.is_null(),
+        "the turn reached the durable loop after the close: {checkpoint:?}"
+    );
+}
+
+#[tokio::test]
+async fn e2e_close_at_pre_turn_keeps_the_started_turn_idle() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_kernel(Arc::clone(&llm), Arc::clone(&codemode))
+        .await
+        .unwrap();
+    let closer = Arc::new(CloseAtPreTurn::default());
+    let _ = kernel
+        .register_plugin(Arc::clone(&closer) as Arc<dyn PluginInstance>, Payload::empty())
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    closer.arm(&room_id, &worker_id);
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_post",
+        json!({ "room_id": &room_id, "text": "go", "mentions": ["@worker"] }),
+    )
+    .await
+    .unwrap();
+
+    let checkpoint = wait_for_terminal_checkpoint(&kernel, &worker_id).await.unwrap();
+    assert!(
+        llm.recorded().is_empty(),
+        "the model ran after the close landed between pre-turn and the prompt"
+    );
+    assert_eq!(
+        *codemode.runs.lock().unwrap_or_else(|e| e.into_inner()),
+        0,
+        "a tool ran after the close landed between pre-turn and the prompt"
+    );
+    let phase = checkpoint_phase(&checkpoint);
+    assert!(
+        matches!(phase.as_str(), "completed" | "failed"),
+        "unexpected loop phase {phase}"
+    );
+}
+
+#[tokio::test]
+async fn e2e_pre_turn_aborts_a_turn_for_a_closed_room_session() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let spare_id = start_session_id(&kernel, &room_id, "spare", &root_id, "")
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({ "room_id": &room_id, "session_id": &worker_id }),
+    )
+    .await
+    .unwrap();
+
+    let closed = emit_pre_turn(&kernel, &worker_id).await;
+    assert_eq!(closed["abort_reason"], "session closed");
+    let open = emit_pre_turn(&kernel, &spare_id).await;
+    assert!(open.get("abort_reason").is_none(), "{open:?}");
+    let outside = emit_pre_turn(&kernel, "ses_not_in_a_room").await;
+    assert!(outside.get("abort_reason").is_none(), "{outside:?}");
+}
+
+async fn emit_pre_turn(kernel: &Kernel, session_id: &str) -> Value {
+    let payload = Payload::json(&json!({
+        "session_id": session_id,
+        "turn_id": 1,
+        "model_config": mock_model_config(),
+    }))
+    .unwrap();
+    kernel
+        .emit(topics::AGENT_PRE_TURN, payload)
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn e2e_ui_update_cancels_a_starting_turn_of_a_closed_room_session() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let spare_id = start_session_id(&kernel, &room_id, "spare", &root_id, "")
+        .await
+        .unwrap();
+    let quiet_id = start_session_id(&kernel, &room_id, "quiet", &root_id, "")
+        .await
+        .unwrap();
+    for id in [&worker_id, &quiet_id] {
+        let _: Value = call_json(
+            &kernel,
+            SERVICE_ROOMS,
+            "owner_close_session",
+            json!({ "room_id": &room_id, "session_id": id }),
+        )
+        .await
+        .unwrap();
+    }
+
+    emit_ui(&kernel, &worker_id, LoopPhase::PendingModel).await;
+    assert_eq!(turn_detail(&kernel, &worker_id).await, Some("cancel requested".to_owned()));
+
+    emit_ui(&kernel, &spare_id, LoopPhase::PendingModel).await;
+    assert_eq!(turn_detail(&kernel, &spare_id).await, None);
+
+    emit_ui(
+        &kernel,
+        &quiet_id,
+        LoopPhase::Completed {
+            answer: "done".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(turn_detail(&kernel, &quiet_id).await, None);
+}
+
+async fn emit_ui(kernel: &Kernel, session_id: &str, phase: LoopPhase) {
+    let payload = Payload::json(&json!({
+        "session_id": session_id,
+        "turn_id": 1,
+        "step": 0,
+        "phase": phase,
+    }))
+    .unwrap();
+    let _ = kernel.emit(topics::UI_UPDATED, payload).await;
+}
+
+async fn turn_detail(kernel: &Kernel, session_id: &str) -> Option<String> {
+    let status: Value = call_json(
+        kernel,
+        services::LOOP,
+        "turn_status",
+        json!({ "session_id": session_id }),
+    )
+    .await
+    .unwrap();
+    status["detail"].as_str().map(str::to_owned)
 }

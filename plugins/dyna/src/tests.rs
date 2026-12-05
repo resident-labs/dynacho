@@ -101,6 +101,7 @@ struct FakeHost {
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
     barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    fail_next_session_list: Mutex<bool>,
     timeline: Mutex<Vec<String>>,
     deliver_post_hook: Mutex<Option<DeliverPostHook>>,
 }
@@ -205,7 +206,7 @@ impl FakeHost {
             (services::SESSION, "create_session") => self.create_session(input),
             (services::SESSION, "create_child_session") => self.create_child_session(input),
             (services::SESSION, "get_session") => self.get_session_meta(input),
-            (services::SESSION, "list_sessions") => self.list_session_metas(),
+            (services::SESSION, "list_sessions") => self.list_sessions(),
             (services::LOOP, "turn_status") => Ok(self.loop_turn_status(&input)),
             (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
                 if svc == services::LOOP
@@ -313,6 +314,20 @@ impl FakeHost {
             .get(&req.id)
             .cloned();
         encode(&nacho_contracts::session::GetSessionRes { session })
+    }
+
+    fn list_sessions(&self) -> Result<Value, HostError> {
+        {
+            let mut fail = self
+                .fail_next_session_list
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *fail {
+                *fail = false;
+                return Err(HostError::new("unavailable", "list_sessions failed"));
+            }
+        }
+        self.list_session_metas()
     }
 
     fn list_session_metas(&self) -> Result<Value, HostError> {

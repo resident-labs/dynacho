@@ -14,6 +14,7 @@ async fn a_boxed_sessions_midturn_dm_is_applied_once_and_the_turn_ends() -> Resu
     let codemode = Arc::new(MockCodeModePlugin {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
+        ..MockCodeModePlugin::default()
     });
     let kernel = mount_base_kernel(Arc::clone(&llm), codemode).await.unwrap();
     kernel

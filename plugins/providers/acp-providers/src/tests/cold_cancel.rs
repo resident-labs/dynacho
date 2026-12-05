@@ -225,3 +225,48 @@ async fn a_turn_that_errors_after_a_stop_leaves_the_next_turn_running() {
     assert_ne!(second.answer, "Stopped.");
     assert_eq!(second.error, None);
 }
+
+#[tokio::test]
+async fn a_cancel_during_a_warm_prepare_leaves_the_client_alive() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state(
+        "warm_cancel",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log),
+    );
+    let sid = "ses_warm_cancel";
+    let first: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 1))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first.error, None);
+    assert!(
+        state.supervisor.get(sid).is_some(),
+        "the first turn should leave a warm client"
+    );
+
+    let gate = Arc::new(ToolInvokeGate::default());
+    *host.abandoned_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let turn = api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 2));
+    let (turn_res, ()) = tokio::join!(turn, async {
+        gate.entered.notified().await;
+        api::dispatch(&state, &host, "cancel_turn", json!({ "session_id": sid }))
+            .await
+            .unwrap();
+        gate.release.notify_one();
+    });
+    *host.abandoned_gate.lock().unwrap() = None;
+
+    assert!(
+        state.supervisor.get(sid).is_some(),
+        "a stop during preparation killed the warm client"
+    );
+    let res: ExternalTurnRes = decode(turn_res.unwrap()).unwrap();
+    assert_eq!(res.answer, "Stopped.");
+    assert_eq!(res.error, None);
+    assert_eq!(prompt_count(&log), 1, "the cancelled turn sent a prompt");
+}

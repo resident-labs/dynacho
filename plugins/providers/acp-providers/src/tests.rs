@@ -74,6 +74,7 @@ struct FakeHost {
     thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
     tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
+    abandoned_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
     code_description: Mutex<Option<String>>,
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
     flush_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
@@ -119,6 +120,7 @@ impl FakeHost {
                 "parameters": { "type": "object" }
             })]),
             tool_invoke_gate: None,
+            abandoned_gate: Mutex::new(None),
             code_description: Mutex::new(None),
             boxed_call_reply: Mutex::new(None),
             flush_gate: Mutex::new(None),
@@ -431,6 +433,18 @@ impl Host for FakeHost {
             .push((service.to_owned(), method.to_owned(), input.clone()));
         if (service, method) == (TOOLS_SERVICE, "invoke")
             && let Some(gate) = &self.tool_invoke_gate
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                self.handle(service, method, input)
+            });
+        }
+        if (service, method) == (STORAGE_SERVICE, "kv_get")
+            && input["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("abandoned_native:"))
+            && let Some(gate) = self.abandoned_gate.lock().unwrap().clone()
         {
             return Box::pin(async move {
                 gate.entered.notify_one();

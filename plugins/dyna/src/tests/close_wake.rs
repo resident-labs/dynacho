@@ -1,4 +1,4 @@
-use crate::manifest::TOPIC_WORKSPACE_PREPARE;
+use crate::manifest::{TOPIC_PROFILES_LOOKUP, TOPIC_WORKSPACE_PREPARE};
 
 use super::*;
 
@@ -66,6 +66,50 @@ async fn close_during_preparation(
     .await;
     assert!(closed.is_ok(), "close failed: {closed:?}");
     barrier.release.notify_one();
+}
+
+#[tokio::test]
+async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let worker = start_child(&state, &host, &room_id, "worker", &created.root_session.id).await;
+    let worker_id = worker.session.id.clone();
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({ "room_id": &room_id, "text": "go", "mentions": ["@worker"] }),
+    )
+    .await
+    .unwrap();
+    host.turn_results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(Ok(TurnRes {
+            session_id: worker_id.clone(),
+            turn_id: 1,
+            step: 1,
+            phase: LoopPhase::Completed {
+                answer: "ok".to_owned(),
+            },
+            steps_executed: 1,
+        }));
+    let barrier = host.barrier(&format!("topic:{TOPIC_PROFILES_LOOKUP}"));
+
+    let wake = wake::wake_session(&state, &host, &room_id, &worker_id);
+    let (wake_res, ()) = tokio::join!(
+        wake,
+        close_during_preparation(&state, &host, (&room_id, &worker_id), &barrier)
+    );
+
+    wake_res.unwrap();
+    assert!(
+        host.turn_reqs.lock().unwrap().is_empty(),
+        "the wake dispatched run_turn after the session closed during preparation"
+    );
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

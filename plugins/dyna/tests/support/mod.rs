@@ -222,6 +222,7 @@ impl PluginInstance for MockLlmPlugin {
 pub struct MockCodeModePlugin {
     pub entered: Option<Arc<Notify>>,
     pub release: Option<Arc<Notify>>,
+    pub runs: Mutex<usize>,
 }
 
 impl PluginInstance for MockCodeModePlugin {
@@ -249,6 +250,7 @@ impl PluginInstance for MockCodeModePlugin {
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         let entered = self.entered.clone();
         let release = self.release.clone();
+        let runs = &self.runs;
         Box::pin(async move {
             match method {
                 "tool_def" => Payload::json(&ToolDef {
@@ -257,6 +259,7 @@ impl PluginInstance for MockCodeModePlugin {
                     parameters: json!({"type": "object"}),
                 }),
                 "run" => {
+                    *runs.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     if let Some(notify) = entered {
                         notify.notify_one();
                     }
