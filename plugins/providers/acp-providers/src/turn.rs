@@ -805,6 +805,7 @@ pub(crate) fn classify_terminal_error(
             (ProviderErrorKind::RateLimited.code(), detail)
         }
         TurnErrorKind::Restricted { message } => ("account_restricted", message),
+        TurnErrorKind::AuthExpired { message } => (ProviderErrorKind::AuthExpired.code(), message),
         TurnErrorKind::Transient { message }
         | TurnErrorKind::BrokenSession { message }
         | TurnErrorKind::Other { message } => ("acp_turn_failed", message),
