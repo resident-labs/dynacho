@@ -151,28 +151,7 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (STORAGE_SERVICE, _) => self.storage(method, input),
-            (SESSION_SERVICE, "append_event") => {
-                let mut events = self.session_events.lock().unwrap();
-                let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
-                let kind = input["kind"].as_str().unwrap_or_default().to_owned();
-                let payload = input.get("payload").cloned().unwrap_or(Value::Null);
-                let seq = u64::try_from(
-                    events
-                        .iter()
-                        .filter(|e| e["session_id"].as_str() == Some(sid.as_str()))
-                        .count(),
-                )
-                .unwrap_or(0)
-                    + 1;
-                events.push(input);
-                Ok(json!({
-                    "seq": seq,
-                    "session_id": sid,
-                    "kind": kind,
-                    "payload": payload,
-                    "created_at": 0,
-                }))
-            }
+            (SESSION_SERVICE, "append_event") => self.append_session_event(input),
             (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
                 "session_id": input["session_id"],
                 "runtime_id": "fake-sandbox",
@@ -207,13 +186,37 @@ impl FakeHost {
             })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
-            (nacho_contracts::services::LOOP, "turn_status") => Ok(json!({
-                "session_id": input["session_id"],
-                "running": false,
-                "detail": self.loop_turn_detail.lock().unwrap().clone(),
-            })),
+            (nacho_contracts::services::LOOP, "turn_status") => encode(&nacho_contracts::tools::TurnStatusRes {
+                session_id: input["session_id"].as_str().unwrap_or_default().to_owned(),
+                running: false,
+                step: 0,
+                detail: self.loop_turn_detail.lock().unwrap().clone(),
+            }),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
+    }
+
+    fn append_session_event(&self, input: Value) -> Result<Value, HostError> {
+        let mut events = self.session_events.lock().unwrap();
+        let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+        let kind = input["kind"].as_str().unwrap_or_default().to_owned();
+        let payload = input.get("payload").cloned().unwrap_or(Value::Null);
+        let seq = u64::try_from(
+            events
+                .iter()
+                .filter(|e| e["session_id"].as_str() == Some(sid.as_str()))
+                .count(),
+        )
+        .unwrap_or(0)
+            + 1;
+        events.push(input);
+        Ok(json!({
+            "seq": seq,
+            "session_id": sid,
+            "kind": kind,
+            "payload": payload,
+            "created_at": 0,
+        }))
     }
 
     fn tools_service(&self, method: &str, input: Value) -> Result<Value, HostError> {
