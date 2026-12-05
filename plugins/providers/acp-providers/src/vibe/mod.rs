@@ -107,6 +107,11 @@ impl AcpVendor for VibeVendor {
         })
     }
 
+    fn local_mcp_launch_url(&self, url: &str, codemode: bool) -> Option<String> {
+        let catalog = if codemode { "codemode" } else { "ordinary" };
+        Some(format!("{url}?catalog={catalog}"))
+    }
+
     fn classify_error(
         &self,
         _account_dir: &Path,

@@ -103,6 +103,10 @@ pub trait AcpVendor: Send + Sync {
 
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError>;
 
+    fn local_mcp_launch_url(&self, _url: &str, _codemode: bool) -> Option<String> {
+        None
+    }
+
     fn classify_error(
         &self,
         account_dir: &Path,
