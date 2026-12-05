@@ -108,25 +108,8 @@ async fn publish_reading(
         host,
         plugin,
         account_id,
-        used_percent,
-        reset_at,
-        now_unix_secs(),
-    )
-    .await;
-}
-
-async fn publish_reading_at(
-    host: &TestHost,
-    plugin: &DynaAccountsPlugin,
-    account_id: &str,
-    used_percent: f64,
-    reset_at: Option<i64>,
-    observed_at: i64,
-) {
-    let req = PublishReadingReq {
-        account_id: account_id.to_owned(),
-        reading: QuotaReading {
-            observed_at,
+        QuotaReading {
+            observed_at: now_unix_secs(),
             windows: vec![QuotaWindow {
                 model: None,
                 window_secs: 604_800,
@@ -135,6 +118,19 @@ async fn publish_reading_at(
             }],
             balance: BalanceState::Subscription,
         },
+    )
+    .await;
+}
+
+async fn publish_reading_at(
+    host: &TestHost,
+    plugin: &DynaAccountsPlugin,
+    account_id: &str,
+    reading: QuotaReading,
+) {
+    let req = PublishReadingReq {
+        account_id: account_id.to_owned(),
+        reading,
     };
     host.call(contracts::PUBLISH_READING, serde_json::to_value(req).unwrap())
         .await;
@@ -723,7 +719,22 @@ async fn a_stale_current_spend_defers_at_its_dated_reset() {
         .await;
     let now = now_unix_secs();
     let reset_at = now + 3_600;
-    publish_reading_at(&host, &plugin, "a1", 100.0, Some(reset_at), now - 1_200).await;
+    publish_reading_at(
+        &host,
+        &plugin,
+        "a1",
+        QuotaReading {
+            observed_at: now - 1_200,
+            windows: vec![QuotaWindow {
+                model: None,
+                window_secs: 604_800,
+                used_percent: 100.0,
+                reset_at: Some(reset_at),
+            }],
+            balance: BalanceState::Subscription,
+        },
+    )
+    .await;
 
     let mut req = request("s1");
     req.previous_account_id = Some("a1".to_owned());
@@ -1033,9 +1044,22 @@ async fn prepare_signals(
         publish_reading(host, plugin, id, 100.0, None).await;
     }
     for &(id, age_secs) in fixture.aged_spent {
-        let observed_at = now_unix_secs() - age_secs;
-        publish_reading_at(host, plugin, id, 100.0, Some(now_unix_secs() + 3_600), observed_at)
-            .await;
+        publish_reading_at(
+            host,
+            plugin,
+            id,
+            QuotaReading {
+                observed_at: now_unix_secs() - age_secs,
+                windows: vec![QuotaWindow {
+                    model: None,
+                    window_secs: 604_800,
+                    used_percent: 100.0,
+                    reset_at: Some(now_unix_secs() + 3_600),
+                }],
+                balance: BalanceState::Subscription,
+            },
+        )
+        .await;
     }
 }
 
