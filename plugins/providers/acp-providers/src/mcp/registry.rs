@@ -100,16 +100,19 @@ impl McpRegistry {
     ) -> Result<(), HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
         if let Some(auth) = sessions.get(session_id) {
-            if auth.in_flight.load(Ordering::SeqCst) > 0 || auth.owner.is_none() {
+            let busy = auth.owner.is_none() || auth.in_flight.load(Ordering::SeqCst) > 0;
+            if busy && auth.direct_tool.is_some() {
                 return Err(cli_busy());
             }
-            if auth.owner.as_ref() != owner {
+            if auth.owner.is_some() && auth.owner.as_ref() != owner {
                 return Err(HostError::new(
                     "conversation_owner_mismatch",
                     "The CLI bearer belongs to a different conversation.",
                 ));
             }
-            sessions.remove(session_id);
+            if !busy {
+                sessions.remove(session_id);
+            }
         }
         Ok(())
     }

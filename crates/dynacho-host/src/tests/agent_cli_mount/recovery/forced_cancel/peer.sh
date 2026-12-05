@@ -7,13 +7,25 @@ while IFS= read -r line; do
     id=${id%%,*}
     case "$line" in
         *'"method":"initialize"'*) result='{"protocolVersion":1}' ;;
-        *'"method":"session/new"'*) result='{"sessionId":"forced-cancel-owner"}' ;;
+        *'"method":"session/new"'*)
+            if test -f "$root/first-handle"; then
+                result='{"sessionId":"forced-cancel-fresh"}'
+            else
+                : > "$root/first-handle"
+                result='{"sessionId":"forced-cancel-owner"}'
+            fi ;;
         *'"method":"session/resume"'*|*'"method":"session/set_config_option"'*) result='{}' ;;
         *'"method":"session/cancel"'*) continue ;;
         *'"method":"session/prompt"'*)
-            printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"forced-cancel-owner","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fixture accepted the prompt."}}}}'
+            : > "$root/seen-prompt"
             case "$line" in
-                *Force-Cancel-94*) continue ;;
+                *'Unconfirmed-Stop-93."}'*) continue ;;
+            esac
+            sid=${line#*\"sessionId\":\"}
+            sid=${sid%%\"*}
+            printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fixture accepted the prompt."}}}}\n' "$sid"
+            case "$line" in
+                *'Force-Cancel-94."}'*) continue ;;
             esac
             result='{"stopReason":"end_turn"}' ;;
         *) exit 1 ;;

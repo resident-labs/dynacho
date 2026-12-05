@@ -1,7 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
 use dyna_accounts_contracts::PromptOutcome;
-use dyna_session_contracts::TOPIC_TOOL_DECLARATIONS;
 use nacho_kernel::InterceptOutcome;
 
 use super::*;
@@ -25,7 +24,7 @@ impl PluginInstance for HoldDeclaration {
 
     fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            ctx.intercept(TOPIC_TOOL_DECLARATIONS, 50)?;
+            ctx.intercept("dyna.tools.declarations", 50)?;
             Ok(())
         })
     }
