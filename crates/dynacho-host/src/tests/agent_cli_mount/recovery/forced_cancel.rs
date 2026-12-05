@@ -122,14 +122,7 @@ async fn ordinary_acp_follows_an_unconfirmed_forced_cancel_with_held_mcp() {
 
 async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome) {
     let dir = tempfile::tempdir().unwrap();
-    let host = boot_with_fake_cli(dir.path(), include_str!("forced_cancel/peer.sh")).await;
-    let read = Arc::new(HeldRead::default());
-    host.kernel
-        .register_plugin(read.clone(), Payload::empty())
-        .await
-        .unwrap();
-    let mut rx = subscribe_settlements(&host).await;
-    let room = create_room(&host).await;
+    let (host, read, mut rx, room) = mount_with_held_read(dir.path()).await;
     let room_id = room["room"]["id"].as_str().unwrap();
     let sid = room["root_session"]["id"].as_str().unwrap();
     dm(&host, room_id, sid, stopped_prompt).await;
@@ -143,19 +136,50 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
     );
     assert_eq!(mcp(&old, "ping", Value::Null).await.0, 200);
 
-    dm(&host, room_id, sid, FOLLOW_UP).await;
-    let follow_up = next_settle(&mut rx).await;
-    let frames = wire_requests(dir.path());
-    assert!(
-        !rpc.is_finished(),
-        "follow-up must settle while the old request is held"
-    );
-    assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
+    let frames =
+        follow_up_while_read_is_held(&host, dir.path(), &mut rx, (room_id, sid), &rpc).await;
     let current = replacement_descriptor(&frames, stopped_prompt, prompt_outcome);
     assert_bearer_replaced(&old, current).await;
     finish_held_read(&read, rpc).await;
     assert!(rx.try_recv().is_err());
     host.shutdown().await;
+}
+
+async fn mount_with_held_read(
+    dir: &std::path::Path,
+) -> (
+    DynachoHost,
+    Arc<HeldRead>,
+    mpsc::UnboundedReceiver<Value>,
+    Value,
+) {
+    let host = boot_with_fake_cli(dir, include_str!("forced_cancel/peer.sh")).await;
+    let read = Arc::new(HeldRead::default());
+    host.kernel
+        .register_plugin(read.clone(), Payload::empty())
+        .await
+        .unwrap();
+    let rx = subscribe_settlements(&host).await;
+    let room = create_room(&host).await;
+    (host, read, rx, room)
+}
+
+async fn follow_up_while_read_is_held(
+    host: &DynachoHost,
+    dir: &std::path::Path,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    (room_id, sid): (&str, &str),
+    rpc: &tokio::task::JoinHandle<(u16, Value)>,
+) -> Vec<Value> {
+    dm(host, room_id, sid, FOLLOW_UP).await;
+    let follow_up = next_settle(rx).await;
+    let frames = wire_requests(dir);
+    assert!(
+        !rpc.is_finished(),
+        "follow-up must settle while the old request is held"
+    );
+    assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
+    frames
 }
 
 async fn hold_ordinary_read(
