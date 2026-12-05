@@ -276,8 +276,10 @@ async fn first_event_only_fails_closed_on_mismatch_and_handles_handoff_prefix_sh
 #[tokio::test]
 async fn missing_activity_receipt_skips_attribution_without_failing_turn() {
     let state = RoomsState::new(RoomsConfig::default());
-    let mut host = FakeHost::default();
-    host.fail_activity = true;
+    let host = FakeHost {
+        fail_activity: true,
+        ..FakeHost::default()
+    };
     let created = setup_room(&state, &host).await;
     let room_id = created.room.id;
     let root_id = created.root_session.id;
