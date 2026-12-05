@@ -173,6 +173,18 @@ fn resolve_parent(
 ) -> Result<SessionId, HostError> {
     let resolved =
         requested.map(|p| resolve_session_id(room_tree, p).unwrap_or_else(|| p.to_owned()));
+    let parent = resolved.as_deref().or_else(|| caller.session_id());
+    if let Some(parent) = parent
+        && room_tree
+            .sessions
+            .get(parent)
+            .is_some_and(|sess| sess.state == SessionState::Closed)
+    {
+        return Err(HostError::new(
+            "parent_closed",
+            "cannot start a session under a closed parent",
+        ));
+    }
     room_tree
         .tree()
         .parent_for(caller, resolved.as_deref())

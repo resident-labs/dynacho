@@ -3,12 +3,42 @@ use std::collections::HashMap;
 use dyna_room::input_provenance::InputOrigin;
 use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
-use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind};
+use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind, SessionState};
 
 use crate::activity::ClaimedPost;
+use crate::api::RoomsState;
+use crate::fold::load_session;
 use crate::host::{Host, HostError};
 use crate::models::{ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
 use crate::{resp, store};
+
+pub(crate) async fn turn_still_claimed<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    ids: (&str, &str),
+    turn_id: &str,
+) -> Result<bool, HostError> {
+    let (room_id, session_id) = ids;
+    let Some(meta) = store::get_meta(host, room_id).await? else {
+        return Ok(false);
+    };
+    let Some(tree) = store::get_tree_for_room(host, &meta).await? else {
+        return Ok(false);
+    };
+    if tree
+        .sessions
+        .get(session_id)
+        .is_none_or(|sess| sess.state == SessionState::Closed)
+    {
+        return Ok(false);
+    }
+    let rt = load_session(state, host, room_id, session_id).await?;
+    Ok(rt
+        .value
+        .active_turn
+        .as_ref()
+        .is_some_and(|active| active.turn_id == turn_id))
+}
 
 pub(crate) struct Claim<'a> {
     pub room_id: &'a str,

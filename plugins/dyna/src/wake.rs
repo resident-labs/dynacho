@@ -12,7 +12,7 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::api::RoomsState;
-use crate::claim::{Claim, ClaimedInputs, claim_pending_steers};
+use crate::claim::{Claim, ClaimedInputs, claim_pending_steers, turn_still_claimed};
 use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
@@ -99,6 +99,9 @@ async fn run_claimed_turn<H: Host + ?Sized>(
                 .await;
         }
     };
+    if !turn_still_claimed(state, host, (room_id, session_id), turn_id).await? {
+        return Ok(());
+    }
     let direct_steers = match &mut action {
         WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
         WakeAction::Resume { .. } => Vec::new(),

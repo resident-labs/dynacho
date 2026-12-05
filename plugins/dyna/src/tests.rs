@@ -46,6 +46,7 @@ mod profiles;
 mod seams;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
+type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
@@ -101,7 +102,7 @@ struct FakeHost {
     workspace_prepare_error: Mutex<Option<String>>,
     barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
     timeline: Mutex<Vec<String>>,
-    deliver_post_hook: Mutex<Option<Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>>>,
+    deliver_post_hook: Mutex<Option<DeliverPostHook>>,
 }
 
 #[derive(Default)]
