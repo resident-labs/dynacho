@@ -1,0 +1,316 @@
+use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, SESSION_BINDING, SessionBindingRes};
+
+use super::*;
+
+const CLI: &str = include_str!("acp/fake-acp.sh");
+const ACCOUNT: &str = "acp-codemode-fixture";
+const ALTERNATE: &str = "acp-codemode-alternate";
+const QUOTA: &str = "Request marked ACP-Quota-41.";
+const HISTORY: &str = "Remember the fixture marker Blue-28.";
+const NARROW: &str = "Now run only through the admitted CLI tool.";
+const ORDINARY: &str = "Now bring back the ordinary CLI tools.";
+
+async fn configure_cli(mounted: &Mounted, enabled: Option<bool>) -> TestResult {
+    let mut profile = json!({"name":"boxed", "provider":"antigravity", "model":"gemini-3-pro"});
+    if let Some(enabled) = enabled {
+        profile["codemode_only"] = json!(enabled);
+    }
+    let _: Value = call(
+        &mounted.host.kernel,
+        dyna_profiles::SERVICE,
+        "execute_approved",
+        json!({
+            "kind":"profiles.edit", "requested_by":"dyna.profiles",
+            "args":{"action":"update", "profile":profile}
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_cli(
+    bridge: bool,
+    has_box: bool,
+) -> TestResult<(Mounted, mpsc::UnboundedReceiver<Value>)> {
+    let (mounted, rx) = mount_case(Case::Normal, bridge, has_box, Some(CLI)).await?;
+    add_account(&mounted, ACCOUNT).await?;
+    Ok((mounted, rx))
+}
+
+async fn add_account(mounted: &Mounted, id: &str) -> TestResult {
+    let _: Value = call(&mounted.host.kernel, ACCOUNTS_SERVICE, UPSERT_ACCOUNT, json!({
+        "id":id, "provider_id":"antigravity", "label":"ACP fixture", "identity":format!("{id}@local.test"), "state":"active"
+    })).await?;
+    Ok(())
+}
+
+async fn owner(
+    mounted: &Mounted,
+    sid: &str,
+) -> TestResult<dyna_accounts_contracts::NativeSessionOwner> {
+    let binding: SessionBindingRes = call(
+        &mounted.host.kernel,
+        dyna_acp_providers::SERVICE,
+        SESSION_BINDING,
+        json!({"session_id":sid}),
+    )
+    .await?;
+    Ok(binding.owner.ok_or("missing CLI owner")?)
+}
+
+fn wire(mounted: &Mounted, method: &str) -> TestResult<Vec<Value>> {
+    let data = std::fs::read_to_string(mounted._data.path().join("acp-wire.jsonl"))?;
+    let frames = data
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(frames
+        .into_iter()
+        .filter(|frame| frame["method"] == method)
+        .collect())
+}
+
+fn descriptor(mounted: &Mounted, index: usize) -> TestResult<Value> {
+    let frames = wire(mounted, "session/new")?;
+    let frame = frames.get(index).ok_or("missing session/new frame")?;
+    let servers = frame["params"]["mcpServers"]
+        .as_array()
+        .ok_or("missing CLI descriptors")?;
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0]["name"], "sandbox");
+    Ok(servers[0].clone())
+}
+
+async fn rpc(descriptor: &Value, method: &str, params: Value) -> TestResult<(u16, Value)> {
+    let url = descriptor["url"].as_str().ok_or("missing CLI URL")?;
+    let auth = descriptor["headers"][0]["value"]
+        .as_str()
+        .ok_or("missing CLI authorization")?;
+    let response = wreq::Client::new()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("authorization", auth)
+        .body(json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).to_string())
+        .send();
+    let response = timeout(LIMIT, response).await??;
+    let status = response.status().as_u16();
+    Ok((status, serde_json::from_str(&response.text().await?)?))
+}
+
+async fn say(
+    mounted: &Mounted,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    sid: &str,
+    input: &str,
+) -> TestResult {
+    post(mounted, sid, input).await?;
+    let event = settle(rx, sid).await?;
+    assert_eq!(event["outcome"], "completed", "{event}");
+    assert_eq!(event["final_text"], "Fixture answered.");
+    assert_eq!(owner(mounted, sid).await?.account_id, ACCOUNT);
+    Ok(())
+}
+
+async fn list(descriptor: &Value) -> TestResult<Vec<Value>> {
+    let (status, reply) = rpc(descriptor, "tools/list", Value::Null).await?;
+    assert_eq!(status, 200);
+    Ok(reply["result"]["tools"]
+        .as_array()
+        .ok_or("missing MCP tools")?
+        .clone())
+}
+
+fn assert_ordinary(tools: &[Value]) {
+    for name in ["code_exec", "history", "post"] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mounted_cli_profile_defaults_to_ordinary_without_real_box_or_bridge() -> TestResult {
+    for (requested, bridge, has_box) in [
+        (None, true, true),
+        (Some(true), true, false),
+        (Some(true), false, true),
+    ] {
+        let (mounted, mut rx) = mount_cli(bridge, has_box).await?;
+        configure_cli(&mounted, requested).await?;
+        say(&mounted, &mut rx, &mounted.session_id, HISTORY).await?;
+        assert_ordinary(&list(&descriptor(&mounted, 0)?).await?);
+        mounted.host.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mounted_cli_profile_reopens_both_ways_and_reuses_unchanged_mode() -> TestResult {
+    let (mounted, mut rx) = mount_cli(true, true).await?;
+    configure_cli(&mounted, None).await?;
+    let sid = mounted
+        .start_child("acp-worker", &mounted.session_id)
+        .await?;
+    say(&mounted, &mut rx, &sid, HISTORY).await?;
+    let original = descriptor(&mounted, 0)?;
+    // A legacy owner with no admitted row must still reopen on the first narrow turn.
+    let _: Value = call(
+        &mounted.host.kernel,
+        services::STORAGE,
+        "kv_delete",
+        json!({
+            "namespace":"dyna_rooms_sess", "key":format!("last_binding/{sid}")
+        }),
+    )
+    .await?;
+    configure_cli(&mounted, Some(true)).await?;
+    say(&mounted, &mut rx, &sid, NARROW).await?;
+    let narrow = descriptor(&mounted, 1)?;
+    assert_eq!(rpc(&original, "ping", Value::Null).await?.0, 401);
+    assert_narrow_and_boxed(&mounted, &narrow).await?;
+    say(&mounted, &mut rx, &sid, "Keep the current tool selection.").await?;
+    configure_cli(&mounted, Some(false)).await?;
+    say(&mounted, &mut rx, &sid, ORDINARY).await?;
+    assert_eq!(rpc(&narrow, "ping", Value::Null).await?.0, 401);
+    assert_ordinary(&list(&descriptor(&mounted, 2)?).await?);
+    assert_handoff_prompts(&mounted)?;
+    mounted.host.shutdown().await;
+    Ok(())
+}
+
+fn assert_handoff_prompts(mounted: &Mounted) -> TestResult {
+    let prompts = wire(mounted, "session/prompt")?;
+    assert_eq!(prompts.len(), 4);
+    for (index, native) in [1, 2, 2, 3].into_iter().enumerate() {
+        assert_eq!(
+            prompts[index]["params"]["sessionId"],
+            format!("fixture-native-{native}")
+        );
+    }
+    for (index, input) in [(1, NARROW), (3, ORDINARY)] {
+        let text = prompts[index]["params"]["prompt"][0]["text"]
+            .as_str()
+            .ok_or("missing prompt")?;
+        let (context, current) = text
+            .rsplit_once("\n\nUser message:\n")
+            .ok_or("missing handoff")?;
+        assert!(context.contains("Provider context handoff."));
+        assert!(context.contains(HISTORY));
+        assert_eq!(current, input);
+        assert_eq!(text.matches(input).count(), 1);
+    }
+    Ok(())
+}
+
+async fn assert_narrow_and_boxed(mounted: &Mounted, narrow: &Value) -> TestResult {
+    assert_narrow(narrow).await?;
+    let (_, denied) = rpc(
+        narrow,
+        "tools/call",
+        json!({"name":"history", "arguments":{"action":"list"}}),
+    )
+    .await?;
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not declared"))
+    );
+    let _: Value = call(
+        &mounted.host.kernel,
+        ROOMS,
+        "update_room",
+        json!({
+            "room_id":mounted.room_id, "approval_required":true
+        }),
+    )
+    .await?;
+    let code = HISTORY_SCRIPT
+        .replace(PROMPT, HISTORY)
+        .replace(&format!("return '{NESTED}';"), RECEIPT_SCRIPT);
+    let (_, reply) = rpc(
+        narrow,
+        "tools/call",
+        json!({"name":"code_exec", "arguments":{
+            "code": code, "description":"Read history and request a child"
+        }}),
+    )
+    .await?;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let job = mounted.fixture.job_id.get().ok_or("missing boxed job")?;
+    let receipt: Value = serde_json::from_slice(&std::fs::read(
+        mounted.fixture.workspace.join(job).join("out"),
+    )?)?;
+    assert_eq!(receipt["state"], "pending");
+    assert!(
+        receipt["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("op_research.lab_"))
+    );
+    let rows = super::super::requests::read_requests(mounted).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], receipt["id"]);
+    assert_eq!(rows[0]["args"]["name"], "boxed-request-child");
+    Ok(())
+}
+
+const RECEIPT_SCRIPT: &str = r#"
+const response = await tools.session({action: 'start', name: 'boxed-request-child', profile: 'boxed'});
+return JSON.parse(response.output);
+"#;
+
+async fn assert_narrow(narrow: &Value) -> TestResult {
+    let tools = list(narrow).await?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "code_exec");
+    let description = tools[0]["description"]
+        .as_str()
+        .ok_or("missing declaration")?;
+    assert!(description.contains("tools.describe"));
+    assert!(description.contains("- history:"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mounted_cli_profile_admits_one_narrow_quota_continuation() -> TestResult {
+    let (mounted, mut rx) = mount_cli(true, true).await?;
+    add_account(&mounted, ALTERNATE).await?;
+    let _: Value = call(
+        &mounted.host.kernel,
+        ACCOUNTS_SERVICE,
+        ACCOUNT_SET_PREFERRED,
+        json!({
+            "account_id":ACCOUNT, "preferred":true
+        }),
+    )
+    .await?;
+    configure_cli(&mounted, Some(true)).await?;
+    let sid = &mounted.session_id;
+    say(&mounted, &mut rx, sid, HISTORY).await?;
+    post(&mounted, sid, QUOTA).await?;
+    let refused = settle(&mut rx, sid).await?;
+    assert_eq!(refused["outcome"], "failed", "{refused}");
+    assert_eq!(refused["continuation_committed"], true, "{refused}");
+    let completed = settle(&mut rx, sid).await?;
+    assert_eq!(completed["outcome"], "completed", "{completed}");
+    assert_ne!(refused["turn_id"], completed["turn_id"]);
+    assert_eq!(owner(&mounted, sid).await?.account_id, ALTERNATE);
+    let prompts = wire(&mounted, "session/prompt")?;
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[0]["params"]["sessionId"], "fixture-native-1");
+    assert_eq!(prompts[1]["params"]["sessionId"], "fixture-native-1");
+    assert_eq!(prompts[2]["params"]["sessionId"], "fixture-native-2");
+    let continuation = prompts[2]["params"]["prompt"][0]["text"]
+        .as_str()
+        .ok_or("missing continuation prompt")?;
+    assert_eq!(continuation.matches(QUOTA).count(), 1);
+    assert!(continuation.ends_with("\n\nUser message:\nContinue where you left off."));
+    assert_eq!(wire(&mounted, "session/new")?.len(), 2);
+    assert_eq!(
+        rpc(&descriptor(&mounted, 0)?, "ping", Value::Null).await?.0,
+        401
+    );
+    assert_narrow(&descriptor(&mounted, 1)?).await?;
+    mounted.host.shutdown().await;
+    Ok(())
+}
