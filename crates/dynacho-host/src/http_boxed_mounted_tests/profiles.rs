@@ -98,6 +98,14 @@ fn assert_only_code(req: &CompleteReq) {
     assert_eq!(req.tools.len(), 1);
     let tool = &req.tools[0];
     assert_eq!(tool.name, "code_exec");
+    assert_eq!(
+        tool.parameters["required"],
+        json!(["code", "description", "language"])
+    );
+    assert_eq!(
+        tool.parameters["properties"]["language"]["enum"],
+        json!(["js", "sh"])
+    );
     assert!(tool.description.contains("- history:"));
     assert!(tool.description.contains("tools.describe"));
     assert!(

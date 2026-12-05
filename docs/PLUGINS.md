@@ -57,7 +57,7 @@ Native Jobs requires `service.session` and uses `append_event` to record display
 
 ### `dyna.tools.declarations`
 
-Native profile completions and the ACP CLI's MCP `tools/list` emit this hook with `{session_id, tools}` using the session-visible tool list they already have. The response has the same shape. Jobs adds discovery guidance and short plugin-authored summaries to its own `code_exec` description when boxed tool transport is configured. This is a declaration hook; it does not change what the registry authorizes or run for the boxed script's own discovery requests.
+Native profile completions and the ACP CLI's MCP `tools/list` emit this hook with `{session_id, tools}` using the session-visible tool list they already have. The response has the same shape. For a Linux sandbox binding, Jobs declares `code_exec` with a required `language` of `js` or `sh`, even without the boxed bridge. Unbound sessions and callers that bypass this hook keep the registered declaration with optional `language`; invocation still accepts omitted languages and existing aliases. Jobs adds discovery guidance and short plugin-authored summaries to its own `code_exec` description when boxed tool transport is configured. This is a declaration hook; it does not change what the registry authorizes or run for the boxed script's own discovery requests.
 
 ### `dyna.tools.codemode_admission`
 

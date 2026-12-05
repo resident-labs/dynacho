@@ -6,6 +6,9 @@ use crate::host::Host;
 use crate::state::JobsState;
 use crate::tests::mock_host::{MockHost, rig, tool};
 
+#[cfg(feature = "native")]
+mod declaration;
+
 fn decoded_source(script: &str) -> String {
     let encoded = script
         .split("printf %s ")
@@ -360,6 +363,33 @@ async fn host_fallback_never_receives_a_boxed_tools_grant() {
             .iter()
             .all(|(method, _)| method != "issue_boxed_run")
     );
+}
+
+#[tokio::test]
+async fn sandbox_invocation_still_accepts_legacy_language_aliases() {
+    for (language, code) in [
+        ("javascript", "return 1;"),
+        ("shell", "echo ok"),
+        ("bash", "echo ok"),
+    ] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        host.finish_on_start(0, "ok");
+        let res = tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({"code": code, "language": language}),
+        )
+        .await;
+        assert!(res.ok, "{language}: {}", res.output);
+        let script = decoded_source(&host.shells()[0]);
+        if language == "javascript" {
+            assert_eq!(decoded_source(&script), sandbox_codemode::node_source(code));
+        } else {
+            assert_eq!(script, code);
+        }
+    }
 }
 
 #[tokio::test]

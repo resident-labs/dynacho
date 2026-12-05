@@ -1,0 +1,50 @@
+use dyna_session_contracts::ToolDeclarations;
+use serde_json::json;
+
+use crate::code::definition;
+use crate::declaration::contribute;
+use crate::tests::mock_host::rig;
+
+#[tokio::test]
+async fn sandbox_declarations_require_an_explicit_language_with_or_without_boxed_tools() {
+    let (_, host) = rig();
+    let local = definition(false);
+    let mut declaration = ToolDeclarations {
+        session_id: "s1".to_owned(),
+        tools: vec![local.clone()],
+    };
+    host.set_boxed_tools_digest(&"0".repeat(64));
+    assert!(!contribute(host.as_ref(), &mut declaration).await);
+    let tool = &declaration.tools[0];
+    assert_eq!(tool.description, local.description);
+    assert_eq!(tool.parameters["required"], json!(["code", "description"]));
+    assert!(
+        tool.parameters["properties"]["language"]
+            .get("enum")
+            .is_none()
+    );
+
+    host.set_sandbox("box-a");
+    assert!(contribute(host.as_ref(), &mut declaration).await);
+    let tool = &declaration.tools[0];
+    assert_eq!(
+        tool.parameters["required"],
+        json!(["code", "description", "language"])
+    );
+    assert_eq!(
+        tool.parameters["properties"]["language"]["enum"],
+        json!(["js", "sh"])
+    );
+    assert!(tool.description.starts_with("In a Linux sandbox, choose"));
+    assert!(tool.description.contains("tools.describe"));
+
+    let (_, nonboxed) = rig();
+    nonboxed.set_sandbox("box-a");
+    let parameters = tool.parameters.clone();
+    declaration.tools[0] = local;
+    assert!(contribute(nonboxed.as_ref(), &mut declaration).await);
+    let tool = &declaration.tools[0];
+    assert_eq!(tool.parameters, parameters);
+    assert!(tool.description.starts_with("In a Linux sandbox, choose"));
+    assert!(!tool.description.contains("tools.describe"));
+}
