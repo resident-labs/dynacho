@@ -1199,6 +1199,7 @@ fn continuing_fixtures() -> Vec<Fixture> {
         Fixture {
             name: "stale spent owner",
             handoff: true,
+            limits: &[("a2", 900)],
             previous: Some("a1"),
             continuing: true,
             aged_spent: &[("a1", 1_200)],
