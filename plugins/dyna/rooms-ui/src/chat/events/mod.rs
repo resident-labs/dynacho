@@ -523,7 +523,13 @@ fn user_message_parts(
         && let Some((spans, suffix)) =
             provenance.and_then(|mark| mark.validated_spans(&raw, effective_prefix))
     {
-        push_marked_parts(place, event.seq, &raw, spans, suffix, images, &mut out);
+        let marked = MarkedInput {
+            seq: event.seq,
+            raw: &raw,
+            suffix,
+            images,
+        };
+        push_marked_parts(place, marked, spans, &mut out);
         return out;
     }
     push_unmarked_parts(place.session_id, event.seq, input, images, &mut out);
@@ -578,19 +584,29 @@ fn push_unmarked_parts(
     }
 }
 
+struct MarkedInput<'a> {
+    seq: u64,
+    raw: &'a str,
+    suffix: &'a str,
+    images: Vec<ImageAttachment>,
+}
+
 fn push_marked_parts(
     place: &PostPlace<'_>,
-    seq: u64,
-    raw: &str,
+    input: MarkedInput<'_>,
     spans: &[InputSpan],
-    suffix: &str,
-    images: Vec<ImageAttachment>,
     out: &mut Vec<UserPart>,
 ) {
     if let [span] = spans {
-        push_single_marked_part(place, seq, raw, span, suffix, images, out);
+        push_single_marked_part(place, input, span, out);
         return;
     }
+    let MarkedInput {
+        seq,
+        raw,
+        suffix,
+        images,
+    } = input;
     for (idx, span) in spans.iter().enumerate() {
         let body = &raw[span.body_start..span.body_end];
         if body.trim().is_empty() {
@@ -608,8 +624,7 @@ fn push_marked_parts(
             out.push(UserPart::Boundary(incoming::render_span(
                 place,
                 &format!("{seq}-{idx}"),
-                &span.origin,
-                span.surface,
+                span,
                 body,
                 Vec::new(),
             )));
@@ -627,13 +642,16 @@ fn push_marked_parts(
 
 fn push_single_marked_part(
     place: &PostPlace<'_>,
-    seq: u64,
-    raw: &str,
+    input: MarkedInput<'_>,
     span: &InputSpan,
-    suffix: &str,
-    images: Vec<ImageAttachment>,
     out: &mut Vec<UserPart>,
 ) {
+    let MarkedInput {
+        seq,
+        raw,
+        suffix,
+        images,
+    } = input;
     let body = incoming::append_suffix(&raw[span.body_start..span.body_end], suffix);
     if span.origin == InputOrigin::Engine {
         if !body.trim().is_empty() {
@@ -659,8 +677,7 @@ fn push_single_marked_part(
         out.push(UserPart::Boundary(incoming::render_span(
             place,
             &seq.to_string(),
-            &span.origin,
-            span.surface,
+            span,
             &body,
             images,
         )));

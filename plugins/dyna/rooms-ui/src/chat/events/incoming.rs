@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use dyna_room::input_provenance::InputOrigin;
+use dyna_room::input_provenance::{InputOrigin, InputSpan};
 use dyna_room::types::Surface;
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::ui::{
@@ -19,23 +19,26 @@ const LONG_SESSION_LINES: usize = 3;
 const LONG_SESSION_CHARS: usize = 240;
 const SESSION_PREVIEW_CHARS: usize = 72;
 
+struct SenderMeta<'a> {
+    name: &'a str,
+    face: Face,
+    surface: Surface,
+}
+
 pub(super) fn render_span(
     place: &PostPlace<'_>,
     key: &str,
-    origin: &InputOrigin,
-    surface: Surface,
+    span: &InputSpan,
     raw_text: &str,
     images: Vec<ImageAttachment>,
 ) -> UiNode {
-    let (display_name, face) = match origin {
+    let (display_name, face) = match &span.origin {
         InputOrigin::Owner | InputOrigin::Unmarked | InputOrigin::Engine => {
             return user_bubble(key, raw_text, images, None);
         }
         InputOrigin::Session { session_id, name } => {
             let live = place.tree.sessions.get(session_id);
-            let label = live
-                .map(|session| session.name.as_str())
-                .unwrap_or(name.as_str());
+            let label = live.map_or(name.as_str(), |session| session.name.as_str());
             let display = if label.trim().is_empty() {
                 "Former session".to_owned()
             } else {
@@ -54,15 +57,12 @@ pub(super) fn render_span(
         InputOrigin::Service { name } => (format!("service {name}"), Face::Hue),
         InputOrigin::Subscription { name } => (format!("subscription {name}"), Face::Hue),
     };
-    render_incoming(
-        place.session_id,
-        key,
-        &display_name,
+    let sender = SenderMeta {
+        name: &display_name,
         face,
-        surface,
-        raw_text,
-        images,
-    )
+        surface: span.surface,
+    };
+    render_incoming(place.session_id, key, &sender, raw_text, images)
 }
 
 pub(super) fn append_suffix<'a>(body: &'a str, suffix: &str) -> Cow<'a, str> {
@@ -78,15 +78,13 @@ pub(super) fn append_suffix<'a>(body: &'a str, suffix: &str) -> Cow<'a, str> {
 fn render_incoming(
     session_id: &str,
     key: &str,
-    display_name: &str,
-    face: Face,
-    surface: Surface,
+    sender: &SenderMeta<'_>,
     raw_text: &str,
     images: Vec<ImageAttachment>,
 ) -> UiNode {
     let group_id = format!("msg-{key}");
     let display_text = format_user_display_text(raw_text);
-    let header = sender_header(display_name, face, surface);
+    let header = sender_header(sender);
     let mut body_children = Vec::new();
     if !images.is_empty() {
         body_children.push(UiNode::ImageGallery {
@@ -99,7 +97,7 @@ fn render_incoming(
         body_children.push(nodes::post_body(format!("incoming-{key}"), &display_text));
     }
     let mut children = vec![header];
-    if is_long_session_input(surface, &display_text) {
+    if is_long_session_input(sender.surface, &display_text) {
         children.push(long_session_disclosure(
             session_id,
             key,
@@ -149,9 +147,9 @@ fn long_session_disclosure(
     }
 }
 
-fn sender_header(display_name: &str, face: Face, surface: Surface) -> UiNode {
+fn sender_header(sender: &SenderMeta<'_>) -> UiNode {
     let name_node = UiNode::RichText {
-        value: display_name.to_owned(),
+        value: sender.name.to_owned(),
         size: TextSize::Sm,
         tone: UiTone::Default,
         bold: true,
@@ -161,7 +159,7 @@ fn sender_header(display_name: &str, face: Face, surface: Surface) -> UiNode {
         weight: Some(FontWeightSpec::Bold),
     };
     let mut name_children = vec![name_node];
-    if surface == Surface::Session {
+    if sender.surface == Surface::Session {
         name_children.push(nodes::text("Session message", TextSize::Xs, UiTone::Muted));
     }
     let name_stack = nodes::boxed(
@@ -180,7 +178,10 @@ fn sender_header(display_name: &str, face: Face, surface: Surface) -> UiNode {
             gap: Some(8),
             ..NodeStyle::default()
         },
-        vec![ui_identity::tile(display_name, face, TILE_SIZE), name_stack],
+        vec![
+            ui_identity::tile(sender.name, sender.face, TILE_SIZE),
+            name_stack,
+        ],
     )
 }
 

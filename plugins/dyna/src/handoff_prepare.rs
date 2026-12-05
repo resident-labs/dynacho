@@ -36,12 +36,10 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     };
     let target = resolve_target(
         host,
-        managed,
         &providers,
         (previous.as_ref(), checkpoint.as_ref(), &native),
         &profile,
-        (session_id, room_turn_id),
-        request,
+        (session_id, room_turn_id, request),
     )
     .await?;
     let acp_direct_tool =
@@ -75,7 +73,6 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
 
 async fn resolve_target<H: Host + ?Sized>(
     host: &H,
-    managed: bool,
     providers: &[AccountProvider],
     state: (
         Option<&AdmittedTurn>,
@@ -83,11 +80,10 @@ async fn resolve_target<H: Host + ?Sized>(
         &SessionBindingRes,
     ),
     profile: &TurnModel,
-    ids: (&str, &str),
-    request: &RunTurnReq,
+    (session_id, room_turn_id, request): (&str, &str, &RunTurnReq),
 ) -> Result<BoundModel, HostError> {
-    if managed {
-        return admit(host, providers, state, profile, ids).await;
+    if profile.api_binding.is_some() || profile.runtime_id.is_some() {
+        return admit(host, providers, state, profile, (session_id, room_turn_id)).await;
     }
     Ok(BoundModel {
         provider: request.model_config.provider.clone(),
