@@ -646,6 +646,54 @@ async fn an_owner_cooldown_with_an_undated_spend_beats_a_ready_alternate() {
 }
 
 #[tokio::test]
+async fn an_undated_owner_does_not_borrow_an_alternate_timer() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+    refuse(&host, "a2", None, Some(600)).await;
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert_eq!(send(&host, req).await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_pool_cooldown_over_undated_spend_cannot_date_the_account() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    cool(&host, "a1", "", 5_000).await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_pool_cooldown_with_a_dated_spend_waits_for_the_later_reset() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    cool(&host, "a1", "", 5_000).await;
+    refuse(&host, "a1", None, Some(600)).await;
+
+    assert_eq!(
+        availability(&host, "").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_spent_owner_wakes_at_an_earlier_alternate_reset() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;

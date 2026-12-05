@@ -124,15 +124,7 @@ impl QuotaRouter {
             CandidateStatus::Cooling(retry_at_ms) => {
                 Ok(StartAvailability::TimedQuota { retry_at_ms })
             }
-            CandidateStatus::Unknown => {
-                if self.has_other_eligible_account(provider_id, model, account_id, now_ms)? {
-                    return Ok(StartAvailability::NotDeferred);
-                }
-                Ok(match self.earliest_alternative_ms(provider_id, model, account_id, now_ms)? {
-                    Some(retry_at_ms) => StartAvailability::TimedQuota { retry_at_ms },
-                    None => StartAvailability::NotDeferred,
-                })
-            }
+            CandidateStatus::Unknown => Ok(StartAvailability::NotDeferred),
             CandidateStatus::Spent(owner_ms) => {
                 if self.has_other_eligible_account(provider_id, model, account_id, now_ms)? {
                     return Ok(StartAvailability::NotDeferred);
@@ -159,7 +151,7 @@ impl QuotaRouter {
             if account.id == owner_id || account.state != AccountState::Active {
                 continue;
             }
-            let deadline = match self.blocking_status(&account, model, now_ms)? {
+            let deadline = match self.pool_status(&account, model, now_ms)? {
                 Some(CandidateStatus::Cooling(ms)) | Some(CandidateStatus::Spent(ms)) => Some(ms),
                 Some(CandidateStatus::Ready) | Some(CandidateStatus::Unknown) | None => None,
             };
@@ -183,7 +175,7 @@ impl QuotaRouter {
             if account.state != AccountState::Active || excluded == Some(account.id.as_str()) {
                 continue;
             }
-            match self.blocking_status(&account, model, now_ms)? {
+            match self.pool_status(&account, model, now_ms)? {
                 Some(CandidateStatus::Cooling(retry_at_ms))
                 | Some(CandidateStatus::Spent(retry_at_ms)) => {
                     earliest = Some(earliest.map_or(retry_at_ms, |held| held.min(retry_at_ms)));
@@ -230,13 +222,44 @@ impl QuotaRouter {
         model: &str,
         now_ms: i64,
     ) -> Result<Option<CandidateStatus>, QuotaError> {
+        let evidence = self.block_evidence(account, model, now_ms)?;
+        if let Some(cooling) = evidence.cooling_ms {
+            return Ok(Some(CandidateStatus::Cooling(cooling)));
+        }
+        if evidence.undated {
+            return Ok(Some(CandidateStatus::Unknown));
+        }
+        Ok(evidence.spent_ms.map(CandidateStatus::Spent))
+    }
+
+    fn pool_status(
+        &self,
+        account: &AccountRecord,
+        model: &str,
+        now_ms: i64,
+    ) -> Result<Option<CandidateStatus>, QuotaError> {
+        let evidence = self.block_evidence(account, model, now_ms)?;
+        if evidence.undated {
+            return Ok(Some(CandidateStatus::Unknown));
+        }
+        let deadline = match (evidence.cooling_ms, evidence.spent_ms) {
+            (Some(cooling), Some(spent)) => Some(cooling.max(spent)),
+            (Some(cooling), None) => Some(cooling),
+            (None, spent) => spent,
+        };
+        Ok(deadline.map(CandidateStatus::Spent))
+    }
+
+    fn block_evidence(
+        &self,
+        account: &AccountRecord,
+        model: &str,
+        now_ms: i64,
+    ) -> Result<BlockEvidence, QuotaError> {
         let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
         let now_secs = now_ms / 1000;
-        if let Some(remaining) = active_cooldown_remaining_ms(&state, &account.id, model, now_ms) {
-            return Ok(Some(CandidateStatus::Cooling(
-                now_ms.saturating_add(remaining),
-            )));
-        }
+        let cooling_ms = active_cooldown_remaining_ms(&state, &account.id, model, now_ms)
+            .map(|remaining| now_ms.saturating_add(remaining));
         let mut spent_ms = persisted_limit_until(&self.store, &account.id, model, now_secs)?
             .map(|until| until.saturating_mul(1000));
         let mut undated = false;
@@ -260,11 +283,18 @@ impl QuotaRouter {
                 }
             }
         }
-        if undated {
-            return Ok(Some(CandidateStatus::Unknown));
-        }
-        Ok(spent_ms.map(CandidateStatus::Spent))
+        Ok(BlockEvidence {
+            cooling_ms,
+            spent_ms,
+            undated,
+        })
     }
+}
+
+struct BlockEvidence {
+    cooling_ms: Option<i64>,
+    spent_ms: Option<i64>,
+    undated: bool,
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
