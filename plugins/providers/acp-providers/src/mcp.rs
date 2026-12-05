@@ -158,7 +158,6 @@ impl McpRegistry {
     }
 
     pub(crate) fn issue_boxed(&self, base_url: &str, input: IssueReq) -> Result<Grant, HostError> {
-        // Serialize with remove(), but issue from the saved policy, not the current CLI.
         let _sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
         self.boxed.issue(base_url, input)
     }
