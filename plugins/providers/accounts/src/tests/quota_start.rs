@@ -932,7 +932,7 @@ fn start_request(fixture: &Fixture) -> Value {
     })
 }
 
-async fn prepare_fixture(host: &TestHost, plugin: &DynaAccountsPlugin, fixture: &Fixture) {
+async fn prepare_accounts(host: &TestHost, fixture: &Fixture) {
     if fixture.handoff {
         host.register_provider("dyna.model-pool", handoff_provider())
             .await;
@@ -941,15 +941,26 @@ async fn prepare_fixture(host: &TestHost, plugin: &DynaAccountsPlugin, fixture: 
         host.upsert_account(id, PROVIDER, id, AccountState::Active)
             .await;
     }
-    if let Some(pin) = fixture.pin {
-        let req = SetSoftPinReq {
-            session_id: "s1".to_owned(),
-            provider_id: PROVIDER.to_owned(),
-            account_id: pin.to_owned(),
-        };
-        host.call(contracts::SET_SOFT_PIN, serde_json::to_value(req).unwrap())
-            .await;
-    }
+}
+
+async fn prepare_pin(host: &TestHost, fixture: &Fixture) {
+    let Some(pin) = fixture.pin else {
+        return;
+    };
+    let req = SetSoftPinReq {
+        session_id: "s1".to_owned(),
+        provider_id: PROVIDER.to_owned(),
+        account_id: pin.to_owned(),
+    };
+    host.call(contracts::SET_SOFT_PIN, serde_json::to_value(req).unwrap())
+        .await;
+}
+
+async fn prepare_signals(
+    host: &TestHost,
+    plugin: &DynaAccountsPlugin,
+    fixture: &Fixture,
+) {
     if let Some(affinity) = fixture.affinity {
         succeed(host, affinity, "s1").await;
     }
@@ -966,6 +977,12 @@ async fn prepare_fixture(host: &TestHost, plugin: &DynaAccountsPlugin, fixture: 
     for id in fixture.undated {
         publish_reading(host, plugin, id, 100.0, None).await;
     }
+}
+
+async fn prepare_fixture(host: &TestHost, plugin: &DynaAccountsPlugin, fixture: &Fixture) {
+    prepare_accounts(host, fixture).await;
+    prepare_pin(host, fixture).await;
+    prepare_signals(host, plugin, fixture).await;
 }
 
 async fn run_fixture(fixture: &Fixture) {
