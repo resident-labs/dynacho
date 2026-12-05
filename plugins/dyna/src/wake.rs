@@ -551,8 +551,9 @@ async fn reconcile_session<H: Host + ?Sized>(
         return reconcile_active(state, host, room_id, &sess.id, active).await;
     }
     if !room_paused && !rt.paused && has_pending_wake(&rt) {
-        if let Some(wait) = &rt.availability_wait {
-            crate::availability::schedule_retry(host, room_id, &sess.id, wait.retry_at_ms).await;
+        if rt.availability_wait.is_some() {
+            let recheck = host.now_ms() + crate::availability::STARTUP_RECHECK_DELAY_MS;
+            crate::availability::schedule_retry(host, room_id, &sess.id, recheck).await;
         } else if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {

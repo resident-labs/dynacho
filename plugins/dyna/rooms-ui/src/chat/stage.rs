@@ -1,4 +1,4 @@
-use dyna_room::api::SessionSummary;
+use dyna_room::api::{SessionDeferred, SessionSummary};
 use dyna_room::time::Clock;
 use dyna_room::types::SessionState;
 use nacho_contracts::services;
@@ -75,9 +75,10 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     };
     let status = input
         .selected
-        .deferred_until_ms
+        .deferred
+        .as_ref()
         .filter(|_| session.state != SessionState::Closed)
-        .map(|retry_at_ms| quota_status(input.clock, retry_at_ms));
+        .map(|deferred| quota_status(input.clock, deferred));
     let extras = StreamExtras {
         running,
         draft: stream_draft.as_deref(),
@@ -358,9 +359,13 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     crate::ui::busy_marker(Some(label))
 }
 
-fn quota_status(clock: Clock, retry_at_ms: i64) -> UiNode {
+fn quota_status(clock: Clock, deferred: &SessionDeferred) -> UiNode {
     let label = UiNode::RichText {
-        value: format!("Waiting for quota · until {}", clock.stamp(retry_at_ms)),
+        value: format!(
+            "Waiting for {} quota · until {}",
+            deferred.provider_id,
+            clock.stamp(deferred.retry_at_ms)
+        ),
         size: TextSize::Xs,
         tone: UiTone::Muted,
         bold: false,
@@ -369,17 +374,19 @@ fn quota_status(clock: Clock, retry_at_ms: i64) -> UiNode {
         size_px: None,
         weight: Some(FontWeightSpec::Medium),
     };
-    let hint = UiNode::RichText {
-        value: "Settings > Accounts".to_owned(),
-        size: TextSize::Xs,
-        tone: UiTone::Muted,
-        bold: false,
-        mono: true,
-        color: None,
-        size_px: None,
-        weight: None,
-    };
-    nodes::plain_activity_row("clock", label, Some(hint), None)
+    let hint = nodes::text(
+        "Clear the limit in Settings > Accounts to retry sooner.",
+        TextSize::Xs,
+        UiTone::Muted,
+    );
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            ..NodeStyle::default()
+        },
+        vec![nodes::plain_activity_row("clock", label, None, None), hint],
+    )
 }
 
 fn dock(composer: ComposerData, above: Option<UiNode>) -> UiNode {
