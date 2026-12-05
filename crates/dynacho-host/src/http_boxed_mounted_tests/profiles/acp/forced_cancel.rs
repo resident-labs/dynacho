@@ -62,21 +62,7 @@ async fn narrow_acp_follow_up_preserves_the_busy_bearer_after_forced_cancel() ->
         "Hold this narrow prompt, marker Force-Cancel-94.",
     )
     .await?;
-    let accepted = timeout(LIMIT, async {
-        loop {
-            let facts = binding(&mounted, sid).await?;
-            if facts.in_flight
-                && facts
-                    .last_prompt
-                    .as_ref()
-                    .is_some_and(|p| p.outcome == PromptOutcome::Accepted)
-            {
-                break Ok::<_, Box<dyn std::error::Error>>(facts);
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await??;
+    let accepted = wait_for_accepted(&mounted, sid).await?;
     let initial = wire(&mounted, "session/new")?;
     assert_eq!(initial.len(), 1);
     let descriptor = initial[0]["params"]["mcpServers"][0].clone();
@@ -91,42 +77,11 @@ async fn narrow_acp_follow_up_preserves_the_busy_bearer_after_forced_cancel() ->
     let listing = tokio::spawn(async move { rpc(&old, "tools/list", Value::Null).await.unwrap() });
     timeout(LIMIT, hold.entered.notified()).await?;
 
-    let started = tokio::time::Instant::now();
-    let _: Value = timeout(
-        LIMIT,
-        call(
-            kernel,
-            services::LOOP,
-            "cancel_turn",
-            json!({"session_id":sid}),
-        ),
-    )
-    .await??;
-    assert!(started.elapsed() >= Duration::from_secs(14));
-    assert_eq!(settle(&mut rx, sid).await?["outcome"], "stopped");
-    let detached = binding(&mounted, sid).await?;
+    let detached = force_stop(&mounted, &mut rx, sid).await?;
     assert_eq!(detached.owner, accepted.owner);
-    assert!(!detached.in_flight && !listing.is_finished());
-    post(
-        &mounted,
-        sid,
-        "Keep this narrow follow-up behind the busy fence.",
-    )
-    .await?;
-    let refused = settle(&mut rx, sid).await?;
-    assert_eq!(refused["outcome"], "failed", "{refused}");
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("CLI work is still in flight"),
-        "{refused}"
-    );
     assert!(!listing.is_finished());
-    assert_eq!(wire(&mounted, "session/new")?.len(), 1);
-    assert!(wire(&mounted, "session/resume")?.is_empty());
-    assert_eq!(wire(&mounted, "session/prompt")?.len(), 1);
-    assert_eq!(rpc(&descriptor, "ping", Value::Null).await?.0, 200);
+    assert_refused_follow_up(&mounted, &mut rx, sid, &descriptor).await?;
+    assert!(!listing.is_finished());
 
     hold.release.notify_one();
     let (status, listed) = timeout(LIMIT, listing).await??;
@@ -135,5 +90,75 @@ async fn narrow_acp_follow_up_preserves_the_busy_bearer_after_forced_cancel() ->
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "code_exec");
     mounted.host.shutdown().await;
+    Ok(())
+}
+
+async fn wait_for_accepted(mounted: &Mounted, sid: &str) -> TestResult<SessionBindingRes> {
+    timeout(LIMIT, async {
+        loop {
+            let facts = binding(mounted, sid).await?;
+            if facts.in_flight
+                && facts
+                    .last_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.outcome == PromptOutcome::Accepted)
+            {
+                break Ok::<_, Box<dyn std::error::Error>>(facts);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?
+}
+
+async fn force_stop(
+    mounted: &Mounted,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    sid: &str,
+) -> TestResult<SessionBindingRes> {
+    let started = tokio::time::Instant::now();
+    let _: Value = timeout(
+        LIMIT,
+        call(
+            &mounted.host.kernel,
+            services::LOOP,
+            "cancel_turn",
+            json!({"session_id":sid}),
+        ),
+    )
+    .await??;
+    assert!(started.elapsed() >= Duration::from_secs(14));
+    assert_eq!(settle(rx, sid).await?["outcome"], "stopped");
+    let detached = binding(mounted, sid).await?;
+    assert!(!detached.in_flight);
+    Ok(detached)
+}
+
+async fn assert_refused_follow_up(
+    mounted: &Mounted,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    sid: &str,
+    descriptor: &Value,
+) -> TestResult {
+    post(
+        mounted,
+        sid,
+        "Keep this narrow follow-up behind the busy fence.",
+    )
+    .await?;
+    let refused = settle(rx, sid).await?;
+    assert_eq!(refused["outcome"], "failed", "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("CLI work is still in flight"),
+        "{refused}"
+    );
+    assert_eq!(wire(mounted, "session/new")?.len(), 1);
+    assert!(wire(mounted, "session/resume")?.is_empty());
+    assert_eq!(wire(mounted, "session/prompt")?.len(), 1);
+    assert_eq!(rpc(descriptor, "ping", Value::Null).await?.0, 200);
+
     Ok(())
 }

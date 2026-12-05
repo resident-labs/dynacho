@@ -134,7 +134,36 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
     let sid = room["root_session"]["id"].as_str().unwrap();
     dm(&host, room_id, sid, stopped_prompt).await;
     let prior = wait_for_held_prompt(&host, dir.path(), sid, prompt_outcome).await;
-    let first = wire_requests(dir.path());
+    let (old, rpc) = hold_ordinary_read(&read, dir.path(), sid).await;
+    let detached = force_stop(&host, &mut rx, sid).await;
+    assert_eq!(detached.owner, prior.owner);
+    assert!(
+        !rpc.is_finished(),
+        "old request must outlive the killed ACP peer"
+    );
+    assert_eq!(mcp(&old, "ping", Value::Null).await.0, 200);
+
+    dm(&host, room_id, sid, FOLLOW_UP).await;
+    let follow_up = next_settle(&mut rx).await;
+    let frames = wire_requests(dir.path());
+    assert!(
+        !rpc.is_finished(),
+        "follow-up must settle while the old request is held"
+    );
+    assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
+    let current = replacement_descriptor(&frames, stopped_prompt, prompt_outcome);
+    assert_bearer_replaced(&old, current).await;
+    finish_held_read(&read, rpc).await;
+    assert!(rx.try_recv().is_err());
+    host.shutdown().await;
+}
+
+async fn hold_ordinary_read(
+    read: &HeldRead,
+    dir: &std::path::Path,
+    sid: &str,
+) -> (Value, tokio::task::JoinHandle<(u16, Value)>) {
+    let first = wire_requests(dir);
     let old = frames_by(&first, "session/new")[0]["params"]["mcpServers"][0].clone();
     assert!(
         old["url"]
@@ -155,6 +184,14 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
         .await
         .expect("ordinary MCP call did not enter the tool");
 
+    (old, rpc)
+}
+
+async fn force_stop(
+    host: &DynachoHost,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    sid: &str,
+) -> SessionBindingRes {
     let started = Instant::now();
     timeout(
         LIMIT,
@@ -171,34 +208,25 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
         started.elapsed() >= Duration::from_secs(14),
         "cancel did not take the forced timeout path"
     );
-    let stopped = next_settle(&mut rx).await;
+    let stopped = next_settle(rx).await;
     assert_eq!(stopped["session_id"], sid);
     assert_eq!(stopped["outcome"], "stopped", "{stopped}");
-    let detached = native_binding(&host, sid).await;
-    assert_eq!(detached.owner, prior.owner);
+    let detached = native_binding(host, sid).await;
     assert!(!detached.in_flight);
-    assert!(
-        !rpc.is_finished(),
-        "old request must outlive the killed ACP peer"
-    );
-    assert_eq!(mcp(&old, "ping", Value::Null).await.0, 200);
+    detached
+}
 
-    dm(&host, room_id, sid, FOLLOW_UP).await;
-    let follow_up = next_settle(&mut rx).await;
-    let frames = wire_requests(dir.path());
-    assert!(
-        !rpc.is_finished(),
-        "follow-up must settle while the old request is held"
-    );
-    assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
-    let current = replacement_descriptor(&frames, stopped_prompt, prompt_outcome);
+async fn assert_bearer_replaced(old: &Value, current: &Value) {
     assert_eq!(old["url"], current["url"]);
     assert!(
         old["headers"] != current["headers"],
         "bearer did not rotate"
     );
-    assert_eq!(mcp(&old, "ping", Value::Null).await.0, 401);
+    assert_eq!(mcp(old, "ping", Value::Null).await.0, 401);
     assert_eq!(mcp(current, "ping", Value::Null).await.0, 200);
+}
+
+async fn finish_held_read(read: &HeldRead, rpc: tokio::task::JoinHandle<(u16, Value)>) {
     read.release.notify_one();
     let (status, reply) = timeout(LIMIT, rpc).await.unwrap().unwrap();
     assert_eq!(status, 200);
@@ -208,8 +236,6 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
             .unwrap()
             .contains("held read finished")
     );
-    assert!(rx.try_recv().is_err());
-    host.shutdown().await;
 }
 
 async fn wait_for_held_prompt(
