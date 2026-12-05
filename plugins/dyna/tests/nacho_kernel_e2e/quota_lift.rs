@@ -52,6 +52,9 @@ impl PluginInstance for MockAccountsPlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
+            if method == "list_account_providers" {
+                return Payload::json(&json!({ "providers": [] }));
+            }
             if method != "start_availability" {
                 return Err(KernelError::plugin("unknown_method", method));
             }
@@ -93,7 +96,7 @@ impl PluginInstance for MockAccountsPlugin {
                         .unwrap_or_else(|e| e.into_inner())
                         .clone()
                 })
-                .unwrap_or_else(|| json!({ "state": "not_deferred" }));
+                .unwrap_or_else(|| json!({ "kind": "not_deferred" }));
             Payload::json(&reply)
         })
     }
@@ -212,7 +215,7 @@ async fn a_limit_cleared_signal_lifts_a_stored_wait_and_resumes_once() {
     let llm = Arc::new(MockLlmPlugin::default());
     llm.push("done", Vec::new());
     let accounts = Arc::new(MockAccountsPlugin::new(
-        json!({ "state": "timed_quota", "retry_at_ms": retry_at }),
+        json!({ "kind": "timed_quota", "retry_at_ms": retry_at }),
     ));
     let (kernel, _rooms) =
         mount_rooms_kernel(Arc::clone(&llm), Arc::new(MockCodeModePlugin::default()))
@@ -234,9 +237,9 @@ async fn a_limit_cleared_signal_lifts_a_stored_wait_and_resumes_once() {
         "a deferred start dispatches no turn"
     );
 
-    accounts.set_default(json!({ "state": "not_deferred" }));
+    accounts.set_default(json!({ "kind": "not_deferred" }));
     let _ = kernel
-        .emit(LIMIT_CLEARED_TOPIC, Payload::json(&json!({})).unwrap())
+        .emit(LIMIT_CLEARED_TOPIC, Payload::empty())
         .await
         .unwrap();
 
@@ -252,12 +255,12 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
     let retry_at = retry_time_ms();
     let llm = Arc::new(MockLlmPlugin::default());
     llm.push("done", Vec::new());
-    let accounts = Arc::new(MockAccountsPlugin::new(json!({ "state": "not_deferred" })));
+    let accounts = Arc::new(MockAccountsPlugin::new(json!({ "kind": "not_deferred" })));
     accounts
         .replies
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back(json!({ "state": "timed_quota", "retry_at_ms": retry_at }));
+        .push_back(json!({ "kind": "timed_quota", "retry_at_ms": retry_at }));
     accounts.hold_next_call();
     let (kernel, _rooms) =
         mount_rooms_kernel(Arc::clone(&llm), Arc::new(MockCodeModePlugin::default()))
@@ -277,7 +280,7 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
         "the fresh start probes availability before it claims"
     );
     let _ = kernel
-        .emit(LIMIT_CLEARED_TOPIC, Payload::json(&json!({})).unwrap())
+        .emit(LIMIT_CLEARED_TOPIC, Payload::empty())
         .await
         .unwrap();
     accounts.release_held();

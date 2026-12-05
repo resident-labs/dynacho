@@ -6,11 +6,11 @@ use serde_json::Value;
 use super::*;
 
 fn timed_quota(retry_at_ms: i64) -> Value {
-    json!({ "state": "timed_quota", "retry_at_ms": retry_at_ms })
+    json!({ "kind": "timed_quota", "retry_at_ms": retry_at_ms })
 }
 
 fn not_deferred() -> Value {
-    json!({ "state": "not_deferred" })
+    json!({ "kind": "not_deferred" })
 }
 
 async fn owner_dm(
@@ -155,6 +155,12 @@ async fn a_timed_quota_reply_defers_the_start_and_keeps_the_input_queued() {
     assert_eq!(asks[0]["provider_id"], "mock");
     assert_eq!(asks[0]["model"], "default");
     assert_eq!(asks[0]["session_id"], root_id);
+    assert_eq!(asks[0]["continuing"], false);
+    assert!(
+        asks[0]["previous_account_id"].is_null() && asks[0]["requested_account_id"].is_null(),
+        "a session with no admitted turn carries no account selector: {asks:?}"
+    );
+    assert!(asks[0]["excluded_account_id"].is_null(), "{asks:?}");
     assert_nothing_started(&host);
     let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
     assert_eq!(feed_texts(&feed), vec!["go".to_owned()]);
