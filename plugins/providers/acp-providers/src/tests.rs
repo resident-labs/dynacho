@@ -36,6 +36,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 mod acp_and_turn;
 mod acp_quota;
 mod cli_codemode;
+mod cold_cancel;
 mod agy;
 mod agy_quota_warning;
 mod attachments;
@@ -73,8 +74,11 @@ struct FakeHost {
     thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
     tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
+    abandoned_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
     code_description: Mutex<Option<String>>,
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
+    flush_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
+    fail_flush: Mutex<bool>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     mcp_server_override: Mutex<Option<Vec<Value>>>,
@@ -116,8 +120,11 @@ impl FakeHost {
                 "parameters": { "type": "object" }
             })]),
             tool_invoke_gate: None,
+            abandoned_gate: Mutex::new(None),
             code_description: Mutex::new(None),
             boxed_call_reply: Mutex::new(None),
+            flush_gate: Mutex::new(None),
+            fail_flush: Mutex::new(false),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
             mcp_server_override: Mutex::new(None),
@@ -433,6 +440,34 @@ impl Host for FakeHost {
                 self.handle(service, method, input)
             });
         }
+        if (service, method) == (STORAGE_SERVICE, "kv_get")
+            && input["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("abandoned_native:"))
+            && let Some(gate) = self.abandoned_gate.lock().unwrap().clone()
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                self.handle(service, method, input)
+            });
+        }
+        if (service, method) == (SESSION_SERVICE, "append_event")
+            && input.get("kind").and_then(Value::as_str) == Some("assistant_message")
+            && let Some(gate) = self.flush_gate.lock().unwrap().clone()
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                if *self.fail_flush.lock().unwrap() {
+                    return Err(HostError::new(
+                        "append_failed",
+                        "the session log rejected the message",
+                    ));
+                }
+                self.handle(service, method, input)
+            });
+        }
         let res = self.handle(service, method, input);
         Box::pin(async move { res })
     }
@@ -621,6 +656,7 @@ struct FakeAcpLog {
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
     prompt_gate: Option<Arc<tokio::sync::Notify>>,
+    new_gate: Option<Arc<ToolInvokeGate>>,
     ask_permissions: Mutex<Vec<Value>>,
 }
 
@@ -656,6 +692,15 @@ fn fake_acp_factory(log: Arc<FakeAcpLog>) -> ClientFactory {
     })
 }
 
+async fn hold_new_session(log: &FakeAcpLog) {
+    let Some(gate) = &log.new_gate else {
+        return;
+    };
+    let released = gate.release.notified();
+    gate.entered.notify_one();
+    released.await;
+}
+
 async fn run_fake_acp(
     reader: tokio::io::DuplexStream,
     mut writer: tokio::io::DuplexStream,
@@ -683,6 +728,7 @@ async fn run_fake_acp(
         match method.as_str() {
             "initialize" => fake_response(&mut writer, id, json!({"ok":true}), None).await,
             "session/new" => {
+                hold_new_session(&log).await;
                 let native = log.native_session_ids.lock().unwrap().pop_front().unwrap_or_else(|| "acp_1".to_owned());
                 fake_response(
                     &mut writer,

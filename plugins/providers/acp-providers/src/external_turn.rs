@@ -38,6 +38,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     host: &H,
     req: ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
+    let startup = state.supervisor.begin_startup(&req.session_id);
     let admission = crate::tool_admission::resolve(state, host, &req).await?;
     let input = TurnLaunchInput {
         session_id: &req.session_id,
@@ -54,7 +55,10 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         PromptDelivery::new(req.turn_id, PromptOutcome::Uncertain),
     )
     .await?;
-    let ctx = match prepare_turn(state, host, input).await {
+    if startup.cancelled() {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
+    let ctx = match prepare_turn(state, host, input, &startup).await {
         Ok(ctx) => ctx,
         Err(error) => return setup_failure(host, &req, error).await,
     };
@@ -75,6 +79,9 @@ async fn setup_failure<H: Host + ?Sized>(
         PrepareTurnError::Local(err) => (err, false),
         PrepareTurnError::Refused(err) => (err, true),
     };
+    if err.code == "cancelled_before_start" {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let refusal_reason = match err.code.as_str() {
         "native_session_lost" => Some(PromptRefusalReason::NativeSessionLost),
         "model_switch_unsupported" => Some(PromptRefusalReason::ModelSwitchUnsupported),
@@ -123,8 +130,12 @@ async fn execute_external_prompt<H: Host + ?Sized>(
     turn: &ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
     let session_id = &turn.session_id;
-    ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
     let _guard = ctx.managed.enter_prompt();
+    if ctx.managed.cancel_requested.swap(false, Ordering::SeqCst)
+        || ctx.startup_cancelled.load(Ordering::SeqCst)
+    {
+        return Ok(ok_result("Stopped.".to_owned()));
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut projection = TurnProjection::with_mcp(
         state.mcp_registry.reset_session_telemetry(session_id),

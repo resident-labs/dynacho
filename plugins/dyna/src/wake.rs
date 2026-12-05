@@ -12,8 +12,8 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::api::RoomsState;
-use crate::claim::{Claim, ClaimedInputs, claim_pending_steers};
-use crate::fold::{Session, load_session, standing};
+use crate::claim::{ClaimCheck, ClaimedWake, claim_turn, gate_claim};
+use crate::fold::{load_session, standing};
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
     ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
@@ -25,10 +25,10 @@ use crate::models::{
 use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp;
 use crate::store::{
-    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids,
-    get_tree_for_room, put_kv, room_key, sess_key,
+    self, NS_INDEX, NS_SESS, del_kv, get_kv, get_meta, get_room_ids, get_tree_for_room, put_kv,
+    room_key, sess_key,
 };
-use crate::turn_handoff::{WakeAction, execute_resume_turn, run_initial_slice};
+use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn};
 use crate::turn_settlement::{self, PendingSettlement};
 pub(crate) use crate::waiting::compute_waits;
 use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
@@ -47,11 +47,6 @@ enum SliceStop {
     Continue,
     Park,
     Closed,
-}
-
-enum ClaimedWake {
-    Run(WakeAction),
-    Reconcile(ActiveTurn),
 }
 
 pub(crate) async fn wake_session<H: Host + ?Sized>(
@@ -86,7 +81,12 @@ async fn run_claimed_turn<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
+    let turn_id = turn_id.clone();
     let resumed = matches!(&action, WakeAction::Resume { .. });
+    let mut direct_steers = match &mut action {
+        WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
+        WakeAction::Resume { .. } => Vec::new(),
+    };
     let has_box = match crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
         .await
     {
@@ -95,18 +95,27 @@ async fn run_claimed_turn<H: Host + ?Sized>(
             let mut pending = PendingSettlement::failed(error.message);
             pending.input_recorded = resumed;
             pending.deferred_pre_dispatch = !resumed;
-            return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending)
+            return turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending)
                 .await;
         }
     };
-    let direct_steers = match &mut action {
-        WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
-        WakeAction::Resume { .. } => Vec::new(),
-    };
-    let (turn_id, step_budget, initial, deferred_pre_dispatch) =
-        run_initial_slice(host, session_id, action, has_box).await;
-    let input_recorded = resumed || initial.is_ok();
     let ids = (room_id, session_id);
+    let claim = ClaimCheck {
+        ids,
+        turn_id: &turn_id,
+        resumed,
+    };
+    if !gate_claim(state, host, &claim, &mut direct_steers).await? {
+        return Ok(());
+    }
+    let prepared = prepare_turn(host, session_id, action, has_box).await;
+    if !gate_claim(state, host, &claim, &mut direct_steers).await? {
+        return Ok(());
+    }
+    let step_budget = prepared.step_budget;
+    let deferred_pre_dispatch = prepared.deferred_pre_dispatch;
+    let initial = prepared.run(host, session_id).await;
+    let input_recorded = resumed || initial.is_ok();
     let Some(mut pending) =
         drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?
     else {
@@ -223,120 +232,6 @@ async fn park_active_turn<H: Host + ?Sized>(
     active.parked = true;
     active.steps_completed = steps_completed;
     rt.save(host).await
-}
-
-async fn claim_turn<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) -> Result<Option<ClaimedWake>, HostError> {
-    let turn_id = generate_id("turn")?;
-    let Some(meta) = get_meta(host, room_id).await? else {
-        return Ok(None);
-    };
-    let Some(tree) = get_tree_for_room(host, &meta).await? else {
-        return Ok(None);
-    };
-    let Some(sess) = tree.sessions.get(session_id) else {
-        return Ok(None);
-    };
-    if sess.state == SessionState::Closed || sess.has_handler() {
-        return Ok(None);
-    }
-    let step_budget = sess.step_budget.filter(|&n| n > 0);
-    let mut rt = load_session(state, host, room_id, session_id).await?;
-    if let Some(active) = &rt.value.active_turn
-        && (!active.parked || active.settlement.is_some())
-    {
-        return Ok(Some(ClaimedWake::Reconcile(active.clone())));
-    }
-    if meta.paused || rt.value.paused {
-        return Ok(None);
-    }
-    if rt.value.active_turn.is_some() {
-        return try_unpark_turn(host, &mut rt, step_budget).await;
-    }
-    if !has_pending_wake(&rt.value) {
-        return Ok(None);
-    }
-    if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
-        drop(rt);
-        schedule_batch_wake(host, room_id, session_id, deadline).await;
-        return Ok(None);
-    }
-    claim_fresh_turn(
-        host,
-        &tree,
-        (room_id, session_id, &turn_id),
-        step_budget,
-        rt,
-    )
-    .await
-    .map(|action| action.map(ClaimedWake::Run))
-}
-
-async fn try_unpark_turn<H: Host + ?Sized>(
-    host: &H,
-    rt: &mut Session,
-    step_budget: Option<u32>,
-) -> Result<Option<ClaimedWake>, HostError> {
-    let Some(active) = rt.value.active_turn.as_mut() else {
-        return Ok(None);
-    };
-    let action = ClaimedWake::Run(WakeAction::Resume {
-        turn_id: active.turn_id.clone(),
-        step_budget,
-    });
-    active.parked = false;
-    rt.save(host).await?;
-    Ok(Some(action))
-}
-
-async fn claim_fresh_turn<H: Host + ?Sized>(
-    host: &H,
-    tree: &RoomTree,
-    ids: (&str, &str, &str),
-    step_budget: Option<u32>,
-    mut rt: Session,
-) -> Result<Option<WakeAction>, HostError> {
-    let (room_id, session_id, turn_id) = ids;
-    let claim = Claim {
-        room_id,
-        viewer: session_id,
-        tree,
-        turn_id,
-        steered: false,
-    };
-    let direct_steers = rt.value.queued_steers.clone();
-    let ClaimedInputs { items, posts } =
-        claim_pending_steers(host, &mut rt.value, &claim).await?;
-    rt.value.active_turn = Some(ActiveTurn {
-        turn_id: turn_id.to_owned(),
-        started_at_ms: host.now_ms(),
-        start_feed_seq: rt.value.watermark,
-        parked: false,
-        steps_completed: 0,
-        settlement: None,
-    });
-    rt.save(host).await?;
-    drop(rt);
-    let activity = crate::activity::wake_text(&posts, direct_steers.len());
-    let anchor_seq = crate::activity::append(host, session_id, activity).await;
-    let (prompt, spans, images, attachments) =
-        crate::input_provenance::collect_turn_items(items);
-    let provenance = anchor_seq
-        .filter(|_| !spans.is_empty())
-        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
-    Ok(Some(WakeAction::Start {
-        turn_id: turn_id.to_owned(),
-        prompt,
-        direct_steers,
-        images,
-        attachments,
-        step_budget,
-        provenance,
-    }))
 }
 
 pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
@@ -757,7 +652,7 @@ async fn reconcile_active<H: Host + ?Sized>(
 
 async fn recover_posted_orphan<H: Host + ?Sized>(
     host: &H,
-    rt: &mut Session,
+    rt: &mut crate::fold::Session,
     orphan: &Orphan<'_>,
     posts: (Vec<PostEvent>, Vec<String>),
 ) -> Result<(bool, bool), HostError> {
@@ -896,7 +791,7 @@ pub(crate) fn on_batch_wake<H: Host + ?Sized>(host: &H, payload: Value) {
     }
 }
 
-fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
+pub(crate) fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
     if !rt.queued_steers.is_empty() {
         return None;
     }

@@ -2,7 +2,7 @@ use dyna_accounts_contracts::AccountSwitchEvent;
 
 use super::*;
 use crate::handoff_state::{self, AdmittedTurn};
-use crate::turn_handoff::{WakeAction, run_initial_slice};
+use crate::turn_handoff::{WakeAction, prepare_turn};
 
 const FIRST_TURN: &str = "failed-api-turn";
 const INPUT: &str = "Work until the account runs out.";
@@ -114,7 +114,7 @@ async fn failed_api_turn(
         steps_executed: 1,
         phase: phase.clone(),
     }));
-    let (_, _, result, deferred) = run_initial_slice(
+    let prepared = prepare_turn(
         host,
         sid,
         WakeAction::Start {
@@ -129,7 +129,8 @@ async fn failed_api_turn(
         has_box,
     )
     .await;
-    assert!(!deferred);
+    assert!(!prepared.deferred_pre_dispatch);
+    let result = prepared.run(host, sid).await;
     assert!(matches!(result.unwrap().phase, LoopPhase::Failed { .. }));
     let first = handoff_state::read(host, sid).await.unwrap().unwrap();
     let config = host.turn_reqs.lock().unwrap()[0].model_config.clone();

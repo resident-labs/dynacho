@@ -3,12 +3,47 @@ use std::collections::HashMap;
 use dyna_room::input_provenance::InputOrigin;
 use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
-use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind};
+use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind, SessionState};
 
 use crate::activity::ClaimedPost;
+use crate::api::RoomsState;
+use crate::fold::{Session, load_session};
 use crate::host::{Host, HostError};
-use crate::models::{ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
-use crate::{resp, store};
+use crate::models::{ActiveTurn, ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
+use crate::resp;
+use crate::store::{self, generate_id, get_meta, get_tree_for_room};
+use crate::turn_handoff::WakeAction;
+use crate::turn_settlement::{self, PendingSettlement};
+use crate::waiting::has_pending_wake;
+use crate::wake::{pending_batch_deadline, schedule_batch_wake};
+
+pub(crate) async fn turn_still_claimed<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    ids: (&str, &str),
+    turn_id: &str,
+) -> Result<bool, HostError> {
+    let (room_id, session_id) = ids;
+    let Some(meta) = store::get_meta(host, room_id).await? else {
+        return Ok(false);
+    };
+    let Some(tree) = store::get_tree_for_room(host, &meta).await? else {
+        return Ok(false);
+    };
+    if tree
+        .sessions
+        .get(session_id)
+        .is_none_or(|sess| sess.state == SessionState::Closed)
+    {
+        return Ok(false);
+    }
+    let rt = load_session(state, host, room_id, session_id).await?;
+    Ok(rt
+        .value
+        .active_turn
+        .as_ref()
+        .is_some_and(|active| active.turn_id == turn_id))
+}
 
 pub(crate) struct Claim<'a> {
     pub room_id: &'a str,
@@ -118,4 +153,154 @@ fn entry_origin(tree: &RoomTree, entry: &FeedEntry) -> InputOrigin {
                 .map_or_else(|| session.clone(), |s| s.name.clone()),
         },
     }
+}
+pub(crate) enum ClaimedWake {
+    Run(WakeAction),
+    Reconcile(ActiveTurn),
+}
+
+pub(crate) struct ClaimCheck<'a> {
+    pub ids: (&'a str, &'a str),
+    pub turn_id: &'a str,
+    pub resumed: bool,
+}
+
+pub(crate) async fn gate_claim<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    claim: &ClaimCheck<'_>,
+    direct_steers: &mut Vec<SteerItem>,
+) -> Result<bool, HostError> {
+    match turn_still_claimed(state, host, claim.ids, claim.turn_id).await {
+        Ok(claimed) => Ok(claimed),
+        Err(error) if claim.resumed => Err(error),
+        Err(error) => {
+            let mut pending = PendingSettlement::failed(error.message);
+            pending.input_recorded = false;
+            pending.deferred_pre_dispatch = true;
+            pending.retry_steers = std::mem::take(direct_steers);
+            turn_settlement::settle(
+                state,
+                host,
+                (claim.ids.0, claim.ids.1, claim.turn_id),
+                pending,
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
+pub(crate) async fn claim_turn<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let turn_id = generate_id("turn")?;
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(None);
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return Ok(None);
+    };
+    if sess.state == SessionState::Closed || sess.has_handler() {
+        return Ok(None);
+    }
+    let step_budget = sess.step_budget.filter(|&n| n > 0);
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    if let Some(active) = &rt.value.active_turn
+        && (!active.parked || active.settlement.is_some())
+    {
+        return Ok(Some(ClaimedWake::Reconcile(active.clone())));
+    }
+    if meta.paused || rt.value.paused {
+        return Ok(None);
+    }
+    if rt.value.active_turn.is_some() {
+        return try_unpark_turn(host, &mut rt, step_budget).await;
+    }
+    if !has_pending_wake(&rt.value) {
+        return Ok(None);
+    }
+    if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
+        drop(rt);
+        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        return Ok(None);
+    }
+    claim_fresh_turn(
+        host,
+        &tree,
+        (room_id, session_id, &turn_id),
+        step_budget,
+        rt,
+    )
+    .await
+    .map(|action| action.map(ClaimedWake::Run))
+}
+
+async fn try_unpark_turn<H: Host + ?Sized>(
+    host: &H,
+    rt: &mut Session,
+    step_budget: Option<u32>,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let Some(active) = rt.value.active_turn.as_mut() else {
+        return Ok(None);
+    };
+    let action = ClaimedWake::Run(WakeAction::Resume {
+        turn_id: active.turn_id.clone(),
+        step_budget,
+    });
+    active.parked = false;
+    rt.save(host).await?;
+    Ok(Some(action))
+}
+
+async fn claim_fresh_turn<H: Host + ?Sized>(
+    host: &H,
+    tree: &RoomTree,
+    ids: (&str, &str, &str),
+    step_budget: Option<u32>,
+    mut rt: Session,
+) -> Result<Option<WakeAction>, HostError> {
+    let (room_id, session_id, turn_id) = ids;
+    let claim = Claim {
+        room_id,
+        viewer: session_id,
+        tree,
+        turn_id,
+        steered: false,
+    };
+    let direct_steers = rt.value.queued_steers.clone();
+    let ClaimedInputs { items, posts } =
+        claim_pending_steers(host, &mut rt.value, &claim).await?;
+    rt.value.active_turn = Some(ActiveTurn {
+        turn_id: turn_id.to_owned(),
+        started_at_ms: host.now_ms(),
+        start_feed_seq: rt.value.watermark,
+        parked: false,
+        steps_completed: 0,
+        settlement: None,
+    });
+    rt.save(host).await?;
+    drop(rt);
+    let activity = crate::activity::wake_text(&posts, direct_steers.len());
+    let anchor_seq = crate::activity::append(host, session_id, activity).await;
+    let (prompt, spans, images, attachments) =
+        crate::input_provenance::collect_turn_items(items);
+    let provenance = anchor_seq
+        .filter(|_| !spans.is_empty())
+        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
+    Ok(Some(WakeAction::Start {
+        turn_id: turn_id.to_owned(),
+        prompt,
+        direct_steers,
+        images,
+        attachments,
+        step_budget,
+        provenance,
+    }))
 }

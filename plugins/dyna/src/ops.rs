@@ -237,27 +237,32 @@ async fn post_message_with_notice<H: Host + ?Sized>(
     res
 }
 
-async fn post_message_inner<H: Host + ?Sized>(
-    state: &RoomsState,
+type RoutedPost = (Vec<SessionId>, Vec<HandlerDelivery>, Vec<SessionId>);
+
+fn plan_post<H: Host + ?Sized>(
     host: &H,
-    input: PostInput,
-    notice: (Option<NoticeKind>, bool),
-) -> Result<PostRes, HostError> {
-    let event_id = generate_id("evt")?;
-    let meta = load_meta(host, &input.room_id).await?;
-    let room_tree = load_tree(host, &input.room_id).await?;
-    refuse_closed_sender(&room_tree, &input.from)?;
+    room_tree: &RoomTree,
+    input: &PostInput,
+    event_id: &str,
+    notice: &(Option<NoticeKind>, bool),
+) -> Result<FeedEntry, HostError> {
     let tree = room_tree.tree();
     let endpoints = room_tree.endpoints();
     let from_id = input.from.session_id().unwrap_or("");
     let (recipients, mentions, has_mentions) =
-        resolve_mentions(&tree, &room_tree, from_id, &input.req.mentions)?;
+        resolve_mentions(&tree, room_tree, from_id, &input.req.mentions)?;
     let dm_session = (input.surface == Surface::Dm)
-        .then(|| recipients.first().map(|r| r.session.as_str()).or_else(|| input.from.session_id()))
+        .then(|| {
+            recipients
+                .first()
+                .map(|r| r.session.as_str())
+                .or_else(|| input.from.session_id())
+        })
         .flatten();
-    let home = dm_session.map_or(Conversation::Feed, |s| Conversation::Dm { session: s.to_owned() });
+    let home =
+        dm_session.map_or(Conversation::Feed, |s| Conversation::Dm { session: s.to_owned() });
     let mut deliveries = tree.deliveries(&DeliveryInput {
-        event_id: event_id.clone(),
+        event_id: event_id.to_owned(),
         seq: 0,
         from: input.from.clone(),
         surface: input.surface,
@@ -269,9 +274,17 @@ async fn post_message_inner<H: Host + ?Sized>(
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
-    let mut entry = post_entry(&event_id, &input, (home, mentions), deliveries, host.now_ms());
-    entry.notice_kind = notice.0;
-    let seq = store::append_post(host, &input.room_id, &entry).await?;
+    let mut entry = post_entry(event_id, input, (home, mentions), deliveries, host.now_ms());
+    entry.notice_kind = notice.0.clone();
+    Ok(entry)
+}
+
+async fn route_deliveries<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    entry: &FeedEntry,
+    seq: u64,
+) -> Result<RoutedPost, HostError> {
     let mut to_wake = Vec::new();
     let mut handler_deliveries = Vec::new();
     let mut delivered_to = Vec::new();
@@ -289,17 +302,43 @@ async fn post_message_inner<H: Host + ?Sized>(
         );
         delivered_to.push(target_id.to_owned());
     }
+    Ok((to_wake, handler_deliveries, delivered_to))
+}
+
+async fn post_message_inner<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    input: PostInput,
+    notice: (Option<NoticeKind>, bool),
+) -> Result<PostRes, HostError> {
+    let event_id = generate_id("evt")?;
+    let (paused, entry, seq, routed) = {
+        let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
+        let meta = load_meta(host, &input.room_id).await?;
+        let room_tree = load_tree(host, &input.room_id).await?;
+        refuse_closed_sender(&room_tree, &input.from)?;
+        let entry = plan_post(host, &room_tree, &input, &event_id, &notice)?;
+        let seq = store::append_post(host, &input.room_id, &entry).await?;
+        let routed = route_deliveries(host, &room_tree, &entry, seq).await?;
+        (meta.paused, entry, seq, routed)
+    };
+    let (to_wake, handler_deliveries, delivered_to) = routed;
     for delivery in handler_deliveries {
         deliver_handler_post(state, host, (&input.room_id, &entry), &input.req.mentions, delivery)
             .await;
     }
-    if !meta.paused {
+    if !paused {
         for target in to_wake {
             host.spawn_wake(input.room_id.clone(), target);
         }
     }
     redraw::emit_ui_updated(host, "post_created").await;
-    Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
+    Ok(PostRes {
+        event_id,
+        seq,
+        delivered_to,
+        attachments: entry.attachments,
+    })
 }
 
 fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), HostError> {

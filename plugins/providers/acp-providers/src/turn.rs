@@ -24,7 +24,9 @@ use crate::events;
 use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
 use crate::mcp::{McpRegistry, PendingMcp};
-use crate::supervisor::{DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, save_acp_session};
+use crate::supervisor::{
+    DEFAULT_CANCEL_TIMEOUT, ManagedSession, StartupToken, Supervisor, save_acp_session,
+};
 use crate::tool_admission::TurnAdmission;
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
 use crate::{sandbox, session_binding};
@@ -136,6 +138,7 @@ pub(crate) struct TurnContext {
     pub(crate) managed: ManagedSession,
     pub(crate) effective_prompt: String,
     pub(crate) context_messages: Vec<String>,
+    pub(crate) startup_cancelled: Arc<AtomicBool>,
 }
 
 pub(crate) struct TurnLaunchInput<'a> {
@@ -258,6 +261,7 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
     input: TurnLaunchInput<'_>,
+    startup: &StartupToken<'_>,
 ) -> Result<TurnContext, PrepareTurnError> {
     let provider_id = input.provider.trim().to_owned();
     let model = input.model.trim().to_owned();
@@ -284,6 +288,14 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         direct_tool: direct_tool.as_deref(),
     };
     let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
+    if startup.cancelled() {
+        if is_new
+            && let Some(launched) = state.supervisor.remove(input.session_id)
+        {
+            let _ = launched.client.kill().await;
+        }
+        return Err(cancelled_before_start());
+    }
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let base_prompt = if is_new
         && prompt_meta.is_none()
@@ -305,7 +317,15 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         managed,
         effective_prompt,
         context_messages,
+        startup_cancelled: startup.cancelled_flag(),
     })
+}
+
+fn cancelled_before_start() -> PrepareTurnError {
+    PrepareTurnError::Refused(HostError::new(
+        "cancelled_before_start",
+        "The turn was cancelled before it started.",
+    ))
 }
 
 fn prefix_prompt(base: &str, messages: &[PreModelMessage]) -> (String, Vec<String>) {

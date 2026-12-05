@@ -83,6 +83,7 @@ impl ManagedSession {
         PromptGuard {
             counter: Arc::clone(&self.in_flight_prompts),
             last_activity: Arc::clone(&self.last_activity),
+            cancel_requested: Arc::clone(&self.cancel_requested),
         }
     }
 }
@@ -90,11 +91,13 @@ impl ManagedSession {
 pub(crate) struct PromptGuard {
     counter: Arc<AtomicUsize>,
     last_activity: Arc<Mutex<Instant>>,
+    cancel_requested: Arc<AtomicBool>,
 }
 
 impl Drop for PromptGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::SeqCst);
+        self.cancel_requested.store(false, Ordering::SeqCst);
         *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 }
@@ -102,6 +105,39 @@ impl Drop for PromptGuard {
 #[derive(Default)]
 pub(crate) struct Supervisor {
     sessions: Mutex<HashMap<String, ManagedSession>>,
+    starting: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+pub(crate) struct StartupToken<'a> {
+    supervisor: &'a Supervisor,
+    session_id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl StartupToken<'_> {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn cancelled_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+}
+
+impl Drop for StartupToken<'_> {
+    fn drop(&mut self) {
+        let mut starting = self
+            .supervisor
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if starting
+            .get(&self.session_id)
+            .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancelled))
+        {
+            starting.remove(&self.session_id);
+        }
+    }
 }
 
 impl Supervisor {
@@ -164,15 +200,42 @@ impl Supervisor {
         reaped
     }
 
+    pub(crate) fn begin_startup(&self, session_id: &str) -> StartupToken<'_> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned(), Arc::clone(&cancelled));
+        StartupToken {
+            supervisor: self,
+            session_id: session_id.to_owned(),
+            cancelled,
+        }
+    }
+
     pub(crate) async fn cancel_turn(
         &self,
         session_id: &str,
         timeout: Duration,
     ) -> Result<(), HostError> {
+        let startup = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned();
+        if let Some(starting) = startup {
+            starting.store(true, Ordering::SeqCst);
+        }
         let Some(managed) = self.get(session_id) else {
             return Ok(());
         };
-        managed.cancel_requested.store(true, Ordering::SeqCst);
+        if managed.in_flight_prompts.load(Ordering::SeqCst) > 0 {
+            managed.cancel_requested.store(true, Ordering::SeqCst);
+            if managed.in_flight_prompts.load(Ordering::SeqCst) == 0 {
+                managed.cancel_requested.store(false, Ordering::SeqCst);
+            }
+        }
         let _ = managed.client.session_cancel(&managed.acp_session_id).await;
         let deadline = Instant::now() + timeout;
         while managed.in_flight_prompts.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
