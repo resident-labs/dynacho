@@ -234,3 +234,185 @@ async fn a_cancelled_event_after_more_than_one_page_of_log_still_stops_the_turn(
 async fn a_cancelled_event_closing_exactly_one_full_page_still_stops_the_turn() {
     stopped_after(499).await;
 }
+
+async fn close_session(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str) {
+    let _ = owner_call(
+        state,
+        host,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": session_id }),
+    )
+    .await
+    .unwrap();
+}
+
+fn recorded_cancels(host: &FakeHost) -> Vec<(String, Value)> {
+    host.cancels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn take_wakes(host: &FakeHost) -> Vec<(String, String)> {
+    std::mem::take(&mut *host.wakes.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+async fn posts_from(host: &FakeHost, room_id: &str, session_id: &str) -> usize {
+    let from = Principal::session(session_id);
+    store::read_feed(host, room_id, 0, None)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.from == from)
+        .count()
+}
+
+#[tokio::test]
+async fn a_closed_session_cannot_post_and_wakes_nobody() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+    close_session(&state, &host, &room_id, &lead).await;
+    take_wakes(&host);
+
+    let refused = tool_call(&state, &host, &lead, "post", json!({"text": "still here"})).await;
+
+    assert!(!refused.ok);
+    assert!(
+        refused.summary.contains("session_closed"),
+        "{}",
+        refused.summary
+    );
+    assert_eq!(posts_from(&host, &room_id, &lead).await, 0);
+    assert!(take_wakes(&host).is_empty());
+}
+
+#[tokio::test]
+async fn closing_a_session_cancels_its_turn_on_the_runtime() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    *host.runtimes_cancel.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+    set_active_turn(&state, &host, &room_id, &lead, "turn_live").await;
+
+    close_session(&state, &host, &room_id, &lead).await;
+
+    let cancels = recorded_cancels(&host);
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].0, services::RUNTIMES);
+    assert_eq!(cancels[0].1["session_id"], lead.as_str());
+    let rt = load_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap()
+        .value;
+    assert!(rt.active_turn.is_none());
+
+    queue_turn(&host, &lead, 1, "late answer");
+    take_wakes(&host);
+    wake::wake_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap();
+    assert!(replies_from(&host, &room_id, &lead).await.is_empty());
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+    assert!(take_wakes(&host).iter().all(|(_, sid)| sid != &lead));
+}
+
+#[tokio::test]
+async fn closing_a_session_asks_the_loop_when_there_is_no_runtime_registry() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+    set_active_turn(&state, &host, &room_id, &lead, "turn_live").await;
+
+    close_session(&state, &host, &room_id, &lead).await;
+
+    let cancels = recorded_cancels(&host);
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].0, services::LOOP);
+    assert_eq!(cancels[0].1["session_id"], lead.as_str());
+}
+
+#[tokio::test]
+async fn closing_a_session_cancels_an_active_descendant_turn_too() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    *host.runtimes_cancel.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let lead = start_child(&state, &host, &room_id, "lead", &created.root_session.id).await;
+    let worker = start_child(&state, &host, &room_id, "worker", &lead.session.id).await;
+    set_active_turn(&state, &host, &room_id, &lead.session.id, "turn_lead").await;
+    set_active_turn(&state, &host, &room_id, &worker.session.id, "turn_worker").await;
+
+    close_session(&state, &host, &room_id, &lead.session.id).await;
+
+    let mut cancelled: Vec<String> = recorded_cancels(&host)
+        .into_iter()
+        .map(|(_, input)| input["session_id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    cancelled.sort();
+    let mut expected = vec![lead.session.id.clone(), worker.session.id.clone()];
+    expected.sort();
+    assert_eq!(cancelled, expected);
+}
+
+#[tokio::test]
+async fn a_live_session_still_posts() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+
+    let posted = tool_call(&state, &host, &lead, "post", json!({"text": "hello room"})).await;
+
+    assert!(posted.ok, "{}", posted.output);
+    assert_eq!(
+        replies_from(&host, &room_id, &lead).await,
+        vec!["hello room"]
+    );
+}
+
+#[tokio::test]
+async fn pausing_a_session_still_holds_its_turn_without_cancelling_it() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+    let paused: SetSessionPausedRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "set_session_paused",
+            json!({ "room_id": &room_id, "session_id": &lead, "paused": true }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(paused.paused);
+    take_wakes(&host);
+
+    owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({ "room_id": &room_id, "text": "next up", "mentions": ["@lead"] }),
+    )
+    .await
+    .unwrap();
+    assert!(take_wakes(&host).iter().all(|(_, sid)| sid != &lead));
+    wake::wake_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap();
+
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+    assert!(recorded_cancels(&host).is_empty());
+    assert!(replies_from(&host, &room_id, &lead).await.is_empty());
+    let rt = load_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(rt.open_deliveries.len(), 2);
+    assert_eq!(
+        rt.open_deliveries.last().unwrap().state,
+        DeliveryState::Pending
+    );
+}
