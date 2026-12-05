@@ -4,7 +4,7 @@ use nacho_contracts::runtime::{
     ComputeState, ComputeStatus, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE,
     METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, PullChangesRes, RegisterRuntimeReq,
     RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes,
-    SandboxEnsureReq, SandboxListToolsReq, UnregisterRuntimeReq,
+    SandboxEnsureReq, SandboxInvokeToolReq, SandboxListToolsReq, UnregisterRuntimeReq,
 };
 use nacho_contracts::services;
 use nacho_contracts::topics;
@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_void, decode, encode};
 use crate::manifest::{
-    ERR_NEEDS_VM, ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX,
+    ERR_NEEDS_VM, ERR_SANDBOX_UNAVAILABLE, ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE,
+    TOPIC_TICK, USAGE_PREFIX,
 };
 use crate::policy::{
     MonthlyUsage, PinRecord, RouterPolicy, is_disallowed_sandbox_runtime, pin_key,
@@ -85,7 +86,7 @@ async fn dispatch_routed<H: Host>(
             Ok(reply)
         }
         METHOD_SANDBOX_LIST_TOOLS => list_tools(host, locks, decode(input)?).await,
-        METHOD_SANDBOX_INVOKE_TOOL => invoke_tool(host, locks, input).await,
+        METHOD_SANDBOX_INVOKE_TOOL => invoke_tool(host, locks, decode(input)?).await,
         METHOD_SANDBOX_CAPACITY => capacity(host).await,
         "run_turn" | "resume" | "cancel_turn" => Err(HostError::new(
             "unsupported_direct_turn",
@@ -135,24 +136,30 @@ async fn list_tools_on_pin<H: Host>(
 async fn invoke_tool<H: Host>(
     host: &H,
     locks: &SessionLocks,
-    input: Value,
+    req: SandboxInvokeToolReq,
 ) -> Result<Value, HostError> {
-    let sid = session_id_of(&input)?;
+    if req.host_only {
+        return Err(HostError::new(
+            ERR_SANDBOX_UNAVAILABLE,
+            "host_only tool invocation is not supported by sandbox-router",
+        ));
+    }
+    let sid = req.session_id.trim();
+    if sid.is_empty() {
+        return Err(HostError::new("invalid_input", "session_id is required"));
+    }
+    let sid = sid.to_owned();
+    let payload = encode(&req)?;
     if router::load_pin(host, &sid).await?.is_some() {
         let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
-        return invoke_on_pin(host, &pin, input).await;
+        return invoke_on_pin(host, &pin, payload).await;
     }
     let policy = router::load_policy(host).await?;
-    let tool_name = input
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let arguments = input.get("arguments").unwrap_or(&Value::Null);
-    if !policy.isolate_first || tool_requires_vm(&policy, tool_name, arguments) {
+    if !policy.isolate_first || tool_requires_vm(&policy, &req.tool_name, &req.arguments) {
         let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
-        return invoke_on_pin(host, &pin, input).await;
+        return invoke_on_pin(host, &pin, payload).await;
     }
-    invoke_isolate_or_promote(host, locks, &policy, &sid, input).await
+    invoke_isolate_or_promote(host, locks, &policy, &sid, payload).await
 }
 
 async fn invoke_isolate_or_promote<H: Host>(

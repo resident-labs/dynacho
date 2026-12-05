@@ -415,75 +415,97 @@ fn legacy_persisted_host_pins_fail_closed_until_unpinned() {
     let host = FakeHost::default();
     *host.now_ms.lock().unwrap() = 1_764_633_600_000;
     host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
-
     let cases = [
-        (
-            "s-flag",
-            json!({ "session_id": "s-flag", "runtime_id": "podman", "service": "service.runtime.podman", "host_fallback": true, "pinned_at_ms": 1 }),
-        ),
-        (
-            "s-empty-svc",
-            json!({ "session_id": "s-empty-svc", "runtime_id": "podman", "service": "", "host_fallback": false, "pinned_at_ms": 1 }),
-        ),
-        (
-            "s-local-rt",
-            json!({ "session_id": "s-local-rt", "runtime_id": "local", "service": "service.runtime.local", "host_fallback": false, "pinned_at_ms": 1 }),
-        ),
-        (
-            "s-host-rt",
-            json!({ "session_id": "s-host-rt", "runtime_id": "host", "service": "service.runtime.host", "host_fallback": false, "pinned_at_ms": 1 }),
-        ),
+        ("s-flag", json!({ "session_id": "s-flag", "runtime_id": "podman", "service": "service.runtime.podman", "host_fallback": true, "pinned_at_ms": 1 })),
+        ("s-empty-svc", json!({ "session_id": "s-empty-svc", "runtime_id": "podman", "service": "", "host_fallback": false, "pinned_at_ms": 1 })),
+        ("s-local-rt", json!({ "session_id": "s-local-rt", "runtime_id": "local", "service": "service.runtime.local", "host_fallback": false, "pinned_at_ms": 1 })),
+        ("s-host-rt", json!({ "session_id": "s-host-rt", "runtime_id": "host", "service": "service.runtime.host", "host_fallback": false, "pinned_at_ms": 1 })),
     ];
 
     for (sid, raw_pin) in cases {
-        host.store
-            .lock()
-            .unwrap()
-            .insert((NAMESPACE.to_owned(), pin_key(sid)), raw_pin);
-
-        assert_eq!(
-            call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid }))
-                .unwrap_err()
-                .code,
-            ERR_SANDBOX_UNAVAILABLE
-        );
-        assert_eq!(
-            call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": sid }))
-                .unwrap_err()
-                .code,
-            ERR_SANDBOX_UNAVAILABLE
-        );
-        assert_eq!(
-            call(
-                &host,
-                METHOD_SANDBOX_INVOKE_TOOL,
-                json!({ "session_id": sid, "tool_name": "read_file", "arguments": {} }),
-            )
-            .unwrap_err()
-            .code,
-            ERR_SANDBOX_UNAVAILABLE
-        );
-        assert_eq!(
-            call(&host, "compute_status", json!({ "session_id": sid }))
-                .unwrap_err()
-                .code,
-            ERR_SANDBOX_UNAVAILABLE
-        );
-        assert_eq!(
-            call(&host, "sleep_compute", json!({ "session_id": sid }))
-                .unwrap_err()
-                .code,
-            ERR_SANDBOX_UNAVAILABLE
-        );
-
+        host.store.lock().unwrap().insert((NAMESPACE.to_owned(), pin_key(sid)), raw_pin);
+        for (method, input) in [
+            (METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })),
+            (METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": sid })),
+            (METHOD_SANDBOX_INVOKE_TOOL, json!({ "session_id": sid, "tool_name": "read_file", "arguments": {} })),
+            ("compute_status", json!({ "session_id": sid })),
+            ("sleep_compute", json!({ "session_id": sid })),
+        ] {
+            assert_eq!(call(&host, method, input).unwrap_err().code, ERR_SANDBOX_UNAVAILABLE);
+        }
         call(&host, "unpin_session", json!({ "session_id": sid })).unwrap();
         let recovered: SandboxEnsureRes =
-            decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).unwrap())
-                .unwrap();
+            decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).unwrap()).unwrap();
         assert_eq!(recovered.runtime_id, "podman");
     }
-
     assert_no_host_fallback_calls(&host);
+}
+
+#[test]
+fn legacy_persisted_host_pin_clears_without_backend_calls() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    host.store.lock().unwrap().insert(
+        (NAMESPACE.to_owned(), pin_key("s-legacy-clear")),
+        json!({ "session_id": "s-legacy-clear", "runtime_id": "local", "service": "service.runtime.local", "host_fallback": true, "pinned_at_ms": 1 }),
+    );
+
+    let cleared = call(&host, "clear", json!({ "session_id": "s-legacy-clear" })).unwrap();
+    assert_eq!(cleared["cleared"], Value::Bool(true));
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+    assert!(
+        !host
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, method, _)| method == "clear"),
+        "legacy host pin clear must not forward clear to a backend"
+    );
+    assert_no_host_fallback_calls(&host);
+}
+
+#[test]
+fn invoke_tool_rejects_host_only_on_isolate_and_pinned_paths() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("cf-isolate", "service.runtime.cf_iso", RuntimeReadiness::Ready);
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "tiers": [
+                { "runtime_id": "cf-isolate", "priority": 5, "enabled": true, "tier": "isolate" },
+                { "runtime_id": "podman", "priority": 10, "enabled": true, "tier": "vm" }
+            ]
+        }),
+    )
+    .unwrap();
+
+    host.calls.lock().unwrap().clear();
+    let iso_err = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-iso-host", "tool_name": "read_file", "arguments": {}, "host_only": true }),
+    )
+    .unwrap_err();
+    assert_eq!(iso_err.code, ERR_SANDBOX_UNAVAILABLE);
+    assert!(host.calls.lock().unwrap().is_empty());
+
+    call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-pin-host" })).unwrap();
+    host.calls.lock().unwrap().clear();
+    let pin_err = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-pin-host", "tool_name": "read_file", "arguments": {}, "host_only": true }),
+    )
+    .unwrap_err();
+    assert_eq!(pin_err.code, ERR_SANDBOX_UNAVAILABLE);
+    assert!(host.calls.lock().unwrap().is_empty());
 }
 
 #[test]
