@@ -216,6 +216,16 @@ impl LoadedHistory {
             ),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn loaded_provenance_seqs(&self) -> Vec<u64> {
+        self.delta.provenance.keys().copied().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loaded_prov_cursor(&self) -> u64 {
+        self.delta.prov_cursor
+    }
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(
@@ -253,8 +263,13 @@ pub(crate) async fn load<H: Host + ?Sized>(
 
     let missing = missing_candidate_seqs(slot.as_ref(), &events);
     let marks = fetch_handoff_markers(host, session_id, &missing).await;
+    let min_seq = if slot.is_none() {
+        events.front().map(|event| event.seq)
+    } else {
+        None
+    };
     let (provenance, prov_cursor) =
-        fetch_input_provenance(host, session_id, initial_prov_cursor).await;
+        fetch_input_provenance(host, session_id, initial_prov_cursor, min_seq).await;
 
     LoadedHistory {
         session_id: session_id.to_owned(),
@@ -327,6 +342,7 @@ async fn fetch_input_provenance<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     after_mark_seq: u64,
+    min_retained_seq: Option<u64>,
 ) -> (BTreeMap<u64, InputProvenance>, u64) {
     let mut marks = BTreeMap::new();
     let mut cursor = after_mark_seq;
@@ -341,7 +357,9 @@ async fn fetch_input_provenance<H: Host + ?Sized>(
             break;
         }
         for mark in res.marks {
-            marks.insert(mark.seq, mark);
+            if min_retained_seq.is_none_or(|min_seq| mark.seq >= min_seq) {
+                marks.insert(mark.seq, mark);
+            }
         }
         cursor = res.next_cursor;
     }
