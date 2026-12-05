@@ -587,20 +587,8 @@ fn push_marked_parts(
     images: Vec<ImageAttachment>,
     out: &mut Vec<UserPart>,
 ) {
-    if let [span] = spans
-        && span.origin != InputOrigin::Engine
-    {
-        let body = incoming::append_suffix(&raw[span.body_start..span.body_end], suffix);
-        if !body.trim().is_empty() || !images.is_empty() {
-            out.push(UserPart::Boundary(incoming::render_span(
-                place,
-                &seq.to_string(),
-                &span.origin,
-                span.surface,
-                &body,
-                images,
-            )));
-        }
+    if let [span] = spans {
+        push_single_marked_part(place, seq, raw, span, suffix, images, out);
         return;
     }
     for (idx, span) in spans.iter().enumerate() {
@@ -633,6 +621,48 @@ fn push_marked_parts(
             suffix,
             images,
             None,
+        )));
+    }
+}
+
+fn push_single_marked_part(
+    place: &PostPlace<'_>,
+    seq: u64,
+    raw: &str,
+    span: &InputSpan,
+    suffix: &str,
+    images: Vec<ImageAttachment>,
+    out: &mut Vec<UserPart>,
+) {
+    let body = incoming::append_suffix(&raw[span.body_start..span.body_end], suffix);
+    if span.origin == InputOrigin::Engine {
+        if !body.trim().is_empty() {
+            let id = format!("session-notice-{}-{seq}-0", place.session_id);
+            out.push(UserPart::Work(WorkEvent {
+                seq,
+                part: Some(0),
+                title: notice::title(&body),
+                node: notice::session_engine_notice(id, &body),
+            }));
+        }
+        if !images.is_empty() {
+            let key = if body.trim().is_empty() {
+                seq.to_string()
+            } else {
+                format!("{seq}-images")
+            };
+            out.push(UserPart::Boundary(user_bubble(&key, "", images, None)));
+        }
+        return;
+    }
+    if !body.trim().is_empty() || !images.is_empty() {
+        out.push(UserPart::Boundary(incoming::render_span(
+            place,
+            &seq.to_string(),
+            &span.origin,
+            span.surface,
+            &body,
+            images,
         )));
     }
 }

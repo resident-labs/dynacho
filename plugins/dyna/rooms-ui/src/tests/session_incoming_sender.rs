@@ -430,3 +430,44 @@ async fn header_only_engine_and_empty_batch_spans_omit_empty_headers_while_singl
     assert!(raw.contains("\"id\":\"incoming-imgs-3\""));
     assert_eq!(raw.matches("\"user_bubble\"").count(), 1);
 }
+
+#[tokio::test]
+async fn single_engine_notice_keeps_attachment_suffix_without_owner_bubble() {
+    let stream: ProvStream = Arc::new(Mutex::new(Vec::new()));
+    let host = host_with_provenance(Arc::clone(&stream));
+    let (_, _, sid) = setup_worker(&host).await;
+
+    let with_text = "[Dyna] From the Dyna engine, as a system notice.\n\nJob j1 finished";
+    let with_text_raw = format!("{with_text}\n\n[Attachments: log.txt]");
+    let header_only = "[Dyna] From the Dyna engine, as a system notice.";
+    let header_only_raw = format!("{header_only}\n\n[Attachments: report.md]");
+    *host.session_events.lock().unwrap() = vec![
+        event(1, &sid, "user_message", json!({ "content": with_text_raw, "images": [sample_image()] })),
+        event(2, &sid, "user_message", json!({ "content": header_only_raw })),
+    ];
+    *stream.lock().unwrap() = vec![
+        (1, InputProvenance {
+            seq: 1,
+            prompt_bytes: with_text.len(),
+            spans: vec![InputSpan {
+                body_start: with_text.len() - "Job j1 finished".len(),
+                body_end: with_text.len(),
+                origin: InputOrigin::Engine,
+                surface: Surface::Engine,
+            }],
+        }),
+        (2, InputProvenance {
+            seq: 2,
+            prompt_bytes: header_only.len(),
+            spans: vec![empty_span(header_only.len(), InputOrigin::Engine, Surface::Engine)],
+        }),
+    ];
+
+    let raw = page(&host).await;
+    assert_eq!(raw.matches("[Attachments: log.txt]").count(), 1);
+    assert_eq!(raw.matches("[Attachments: report.md]").count(), 1);
+    assert!(raw.contains("\"title\":\"Engine · Job j1 finished\""));
+    assert!(raw.contains("\"value\":\"Engine · [Attachments: report.md]\""));
+    assert!(raw.contains("\"id\":\"user-imgs-1-images\""));
+    assert_eq!(raw.matches("\"user_bubble\"").count(), 1);
+}
