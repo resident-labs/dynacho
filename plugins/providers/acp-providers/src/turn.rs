@@ -289,13 +289,12 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     };
     let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     if startup.cancelled() {
-        if let Some(launched) = state.supervisor.remove(input.session_id) {
+        if is_new
+            && let Some(launched) = state.supervisor.remove(input.session_id)
+        {
             let _ = launched.client.kill().await;
         }
-        return Err(PrepareTurnError::Refused(HostError::new(
-            "cancelled_before_start",
-            "The turn was cancelled before it started.",
-        )));
+        return Err(cancelled_before_start());
     }
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let base_prompt = if is_new
@@ -320,6 +319,13 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         context_messages,
         startup_cancelled: startup.cancelled_flag(),
     })
+}
+
+fn cancelled_before_start() -> PrepareTurnError {
+    PrepareTurnError::Refused(HostError::new(
+        "cancelled_before_start",
+        "The turn was cancelled before it started.",
+    ))
 }
 
 fn prefix_prompt(base: &str, messages: &[PreModelMessage]) -> (String, Vec<String>) {

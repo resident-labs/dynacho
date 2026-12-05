@@ -6,6 +6,7 @@ mod activity;
 mod api;
 mod attachments;
 mod claim;
+mod closed_turn;
 mod commands;
 mod fold;
 mod forward;

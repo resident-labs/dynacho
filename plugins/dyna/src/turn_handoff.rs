@@ -26,12 +26,18 @@ pub(crate) enum WakeAction {
         step_budget: Option<u32>,
     },
 }
-pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
+pub(crate) struct PreparedTurn {
+    pub step_budget: Option<u32>,
+    pub deferred_pre_dispatch: bool,
+    request: Option<Result<(RunTurnReq, Option<ExpectedInput>), HostError>>,
+}
+
+pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     action: WakeAction,
     has_box: bool,
-) -> (String, Option<u32>, Result<TurnRes, HostError>, bool) {
+) -> PreparedTurn {
     match action {
         WakeAction::Start {
             turn_id,
@@ -42,7 +48,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
             provenance,
             ..
         } => {
-            let prepared = prepare_input(
+            let request = prepare_input(
                 host,
                 session_id,
                 &turn_id,
@@ -56,32 +62,43 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
                 },
             )
             .await;
-            match prepared {
-                Ok((request, expected)) => {
-                    let result = execute_run_turn(host, &request).await;
-                    let _ = handoff_log::reconcile(host, session_id).await;
-                    if let Some(expected) = expected {
-                        input_provenance::record_if_matched(host, session_id, &expected).await;
-                    }
-                    (turn_id, step_budget, result, false)
-                }
-                Err(error) => {
-                    let deferred = error.code == "account_switch";
-                    (turn_id, step_budget, Err(error), deferred)
-                }
+            let deferred_pre_dispatch = request
+                .as_ref()
+                .is_err_and(|error| error.code == "account_switch");
+            PreparedTurn {
+                step_budget,
+                deferred_pre_dispatch,
+                request: Some(request),
             }
         }
-        WakeAction::Resume {
-            turn_id,
+        WakeAction::Resume { step_budget, .. } => PreparedTurn {
             step_budget,
-        } => {
+            deferred_pre_dispatch: false,
+            request: None,
+        },
+    }
+}
+
+impl PreparedTurn {
+    pub(crate) async fn run<H: Host + ?Sized>(
+        self,
+        host: &H,
+        session_id: &str,
+    ) -> Result<TurnRes, HostError> {
+        let Some(request) = self.request else {
             let req = ResumeReq {
                 session_id: session_id.to_owned(),
-                step_budget,
+                step_budget: self.step_budget,
             };
-            let res = execute_resume_turn(host, &req).await;
-            (turn_id, step_budget, res, false)
+            return execute_resume_turn(host, &req).await;
+        };
+        let (request, expected) = request?;
+        let result = execute_run_turn(host, &request).await;
+        let _ = handoff_log::reconcile(host, session_id).await;
+        if let Some(expected) = expected {
+            input_provenance::record_if_matched(host, session_id, &expected).await;
         }
+        result
     }
 }
 

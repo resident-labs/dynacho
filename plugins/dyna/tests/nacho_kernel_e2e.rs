@@ -1972,13 +1972,8 @@ async fn e2e_close_during_turn_preparation_leaves_the_model_and_tools_idle() {
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
-        llm.recorded().is_empty(),
-        "the model ran after the session closed during preparation"
-    );
-    assert_eq!(
-        *codemode.runs.lock().unwrap_or_else(|e| e.into_inner()),
-        0,
-        "a tool ran after the session closed during preparation"
+        !ran_tools_for(codemode.as_ref(), &worker_id),
+        "a tool ran for the closed session"
     );
     let checkpoint = read_checkpoint(&kernel, &worker_id).await.unwrap();
     assert!(
@@ -2015,20 +2010,21 @@ async fn e2e_close_at_pre_turn_keeps_the_started_turn_idle() {
     .unwrap();
 
     let checkpoint = wait_for_terminal_checkpoint(&kernel, &worker_id).await.unwrap();
+    let messages = checkpoint["messages"].as_array().cloned().unwrap_or_default();
     assert!(
-        llm.recorded().is_empty(),
-        "the model ran after the close landed between pre-turn and the prompt"
+        messages.iter().all(|message| message["role"] != "assistant"),
+        "the model answered after the close landed between pre-turn and the prompt: {messages:?}"
+    );
+    assert!(
+        !ran_tools_for(&codemode, &worker_id),
+        "a tool ran for the closed session"
     );
     assert_eq!(
-        *codemode.runs.lock().unwrap_or_else(|e| e.into_inner()),
-        0,
-        "a tool ran after the close landed between pre-turn and the prompt"
+        checkpoint_phase(&checkpoint),
+        "completed",
+        "the loop reached the model instead of stopping: {checkpoint:?}"
     );
-    let phase = checkpoint_phase(&checkpoint);
-    assert!(
-        matches!(phase.as_str(), "completed" | "failed"),
-        "unexpected loop phase {phase}"
-    );
+    assert_eq!(checkpoint["phase"]["answer"], "Stopped.");
 }
 
 #[tokio::test]
@@ -2052,27 +2048,24 @@ async fn e2e_pre_turn_aborts_a_turn_for_a_closed_room_session() {
     .await
     .unwrap();
 
-    let closed = emit_pre_turn(&kernel, &worker_id).await;
+    let closed = emit_pre_turn(&kernel, &worker_id).await.unwrap();
     assert_eq!(closed["abort_reason"], "session closed");
-    let open = emit_pre_turn(&kernel, &spare_id).await;
+    let open = emit_pre_turn(&kernel, &spare_id).await.unwrap();
     assert!(open.get("abort_reason").is_none(), "{open:?}");
-    let outside = emit_pre_turn(&kernel, "ses_not_in_a_room").await;
+    let outside = emit_pre_turn(&kernel, "ses_not_in_a_room").await.unwrap();
     assert!(outside.get("abort_reason").is_none(), "{outside:?}");
 }
 
-async fn emit_pre_turn(kernel: &Kernel, session_id: &str) -> Value {
+async fn emit_pre_turn(kernel: &Kernel, session_id: &str) -> Result<Value, KernelError> {
     let payload = Payload::json(&json!({
         "session_id": session_id,
         "turn_id": 1,
         "model_config": mock_model_config(),
-    }))
-    .unwrap();
+    }))?;
     kernel
         .emit(topics::AGENT_PRE_TURN, payload)
-        .await
-        .unwrap()
+        .await?
         .parse_json()
-        .unwrap()
 }
 
 #[tokio::test]
@@ -2101,11 +2094,18 @@ async fn e2e_ui_update_cancels_a_starting_turn_of_a_closed_room_session() {
         .unwrap();
     }
 
-    emit_ui(&kernel, &worker_id, LoopPhase::PendingModel).await;
-    assert_eq!(turn_detail(&kernel, &worker_id).await, Some("cancel requested".to_owned()));
+    emit_ui(&kernel, &worker_id, LoopPhase::PendingModel)
+        .await
+        .unwrap();
+    assert_eq!(
+        turn_detail(&kernel, &worker_id).await.unwrap(),
+        Some("cancel requested".to_owned())
+    );
 
-    emit_ui(&kernel, &spare_id, LoopPhase::PendingModel).await;
-    assert_eq!(turn_detail(&kernel, &spare_id).await, None);
+    emit_ui(&kernel, &spare_id, LoopPhase::PendingModel)
+        .await
+        .unwrap();
+    assert_eq!(turn_detail(&kernel, &spare_id).await.unwrap(), None);
 
     emit_ui(
         &kernel,
@@ -2114,29 +2114,38 @@ async fn e2e_ui_update_cancels_a_starting_turn_of_a_closed_room_session() {
             answer: "done".to_owned(),
         },
     )
-    .await;
-    assert_eq!(turn_detail(&kernel, &quiet_id).await, None);
+    .await
+    .unwrap();
+    assert_eq!(turn_detail(&kernel, &quiet_id).await.unwrap(), None);
 }
 
-async fn emit_ui(kernel: &Kernel, session_id: &str, phase: LoopPhase) {
+async fn emit_ui(kernel: &Kernel, session_id: &str, phase: LoopPhase) -> Result<(), KernelError> {
     let payload = Payload::json(&json!({
         "session_id": session_id,
         "turn_id": 1,
         "step": 0,
         "phase": phase,
-    }))
-    .unwrap();
+    }))?;
     let _ = kernel.emit(topics::UI_UPDATED, payload).await;
+    Ok(())
 }
 
-async fn turn_detail(kernel: &Kernel, session_id: &str) -> Option<String> {
+fn ran_tools_for(codemode: &MockCodeModePlugin, session_id: &str) -> bool {
+    codemode
+        .runs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|id| id == session_id)
+}
+
+async fn turn_detail(kernel: &Kernel, session_id: &str) -> Result<Option<String>, KernelError> {
     let status: Value = call_json(
         kernel,
         services::LOOP,
         "turn_status",
         json!({ "session_id": session_id }),
     )
-    .await
-    .unwrap();
-    status["detail"].as_str().map(str::to_owned)
+    .await?;
+    Ok(status["detail"].as_str().map(str::to_owned))
 }

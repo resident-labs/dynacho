@@ -222,7 +222,7 @@ impl PluginInstance for MockLlmPlugin {
 pub struct MockCodeModePlugin {
     pub entered: Option<Arc<Notify>>,
     pub release: Option<Arc<Notify>>,
-    pub runs: Mutex<usize>,
+    pub runs: Mutex<Vec<String>>,
 }
 
 impl PluginInstance for MockCodeModePlugin {
@@ -246,7 +246,7 @@ impl PluginInstance for MockCodeModePlugin {
         &'a self,
         _service: &'a str,
         method: &'a str,
-        _input: Payload,
+        input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         let entered = self.entered.clone();
         let release = self.release.clone();
@@ -259,7 +259,11 @@ impl PluginInstance for MockCodeModePlugin {
                     parameters: json!({"type": "object"}),
                 }),
                 "run" => {
-                    *runs.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                    if let Ok(value) = input.parse_json::<Value>() {
+                        runs.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(value["session_id"].as_str().unwrap_or_default().to_owned());
+                    }
                     if let Some(notify) = entered {
                         notify.notify_one();
                     }

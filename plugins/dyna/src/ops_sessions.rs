@@ -472,7 +472,7 @@ fn close_runtime_session(
     (dropped.dropped_count, dropped.notify)
 }
 
-async fn cancel_closed_turns<H: Host + ?Sized>(host: &H, turns: &[SessionId]) {
+pub(crate) async fn cancel_closed_turns<H: Host + ?Sized>(host: &H, turns: &[SessionId]) {
     for id in turns {
         let req = CancelTurnReq {
             session_id: id.clone(),

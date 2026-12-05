@@ -5,7 +5,7 @@ use dyna_session_contracts::{
     AcpToolAdmission, BoxedToolCall, JobWait, TOPIC_ACP_TOOL_ADMISSION, TOPIC_BOXED_TOOL_CALL,
     TOPIC_JOB_WAIT,
 };
-use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::agent::{PreModelPayload, PreTurnPayload};
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -139,6 +139,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_INBOX)?;
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
+            let _ = ctx.intercept(topics::AGENT_PRE_TURN, 0)?;
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
             let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
@@ -146,6 +147,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
+            let _ = ctx.subscribe(topics::UI_UPDATED)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -212,7 +214,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
         Box::pin(async move {
             let interested = matches!(
                 topic,
-                TOPIC_ROOMS_TICK | TOPIC_ROOMS_BATCH | TOPIC_SESSION_CLOSED | TOPIC_ACCOUNT_SWITCH
+                TOPIC_ROOMS_TICK
+                    | TOPIC_ROOMS_BATCH
+                    | TOPIC_SESSION_CLOSED
+                    | TOPIC_ACCOUNT_SWITCH
+                    | topics::UI_UPDATED
             );
             if !interested {
                 return Ok(());
@@ -238,6 +244,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
                         wake::on_batch_wake(&host, value);
+                    }
+                }
+                topics::UI_UPDATED => {
+                    if let Ok(value) = data.parse_json() {
+                        crate::closed_turn::cancel_starting_turn(&host, &value).await;
                     }
                 }
                 _ => wake::on_tick(&state, &host).await,
@@ -280,6 +291,14 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     .await
                     .map_err(kernel_error)?;
                 return Ok(InterceptOutcome::Halt(Payload::json(&event)?));
+            }
+            if topic == topics::AGENT_PRE_TURN {
+                let mut payload: PreTurnPayload = data.parse_json()?;
+                if crate::closed_turn::is_closed_room_session(&host, &payload.session_id).await {
+                    payload.abort_reason = Some("session closed".to_owned());
+                    return Ok(InterceptOutcome::Halt(Payload::json(&payload)?));
+                }
+                return Ok(InterceptOutcome::Pass(data));
             }
             if topic != topics::AGENT_PRE_MODEL {
                 return Ok(InterceptOutcome::Pass(data));

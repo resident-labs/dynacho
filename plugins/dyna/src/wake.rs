@@ -20,7 +20,7 @@ use crate::manifest::{
     TOPIC_SESSION_TURN_SETTLED,
 };
 use crate::models::{
-    ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
+    ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
 use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp;
@@ -28,7 +28,7 @@ use crate::store::{
     self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids,
     get_tree_for_room, put_kv, room_key, sess_key,
 };
-use crate::turn_handoff::{WakeAction, execute_resume_turn, run_initial_slice};
+use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn};
 use crate::turn_settlement::{self, PendingSettlement};
 pub(crate) use crate::waiting::compute_waits;
 use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
@@ -78,6 +78,38 @@ fn executor_key(session_id: &str) -> String {
     format!("wake_executor/{session_id}")
 }
 
+struct ClaimCheck<'a> {
+    ids: (&'a str, &'a str),
+    turn_id: &'a str,
+    resumed: bool,
+}
+
+async fn gate_claim<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    claim: &ClaimCheck<'_>,
+    direct_steers: &mut Vec<SteerItem>,
+) -> Result<bool, HostError> {
+    match turn_still_claimed(state, host, claim.ids, claim.turn_id).await {
+        Ok(claimed) => Ok(claimed),
+        Err(error) if claim.resumed => Err(error),
+        Err(error) => {
+            let mut pending = PendingSettlement::failed(error.message);
+            pending.input_recorded = false;
+            pending.deferred_pre_dispatch = true;
+            pending.retry_steers = std::mem::take(direct_steers);
+            turn_settlement::settle(
+                state,
+                host,
+                (claim.ids.0, claim.ids.1, claim.turn_id),
+                pending,
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
 async fn run_claimed_turn<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -86,7 +118,12 @@ async fn run_claimed_turn<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
+    let turn_id = turn_id.clone();
     let resumed = matches!(&action, WakeAction::Resume { .. });
+    let mut direct_steers = match &mut action {
+        WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
+        WakeAction::Resume { .. } => Vec::new(),
+    };
     let has_box = match crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
         .await
     {
@@ -95,21 +132,27 @@ async fn run_claimed_turn<H: Host + ?Sized>(
             let mut pending = PendingSettlement::failed(error.message);
             pending.input_recorded = resumed;
             pending.deferred_pre_dispatch = !resumed;
-            return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending)
+            return turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending)
                 .await;
         }
     };
-    if !turn_still_claimed(state, host, (room_id, session_id), turn_id).await? {
+    let ids = (room_id, session_id);
+    let claim = ClaimCheck {
+        ids,
+        turn_id: &turn_id,
+        resumed,
+    };
+    if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
-    let direct_steers = match &mut action {
-        WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
-        WakeAction::Resume { .. } => Vec::new(),
-    };
-    let (turn_id, step_budget, initial, deferred_pre_dispatch) =
-        run_initial_slice(host, session_id, action, has_box).await;
+    let prepared = prepare_turn(host, session_id, action, has_box).await;
+    if !gate_claim(state, host, &claim, &mut direct_steers).await? {
+        return Ok(());
+    }
+    let step_budget = prepared.step_budget;
+    let deferred_pre_dispatch = prepared.deferred_pre_dispatch;
+    let initial = prepared.run(host, session_id).await;
     let input_recorded = resumed || initial.is_ok();
-    let ids = (room_id, session_id);
     let Some(mut pending) =
         drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?
     else {
