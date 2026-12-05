@@ -599,6 +599,53 @@ async fn an_owner_cooldown_is_not_cancelled_by_a_free_alternate() {
 }
 
 #[tokio::test]
+async fn an_owner_cooldown_with_a_timed_spend_beats_a_ready_alternate() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    cool(&host, "a1", "s1", 5_000).await;
+    refuse(&host, "a1", Some("s1"), Some(7_200)).await;
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert!(matches!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota { retry_at_ms }
+            if retry_at_ms > now_unix_secs().saturating_mul(1000)
+                && retry_at_ms < limit_retry_at_ms(&plugin, "a1")
+    ));
+}
+
+#[tokio::test]
+async fn an_owner_cooldown_with_an_undated_spend_beats_a_ready_alternate() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    cool(&host, "a1", "s1", 5_000).await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert!(matches!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota { retry_at_ms }
+            if retry_at_ms > now_unix_secs().saturating_mul(1000)
+    ));
+}
+
+#[tokio::test]
 async fn a_spent_owner_wakes_at_an_earlier_alternate_reset() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;
