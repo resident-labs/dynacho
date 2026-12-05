@@ -1,4 +1,5 @@
 use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, SESSION_BINDING, SessionBindingRes};
+use dyna_acp_providers::agy::PROVIDER_ID;
 
 use super::*;
 
@@ -11,7 +12,7 @@ const NARROW: &str = "Now run only through the admitted CLI tool.";
 const ORDINARY: &str = "Now bring back the ordinary CLI tools.";
 
 async fn configure_cli(mounted: &Mounted, enabled: Option<bool>) -> TestResult {
-    let mut profile = json!({"name":"boxed", "provider":"antigravity", "model":"gemini-3-pro"});
+    let mut profile = json!({"name":"boxed", "provider":PROVIDER_ID, "model":"gemini-3-pro"});
     if let Some(enabled) = enabled {
         profile["codemode_only"] = json!(enabled);
     }
@@ -39,7 +40,7 @@ async fn mount_cli(
 
 async fn add_account(mounted: &Mounted, id: &str) -> TestResult {
     write_account(mounted, UPSERT_ACCOUNT, json!({
-        "id":id, "provider_id":"antigravity", "label":"ACP fixture", "identity":format!("{id}@local.test"), "state":"active"
+        "id":id, "provider_id":PROVIDER_ID, "label":"ACP fixture", "identity":format!("{id}@local.test"), "state":"active"
     })).await
 }
 
@@ -254,7 +255,12 @@ fn assert_handoff_prompts(prompts: &[Value]) -> TestResult {
             .ok_or("missing handoff")?;
         assert!(context.contains("Provider context handoff."));
         assert!(context.contains(HISTORY));
-        assert_eq!(current, input);
+        let (source, body) = current.split_once("\n\n").ok_or("missing DM source")?;
+        assert_eq!(
+            source,
+            "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM."
+        );
+        assert_eq!(body, input);
         assert_eq!(text.matches(input).count(), 1);
     }
     Ok(())
