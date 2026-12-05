@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use dyna_accounts_contracts::{AccountState, BalanceState};
 
-use super::rank::{quota_window_applies, reading_is_fresh};
+use super::rank::{
+    QuotaHealth, RoutingPolicy, compute_rank, quota_window_applies, reading_is_fresh,
+};
 use super::{
     QuotaError, QuotaRouter, QuotaState, Recheck, active_cooldown_remaining_ms,
     persisted_limit_until,
@@ -56,11 +58,12 @@ pub(crate) fn account_evidence(
     }
     let state = router.state.read().map_err(|_| QuotaError::LockPoisoned)?;
     let block = pool_block(&router.store, &state, &account, model, now_ms)?;
-    Ok(if block.undated {
-        None
-    } else {
-        block.deadline_ms
-    })
+    if block.undated {
+        return Ok(None);
+    }
+    Ok(block
+        .deadline_ms
+        .or_else(|| rank_recovery_ms(&state, &account, model, now_ms)))
 }
 
 pub(crate) fn pool_evidence(
@@ -110,11 +113,33 @@ pub(crate) fn alternative_deadline(
         if block.undated {
             continue;
         }
-        if let Some(deadline) = block.deadline_ms {
+        if let Some(deadline) = block
+            .deadline_ms
+            .or_else(|| rank_recovery_ms(&state, account, model, now_ms))
+        {
             earliest = Some(earliest.map_or(deadline, |held| held.min(deadline)));
         }
     }
     Ok(earliest)
+}
+
+fn rank_recovery_ms(
+    state: &QuotaState,
+    account: &AccountRecord,
+    model: &str,
+    now_ms: i64,
+) -> Option<i64> {
+    let rank = compute_rank(
+        state.readings.get(&account.id),
+        model,
+        now_ms / 1000,
+        RoutingPolicy::failover(),
+    );
+    if rank.health == QuotaHealth::Spent {
+        rank.recovers_at.map(|reset| reset.saturating_mul(1000))
+    } else {
+        None
+    }
 }
 
 fn pool_block(

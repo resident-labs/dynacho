@@ -104,10 +104,29 @@ async fn publish_reading(
     used_percent: f64,
     reset_at: Option<i64>,
 ) {
+    publish_reading_at(
+        host,
+        plugin,
+        account_id,
+        used_percent,
+        reset_at,
+        now_unix_secs(),
+    )
+    .await;
+}
+
+async fn publish_reading_at(
+    host: &TestHost,
+    plugin: &DynaAccountsPlugin,
+    account_id: &str,
+    used_percent: f64,
+    reset_at: Option<i64>,
+    observed_at: i64,
+) {
     let req = PublishReadingReq {
         account_id: account_id.to_owned(),
         reading: QuotaReading {
-            observed_at: now_unix_secs(),
+            observed_at,
             windows: vec![QuotaWindow {
                 model: None,
                 window_secs: 604_800,
@@ -695,6 +714,29 @@ async fn a_pool_cooldown_with_a_dated_spend_waits_for_the_later_reset() {
 }
 
 #[tokio::test]
+async fn a_stale_current_spend_defers_at_its_dated_reset() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("dyna.model-pool", handoff_provider())
+        .await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    let now = now_unix_secs();
+    let reset_at = now + 3_600;
+    publish_reading_at(&host, &plugin, "a1", 100.0, Some(reset_at), now - 1_200).await;
+
+    let mut req = request("s1");
+    req.previous_account_id = Some("a1".to_owned());
+    req.continuing = true;
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: reset_at.saturating_mul(1000)
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_spent_owner_wakes_at_an_earlier_alternate_reset() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;
@@ -802,6 +844,9 @@ enum ExpectAcquire {
         code: &'static str,
         retry_ms: Option<u64>,
     },
+    UnavailableTimed {
+        code: &'static str,
+    },
     #[default]
     Any,
 }
@@ -820,6 +865,7 @@ struct Fixture {
     limits: &'static [(&'static str, u64)],
     cooldowns: &'static [(&'static str, u64)],
     undated: &'static [&'static str],
+    aged_spent: &'static [(&'static str, i64)],
     pin: Option<&'static str>,
     previous: Option<&'static str>,
     requested: Option<&'static str>,
@@ -839,6 +885,7 @@ impl Default for Fixture {
             limits: &[],
             cooldowns: &[],
             undated: &[],
+            aged_spent: &[],
             pin: None,
             previous: None,
             requested: None,
@@ -887,6 +934,14 @@ fn acquire_matches(expected: &ExpectAcquire, actual: &AcquireAccountRes) -> bool
                 ..
             },
         ) => actual_code.as_str() == *code && retry_after_ms == retry_ms,
+        (
+            ExpectAcquire::UnavailableTimed { code },
+            AcquireAccountRes::Unavailable {
+                code: actual_code,
+                retry_after_ms,
+                ..
+            },
+        ) => actual_code.as_str() == *code && retry_after_ms.is_some(),
         _ => false,
     }
 }
@@ -976,6 +1031,11 @@ async fn prepare_signals(
     }
     for id in fixture.undated {
         publish_reading(host, plugin, id, 100.0, None).await;
+    }
+    for &(id, age_secs) in fixture.aged_spent {
+        let observed_at = now_unix_secs() - age_secs;
+        publish_reading_at(host, plugin, id, 100.0, Some(now_unix_secs() + 3_600), observed_at)
+            .await;
     }
 }
 
@@ -1112,6 +1172,18 @@ fn continuing_fixtures() -> Vec<Fixture> {
             start: ExpectStart::TimedAboveNow,
             ..Fixture::default()
         },
+        Fixture {
+            name: "stale spent owner",
+            handoff: true,
+            previous: Some("a1"),
+            continuing: true,
+            aged_spent: &[("a1", 1_200)],
+            acquire: ExpectAcquire::UnavailableTimed {
+                code: "quota_spent",
+            },
+            start: ExpectStart::TimedAboveNow,
+            ..Fixture::default()
+        },
     ]
 }
 
@@ -1158,6 +1230,14 @@ fn pin_fixtures() -> Vec<Fixture> {
             name: "legacy missing explicit pin bypasses acquire",
             requested: Some("gone"),
             acquire: ExpectAcquire::Use("a1"),
+            ..Fixture::default()
+        },
+        Fixture {
+            name: "legacy pin stale spent",
+            requested: Some("a1"),
+            aged_spent: &[("a1", 1_200)],
+            acquire: ExpectAcquire::Use("a1"),
+            start: ExpectStart::TimedAboveNow,
             ..Fixture::default()
         },
     ]
