@@ -39,7 +39,11 @@ async fn a_post_cannot_append_a_feed_entry_after_close_commits() {
 
     let barrier = host.barrier(&format!("{}.log_append", services::STORAGE));
     let close_mark = format!("emit:{TOPIC_SESSION_CLOSED}");
-    let post = ops::post_message(&state, &host, session_post(&room_id, &worker_id, "late news"));
+    let post = ops::post_message(
+        &state,
+        &host,
+        session_post(&room_id, &worker_id, "late news"),
+    );
     let close = owner_call(
         &state,
         &host,
@@ -172,6 +176,45 @@ async fn a_start_cannot_create_a_child_under_a_parent_closed_before_commit() {
     assert!(
         !start_res.ok,
         "a start from a closed session must be refused: {start_res:?}"
+    );
+    assert_eq!(start_res.summary, "error [parent_closed]");
+    let tree = store::get_tree(&host, &room_id).await.unwrap().unwrap();
+    assert!(tree.sessions.values().all(|s| s.name != "late"));
+}
+
+#[tokio::test]
+async fn a_start_with_an_empty_parent_cannot_create_a_child_under_a_closed_caller() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    let lead = start_child(&state, &host, &room_id, "lead", &root_id).await;
+    let lead_id = lead.session.id.clone();
+    let barrier = host.barrier(&format!("topic:{}", crate::profile::TOPIC_PROFILES_LOOKUP));
+
+    let start = tool_call(
+        &state,
+        &host,
+        &lead_id,
+        "session",
+        json!({ "action": "start", "name": "late", "profile": "test", "parent": "" }),
+    );
+    let (start_res, ()) = tokio::join!(start, async {
+        barrier.entered.notified().await;
+        let closed = owner_call(
+            &state,
+            &host,
+            "owner_close_session",
+            json!({ "room_id": &room_id, "session_id": &lead_id }),
+        )
+        .await;
+        assert!(closed.is_ok(), "close failed: {closed:?}");
+        barrier.release.notify_one();
+    });
+
+    assert!(
+        !start_res.ok,
+        "a start with an empty parent from a closed session must be refused: {start_res:?}"
     );
     assert_eq!(start_res.summary, "error [parent_closed]");
     let tree = store::get_tree(&host, &room_id).await.unwrap().unwrap();
