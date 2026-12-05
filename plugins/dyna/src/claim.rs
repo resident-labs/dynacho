@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input};
+use dyna_room::input_provenance::InputOrigin;
+use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
-use dyna_room::types::{Delivery, DeliveryState, ReplyKind};
+use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind};
 
 use crate::activity::ClaimedPost;
 use crate::host::{Host, HostError};
-use crate::models::{FeedEntry, RoomTree, SessionRuntime, SteerItem};
+use crate::models::{ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
 use crate::{resp, store};
 
 pub(crate) struct Claim<'a> {
@@ -65,10 +66,17 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             {
                 frame.reply = frame_reply(claim.tree, claim.viewer, owed);
             }
+            let (prompt, body_start, body_end) = render_input_with_body_span(&frame, &entry.post);
             items.push(SteerItem {
-                prompt: render_input(&frame, &entry.post),
+                prompt,
                 images: Vec::new(),
                 attachments: crate::attachments::entry_attachments(entry).to_vec(),
+                origin: Some(ClaimedOrigin {
+                    origin: entry_origin(claim.tree, entry),
+                    surface: delivery.surface,
+                    body_start,
+                    body_end,
+                }),
             });
             posts.push(ClaimedPost {
                 sender: frame.sender,
@@ -78,4 +86,36 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         }
     }
     Ok(ClaimedInputs { items, posts })
+}
+
+fn entry_origin(tree: &RoomTree, entry: &FeedEntry) -> InputOrigin {
+    if !entry.post.hook.is_empty() {
+        return InputOrigin::Subscription {
+            name: entry.post.hook.clone(),
+        };
+    }
+    if let Some(src) = &entry.post.source {
+        let room = if src.room_name.is_empty() {
+            src.room.clone()
+        } else {
+            src.room_name.clone()
+        };
+        return InputOrigin::Sibling {
+            room,
+            session_name: src.session_name.clone(),
+        };
+    }
+    match &entry.from {
+        Principal::Owner => InputOrigin::Owner,
+        Principal::Engine => InputOrigin::Engine,
+        Principal::Service { name } if name.is_empty() => InputOrigin::Engine,
+        Principal::Service { name } => InputOrigin::Service { name: name.clone() },
+        Principal::Session { session } => InputOrigin::Session {
+            session_id: session.clone(),
+            name: tree
+                .sessions
+                .get(session)
+                .map_or_else(|| session.clone(), |s| s.name.clone()),
+        },
+    }
 }

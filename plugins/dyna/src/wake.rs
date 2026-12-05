@@ -321,15 +321,40 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     rt.save(host).await?;
     drop(rt);
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
-    crate::activity::append(host, session_id, activity).await;
+    let anchor_seq = crate::activity::append(host, session_id, activity).await;
     let mut prompts = Vec::with_capacity(items.len());
+    let mut spans = Vec::with_capacity(items.len());
     let mut images = Vec::new();
     let mut attachments = Vec::new();
-    for item in items {
+    let mut offset = 0usize;
+    for (idx, item) in items.into_iter().enumerate() {
+        if idx > 0 {
+            offset += 2;
+        }
+        let item_len = item.prompt.len();
+        let span = match item.origin {
+            Some(claimed) => dyna_room::input_provenance::InputSpan {
+                body_start: offset + claimed.body_start,
+                body_end: offset + claimed.body_end,
+                origin: claimed.origin,
+                surface: claimed.surface,
+            },
+            None => dyna_room::input_provenance::InputSpan {
+                body_start: offset,
+                body_end: offset + item_len,
+                origin: dyna_room::input_provenance::InputOrigin::Unmarked,
+                surface: Surface::Dm,
+            },
+        };
+        spans.push(span);
+        offset += item_len;
         prompts.push(item.prompt);
         images.extend(item.images);
         attachments.extend(item.attachments);
     }
+    let provenance = anchor_seq
+        .filter(|_| !spans.is_empty())
+        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
     Ok(Some(WakeAction::Start {
         turn_id: turn_id.to_owned(),
         prompt: prompts.join("\n\n"),
@@ -337,6 +362,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         images,
         attachments,
         step_budget,
+        provenance,
     }))
 }
 

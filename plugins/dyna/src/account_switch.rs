@@ -225,6 +225,7 @@ async fn commit_switch<H: Host + ?Sized>(
                 prompt: "Continue where you left off.".to_owned(),
                 images: Vec::new(),
                 attachments: Vec::new(),
+                origin: None,
             },
         );
     }

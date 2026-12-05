@@ -402,6 +402,9 @@ async fn dispatch_satellite<H: Host + ?Sized>(
         "get_handoff_markers" => {
             encode(&crate::handoff_log::get_marks(host, decode(input)?).await?)
         }
+        "get_input_provenance" => {
+            encode(&crate::input_provenance::get_marks(host, decode(input)?).await?)
+        }
         _ => Err(HostError::new(
             "unknown_method",
             format!("unknown method {method}"),

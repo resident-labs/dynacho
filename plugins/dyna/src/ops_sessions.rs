@@ -612,6 +612,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
         prompt: req.text,
         images: Vec::new(),
         attachments: Vec::new(),
+        origin: None,
     });
     runtime.save(host).await?;
     Ok(SteerSessionRes {

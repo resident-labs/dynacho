@@ -104,12 +104,22 @@ impl PreModelDelivery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClaimedOrigin {
+    pub origin: dyna_room::input_provenance::InputOrigin,
+    pub surface: Surface,
+    pub body_start: usize,
+    pub body_end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SteerItem {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ClaimedOrigin>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

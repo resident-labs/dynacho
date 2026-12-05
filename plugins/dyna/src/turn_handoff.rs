@@ -6,6 +6,7 @@ use nacho_contracts::session::AppendEventReq;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json, call_void};
+use crate::input_provenance::{self, ExpectedInput, InitialProvenance};
 use crate::models::SteerItem;
 use crate::profile;
 use crate::{handoff_log, handoff_prepare};
@@ -18,6 +19,7 @@ pub(crate) enum WakeAction {
         images: Vec<ImageAttachment>,
         attachments: Vec<AttachmentRef>,
         step_budget: Option<u32>,
+        provenance: Option<InitialProvenance>,
     },
     Resume {
         turn_id: String,
@@ -37,9 +39,10 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
             images,
             attachments,
             step_budget,
+            provenance,
             ..
         } => {
-            let request = prepare_input(
+            let prepared = prepare_input(
                 host,
                 session_id,
                 &turn_id,
@@ -49,13 +52,17 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
                     attachments,
                     step_budget,
                     has_box,
+                    provenance,
                 },
             )
             .await;
-            match request {
-                Ok(request) => {
+            match prepared {
+                Ok((request, expected)) => {
                     let result = execute_run_turn(host, &request).await;
                     let _ = handoff_log::reconcile(host, session_id).await;
+                    if let Some(expected) = expected {
+                        input_provenance::record_if_matched(host, session_id, &expected).await;
+                    }
                     (turn_id, step_budget, result, false)
                 }
                 Err(error) => {
@@ -84,6 +91,7 @@ struct TurnInput {
     attachments: Vec<AttachmentRef>,
     step_budget: Option<u32>,
     has_box: bool,
+    provenance: Option<InitialProvenance>,
 }
 
 async fn prepare_input<H: Host + ?Sized>(
@@ -91,7 +99,7 @@ async fn prepare_input<H: Host + ?Sized>(
     session_id: &str,
     turn_id: &str,
     input: TurnInput,
-) -> Result<RunTurnReq, HostError> {
+) -> Result<(RunTurnReq, Option<ExpectedInput>), HostError> {
     handoff_log::reconcile(host, session_id).await?;
     let mut model = profile::turn_model(host, session_id).await?;
     if let Some(binding) = model.api_binding.as_mut() {
@@ -109,18 +117,24 @@ async fn prepare_input<H: Host + ?Sized>(
         supports_vision: model.supports_vision,
         context_window: model.context_window,
     };
-    if let Err(error) =
-        handoff_prepare::prepare(host, session_id, turn_id, model, &mut request).await
+    let prefix_bytes = match handoff_prepare::prepare(host, session_id, turn_id, model, &mut request)
+        .await
     {
-        let notice = AppendEventReq {
-            session_id: session_id.to_owned(),
-            kind: "error".to_owned(),
-            payload: json!({"role":"system", "content": error.message}),
-        };
-        let _ = call_void(host, services::SESSION, "append_event", &notice).await;
-        return Err(error);
-    }
-    Ok(request)
+        Ok(prefix_bytes) => prefix_bytes,
+        Err(error) => {
+            let notice = AppendEventReq {
+                session_id: session_id.to_owned(),
+                kind: "error".to_owned(),
+                payload: json!({"role":"system", "content": error.message}),
+            };
+            let _ = call_void(host, services::SESSION, "append_event", &notice).await;
+            return Err(error);
+        }
+    };
+    let expected = input
+        .provenance
+        .map(|initial| input_provenance::build_expected(initial, prefix_bytes, &request.prompt));
+    Ok((request, expected))
 }
 
 async fn execute_run_turn<H: Host + ?Sized>(
