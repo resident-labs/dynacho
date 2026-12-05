@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
-    ListModelsRes, ModelOption,
+    ListModelsRes, ModelOption, ProviderCapability,
 };
 use dyna_session_contracts::{
     ApiProfileBinding, GetNodeReq, METHOD_GET_NODE, ResolveProfileRes, SESSION_TREE,
@@ -70,9 +70,8 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
     name: &str,
 ) -> Result<ResolveProfileRes, HostError> {
     let profile = require(host, name.trim()).await?;
-    let runtime_id = require_account_provider(host, &profile.provider)
-        .await?
-        .runtime_id
+    let provider = require_account_provider(host, &profile.provider).await?;
+    let runtime_id = provider.runtime_id
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
     let (supports_vision, catalog_window) = catalog_caps(host, &profile).await;
@@ -106,6 +105,9 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         },
         supports_vision,
         context_window,
+        acp_codemode_only: profile.codemode_only
+            && runtime_id.is_some()
+            && provider.capabilities.contains(&ProviderCapability::CliCodemodeOnly),
         runtime_id,
         api_binding,
     })

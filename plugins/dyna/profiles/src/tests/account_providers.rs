@@ -79,6 +79,34 @@ fn resolve_returns_runtime_id_for_runtime_provider_and_omits_it_for_pool_provide
 }
 
 #[test]
+fn resolve_carries_the_cli_request_only_for_opted_in_capable_providers() {
+    let host = FakeHost::new();
+    let mut capable = provider("antigravity", "Antigravity", "orbit", Some("agent-cli"));
+    capable
+        .capabilities
+        .push(ProviderCapability::CliCodemodeOnly);
+    host.set_account_providers(vec![
+        capable,
+        provider("claude", "Claude", "sparkles", Some("agent-cli")),
+    ]);
+    create(&host, profile("default-cli", "antigravity", "mock"));
+    for (name, provider) in [("narrow-cli", "antigravity"), ("other-cli", "claude")] {
+        let mut data = profile(name, provider, "mock");
+        data["codemode_only"] = json!(true);
+        create(&host, data);
+    }
+    for (name, expected) in [
+        ("default-cli", false),
+        ("narrow-cli", true),
+        ("other-cli", false),
+    ] {
+        let resolved = call(&host, "resolve", json!({ "name": name })).unwrap();
+        assert_eq!(resolved["acp_codemode_only"], expected);
+        assert!(resolved.get("api_binding").is_none());
+    }
+}
+
+#[test]
 fn complete_refuses_runtime_backed_profile_without_calling_pool() {
     let host = FakeHost::new();
     seed_dynamic_providers(&host);

@@ -59,6 +59,8 @@ pub(crate) struct AdmittedTurn {
     pub loop_turn_id: u64,
     pub route_provider: String,
     pub route_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_direct_tool: Option<String>,
     pub delivery: Delivery,
     pub had_prefix: bool,
 }

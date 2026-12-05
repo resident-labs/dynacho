@@ -3,7 +3,9 @@
 use nacho_contracts::llm::ToolDef;
 use serde::{Deserialize, Serialize};
 
+mod acp;
 mod profiles;
+pub use acp::*;
 pub use profiles::*;
 
 pub const SESSION_INBOX: &str = "service.session_inbox";

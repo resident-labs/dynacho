@@ -358,6 +358,7 @@ async fn prepare_native_refusal(host: &FakeHost, sid: &str, reason: &str) {
             loop_turn_id: 8,
             route_provider: "old-cli".into(),
             route_model: "new".into(),
+            acp_direct_tool: None,
             delivery: Delivery::Pending,
             had_prefix: false,
         },

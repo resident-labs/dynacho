@@ -105,6 +105,7 @@ pub(super) async fn terminal_checkpoint(
             loop_turn_id,
             route_provider: "api".into(),
             route_model: "m".into(),
+            acp_direct_tool: None,
             delivery: HandoffDelivery::Pending,
             had_prefix: false,
         },
