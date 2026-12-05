@@ -367,6 +367,53 @@ async fn pending_cli_bearers_can_list_but_cannot_invoke_tools() {
 }
 
 #[tokio::test]
+async fn replacing_a_pending_registration_is_only_allowed_between_ordinary_launches() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    let vendor = &state.vendors[PROVIDER];
+    for (old, new) in [
+        (None, None),
+        (None, Some("code_exec")),
+        (Some("code_exec"), None),
+    ] {
+        let (old_servers, old_pending) = crate::mcp_launch::prepare(
+            &state,
+            &*host,
+            vendor,
+            (SID, old),
+            "older-credential".into(),
+        )
+        .await
+        .unwrap();
+        let replacement = crate::mcp_launch::prepare(
+            &state,
+            &*host,
+            vendor,
+            (SID, new),
+            "newer-credential".into(),
+        )
+        .await;
+        if old.is_none() && new.is_none() {
+            let (new_servers, new_pending) = replacement.unwrap();
+            drop(old_pending);
+            assert_eq!(rpc(&old_servers[0], "ping", Value::Null).await.0, 401);
+            assert_eq!(rpc(&new_servers[0], "ping", Value::Null).await.0, 200);
+            drop(new_pending);
+            assert_eq!(rpc(&new_servers[0], "ping", Value::Null).await.0, 401);
+        } else {
+            let Err(error) = replacement else {
+                panic!("narrow pending launch was replaced")
+            };
+            assert_eq!(error.code, "provider_in_flight");
+            assert_eq!(rpc(&old_servers[0], "ping", Value::Null).await.0, 200);
+            drop(old_pending);
+        }
+    }
+}
+
+#[tokio::test]
 async fn abandonment_write_failure_retires_the_bearer_and_prevents_live_reuse() {
     let host = Arc::new(FakeHost::new());
     let log = Arc::new(FakeAcpLog::default());

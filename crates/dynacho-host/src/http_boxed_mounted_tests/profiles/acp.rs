@@ -2,6 +2,8 @@ use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, SESSION_BINDING, SessionBin
 use dyna_acp_providers::agy::PROVIDER_ID;
 
 use super::*;
+#[path = "acp/forced_cancel.rs"]
+mod forced_cancel;
 
 const CLI: &str = include_str!("acp/fake-acp.sh");
 const ACCOUNT: &str = "acp-codemode-fixture";
