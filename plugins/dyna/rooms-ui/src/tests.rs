@@ -42,6 +42,7 @@ mod session_panel;
 mod session_post;
 mod session_profile;
 mod session_quiet_runs;
+mod session_quota_wait;
 mod session_stop;
 mod sessions_sidebar;
 mod ui;
