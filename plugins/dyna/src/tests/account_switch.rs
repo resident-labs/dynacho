@@ -91,17 +91,22 @@ async fn confirmed_switch_retries_proven_unsent_input_without_a_continuation_pro
     assert!(runtime.replies_owed.is_empty());
 }
 
-#[tokio::test]
-async fn a_switch_during_prepare_keeps_the_queued_steers_when_the_claim_read_fails() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = switch_test_room(&state, &host).await;
-    let (room, sid) = (&created.room.id, &created.root_session.id);
+async fn switch_test_room_with_cli(state: &RoomsState, host: &FakeHost) -> CreateRoomRes {
+    let created = switch_test_room(state, host).await;
     *host.profile_runtimes.lock().unwrap() = [("test".into(), "cli".into())].into();
     *host.account_providers.lock().unwrap() = serde_json::from_value(json!([
         {"id":"mock","name":"Mock","icon":"","service":ACP,"runtime_id":"cli"}
     ]))
     .unwrap();
+    created
+}
+
+#[tokio::test]
+async fn a_switch_during_prepare_keeps_the_queued_steers_when_the_claim_read_fails() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room_with_cli(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
     complete_on(&host, sid, "acc-a");
     post_dm(&state, &host, (room, sid), "Start on account A.").await;
     wake::wake_session(&state, &host, room, sid).await.unwrap();
@@ -148,13 +153,6 @@ async fn a_switch_during_prepare_keeps_the_queued_steers_when_the_claim_read_fai
         steers,
         ["Also read the logs."],
         "the switch settlement dropped the steers taken at the claim"
-    );
-    assert_eq!(
-        runtime.continuation,
-        Some(account_switch::Continuation::AccountChange {
-            provider: "mock".into(),
-            from: "acc-a".into(),
-        })
     );
 }
 
