@@ -32,7 +32,7 @@ mod usage_sync_tests;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dyna_accounts_contracts::ACCOUNTS_SERVICE;
+use dyna_accounts_contracts::{ACCOUNTS_SERVICE, ReservedAccountId};
 use nacho_contracts::llm::CompleteReq;
 use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
@@ -319,6 +319,7 @@ fn oauth_to_kernel_err(err: OAuthError) -> KernelError {
         OAuthError::AttemptNotFound(_) => "not_found",
         OAuthError::AttemptExpired => "expired",
         OAuthError::WrongAccount => "wrong_account",
+        OAuthError::ReservedAccountId(_) => ReservedAccountId::CODE,
         OAuthError::AttemptInactive
         | OAuthError::ReconnectUnavailable(_)
         | OAuthError::TooManyAttempts => "conflict",

@@ -489,6 +489,7 @@ fn store_to_kernel_err(err: StoreError) -> KernelError {
         StoreError::NotFound(_) => "not_found",
         StoreError::ProviderMismatch { .. } => "provider_mismatch",
         StoreError::StateConflict(_) => "state_conflict",
+        StoreError::ReservedAccountId(_) => contracts::ReservedAccountId::CODE,
         StoreError::Storage(_)
         | StoreError::Encode(_)
         | StoreError::NotMounted

@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq,
-    ListAccountsRes, UPSERT_ACCOUNT, UpsertAccountReq,
+    ListAccountsRes, ReservedAccountId, UPSERT_ACCOUNT, UpsertAccountReq,
+    validate_account_write_id,
 };
 use nacho_kernel::Payload;
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,9 @@ pub enum OAuthError {
 
     #[error("reconnect unavailable for account '{0}'")]
     ReconnectUnavailable(String),
+
+    #[error("{0} Sign in as a new account.")]
+    ReservedAccountId(#[from] ReservedAccountId),
 
     #[error("too many active sign-in attempts")]
     TooManyAttempts,
@@ -295,6 +299,7 @@ impl OAuthManager {
         now: i64,
     ) -> Result<String, OAuthError> {
         if let Some(account_id) = req.reconnect_account_id.as_deref() {
+            validate_account_write_id(account_id)?;
             let existing = self
                 .fetch_account_summary(account_id)
                 .await

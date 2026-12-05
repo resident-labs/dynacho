@@ -1,4 +1,6 @@
-use dyna_accounts_contracts::{AccountState, ImportAccountsReq, UpsertAccountReq};
+use dyna_accounts_contracts::{
+    AccountState, ImportAccountsReq, UpsertAccountReq, validate_account_write_id,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvPutReq};
 use nacho_kernel::Payload;
@@ -19,6 +21,7 @@ impl AccountStore {
         req: UpsertAccountReq,
         now: i64,
     ) -> Result<AccountRecord, StoreError> {
+        validate_account_write_id(&req.id)?;
         let created_at = self
             .get_account(&req.id)?
             .map_or(now, |existing| existing.created_at);
@@ -36,7 +39,7 @@ impl AccountStore {
         self.replace(record)
     }
 
-    pub async fn put_record(&self, record: AccountRecord) -> Result<AccountRecord, StoreError> {
+    async fn put_record(&self, record: AccountRecord) -> Result<AccountRecord, StoreError> {
         self.write_account(&record).await?;
         self.replace(record)
     }
@@ -217,6 +220,9 @@ impl AccountStore {
     }
 
     pub async fn import_accounts(&self, req: ImportAccountsReq) -> Result<(), StoreError> {
+        for entry in &req.accounts {
+            validate_account_write_id(&entry.id)?;
+        }
         for entry in req.accounts {
             let record = AccountRecord {
                 id: entry.id,

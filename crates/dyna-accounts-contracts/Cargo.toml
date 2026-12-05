@@ -6,6 +6,7 @@ license.workspace = true
 description = "Shared account-source contract types and service methods for Settings > Accounts and profile pickers."
 
 [dependencies]
+nacho-contracts = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

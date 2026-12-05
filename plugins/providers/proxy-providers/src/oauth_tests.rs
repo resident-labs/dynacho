@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use dyna_accounts_contracts::ReservedAccountId;
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -12,7 +14,7 @@ use crate::oauth::{
 };
 use crate::refresh::RefreshMode;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
-use crate::test_support::TestHost;
+use crate::test_support::{TestHost, seed_account};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError,
@@ -25,6 +27,7 @@ pub(crate) struct MockOAuthAdapter {
     access_token: String,
     refresh_token: String,
     exchange_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    started: AtomicBool,
     pub(crate) reject_first: AtomicBool,
 }
 
@@ -36,6 +39,7 @@ impl MockOAuthAdapter {
             access_token: "sk-ant-oat01-top-secret-access".to_owned(),
             refresh_token: "sk-ant-ort01-top-secret-refresh".to_owned(),
             exchange_gate: None,
+            started: AtomicBool::new(false),
             reject_first: AtomicBool::new(false),
         }
     }
@@ -65,6 +69,7 @@ impl VendorAdapter for MockOAuthAdapter {
         &'a self,
         req: StartOAuthReq,
     ) -> BoxFuture<'a, Result<StartOAuthRes, VendorError>> {
+        self.started.store(true, Ordering::SeqCst);
         Box::pin(async move {
             Ok(StartOAuthRes {
                 auth_url: format!(
@@ -278,6 +283,29 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
     let summary = host.accounts.get(&account_id).unwrap();
     assert_eq!(summary.state, AccountState::Active);
     assert_eq!(summary.label, "ChatGPT Work");
+}
+
+#[tokio::test]
+async fn oauth_reconnect_to_legacy_reserved_account_does_not_start_oauth() {
+    let host = TestHost::new().await;
+    let plugin = host.plugin(Vec::new()).await;
+    let store = plugin.store();
+    let oauth = OAuthManager::new(Arc::clone(store));
+    let identity = "legacy@example.test";
+    seed_account(&host, store, DEFAULT_ACCOUNT_ID, Vendor::Codex, identity).await;
+    let credentials = store.get_account(DEFAULT_ACCOUNT_ID).unwrap();
+    let adapter = MockOAuthAdapter::new(Vendor::Codex, identity);
+    let err = oauth
+        .start_sign_in(
+            start_req(Vendor::Codex, "", Some(DEFAULT_ACCOUNT_ID.to_owned())),
+            &adapter,
+            1_000,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, OAuthError::ReservedAccountId(ReservedAccountId));
+    assert!(!adapter.started.load(Ordering::SeqCst));
+    assert_eq!(store.get_account(DEFAULT_ACCOUNT_ID).unwrap(), credentials);
 }
 
 #[tokio::test]

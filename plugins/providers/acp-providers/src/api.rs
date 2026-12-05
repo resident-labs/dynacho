@@ -1,8 +1,9 @@
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountIdReq, LIST_MODELS, REGISTER_PROVIDER,
-    RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ResetAccountConversationReq, SESSION_BINDING,
-    SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
-    SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
+    RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ReservedAccountId,
+    ResetAccountConversationReq, SESSION_BINDING, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING,
+    SIGNIN_START, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
+    SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq, validate_account_write_id,
 };
 use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
@@ -159,6 +160,14 @@ async fn signin_start<H: Host + ?Sized>(
             format!("unknown provider '{}'", req.provider_id),
         )
     })?;
+    if let Some(account_id) = req.reconnect_account_id.as_deref() {
+        validate_account_write_id(account_id).map_err(|err| {
+            HostError::new(
+                ReservedAccountId::CODE,
+                format!("{err} Sign in as a new account."),
+            )
+        })?;
+    }
     let pending = vendor
         .signin_start(
             &state.data_dir,

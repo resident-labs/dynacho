@@ -512,6 +512,9 @@ async fn mount_fixture(
         file.plugins.agent_cli.vibe_binary = Some(binary);
     }
     let config = ResolvedConfig::resolve(&args, file, None)?;
+    if let Some(profile) = &profile {
+        profile.seed_storage(&config.nacho_db_path).await?;
+    }
     let host = DynachoHost::boot(&config).await?;
     let fixture = Arc::new(Fixture {
         workspace,
