@@ -1,5 +1,7 @@
+use std::path::Path;
+
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountIdReq, LIST_MODELS, REGISTER_PROVIDER,
+    ACCOUNT_DELETE_CREDENTIALS, DeleteAccountCredentialsReq, LIST_MODELS, REGISTER_PROVIDER,
     RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ReservedAccountId,
     ResetAccountConversationReq, SESSION_BINDING, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING,
     SIGNIN_START, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
@@ -137,9 +139,17 @@ async fn dispatch_accounts<H: Host + ?Sized>(
             encode(&SignInPendingRes { pending })
         }
         ACCOUNT_DELETE_CREDENTIALS => {
-            let req: AccountIdReq = decode(input)?;
-            accounts::delete_credentials(&state.vendors, &state.data_dir, &req.account_id);
-            usage_sync::remove_account(host, &req.account_id).await;
+            let req: DeleteAccountCredentialsReq = decode(input)?;
+            turn::vendor_for(state, &req.provider_id)?;
+            let account = Path::new(&req.account_id);
+            if account.file_name() != Some(account.as_os_str()) {
+                return Err(HostError::new(
+                    "invalid_account_id",
+                    "Account ID must be a single directory name.",
+                ));
+            }
+            let _ = std::fs::remove_dir_all(state.account_dir(&req.provider_id, &req.account_id));
+            usage_sync::remove_account(host, &req.provider_id, &req.account_id).await;
             Ok(json!({ "ok": true }))
         }
         other => Err(HostError::new(

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use dyna_accounts_contracts::ACCOUNT_DELETE_CREDENTIALS;
+use dyna_accounts_contracts::{ACCOUNT_DELETE_CREDENTIALS, DeleteAccountCredentialsReq};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
 
@@ -135,7 +135,11 @@ async fn add_key_and_delete_credentials_sync_to_model_usage() {
         .invoke_service(
             crate::SERVICE_NAME,
             ACCOUNT_DELETE_CREDENTIALS,
-            Payload::json(&json!({ "account_id": added.account_id })).unwrap(),
+            Payload::json(&DeleteAccountCredentialsReq {
+                provider_id: Vendor::OpenCodeGo.provider_id().to_owned(),
+                account_id: added.account_id.clone(),
+            })
+            .unwrap(),
         )
         .await
         .unwrap();

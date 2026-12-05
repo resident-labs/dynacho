@@ -139,7 +139,13 @@ async fn settings_actions_prefer_signin_and_remove() {
     let calls = vendor_svc.calls();
     assert!(calls.iter().any(|(m, _)| m == contracts::SIGNIN_START));
     assert!(calls.iter().any(|(m, _)| m == contracts::SIGNIN_CANCEL));
-    assert!(calls.iter().any(|(m, _)| m == contracts::ACCOUNT_DELETE_CREDENTIALS));
+    let (_, body) = calls
+        .into_iter()
+        .find(|(method, _)| method == contracts::ACCOUNT_DELETE_CREDENTIALS)
+        .unwrap();
+    let deletion: contracts::DeleteAccountCredentialsReq = serde_json::from_value(body).unwrap();
+    assert_eq!(deletion.account_id, "g1");
+    assert_eq!(deletion.provider_id, "opencode-go");
 }
 
 #[tokio::test]

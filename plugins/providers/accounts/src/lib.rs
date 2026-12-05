@@ -347,8 +347,9 @@ impl DynaAccountsPlugin {
         if let Some(provider) = self.registry.get(&account.provider_id)?
             && let Some(ctx) = self.ctx.get()
         {
-            let body = AccountIdReq {
-                account_id: account_id.to_owned(),
+            let body = contracts::DeleteAccountCredentialsReq {
+                provider_id: account.provider_id,
+                account_id: account.id,
             };
             if let Ok(payload) = Payload::json(&body) {
                 let _ = ctx

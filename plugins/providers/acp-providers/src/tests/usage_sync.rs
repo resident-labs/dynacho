@@ -27,7 +27,7 @@ use crate::usage_sync::{
     remove_account, sync_all_accounts, sync_all_vibe_accounts, sync_claude_summary,
     sync_vibe_summary, vibe_source_id,
 };
-use crate::vibe::VibeVendor;
+use crate::vibe::{PROVIDER_ID as VIBE_PROVIDER_ID, VibeVendor};
 use crate::vibe::budget::{
     VibeBudgetError, fetch_vibe_budget, parse_rfc3339_secs, parse_vibe_account,
 };
@@ -151,12 +151,14 @@ async fn vibe_usage_sync_falls_back_to_unsupported_when_binary_missing_and_remov
         "unsupported"
     );
 
-    remove_account(&host, "vibe_acct_1").await;
-    let calls = host.usage_calls.lock().unwrap().clone();
-    assert!(
-        calls
-            .iter()
-            .any(|(m, v)| m == "remove_source" && v["id"] == vibe_source_id("vibe_acct_1"))
+    remove_account(&host, VIBE_PROVIDER_ID, "vibe_acct_1").await;
+    let calls = host.usage_calls.lock().unwrap();
+    assert_eq!(
+        calls[2..],
+        [(
+            "remove_source".to_owned(),
+            json!({"id": vibe_source_id("vibe_acct_1")}),
+        )]
     );
 }
 
@@ -363,7 +365,7 @@ async fn usage_sync_silently_noops_when_model_usage_unmounted() {
         usage_calls: Mutex::new(Vec::new()),
     };
     sync_all_accounts(&state, &host).await;
-    remove_account(&host, "vibe_acct_1").await;
+    remove_account(&host, VIBE_PROVIDER_ID, "vibe_acct_1").await;
     assert!(host.usage_calls.lock().unwrap().is_empty());
 }
 

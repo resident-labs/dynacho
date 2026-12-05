@@ -82,13 +82,23 @@ pub(crate) async fn handle_refresh_requested<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn remove_account<H: Host + ?Sized>(host: &H, account_id: &str) {
-    for source_id in [vibe_source_id(account_id), claude_source_id(account_id)] {
-        let body = json!({ "id": source_id });
-        let _ = host
-            .call(MODEL_USAGE_SERVICE, "remove_source", body)
-            .await;
-    }
+pub(crate) async fn remove_account<H: Host + ?Sized>(
+    host: &H,
+    provider_id: &str,
+    account_id: &str,
+) {
+    let source_id = match provider_id {
+        VIBE_PROVIDER_ID => vibe_source_id(account_id),
+        CLAUDE_PROVIDER_ID => claude_source_id(account_id),
+        _ => return,
+    };
+    let _ = host
+        .call(
+            MODEL_USAGE_SERVICE,
+            "remove_source",
+            json!({ "id": source_id }),
+        )
+        .await;
 }
 
 pub(crate) async fn sync_all_vibe_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {

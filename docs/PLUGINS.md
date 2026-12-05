@@ -85,6 +85,10 @@ A boxed script can await the receipt from an ordinary gated tool call with `tool
 
 `resolve` and `dyna.profiles.lookup` include `api_binding` for API profiles only: the concrete provider ID, model, optional reasoning effort and default-off codemode-only setting, without credentials. Rooms uses this binding for admission, then calls `stage_api_turn` once for each serialized API turn start with `{ session_id, turn_id, binding, account_id }`. The account ID is the one already admitted for that binding. Pass the returned `model_config` unchanged to the loop. Its opaque model alias stays valid through parked resumes until the next API turn is staged for that session. A staged completion requires the admitted account and, when it streams, the matching session ID. A non-streaming summary can use the same pinned alias. Neither falls back to the live profile.
 
+### `account_delete_credentials` provider callback
+
+Accounts sends `{provider_id, account_id}` from the stored account to its registered provider service on removal. The ACP service requires a supported provider and a single account directory name. It removes only that provider's credential directory and usage source, if any. The proxy provider service continues to key credentials by account ID.
+
 ### `dyna.accounts.switch`
 
 For a switch caused by a reported loop outcome, Accounts forwards the optional `loop_turn_id` from `report_outcome`. Rooms only uses the event if it matches the current admitted Rooms turn and its failed loop checkpoint, including the provider and account. Pre-admission switches use the `acquire_account` result directly; notifications without a loop turn ID do not authorize recovery in Rooms.
