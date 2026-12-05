@@ -14,7 +14,7 @@ use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
     LogEntry, LogReadReq, LogReadRes,
 };
-use nacho_contracts::timer::ScheduleTimerReq;
+use nacho_contracts::timer::{CancelTimerReq, ScheduleTimerReq};
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
@@ -44,6 +44,9 @@ mod acp_admission;
 mod runtime_route;
 mod profiles;
 mod seams;
+mod quota_deferral;
+
+const AVAILABILITY_TOPIC: &str = "dyna.rooms.availability";
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
@@ -94,6 +97,11 @@ struct FakeHost {
     clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
+    timer_cancels: Mutex<Vec<String>>,
+    availability_replies: Mutex<VecDeque<Result<Value, HostError>>>,
+    availability_by_provider: Mutex<BTreeMap<String, Value>>,
+    availability_default: Mutex<Option<Value>>,
+    availability_requests: Mutex<Vec<Value>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     sandbox_ensures: Mutex<Vec<(String, String)>>,
     sandbox_not_ready: Mutex<bool>,
@@ -116,6 +124,94 @@ struct Barrier {
 impl FakeHost {
     fn set_now_ms(&self, ms: i64) {
         *self.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
+    }
+
+    fn push_availability(&self, reply: Value) {
+        self.availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Ok(reply));
+    }
+
+    fn fail_availability(&self, message: &str) {
+        self.availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Err(HostError::new("unavailable", message)));
+    }
+
+    fn set_availability(&self, provider_id: &str, reply: Value) {
+        self.availability_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(provider_id.to_owned(), reply);
+    }
+
+    fn set_availability_default(&self, reply: Value) {
+        *self
+            .availability_default
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(reply);
+    }
+
+    fn start_availability(&self, input: Value) -> Result<Value, HostError> {
+        self.availability_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input.clone());
+        if let Some(reply) = self
+            .availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        {
+            return reply;
+        }
+        let provider = input["provider_id"].as_str().unwrap_or_default().to_owned();
+        if let Some(reply) = self
+            .availability_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&provider)
+            .cloned()
+        {
+            return Ok(reply);
+        }
+        if let Some(reply) = self
+            .availability_default
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(reply);
+        }
+        Ok(json!({ "state": "not_deferred" }))
+    }
+
+    fn availability_asks(&self) -> Vec<Value> {
+        self.availability_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn availability_timers(&self) -> Vec<ScheduleTimerReq> {
+        self.timers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|timer| timer.topic == AVAILABILITY_TOPIC)
+            .cloned()
+            .collect()
+    }
+
+    fn cancel_timer(&self, input: Value) -> Result<Value, HostError> {
+        let req: CancelTimerReq = decode(input)?;
+        self.timer_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req.timer_id);
+        Ok(json!({ "cancelled": true }))
     }
 
     fn barrier(&self, key: &str) -> Arc<Barrier> {
@@ -188,6 +284,8 @@ impl FakeHost {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
             (services::TIMER, "schedule") => self.schedule_timer(input),
+            (services::TIMER, "cancel") => self.cancel_timer(input),
+            (services::TIMER, "cancel_owner") => Ok(json!({ "cancelled": 0 })),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -266,6 +364,9 @@ impl FakeHost {
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
             ) => Ok(json!({"providers": *self.account_providers.lock().unwrap()})),
+            (dyna_accounts_contracts::ACCOUNTS_SERVICE, "start_availability") => {
+                self.start_availability(input)
+            }
             (services::LOOP, "clear")
             | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
                 self.record_clear(service, input)
