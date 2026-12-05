@@ -178,7 +178,7 @@ async fn ordinary_acp_follow_up_after_forced_cancel_with_held_mcp() {
     );
     let stopped = next_settle(&mut rx).await;
     assert_eq!(stopped["session_id"], sid);
-    assert_eq!(stopped["final_text"], "Stopped.", "{stopped}");
+    assert_eq!(stopped["outcome"], "stopped", "{stopped}");
     let detached = native_binding(&host, sid).await;
     assert_eq!(detached.owner, accepted.owner);
     assert!(!detached.in_flight);
