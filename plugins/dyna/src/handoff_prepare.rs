@@ -34,24 +34,16 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     } else {
         SessionBindingRes::default()
     };
-    let target = if managed {
-        admit(
-            host,
-            &providers,
-            (previous.as_ref(), checkpoint.as_ref(), &native),
-            &profile,
-            (session_id, room_turn_id),
-        )
-        .await?
-    } else {
-        BoundModel {
-            provider: request.model_config.provider.clone(),
-            model: request.model_config.model.clone(),
-            account: request.model_config.account_id.clone().unwrap_or_default(),
-            reasoning: request.model_config.reasoning_effort,
-            runtime: None,
-        }
-    };
+    let target = resolve_target(
+        host,
+        managed,
+        &providers,
+        (previous.as_ref(), checkpoint.as_ref(), &native),
+        &profile,
+        (session_id, room_turn_id),
+        request,
+    )
+    .await?;
     let acp_direct_tool =
         crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
     let prefix_bytes = prepare_handoff(
@@ -79,6 +71,31 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     };
     handoff_state::save(host, session_id, &turn).await?;
     Ok(prefix_bytes)
+}
+
+async fn resolve_target<H: Host + ?Sized>(
+    host: &H,
+    managed: bool,
+    providers: &[AccountProvider],
+    state: (
+        Option<&AdmittedTurn>,
+        Option<&LoopCheckpoint>,
+        &SessionBindingRes,
+    ),
+    profile: &TurnModel,
+    ids: (&str, &str),
+    request: &RunTurnReq,
+) -> Result<BoundModel, HostError> {
+    if managed {
+        return admit(host, providers, state, profile, ids).await;
+    }
+    Ok(BoundModel {
+        provider: request.model_config.provider.clone(),
+        model: request.model_config.model.clone(),
+        account: request.model_config.account_id.clone().unwrap_or_default(),
+        reasoning: request.model_config.reasoning_effort,
+        runtime: None,
+    })
 }
 
 fn outgoing<'a>(

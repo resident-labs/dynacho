@@ -322,6 +322,29 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     drop(rt);
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
     let anchor_seq = crate::activity::append(host, session_id, activity).await;
+    let (prompt, spans, images, attachments) = collect_turn_items(items);
+    let provenance = anchor_seq
+        .filter(|_| !spans.is_empty())
+        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
+    Ok(Some(WakeAction::Start {
+        turn_id: turn_id.to_owned(),
+        prompt,
+        direct_steers,
+        images,
+        attachments,
+        step_budget,
+        provenance,
+    }))
+}
+
+fn collect_turn_items(
+    items: Vec<crate::models::SteerItem>,
+) -> (
+    String,
+    Vec<dyna_room::input_provenance::InputSpan>,
+    Vec<nacho_contracts::llm::ImageAttachment>,
+    Vec<dyna_room::types::AttachmentRef>,
+) {
     let mut prompts = Vec::with_capacity(items.len());
     let mut spans = Vec::with_capacity(items.len());
     let mut images = Vec::new();
@@ -352,18 +375,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         images.extend(item.images);
         attachments.extend(item.attachments);
     }
-    let provenance = anchor_seq
-        .filter(|_| !spans.is_empty())
-        .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
-    Ok(Some(WakeAction::Start {
-        turn_id: turn_id.to_owned(),
-        prompt: prompts.join("\n\n"),
-        direct_steers,
-        images,
-        attachments,
-        step_budget,
-        provenance,
-    }))
+    (prompts.join("\n\n"), spans, images, attachments)
 }
 
 pub(crate) async fn settle_active_turn<H: Host + ?Sized>(

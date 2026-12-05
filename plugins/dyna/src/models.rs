@@ -122,6 +122,17 @@ pub(crate) struct SteerItem {
     pub origin: Option<ClaimedOrigin>,
 }
 
+impl SteerItem {
+    pub(crate) fn plain(prompt: String) -> Self {
+        Self {
+            prompt,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            origin: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PostReq {
     #[serde(default)]

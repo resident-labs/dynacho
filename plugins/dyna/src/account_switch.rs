@@ -219,15 +219,9 @@ async fn commit_switch<H: Host + ?Sized>(
     rt.value.last_activity_ms = host.now_ms();
     rt.value.continuation = Some(reason);
     if !retry_input {
-        rt.value.queued_steers.insert(
-            0,
-            SteerItem {
-                prompt: "Continue where you left off.".to_owned(),
-                images: Vec::new(),
-                attachments: Vec::new(),
-                origin: None,
-            },
-        );
+        rt.value
+            .queued_steers
+            .insert(0, SteerItem::plain("Continue where you left off.".to_owned()));
     }
     let paused_self = rt.value.paused;
     rt.save(host).await?;

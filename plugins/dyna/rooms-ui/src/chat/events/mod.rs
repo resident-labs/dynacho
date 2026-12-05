@@ -524,32 +524,42 @@ fn user_message_parts(
         push_marked_parts(place, event.seq, &raw, spans, suffix, images, &mut out);
         return out;
     }
-    let session_id = place.session_id;
+    push_unmarked_parts(place.session_id, event.seq, input, images, &mut out);
+    out
+}
+
+fn push_unmarked_parts(
+    session_id: &str,
+    seq: u64,
+    input: &str,
+    images: Vec<ImageAttachment>,
+    out: &mut Vec<UserPart>,
+) {
     let parts = parse_input(input);
     if let [part] = parts.as_slice()
         && !is_engine_part(part)
     {
         out.push(UserPart::Boundary(user_bubble(
-            &event.seq.to_string(),
+            &seq.to_string(),
             part.body,
             images,
             None,
         )));
-        return out;
+        return;
     }
     let had_parts = !parts.is_empty();
     for (idx, part) in parts.iter().enumerate() {
         if is_engine_part(part) {
-            let id = format!("session-notice-{session_id}-{}-{idx}", event.seq);
+            let id = format!("session-notice-{session_id}-{seq}-{idx}");
             out.push(UserPart::Work(WorkEvent {
-                seq: event.seq,
+                seq,
                 part: Some(idx),
                 title: notice::title(part.body),
                 node: notice::engine_notice(id, None, part.body),
             }));
         } else {
             out.push(UserPart::Boundary(user_bubble(
-                &format!("{}-{idx}", event.seq),
+                &format!("{seq}-{idx}"),
                 part.body,
                 Vec::new(),
                 None,
@@ -558,13 +568,12 @@ fn user_message_parts(
     }
     if !images.is_empty() {
         let key = if !had_parts {
-            event.seq.to_string()
+            seq.to_string()
         } else {
-            format!("{}-images", event.seq)
+            format!("{seq}-images")
         };
         out.push(UserPart::Boundary(user_bubble(&key, "", images, None)));
     }
-    out
 }
 
 fn push_marked_parts(
