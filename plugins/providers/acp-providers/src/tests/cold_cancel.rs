@@ -123,13 +123,17 @@ fn flush_test_log() -> Arc<FakeAcpLog> {
     log
 }
 
-fn prompt_count(log: &FakeAcpLog) -> usize {
+fn method_count(log: &FakeAcpLog, method: &str) -> usize {
     log.methods
         .lock()
         .unwrap()
         .iter()
-        .filter(|method| *method == "session/prompt")
+        .filter(|seen| *seen == method)
         .count()
+}
+
+fn prompt_count(log: &FakeAcpLog) -> usize {
+    method_count(log, "session/prompt")
 }
 
 async fn stop_twice_around_the_flush(
@@ -269,4 +273,36 @@ async fn a_cancel_during_a_warm_prepare_leaves_the_client_alive() {
     assert_eq!(res.answer, "Stopped.");
     assert_eq!(res.error, None);
     assert_eq!(prompt_count(&log), 1, "the cancelled turn sent a prompt");
+    assert_the_warm_client_serves_the_next_turn(&state, &host, &log, sid).await;
+}
+
+async fn assert_the_warm_client_serves_the_next_turn(
+    state: &AgentCliState,
+    host: &FakeHost,
+    log: &FakeAcpLog,
+    sid: &str,
+) {
+    let third: ExternalTurnRes = decode(
+        api::dispatch(state, host, "run_external_turn", turn_req(sid, 3))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(third.error, None);
+    assert_ne!(third.answer, "Stopped.");
+    assert_eq!(
+        prompt_count(log),
+        2,
+        "the turn after the cancelled prepare sent no prompt"
+    );
+    assert_eq!(
+        method_count(log, "session/new"),
+        1,
+        "the turn after the cancelled prepare relaunched the client"
+    );
+    assert_eq!(
+        method_count(log, "initialize"),
+        1,
+        "the turn after the cancelled prepare relaunched the client"
+    );
 }
