@@ -24,7 +24,7 @@ while IFS= read -r frame; do
         session/new|session/resume)
             server=$(printf '%s' "$frame" | jq -ec '.params.mcpServers | select(length == 1) | .[0]')
             url=$(printf '%s' "$server" | jq -er '.url')
-            case "$url" in
+            case "${url%%\?*}" in
                 http://127.0.0.1:*/mcp/*/sandbox) ;;
                 *) exit 1 ;;
             esac

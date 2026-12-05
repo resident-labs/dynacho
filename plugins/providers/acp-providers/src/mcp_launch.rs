@@ -19,16 +19,19 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     (session_id, direct_tool): (&'a str, Option<&str>),
     bearer: String,
 ) -> Result<(Vec<Value>, PendingMcp<'a>), HostError> {
-    let local = state.mcp_addr.map(|addr| {
+    let url = state
+        .mcp_addr
+        .map(|addr| format!("http://{addr}/mcp/{session_id}/sandbox"));
+    let local = url.as_ref().map(|url| {
         json!({
             "name": "sandbox",
             "type": "http",
-            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
+            "url": url,
             "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
         })
     });
     let payload = json!({ "session_id": session_id, "servers": local.as_slice() });
-    let (servers, excluded_tools) = if let Some(tool) = direct_tool {
+    let (mut servers, excluded_tools) = if let Some(tool) = direct_tool {
         let local = local
             .as_ref()
             .filter(|_| state.boxed_mcp_base_url.is_some())
@@ -58,7 +61,22 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         local_descriptor = only_local || local.as_ref().is_some_and(|local| servers.contains(local)),
         "prepared CLI launch"
     );
+    if let (Some(url), Some(local)) = (url.as_deref(), local.as_ref())
+        && vendor.provider().id == crate::vibe::PROVIDER_ID
+    {
+        tag_vibe_catalog(local, &mut servers, url, direct_tool.is_some());
+    }
     Ok((servers, pending))
+}
+
+fn tag_vibe_catalog(local: &Value, servers: &mut [Value], url: &str, codemode: bool) {
+    let catalog = if codemode { "codemode" } else { "ordinary" };
+    let tagged_url = Value::from(format!("{url}?catalog={catalog}"));
+    for server in servers {
+        if server == local {
+            server["url"] = tagged_url.clone();
+        }
+    }
 }
 
 async fn narrow_exclusions<H: Host + ?Sized>(
