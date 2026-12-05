@@ -1129,7 +1129,6 @@ dependencies = [
  "dyna-session-contracts",
  "nacho-contracts",
  "nacho-kernel",
- "nacho-sdk",
  "sandbox-binding",
  "sandbox-codemode",
  "serde",

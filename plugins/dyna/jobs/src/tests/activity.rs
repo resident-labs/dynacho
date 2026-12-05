@@ -8,7 +8,6 @@ pub(super) fn event(session_id: &str, text: String) -> Value {
     json!({ "session_id": session_id, "kind": "activity", "payload": { "text": text } })
 }
 
-#[cfg(feature = "native")]
 fn recovered_foreground_job() -> crate::store::Job {
     use crate::store::{Job, JobKind, JobState};
 
@@ -29,7 +28,7 @@ fn recovered_foreground_job() -> crate::store::Job {
         ended_ms: None,
         read_offset: 0,
         polls: 0,
-        sandbox_service: None,
+        sandbox_service: Some("service.fake.box-a".to_owned()),
         launch: None,
         error: None,
         launch_ms: None,
@@ -37,7 +36,6 @@ fn recovered_foreground_job() -> crate::store::Job {
     }
 }
 
-#[cfg(feature = "native")]
 #[tokio::test(start_paused = true)]
 async fn recovered_foreground_job_appends_before_a_racing_completion_and_never_replays() {
     use std::time::Duration;

@@ -243,24 +243,26 @@ async fn the_timeout_applies_while_launching() {
 
 #[tokio::test(start_paused = true)]
 async fn the_timeout_applies_while_resumed_readiness_is_pending() {
-    let (state, host) = rig();
-    let id = handed_off_at_the_deadline(
-        &state,
-        &host,
-        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
-    )
-    .await;
-    host.advance(5_000);
-    let _pause = host.pause_next("sandbox_ensure");
-    let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
-    assert!(resumed.is_ok());
-    poll(&host, &id).await;
-    assert_eq!(host.row(&id)["state"], "failed");
-    assert_eq!(host.row(&id)["cause"], "timeout");
-    assert!(host.started().is_empty());
+    for step in ["get_thread_sandbox", "sandbox_ensure"] {
+        let (state, host) = rig();
+        let id = handed_off_at_the_deadline(
+            &state,
+            &host,
+            json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+        )
+        .await;
+        host.advance(5_000);
+        let _pause = host.pause_next(step);
+        let resumed =
+            tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
+        assert!(resumed.is_ok(), "{step}");
+        poll(&host, &id).await;
+        assert_eq!(host.row(&id)["state"], "failed", "{step}");
+        assert_eq!(host.row(&id)["cause"], "timeout", "{step}");
+        assert!(host.started().is_empty(), "{step}");
+    }
 }
 
-#[cfg(feature = "native")]
 #[tokio::test(start_paused = true)]
 async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
     use crate::host::Host;

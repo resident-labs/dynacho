@@ -1,18 +1,19 @@
 use serde_json::{Value, json};
 
 use crate::api::dispatch;
-use crate::manifest::{GUEST_REQUIRES, REQUIRES, SERVICE};
+use crate::manifest::{REQUIRES, SERVICE};
 use crate::tests::mock_host::rig;
 use crate::tools::{mounted, unmounted};
 
 #[test]
-fn only_native_jobs_require_the_session_log() {
-    use nacho_contracts::services::{SESSION, SHELL_LOCAL};
+fn manifest_requires_only_sandbox_and_native_services() {
+    use nacho_contracts::services::{CODEMODE, PROJECTS, RUNTIMES, SESSION, SHELL_LOCAL};
 
     assert!(REQUIRES.contains(&SESSION));
-    assert!(!GUEST_REQUIRES.contains(&SESSION));
+    assert!(REQUIRES.contains(&RUNTIMES));
     assert!(!REQUIRES.contains(&SHELL_LOCAL));
-    assert!(GUEST_REQUIRES.contains(&SHELL_LOCAL));
+    assert!(!REQUIRES.contains(&PROJECTS));
+    assert!(!REQUIRES.contains(&CODEMODE));
 }
 
 #[tokio::test]

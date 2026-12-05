@@ -64,9 +64,11 @@ pub(crate) enum JobKind {
     BoxedScript,
 }
 
+pub(crate) const LEGACY_LOST_NOTE: &str = "This job predates sandbox-only execution; no host process was probed or signalled, so it may still be running.";
+pub(crate) const LEGACY_OUTPUT_UNAVAILABLE: &str = "Historical host output is unavailable.";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LaunchSpec {
-    pub require_sandbox: bool,
     pub cwd: Option<String>,
     pub script: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,7 +76,6 @@ pub(crate) struct LaunchSpec {
 }
 
 impl LaunchSpec {
-    #[cfg(any(feature = "native", test))]
     pub(crate) fn boxed_exclusions(&self, kind: JobKind) -> Result<Option<&[String]>, HostError> {
         match (kind, self.boxed_tool_exclusions.as_deref()) {
             (JobKind::Workspace, _) => Ok(None),
@@ -120,7 +121,6 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    #[cfg(any(feature = "native", test))]
     pub(crate) fn wait_event(
         &self,
         transition: dyna_session_contracts::JobWaitTransition,
@@ -134,15 +134,19 @@ impl Job {
         }
     }
 
-    pub(crate) fn place(&self) -> Place<'_> {
-        match self.sandbox_service.as_deref() {
-            Some(service) => Place::Sandbox {
+    pub(crate) fn is_legacy_local(&self) -> bool {
+        self.dir.is_some() && self.sandbox_service.as_deref().is_none_or(str::is_empty)
+    }
+
+    pub(crate) fn place(&self) -> Option<Place<'_>> {
+        self.sandbox_service
+            .as_deref()
+            .filter(|service| !service.is_empty())
+            .map(|service| Place {
                 service,
                 session_id: &self.session_id,
                 cwd: Some("/"),
-            },
-            None => Place::Local("/"),
-        }
+            })
     }
 
     pub(crate) fn label(&self) -> &str {
@@ -238,13 +242,11 @@ pub(crate) async fn begin_background(
         return Ok(None);
     }
     if !job.wake_on_completion {
-        #[cfg(any(feature = "native", test))]
         if job.dir.is_none() {
             crate::boxed_tools::revoke(host, &job).await;
         }
         job.wake_on_completion = true;
         put_job(host, &job).await?;
-        #[cfg(any(feature = "native", test))]
         crate::activity::append(
             host,
             &job,
@@ -252,7 +254,6 @@ pub(crate) async fn begin_background(
         )
         .await;
     }
-    #[cfg(any(feature = "native", test))]
     host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
         .await?;
     Ok(Some(job.state))
@@ -297,7 +298,6 @@ pub(crate) async fn finish_if(
         Some(job.clone())
     })
     .await?;
-    #[cfg(any(feature = "native", test))]
     if let Some(job) = &finished {
         crate::boxed_tools::revoke(host, job).await;
     }
@@ -341,8 +341,8 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         )
         .await?;
     }
-    if let Some(dir) = &job.dir {
-        shell::remove(host, job.place(), dir).await;
+    if let (Some(dir), Some(place)) = (&job.dir, job.place()) {
+        shell::remove(host, place, dir).await;
     }
     Ok(())
 }

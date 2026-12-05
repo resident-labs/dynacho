@@ -35,7 +35,6 @@ struct MockState {
     alive: BTreeSet<i64>,
     kills: Vec<i64>,
     removed: Vec<String>,
-    sessions: Vec<Option<String>>,
     cancel_slices: usize,
     interrupt: Option<String>,
     interrupt_ms: Option<i64>,
@@ -52,7 +51,6 @@ struct MockState {
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
     sandbox_launch_fault: Option<SandboxLaunchFault>,
-    project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
     kv_put_error: Option<&'static str>,
@@ -63,6 +61,7 @@ struct MockState {
     sandbox: Option<String>,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
+    forbidden_local_calls: Vec<(String, String)>,
     boxed_tools_digest: Option<String>,
     boxed_tool_exclusions: Vec<String>,
     boxed_tools_calls: Vec<(String, Value)>,
@@ -107,7 +106,6 @@ impl MockHost {
                 alive: BTreeSet::new(),
                 kills: Vec::new(),
                 removed: Vec::new(),
-                sessions: Vec::new(),
                 cancel_slices: 0,
                 interrupt: None,
                 interrupt_ms: None,
@@ -124,7 +122,6 @@ impl MockHost {
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
                 sandbox_launch_fault: None,
-                project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
                 kv_put_error: None,
@@ -132,9 +129,10 @@ impl MockHost {
                 fail_activity: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
-                sandbox: None,
+                sandbox: Some("box-a".to_owned()),
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
+                forbidden_local_calls: Vec::new(),
                 boxed_tools_digest: None,
                 boxed_tool_exclusions: Vec::new(),
                 boxed_tools_calls: Vec::new(),
@@ -146,6 +144,14 @@ impl MockHost {
 
     pub(crate) fn set_sandbox(&self, id: &str) {
         self.state.lock().unwrap().sandbox = Some(id.to_owned());
+    }
+
+    pub(crate) fn clear_sandbox(&self) {
+        self.state.lock().unwrap().sandbox = None;
+    }
+
+    pub(crate) fn forbidden_local_calls(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().forbidden_local_calls.clone()
     }
 
     pub(crate) fn set_boxed_tools_digest(&self, digest: &str) {
@@ -200,10 +206,6 @@ impl MockHost {
 
     pub(crate) fn set_free_space_kib(&self, value: Option<u64>) {
         self.state.lock().unwrap().free_space_kib = value;
-    }
-
-    pub(crate) fn set_project(&self, root: Option<&str>) {
-        self.state.lock().unwrap().project = root.map(str::to_owned);
     }
 
     pub(crate) fn finish_on_start(&self, code: i32, out: &str) {
@@ -343,10 +345,6 @@ impl MockHost {
 
     pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
         self.state.lock().unwrap().interrupt_calls.clone()
-    }
-
-    pub(crate) fn sessions(&self) -> Vec<Option<String>> {
-        self.state.lock().unwrap().sessions.clone()
     }
 
     pub(crate) fn kills(&self) -> Vec<i64> {
@@ -564,8 +562,6 @@ impl MockHost {
         let mut s = self.state.lock().unwrap();
         s.shells.push(command.clone());
         s.cwds.push(input["cwd"].as_str().unwrap_or("").to_owned());
-        s.sessions
-            .push(input["session_id"].as_str().map(str::to_owned));
         if s.fail_exit_checks && (command.contains("kill -0") || command.starts_with("timeout ")) {
             return Err(HostError::new("unavailable", "shell is down"));
         }
@@ -703,12 +699,17 @@ impl MockHost {
             (services::RUNTIMES, "get_thread_sandbox") => Ok(json!({
                 "session_id": input["session_id"], "runtime_id": s.sandbox
             })),
-            (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => Ok(json!({
-                "session_id": input["session_id"],
-                "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
-                "ready": true,
-                "instance_id": (s.sandbox.as_deref() != Some("host")).then_some("fixture-box")
-            })),
+            (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => {
+                let Some(runtime) = s.sandbox.as_deref() else {
+                    return Err(HostError::new("sandbox_unavailable", "no sandbox bound"));
+                };
+                Ok(json!({
+                    "session_id": input["session_id"],
+                    "runtime_id": if runtime == "router" { "box-a" } else { runtime },
+                    "ready": true,
+                    "instance_id": (runtime != "host").then_some("fixture-box")
+                }))
+            }
             (services::RUNTIMES, "list") => {
                 let runtimes = ["box-a", "box-b"].map(|id| json!({
                     "id": id, "label": id, "service": format!("service.fake.{id}"), "plugin_id": id,
@@ -723,17 +724,6 @@ impl MockHost {
             (services::TOOLS, _) => {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
-            }
-            (services::CODEMODE, "run") => Ok(json!({
-                "stdout": input["code"], "stderr": "", "exit_code": 0,
-                "files_modified": [], "files_deleted": [], "backend_used": "bounded-test-interpreter"
-            })),
-            (services::PROJECTS, _) => {
-                let project = s
-                    .project
-                    .as_ref()
-                    .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
-                Ok(json!({ "session_id": input["session_id"], "project": project }))
             }
             (SESSION_TREE, METHOD_GET_NODE) => {
                 let session_id = input["session_id"].as_str().unwrap().to_owned();
@@ -807,7 +797,17 @@ impl Host for MockHost {
                     Err(HostError::new("storage", message))
                 }
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
-                (services::SHELL_LOCAL, _) => self.shell(&input),
+                (services::SHELL_LOCAL | services::CODEMODE | services::PROJECTS, _) => {
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .forbidden_local_calls
+                        .push((service.to_owned(), method.to_owned()));
+                    Err(HostError::new(
+                        "forbidden_local_service",
+                        format!("unexpected local service call {service}.{method}"),
+                    ))
+                }
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
                 (services::SESSION, "append_event") => self.append_activity(input),
                 (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),

@@ -6,7 +6,6 @@ use crate::host::Host;
 use crate::state::JobsState;
 use crate::tests::mock_host::{MockHost, rig, tool};
 
-#[cfg(feature = "native")]
 mod declaration;
 
 fn decoded_source(script: &str) -> String {
@@ -399,20 +398,75 @@ async fn sandbox_invocation_accepts_explicit_languages_and_legacy_aliases() {
 }
 
 #[tokio::test]
-async fn local_codemode_still_uses_the_hosts_bounded_interpreter() {
+async fn unbound_and_local_code_exec_fail_closed_without_host_codemode() {
+    for binding in [None, Some(""), Some("local")] {
+        let (state, host) = rig();
+        match binding {
+            Some(id) => host.set_sandbox(id),
+            None => host.clear_sandbox(),
+        }
+        let res = tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({ "code": "return 1;", "description": "no sandbox", "language": "js" }),
+        )
+        .await;
+        assert!(!res.ok, "{binding:?}");
+        assert_eq!(res.summary, "error [sandbox_required]");
+        assert_eq!(res.backend_used, None);
+        assert!(host.started().is_empty());
+        assert!(host.sandbox_calls().is_empty());
+        assert!(host.forbidden_local_calls().is_empty());
+        let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].state, crate::store::JobState::Failed);
+        assert_eq!(jobs[0].cause.as_deref(), Some("launch"));
+        assert!(jobs[0].dir.is_none());
+    }
+}
+
+#[tokio::test]
+async fn code_exec_definition_requires_language_omits_unsupported_backends_and_keeps_js_default() {
+    let def = crate::code::definition();
+    assert_eq!(
+        def.parameters["required"],
+        json!(["code", "description", "language"])
+    );
+    assert_eq!(
+        def.parameters["properties"]["language"]["enum"],
+        json!(["js", "sh"])
+    );
+    assert_eq!(
+        def.parameters["properties"]["backend"]["enum"],
+        json!(["auto", "container"])
+    );
+    assert!(!def.description.contains("bounded code interpreter"));
+
     let (state, host) = rig();
+    host.finish_on_start(0, "42");
     let res = tool(
         (&state, &host),
         "s1",
         "code_exec",
-        json!({ "code": "echo ok" }),
+        json!({ "code": "return 42;", "description": "default js" }),
     )
     .await;
     assert!(res.ok);
-    assert_eq!(res.output, "echo ok");
-    assert_eq!(
-        res.backend_used.as_deref(),
-        Some("bounded-test-interpreter")
-    );
-    assert!(host.started().is_empty());
+    let script = decoded_source(&host.shells()[0]);
+    assert!(script.contains("exec node \"$d/code.cjs\""));
+
+    for backend in ["isolate", "local_wasm"] {
+        let rejected = tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({ "code": "return 1;", "description": "bad backend", "language": "js", "backend": backend }),
+        )
+        .await;
+        assert!(!rejected.ok, "{backend}");
+        assert_eq!(rejected.summary, "error [sandbox_jobs_unavailable]");
+    }
 }

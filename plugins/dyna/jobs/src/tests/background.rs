@@ -322,7 +322,6 @@ async fn a_poll_never_runs_later_than_the_timeout() {
 #[tokio::test]
 async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
     let (state, host) = rig();
-    host.finish_on_start(0, "");
     host.fail_exit_checks();
     let args = json!({ "command": "make all", "description": "build it" });
     let res = tool((&state, &host), "s1", "run_command", args).await;
@@ -413,7 +412,7 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
             assert_eq!(result.ok, cancel_wins);
             if cancel_wins {
                 assert_eq!(host.row(&id)["state"], "stopping");
-                assert_eq!(result.output, format!("job {id} is stopping"));
+                assert_eq!(result.output, format!("job {id}: stop requested"));
             }
             pause.resume.notify_one();
         };
@@ -445,7 +444,7 @@ async fn disk_notice(lost: bool, space: Option<u64>) -> (String, Vec<String>) {
     } else {
         host.finish_job(&id, 17, "last build output\n");
     }
-    host.set_project(Some("/other-project"));
+    host.set_sandbox_workspace("/other-workspace");
     poll(&host, &id).await;
     poll(&host, &id).await;
     let notices = host.notices();
@@ -508,7 +507,7 @@ async fn sandbox_notice_probes_the_launch_workspace_on_the_original_backend() {
 fn assert_space_notice(text: &str, probes: &[String], space: Option<u64>) {
     assert!(text.contains("last build output\n"));
     assert!(text.contains("full output: /tmp/dyna-jobs/"));
-    assert_eq!(probes, ["/work"]);
+    assert_eq!(probes, ["/workspace"]);
     if let Some(kib) = space {
         assert!(
             text.contains(&format!("Workspace free space: {kib} KiB")),

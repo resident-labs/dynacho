@@ -1,33 +1,23 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nacho_contracts::runtime::METHOD_SANDBOX_INVOKE_TOOL;
-use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
-use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{OUTPUT_PAGE_BYTES, RESULT_TAIL, RUN_COMMAND};
 
 pub(crate) const SANDBOX_EXEC_NOT_DISPATCHED: &str = "sandbox_exec_not_dispatched";
-pub(crate) const SHELL_LOCAL_UNAVAILABLE: &str = "shell_local_unavailable";
 
 #[derive(Clone, Copy)]
-pub(crate) enum Place<'a> {
-    Local(&'a str),
-    Sandbox {
-        service: &'a str,
-        session_id: &'a str,
-        cwd: Option<&'a str>,
-    },
+pub(crate) struct Place<'a> {
+    pub(crate) service: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) cwd: Option<&'a str>,
 }
 
-#[derive(Deserialize)]
 struct ShellOut {
-    #[serde(default)]
     stdout: String,
-    #[serde(default)]
-    stderr: String,
     exit_code: i32,
 }
 
@@ -63,14 +53,7 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     let dir = quote(dir);
     let encoded = STANDARD.encode(script);
     let expiry_secs = expiry_ms.div_euclid(1000);
-    let record_cwd = if cfg!(all(
-        not(target_arch = "wasm32"),
-        any(feature = "native", test)
-    )) {
-        "&& { pwd -P 2>/dev/null >\"$d/cwd\" || :; } "
-    } else {
-        ""
-    };
+    let record_cwd = "&& { pwd -P 2>/dev/null >\"$d/cwd\" || :; } ";
     let runner = quote(&format!(
         "{GROUP_IDENTITY}\n\
          record=$$; if identity=$(group_identity \"$$\"); then record=\"$$ $identity\"; fi; \
@@ -165,55 +148,29 @@ pub(crate) async fn probe(
     ))
 }
 
-async fn run_in(
-    host: &dyn Host,
-    place: Place<'_>,
-    command: String,
-    session_id: Option<&str>,
-) -> Result<ShellOut, HostError> {
-    match place {
-        Place::Local(cwd) => call_json(
-            host,
-            services::SHELL_LOCAL,
-            "run",
-            &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-        )
-        .await
-        .map_err(|err| {
-            if err.code == "service_not_found" {
-                HostError::new(
-                    SHELL_LOCAL_UNAVAILABLE,
-                    "local shell execution is unavailable because service.shell_local is not mounted",
-                )
-            } else {
-                err
-            }
-        }),
-        Place::Sandbox { service, session_id, cwd } => {
-            let req = InvokeToolReq {
-                session_id: session_id.to_owned(),
-                tool_name: RUN_COMMAND.to_owned(),
-                arguments: json!({ "cwd": cwd, "command": command }),
-                host_only: false,
-            };
-            let res: InvokeToolRes = call_json(host, service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?;
-            let exit_code = res.exit_code.ok_or_else(|| HostError::new("sandbox_exec", res.summary))?;
-            Ok(ShellOut { stdout: res.output, stderr: String::new(), exit_code })
-        }
-    }
-}
-
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
-    run_in(host, place, command, None).await
+    let req = InvokeToolReq {
+        session_id: place.session_id.to_owned(),
+        tool_name: RUN_COMMAND.to_owned(),
+        arguments: json!({ "cwd": place.cwd, "command": command }),
+        host_only: false,
+    };
+    let res: InvokeToolRes =
+        call_json(host, place.service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?;
+    let exit_code = res
+        .exit_code
+        .ok_or_else(|| HostError::new("sandbox_exec", res.summary))?;
+    Ok(ShellOut {
+        stdout: res.output,
+        exit_code,
+    })
 }
 
-#[cfg(any(feature = "native", test))]
 pub(crate) struct BoxedBootstrap {
     pub(crate) socket_name: String,
     pub(crate) digest: String,
 }
 
-#[cfg(any(feature = "native", test))]
 pub(crate) async fn boxed_tools_bootstrap(
     host: &dyn Host,
     place: Place<'_>,
@@ -221,8 +178,7 @@ pub(crate) async fn boxed_tools_bootstrap(
 ) -> Result<BoxedBootstrap, HostError> {
     let lower_hex =
         |s: &str, len| s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if matches!(place, Place::Sandbox { .. })
-        && let Ok(out) = run(host, place, command).await
+    if let Ok(out) = run(host, place, command).await
         && out.exit_code == 0
         && let Some((socket_name, digest)) = out.stdout.trim().split_once(' ')
         && socket_name
@@ -239,7 +195,6 @@ pub(crate) async fn boxed_tools_bootstrap(
     Err(crate::boxed_tools::bootstrap_error())
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
 pub(crate) fn free_space_command(dir: &str) -> String {
     let cwd_file = quote(&format!("{dir}/cwd"));
     format!(
@@ -250,7 +205,6 @@ pub(crate) fn free_space_command(dir: &str) -> String {
     )
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
 pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>, dir: &str) -> Option<u64> {
     let probe = run(host, place, free_space_command(dir));
     let out = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
@@ -271,7 +225,6 @@ pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>, dir: &str)
 pub(crate) enum Slice {
     Exited(Completion),
     Waiting,
-    Cancelled,
 }
 
 fn collect_completion(dir: &str, exit: &str) -> String {
@@ -295,23 +248,21 @@ pub(crate) async fn wait_slice(
     host: &dyn Host,
     place: Place<'_>,
     dir: &str,
-    session_id: &str,
     secs: u64,
 ) -> Result<Slice, HostError> {
     let exit = quote(&format!("{dir}/exit"));
     let collect = collect_completion(dir, &exit);
     let command = format!("timeout {secs} sh -c '{WAIT_FOR_EXIT}' sh {exit} && {collect}");
-    let out = run_in(host, place, command, Some(session_id)).await?;
+    let out = run(host, place, command).await?;
     Ok(match out.exit_code {
         0 => Slice::Exited(parse_completion(&out.stdout)?),
-        130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
-        code if code != 124 && matches!(place, Place::Sandbox { .. }) => {
+        124 => Slice::Waiting,
+        code => {
             return Err(HostError::new(
                 "sandbox_wait_failed",
                 format!("the sandbox job wait exited with code {code}"),
             ));
         }
-        _ => Slice::Waiting,
     })
 }
 
@@ -333,45 +284,27 @@ pub(crate) async fn start(
     timing: StartTiming,
 ) -> Result<Start, HostError> {
     let launcher = start_command(dir, script, timing.expiry_ms);
-    let (command, marker) = match place {
-        Place::Local(_) => (launcher, None),
-        Place::Sandbox { .. } => {
-            let job_id = dir.rsplit_once('/').map_or(dir, |(_, id)| id);
-            let marker = format!("@dyna-job-result:{job_id}@");
-            let command = sandbox_start_command(&launcher, &marker, timing.foreground_ms);
-            (command, Some(marker))
-        }
-    };
+    let job_id = dir.rsplit_once('/').map_or(dir, |(_, id)| id);
+    let marker = format!("@dyna-job-result:{job_id}@");
+    let command = sandbox_start_command(&launcher, &marker, timing.foreground_ms);
     let out = match run(host, place, command).await {
         Ok(out) => out,
-        Err(error)
-            if matches!(place, Place::Sandbox { .. })
-                && error.code != SANDBOX_EXEC_NOT_DISPATCHED =>
-        {
+        Err(error) if error.code != SANDBOX_EXEC_NOT_DISPATCHED => {
             return Ok(Start::Unconfirmed);
         }
         Err(error) => return Err(error),
     };
     if out.exit_code == 0 {
-        let completion = marker.and_then(|marker| parse_launch_completion(&out.stdout, &marker));
+        let completion = parse_launch_completion(&out.stdout, &marker);
         return Ok(Start::Acknowledged(completion));
     }
-    Err(match place {
-        Place::Local(_) => HostError::new(
-            "start_failed",
-            format!(
-                "the command did not start (exit {}): {}",
-                out.exit_code, out.stderr
-            ),
+    Err(HostError::new(
+        "sandbox_jobs_unavailable",
+        format!(
+            "the sandbox could not start the detached shell runner (requires a Linux shell with setsid; exit {}): {}",
+            out.exit_code, out.stdout
         ),
-        Place::Sandbox { .. } => HostError::new(
-            "sandbox_jobs_unavailable",
-            format!(
-                "the sandbox could not start the detached shell runner (requires a Linux shell with setsid; exit {}): {}",
-                out.exit_code, out.stdout
-            ),
-        ),
-    })
+    ))
 }
 
 pub(crate) fn sandbox_start_command(
@@ -447,7 +380,7 @@ pub(crate) async fn read_from(
     from: usize,
 ) -> Result<Vec<u8>, HostError> {
     let out = run(host, place, read_command(dir, from)).await?;
-    if out.exit_code != 0 || !out.stderr.is_empty() {
+    if out.exit_code != 0 {
         return Err(HostError::new(
             "output_unreadable",
             "could not read job output",

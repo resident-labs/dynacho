@@ -3,6 +3,7 @@ mod background;
 mod boxed_grants;
 mod code;
 mod handoff;
+mod legacy;
 mod manage;
 mod mock_host;
 mod mount;

@@ -101,7 +101,6 @@ async fn missing_or_malformed_sandbox_completion_uses_the_wait_without_relaunch(
 #[tokio::test]
 async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
     let (state, host) = rig();
-    host.set_project(None);
     host.set_sandbox("router");
     let before = host.now_ms();
     let result = tool(

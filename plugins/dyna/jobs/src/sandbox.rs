@@ -18,6 +18,12 @@ pub(crate) async fn ensure(
     session_id: &str,
     require_box: bool,
 ) -> Result<String, HostError> {
+    if !is_bound(host, session_id).await? {
+        return Err(HostError::new(
+            "sandbox_required",
+            "this session has no real sandbox bound; local execution is disabled",
+        ));
+    }
     let sandbox: SandboxEnsureRes = call_json(
         host,
         RUNTIMES,

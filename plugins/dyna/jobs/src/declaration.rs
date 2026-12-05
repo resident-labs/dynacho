@@ -15,20 +15,18 @@ pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclaratio
         return false;
     };
     let tool = &declaration.tools[index];
-    let registered = definition(false);
+    let registered = definition();
     if tool.description != registered.description
         || tool.parameters != registered.parameters
         || !crate::sandbox::is_bound(host, &declaration.session_id)
             .await
             .unwrap_or(false)
+        || !crate::boxed_tools::available(host).await
     {
         return false;
     }
-    declaration.tools[index] = definition(true);
-    if crate::boxed_tools::available(host).await {
-        enrich(&mut declaration.tools, index);
-        declaration.boxed_tool = Some(CODE_EXEC.to_owned());
-    }
+    enrich(&mut declaration.tools, index);
+    declaration.boxed_tool = Some(CODE_EXEC.to_owned());
     true
 }
 

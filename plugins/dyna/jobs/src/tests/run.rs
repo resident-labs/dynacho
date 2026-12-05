@@ -69,12 +69,12 @@ async fn long_output_is_cut_to_the_last_8_kib_and_names_the_file() {
 }
 
 #[tokio::test]
-async fn the_command_is_written_as_base64_and_started_detached_in_the_project() {
+async fn the_command_is_written_as_base64_and_started_detached_in_the_sandbox() {
     let (state, host) = rig();
     host.finish_on_start(0, "");
-    tool((&state, &host), "s1", "run_command", echo("echo 'hi'")).await;
+    let res = tool((&state, &host), "s1", "run_command", echo("echo 'hi'")).await;
+    assert_eq!(res.backend_used.as_deref(), Some("sandbox"));
     let start = host.shells()[0].clone();
-    assert_eq!(host.cwds()[0], "/work");
     assert!(start.contains("printf %s ZWNobyAnaGkn | base64 -d >\"$d/cmd.sh\""));
     assert!(start.contains("setsid sh -c '"));
     assert!(start.contains("mv \"$d/pid.tmp\" \"$d/pid\""));
@@ -82,6 +82,7 @@ async fn the_command_is_written_as_base64_and_started_detached_in_the_project() 
     assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\"' sh "));
     assert!(start.contains(">\"$d/out\" 2>&1 </dev/null & }"));
     assert!(start.starts_with("d='/tmp/dyna-jobs/"));
+    assert!(host.forbidden_local_calls().is_empty());
 }
 
 #[tokio::test]
@@ -149,11 +150,28 @@ async fn only_the_last_20_finished_rows_are_kept() {
 }
 
 #[tokio::test]
-async fn a_session_without_a_project_gets_an_error_and_nothing_starts() {
-    let (state, host) = rig();
-    host.set_project(None);
-    let res = tool((&state, &host), "s1", "run_command", echo("ls")).await;
-    assert!(!res.ok);
-    assert_eq!(res.summary, "error [no_project]");
-    assert!(host.shells().is_empty());
+async fn unbound_and_local_sessions_fail_closed_without_running_anything() {
+    for binding in [None, Some(""), Some("local")] {
+        let (state, host) = rig();
+        match binding {
+            Some(id) => host.set_sandbox(id),
+            None => host.clear_sandbox(),
+        }
+        let res = tool((&state, &host), "s1", "run_command", echo("ls")).await;
+        assert!(!res.ok, "{binding:?}");
+        assert_eq!(res.summary, "error [sandbox_required]");
+        assert_eq!(res.backend_used, None);
+        assert!(host.shells().is_empty());
+        assert!(host.sandbox_calls().is_empty());
+        assert!(host.forbidden_local_calls().is_empty());
+        assert!(host.timers().is_empty());
+        let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].state, crate::store::JobState::Failed);
+        assert_eq!(jobs[0].cause.as_deref(), Some("launch"));
+        assert!(jobs[0].dir.is_none());
+        assert!(jobs[0].sandbox_service.is_none());
+    }
 }
