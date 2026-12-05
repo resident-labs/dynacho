@@ -115,7 +115,7 @@ pub trait AcpVendor: Send + Sync {
         now_secs: i64,
     ) -> TurnErrorKind;
 
-    fn classify_completion(&self, _answer: &str) -> Option<String> {
+    fn classify_completion(&self, _answer: &str, _now_secs: i64) -> Option<TurnErrorKind> {
         None
     }
 

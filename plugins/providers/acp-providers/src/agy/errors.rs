@@ -24,7 +24,7 @@ const SECRET_KEYS: [&str; 7] = [
     "token",
 ];
 
-pub(super) fn classify_completion(answer: &str) -> Option<String> {
+pub(super) fn classify_completion(answer: &str, now_secs: i64) -> Option<TurnErrorKind> {
     let warning = answer.trim().strip_prefix('⚠')?;
     let warning = warning.strip_prefix('\u{fe0f}').unwrap_or(warning);
     let countdown = warning
@@ -39,12 +39,16 @@ pub(super) fn classify_completion(answer: &str) -> Option<String> {
             remaining = tail;
         }
     }
-    if !remaining.is_empty() || parse_go_duration_secs(countdown).is_none() {
+    if !remaining.is_empty() {
         return None;
     }
-    Some(format!(
-        "Antigravity reports that your individual quota was reached and will reset in {countdown}."
-    ))
+    let retry_after_secs = parse_go_duration_secs(countdown)?;
+    Some(TurnErrorKind::UsageLimit {
+        reset_at: now_secs.checked_add(retry_after_secs),
+        message: format!(
+            "Antigravity reports that your individual quota was reached and will reset in {countdown}."
+        ),
+    })
 }
 
 pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {

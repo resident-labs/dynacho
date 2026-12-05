@@ -133,8 +133,8 @@ impl AcpVendor for AgyVendor {
         current
     }
 
-    fn classify_completion(&self, answer: &str) -> Option<String> {
-        errors::classify_completion(answer)
+    fn classify_completion(&self, answer: &str, now_secs: i64) -> Option<TurnErrorKind> {
+        errors::classify_completion(answer, now_secs)
     }
 
     fn list_models(&self, _account_dir: Option<&Path>) -> Vec<ModelOption> {

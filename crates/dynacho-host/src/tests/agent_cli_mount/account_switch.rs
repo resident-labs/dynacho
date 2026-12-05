@@ -14,6 +14,7 @@ use super::recovery::{
 use super::restriction::SwitchEvents;
 use super::*;
 
+mod completion_warning;
 mod refused;
 
 const A: &str = "switch-account-a";

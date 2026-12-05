@@ -5,8 +5,10 @@ use crate::agy::AgyVendor;
 use crate::api;
 
 const WARNING: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 100h54m.";
-const REASON: &str =
-    "Antigravity reports that your individual quota was reached and will reset in 100h54m.";
+const REASON: &str = concat!(
+    "Antigravity reports that your individual quota was reached and will reset in 100h54m.",
+    " (retry_after_secs=363240)",
+);
 
 #[tokio::test]
 async fn standalone_warning_fails_even_when_the_acp_response_has_no_rpc_error() {
@@ -80,7 +82,7 @@ async fn an_invalid_countdown_does_not_match_the_warning() {
 fn assert_quota_failure(turn: ExternalTurnRes) {
     assert!(turn.answer.is_empty());
     assert_eq!(turn.error.as_deref(), Some(REASON));
-    assert_eq!(turn.error_code.as_deref(), Some("acp_turn_failed"));
+    assert_eq!(turn.error_code.as_deref(), Some("rate_limited"));
 }
 
 fn chunk(text: &str) -> Value {
