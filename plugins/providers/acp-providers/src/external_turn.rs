@@ -17,7 +17,7 @@ use crate::turn::{
     AgentCliState, PrepareTurnError, TurnContext, TurnLaunchInput, classify_terminal_error,
     prepare_turn, vendor_for,
 };
-use crate::vendor::AcpVendor;
+use crate::vendor::{AcpVendor, TurnErrorKind};
 
 pub(crate) fn on_pre_turn(state: &AgentCliState, input: Value) -> Result<Value, HostError> {
     let mut payload: PreTurnPayload = decode(input)?;
@@ -167,7 +167,8 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             Err(err)
         }
     };
-    let completion_error = vendor.classify_completion(&projection.segment_text);
+    let now = host.now_secs();
+    let completion_error = vendor.classify_completion(&projection.segment_text, now);
     if was_cancelled(ctx, &res) {
         if completion_error.is_none() {
             events::flush_partial_assistant(host, session_id, &projection).await?;
@@ -180,11 +181,11 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 .running_step
                 .store(projection.steps, Ordering::Relaxed);
             match completion_error {
-                Some(message) => error_result("acp_turn_failed".to_owned(), message),
+                Some(kind) => terminal_failure(now, kind),
                 None => ok_result(projection.segment_text),
             }
         }
-        Err(err) => prompt_failure(state, vendor.as_ref(), ctx, host.now_secs(), err),
+        Err(err) => prompt_failure(state, vendor.as_ref(), ctx, now, err),
     })
 }
 
@@ -202,7 +203,13 @@ fn prompt_failure(
         );
     }
     let dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
-    let kind = vendor.classify_error(&dir, &ctx.managed.acp_session_id, &err, now);
+    terminal_failure(
+        now,
+        vendor.classify_error(&dir, &ctx.managed.acp_session_id, &err, now),
+    )
+}
+
+fn terminal_failure(now: i64, kind: TurnErrorKind) -> ExternalTurnRes {
     let (code, message) = classify_terminal_error(now, kind);
     error_result(code.to_owned(), message)
 }
