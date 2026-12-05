@@ -990,18 +990,7 @@ async fn run_fixture(fixture: &Fixture) {
     let plugin = host.mount_accounts().await;
     prepare_fixture(&host, &plugin, fixture).await;
 
-    let acquire: AcquireAccountRes = host
-        .call(contracts::ACQUIRE_ACCOUNT, acquire_request(fixture))
-        .await
-        .parse_json()
-        .unwrap();
-    assert!(
-        acquire_matches(&fixture.acquire, &acquire),
-        "{}: acquire {acquire:?}",
-        fixture.name
-    );
-
-    let after_acquire = probe_state(&host, &plugin);
+    let before_probe = probe_state(&host, &plugin);
     let first: StartAvailability = host
         .call(contracts::START_AVAILABILITY, start_request(fixture))
         .await
@@ -1019,9 +1008,20 @@ async fn run_fixture(fixture: &Fixture) {
     );
     assert_eq!(first, second, "{}: probe was not stable", fixture.name);
     assert_eq!(
-        after_acquire,
+        before_probe,
         probe_state(&host, &plugin),
-        "{}: probe changed acquired state",
+        "{}: probe changed state",
+        fixture.name
+    );
+
+    let acquire: AcquireAccountRes = host
+        .call(contracts::ACQUIRE_ACCOUNT, acquire_request(fixture))
+        .await
+        .parse_json()
+        .unwrap();
+    assert!(
+        acquire_matches(&fixture.acquire, &acquire),
+        "{}: acquire {acquire:?}",
         fixture.name
     );
 }
