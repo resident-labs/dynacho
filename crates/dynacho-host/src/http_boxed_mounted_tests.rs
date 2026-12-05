@@ -506,6 +506,13 @@ async fn mount_fixture(
     if profile.as_ref().is_none_or(|profile| profile.bridge) {
         file.plugins.agent_cli.boxed_mcp_base_url = Some(format!("http://{address}"));
     }
+    if let Some(script) = profile.as_ref().and_then(|profile| profile.fake_cli) {
+        use std::os::unix::fs::PermissionsExt;
+        let binary = data.path().join("fake-acp");
+        std::fs::write(&binary, script)?;
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+        file.plugins.agent_cli.agy_binary = Some(binary);
+    }
     let config = ResolvedConfig::resolve(&args, file, None)?;
     let host = DynachoHost::boot(&config).await?;
     let fixture = Arc::new(Fixture {

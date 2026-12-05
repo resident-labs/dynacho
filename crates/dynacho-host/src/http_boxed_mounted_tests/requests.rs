@@ -19,7 +19,9 @@ const outcome = await Promise.all([...receipts, question].map(({id}) => tools.wa
 return {receipts, question: question.id, outcome};
 "#;
 
-async fn read_requests(mounted: &Mounted) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+pub(super) async fn read_requests(
+    mounted: &Mounted,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     let response: Value = call(
         &mounted.host.kernel,
         OPS,

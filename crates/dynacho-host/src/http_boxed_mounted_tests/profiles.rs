@@ -3,6 +3,9 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 
+#[path = "profiles/acp.rs"]
+mod acp;
+
 const ROOMS: &str = "service.dyna_rooms";
 const LIMIT: Duration = Duration::from_secs(20);
 const NESTED: &str = "Nested history returned the Rooms prompt.";
@@ -32,6 +35,7 @@ pub(super) struct Control {
     case: Case,
     pub(super) bridge: bool,
     pub(super) has_box: bool,
+    pub(super) fake_cli: Option<&'static str>,
     pub(super) ensures: AtomicUsize,
     first_model: Notify,
     release_model: Notify,
@@ -136,12 +140,14 @@ async fn mount_case(
     case: Case,
     bridge: bool,
     has_box: bool,
+    fake_cli: Option<&'static str>,
 ) -> TestResult<(Mounted, mpsc::UnboundedReceiver<Value>)> {
     let (settled, rx) = mpsc::unbounded_channel();
     let control = Control {
         case,
         bridge,
         has_box,
+        fake_cli,
         ensures: AtomicUsize::new(0),
         first_model: Notify::new(),
         release_model: Notify::new(),
@@ -247,7 +253,7 @@ async fn parked_turn(mounted: &Mounted, session: &str) -> TestResult<Value> {
 
 #[tokio::test]
 async fn native_codemode_profile_is_pinned_until_the_next_rooms_turn() -> TestResult {
-    let (mounted, mut rx) = mount_case(Case::Resume, true, true).await?;
+    let (mounted, mut rx) = mount_case(Case::Resume, true, true, None).await?;
     configure(&mounted, true).await?;
     let session = sliced_child(&mounted).await?;
     post(&mounted, &session, PROMPT).await?;
@@ -285,7 +291,7 @@ async fn native_codemode_profile_is_pinned_until_the_next_rooms_turn() -> TestRe
 
 #[tokio::test]
 async fn native_codemode_profile_rejects_the_entire_mixed_tool_batch() -> TestResult {
-    let (mounted, mut rx) = mount_case(Case::Reject, true, true).await?;
+    let (mounted, mut rx) = mount_case(Case::Reject, true, true, None).await?;
     configure(&mounted, true).await?;
     post(
         &mounted,
@@ -328,7 +334,7 @@ async fn native_codemode_profile_keeps_ordinary_tools_when_disabled_or_boxed_too
         (true, false, true),
         (true, true, false),
     ] {
-        let (mounted, mut rx) = mount_case(Case::Normal, bridge, has_box).await?;
+        let (mounted, mut rx) = mount_case(Case::Normal, bridge, has_box, None).await?;
         if requested {
             configure(&mounted, true).await?;
         }
