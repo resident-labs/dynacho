@@ -9,6 +9,7 @@ use crate::claude::config::{build_clean_env, ensure_private_dir};
 use crate::vibe::budget::parse_rfc3339_secs;
 
 pub const DEFAULT_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
 const CLAUDE_BINARY: &str = "claude";
 const SESSION_MINS: u64 = 5 * 60;
 const WEEK_MINS: u64 = 7 * 24 * 60;
@@ -127,12 +128,24 @@ pub(crate) async fn fetch_claude_usage(
             ClaudeUsageError::ProbeFailed(format!("failed to start claude CLI: {err}"))
         })?;
 
-    let outcome = tokio::time::timeout(
-        timeout,
-        run_control_probe(&mut proc.stdin, proc.stdout),
-    )
+    let mut stdout = BufReader::new(proc.stdout);
+    let outcome =
+        tokio::time::timeout(timeout, run_control_probe(&mut proc.stdin, &mut stdout)).await;
+
+    // Give Claude a chance to finish any in-flight credential refresh. Drain
+    // stdout so a final write can't block its exit after stdin closes.
+    drop(proc.stdin);
+    let mut sink = tokio::io::sink();
+    let waited = tokio::time::timeout(SHUTDOWN_GRACE, async {
+        tokio::select! {
+            res = proc.guard.wait() => res,
+            _ = tokio::io::copy(&mut stdout, &mut sink) => proc.guard.wait().await,
+        }
+    })
     .await;
-    let _ = proc.guard.kill().await;
+    if waited.is_err() {
+        let _ = proc.guard.kill().await;
+    }
 
     match outcome {
         Ok(res) => res,
@@ -142,20 +155,18 @@ pub(crate) async fn fetch_claude_usage(
 
 async fn run_control_probe<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
     stdin: &mut W,
-    stdout: R,
+    reader: &mut BufReader<R>,
 ) -> Result<ClaudeAccountUsage, ClaudeUsageError> {
-    let mut reader = BufReader::new(stdout);
-
     let _ = control_call(
         stdin,
-        &mut reader,
+        reader,
         "req_init",
         json!({ "subtype": "initialize" }),
     )
     .await?;
     let usage = control_call(
         stdin,
-        &mut reader,
+        reader,
         "req_usage",
         json!({ "subtype": "get_usage", "skipBehaviors": true }),
     )
