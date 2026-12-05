@@ -33,7 +33,14 @@ async fn rig() -> Rig {
 }
 
 async fn interrupt(rig: &Rig, session_id: &str) -> Value {
-    let input = json!({ "session_id": session_id });
+    interrupt_since(rig, session_id, None).await
+}
+
+async fn interrupt_since(rig: &Rig, session_id: &str, since_ms: Option<i64>) -> Value {
+    let mut input = json!({ "session_id": session_id });
+    if let Some(since) = since_ms {
+        input["since_ms"] = json!(since);
+    }
     let out = owner_call(&rig.state, &rig.host, "interrupt_pending", input)
         .await
         .unwrap();
@@ -129,4 +136,106 @@ async fn a_taken_message_stops_interrupting() {
         .await
         .unwrap();
     assert_eq!(interrupt(&rig, &sid).await, Value::Null);
+}
+
+async fn owner_says(rig: &Rig, session_id: &str, text: &str) {
+    let dm = json!({ "room_id": &rig.room_id, "session_id": session_id, "text": text });
+    owner_call(&rig.state, &rig.host, "owner_dm", dm)
+        .await
+        .unwrap();
+}
+
+const AT: i64 = 1_700_000_000_000;
+
+async fn seed_binding(rig: &Rig, session_id: &str, room_turn_id: &str, runtime: Option<&str>) {
+    use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
+    handoff_state::save(
+        &rig.host,
+        session_id,
+        &AdmittedTurn {
+            binding: BoundModel {
+                provider: "mock".into(),
+                model: "default".into(),
+                account: "mock-account".into(),
+                reasoning: None,
+                runtime: runtime.map(str::to_owned),
+            },
+            room_turn_id: room_turn_id.into(),
+            loop_turn_id: 1,
+            route_provider: "mock".into(),
+            route_model: "default".into(),
+            delivery: Delivery::Pending,
+            had_prefix: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_api_session_ignores_since_ms_for_the_owner() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
+    let owner = json!({ "kind": "owner", "name": "owner" });
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, owner);
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 60_000)).await, owner);
+    assert_eq!(interrupt(&rig, &sid).await, owner);
+}
+
+#[tokio::test]
+async fn an_api_session_ignores_since_ms_for_an_ancestor() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    rig.host.set_now_ms(AT);
+    post_as(&rig, &rig.root.id, "worker").await;
+    rig.host.set_now_ms(AT + 5_000);
+    let above = json!({ "kind": "above", "name": rig.root.name });
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, above);
+}
+
+#[tokio::test]
+async fn an_acp_session_cuts_a_message_off_at_since_ms() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    seed_binding(&rig, &sid, "turn_1", Some("acp")).await;
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
+    let owner = json!({ "kind": "owner", "name": "owner" });
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 1)).await, Value::Null);
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT)).await, owner);
+    rig.host.set_now_ms(AT + 10_000);
+    owner_says(&rig, &sid, "again").await;
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, owner);
+}
+
+#[tokio::test]
+async fn a_binding_for_another_turn_leaves_the_message_interrupting() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    seed_binding(&rig, &sid, "turn_9", Some("acp")).await;
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
+    assert_eq!(
+        interrupt_since(&rig, &sid, Some(AT + 1)).await,
+        json!({ "kind": "owner", "name": "owner" })
+    );
+}
+
+#[tokio::test]
+async fn a_binding_without_a_runtime_leaves_the_message_interrupting() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    seed_binding(&rig, &sid, "turn_1", None).await;
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
+    assert_eq!(
+        interrupt_since(&rig, &sid, Some(AT + 1)).await,
+        json!({ "kind": "owner", "name": "owner" })
+    );
 }

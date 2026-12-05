@@ -170,9 +170,10 @@ pub(crate) async fn run_job(
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
+    let target = WaitTarget { id: &id, session_id, started_ms: job.started_ms };
     let deadline = foreground_deadline(&job);
     let work = launch(host, &mut job, &spec, false);
-    let mut response = match wait_work(host, &id, session_id, deadline, work).await {
+    let mut response = match wait_work(host, target, deadline, work).await {
         Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
         Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
         Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
@@ -413,9 +414,10 @@ pub(crate) async fn launch_failed(
     .is_some())
 }
 
-async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
+async fn interrupted(host: &dyn Host, session_id: &str, since_ms: Option<i64>) -> Option<String> {
     let req = InterruptPendingReq {
         session_id: session_id.to_owned(),
+        since_ms,
     };
     let res: InterruptPendingRes = call_json(host, SESSION_INBOX, METHOD_INTERRUPT_PENDING, &req)
         .await
@@ -433,13 +435,24 @@ enum WaitEnd {
     Stopped,
 }
 
+#[derive(Clone, Copy)]
+struct WaitTarget<'a> {
+    id: &'a str,
+    session_id: &'a str,
+    started_ms: i64,
+}
+
 async fn wait_work<T>(
     host: &dyn Host,
-    id: &str,
-    session_id: &str,
+    target: WaitTarget<'_>,
     deadline: i64,
     work: impl Future<Output = T>,
 ) -> Result<T, WaitEnd> {
+    let WaitTarget {
+        id,
+        session_id,
+        started_ms,
+    } = target;
     let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
     if remaining == 0 {
         return Err(WaitEnd::Deadline);
@@ -449,7 +462,9 @@ async fn wait_work<T>(
         {
             return Some(WaitEnd::Stopped);
         }
-        interrupted(host, session_id).await.map(WaitEnd::Message)
+        interrupted(host, session_id, Some(started_ms))
+            .await
+            .map(WaitEnd::Message)
     };
     #[cfg(any(feature = "native", test))]
     {
@@ -497,6 +512,11 @@ async fn wait_foreground(
     dir: &str,
 ) -> Result<InvokeToolRes, HostError> {
     let deadline = foreground_deadline(job);
+    let target = WaitTarget {
+        id: &job.id,
+        session_id: &job.session_id,
+        started_ms: job.started_ms,
+    };
     let sandbox = job.sandbox_service.is_some();
     loop {
         let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
@@ -507,7 +527,7 @@ async fn wait_foreground(
             seconds.min(SLICE_SECS)
         };
         let work = shell::wait_slice(host, job.place(), dir, &job.session_id, slice);
-        match wait_work(host, &job.id, &job.session_id, deadline, work).await {
+        match wait_work(host, target, deadline, work).await {
             Ok(Ok(Slice::Waiting)) if sandbox => {
                 return step_aside(host, job, WaitEnd::Deadline).await;
             }
