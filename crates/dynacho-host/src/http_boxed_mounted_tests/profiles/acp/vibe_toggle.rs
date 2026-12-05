@@ -1,3 +1,5 @@
+use std::io::{self, ErrorKind, Write};
+
 use dyna_acp_providers::vibe::PROVIDER_ID as VIBE;
 use nacho_contracts::tools::ListToolsRes;
 
@@ -8,6 +10,13 @@ const TOGGLE_OFF: &str = "List the direct sessions, marker Vibe-Toggle-Off-19.";
 
 #[tokio::test]
 async fn mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode() -> TestResult {
+    if !jq_available().await? {
+        writeln!(
+            io::stderr().lock(),
+            "Skipping mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode: jq not found on PATH"
+        )?;
+        return Ok(());
+    }
     let script = include_str!("vibe_toggle.sh");
     let (mounted, mut rx) = mount_case(Case::Normal, true, true, Some(script)).await?;
     register_vibe_account(&mounted).await?;
@@ -58,6 +67,28 @@ async fn mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode() ->
     assert_eq!(second_prompt["ordinary_current"], 1);
     mounted.host.shutdown().await;
     Ok(())
+}
+
+async fn jq_available() -> TestResult<bool> {
+    match Command::new("jq").arg("--version").output().await {
+        Ok(output) if output.status.success() => Ok(true),
+        Ok(output) => Err(format!("jq --version failed: {}", output.status).into()),
+        Err(err) => {
+            let missing = err.kind() == ErrorKind::NotFound
+                && std::env::var_os("PATH").is_some_and(|path| {
+                    std::env::split_paths(&path).all(|dir| {
+                        std::fs::symlink_metadata(dir.join("jq")).is_err_and(|err| {
+                            matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                        })
+                    })
+                });
+            if missing {
+                Ok(false)
+            } else {
+                Err(format!("could not run jq --version: {err}").into())
+            }
+        }
+    }
 }
 
 async fn register_vibe_account(mounted: &Mounted) -> TestResult {
