@@ -1,5 +1,8 @@
+mod account_id;
 #[cfg(test)]
 mod tests;
+
+pub use account_id::{ReservedAccountId, validate_account_write_id};
 
 use serde::{Deserialize, Serialize};
 

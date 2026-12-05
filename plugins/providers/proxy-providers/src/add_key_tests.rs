@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
+use dyna_accounts_contracts::ReservedAccountId;
+use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_kernel::{KernelError, Payload, PluginInstance};
 use serde_json::{Value, json};
 
 use crate::add_key::{AddKeyRes, key_identity};
 use crate::http_client::{HttpClientError, HttpRequest, HttpResponse, HttpTransport};
 use crate::store::{AccountState, Vendor};
-use crate::test_support::{TestHost, complete_req};
+use crate::test_support::{TestHost, complete_req, seed_account};
 use crate::vendor::opencode_go::OpenCodeGoAdapter;
 use crate::vendor::{StubVendorAdapter, VendorAdapter};
 
@@ -113,6 +115,33 @@ async fn the_same_key_twice_is_one_account_and_the_default_label_names_its_endin
         .unwrap(),
         first
     );
+}
+
+#[tokio::test]
+async fn a_key_matching_a_reserved_account_does_not_write_credentials_or_metadata() {
+    let (host, plugin) = plugin_with_usage(200).await;
+    let store = plugin.store();
+    seed_account(
+        &host,
+        store,
+        DEFAULT_ACCOUNT_ID,
+        Vendor::OpenCodeGo,
+        &key_identity(GOOD_KEY),
+    )
+    .await;
+    let credentials = store.get_account(DEFAULT_ACCOUNT_ID).unwrap();
+    let rows = host.accounts.accounts.lock().unwrap().clone();
+    let writes = host.log.puts().len();
+    let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
+        .await
+        .unwrap_err();
+    let (code, message) = plugin_err(err);
+    assert_eq!(code, ReservedAccountId::CODE);
+    assert!(message.contains("Use a different key"));
+    assert!(!message.contains(GOOD_KEY));
+    assert_eq!(store.get_account(DEFAULT_ACCOUNT_ID).unwrap(), credentials);
+    assert_eq!(host.log.puts().len(), writes);
+    assert_eq!(*host.accounts.accounts.lock().unwrap(), rows);
 }
 
 #[tokio::test]

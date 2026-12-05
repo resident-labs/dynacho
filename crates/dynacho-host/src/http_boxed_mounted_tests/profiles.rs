@@ -30,6 +30,7 @@ enum Case {
     Reject,
     Normal,
     BoxLostAtSecondDispatch,
+    LegacyDefaultAccount,
 }
 
 pub(super) struct Control {
@@ -44,6 +45,13 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub(super) async fn seed_storage(&self, path: &Path) -> Result<(), KernelError> {
+        if matches!(self.case, Case::LegacyDefaultAccount) {
+            acp::seed_legacy_default_account(path).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn ensure_has_box(&self) -> bool {
         let call = self.ensures.fetch_add(1, Ordering::SeqCst);
         self.has_box && (!matches!(self.case, Case::BoxLostAtSecondDispatch) || call < 3)

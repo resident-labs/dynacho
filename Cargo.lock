@@ -984,6 +984,7 @@ dependencies = [
 name = "dyna-accounts-contracts"
 version = "0.1.0"
 dependencies = [
+ "nacho-contracts",
  "serde",
  "serde_json",
 ]

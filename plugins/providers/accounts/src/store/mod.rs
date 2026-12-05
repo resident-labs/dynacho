@@ -4,7 +4,7 @@ mod writes;
 use std::collections::HashMap;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use dyna_accounts_contracts::{AccountState, AccountSummary};
+use dyna_accounts_contracts::{AccountState, AccountSummary, ReservedAccountId};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use nacho_kernel::{KernelError, Payload};
@@ -66,6 +66,9 @@ pub enum StoreError {
 
     #[error("{0}")]
     StateConflict(String),
+
+    #[error("{0} Use a distinct ID, such as 'work' or 'provider_work'.")]
+    ReservedAccountId(#[from] ReservedAccountId),
 
     #[error("storage error: {0}")]
     Storage(#[from] KernelError),

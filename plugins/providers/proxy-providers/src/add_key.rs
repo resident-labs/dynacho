@@ -1,6 +1,6 @@
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountState, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
-    UPSERT_ACCOUNT, UpsertAccountReq,
+    ReservedAccountId, UPSERT_ACCOUNT, UpsertAccountReq, validate_account_write_id,
 };
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
@@ -60,8 +60,18 @@ impl DynaModelPoolPlugin {
             .verify_key(&grant.access_token)
             .await
             .map_err(|err| rejected_key(&err, key))?;
-        let existing_id = self.find_existing_key_account(&identity).await;
-        let account_id = existing_id.unwrap_or_else(|| generate_opaque_id("acc"));
+        let account_id = if let Some(existing_id) = self.find_existing_key_account(&identity).await
+        {
+            validate_account_write_id(&existing_id).map_err(|err| {
+                KernelError::plugin(
+                    ReservedAccountId::CODE,
+                    format!("{err} Use a different key to add a new account."),
+                )
+            })?;
+            existing_id
+        } else {
+            generate_opaque_id("acc")
+        };
         let label = label
             .map(str::trim)
             .filter(|l| !l.is_empty())
