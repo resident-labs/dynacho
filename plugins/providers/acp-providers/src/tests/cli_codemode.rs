@@ -422,7 +422,6 @@ async fn busy_retirement_preserves_the_registry_until_an_ordinary_reset_can_repl
     let log = Arc::new(FakeAcpLog::default());
     let mut state = state(&log);
     let _server = start_bridge(&mut state, &host).await;
-    let registry = &state.mcp_registry;
     let owner = NativeSessionOwner {
         provider_id: PROVIDER.to_owned(),
         account_id: "account-a".to_owned(),
@@ -448,33 +447,54 @@ async fn busy_retirement_preserves_the_registry_until_an_ordinary_reset_can_repl
         (None, RequireIdle, &owner, Some("provider_in_flight")),
         (None, VerifiedReset, &owner, None),
     ] {
-        let (servers, pending) = crate::mcp_launch::prepare(
+        assert_busy_retirement(
             &state,
-            &*host,
-            &state.vendors[PROVIDER],
-            (SID, direct_tool),
-            "retirement-credential".into(),
+            &host,
+            &owner,
+            (direct_tool, retirement, expected, error),
         )
-        .await
-        .unwrap();
-        let counter = Arc::clone(&pending.in_flight);
-        pending.finish(owner.clone()).unwrap();
-        counter.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(
-            registry
-                .retire_cli(SID, Some(expected), retirement)
-                .err()
-                .map(|error| error.code)
-                .as_deref(),
-            error,
-        );
-        assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 200);
-        counter.fetch_sub(1, Ordering::SeqCst);
-        registry
-            .retire_cli(SID, Some(&owner), VerifiedReset)
-            .unwrap();
-        assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 401);
+        .await;
     }
+}
+
+async fn assert_busy_retirement(
+    state: &AgentCliState,
+    host: &FakeHost,
+    owner: &dyna_accounts_contracts::NativeSessionOwner,
+    (direct_tool, retirement, expected, error): (
+        Option<&str>,
+        crate::mcp::CliRetirement,
+        &dyna_accounts_contracts::NativeSessionOwner,
+        Option<&str>,
+    ),
+) {
+    let registry = &state.mcp_registry;
+    let (servers, pending) = crate::mcp_launch::prepare(
+        state,
+        host,
+        &state.vendors[PROVIDER],
+        (SID, direct_tool),
+        "retirement-credential".into(),
+    )
+    .await
+    .unwrap();
+    let counter = Arc::clone(&pending.in_flight);
+    pending.finish(owner.clone()).unwrap();
+    counter.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        registry
+            .retire_cli(SID, Some(expected), retirement)
+            .err()
+            .map(|error| error.code)
+            .as_deref(),
+        error,
+    );
+    assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 200);
+    counter.fetch_sub(1, Ordering::SeqCst);
+    registry
+        .retire_cli(SID, Some(owner), crate::mcp::CliRetirement::VerifiedReset)
+        .unwrap();
+    assert_eq!(rpc(&servers[0], "ping", Value::Null).await.0, 401);
 }
 
 #[tokio::test]
