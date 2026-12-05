@@ -133,3 +133,54 @@ async fn a_close_during_workspace_preparation_stops_the_wake() {
     assert!(host.resume_reqs.lock().unwrap().is_empty());
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_closed_room_session_is_recognised_without_listing_sessions() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let worker = start_child(&state, &host, &room_id, "worker", &created.root_session.id).await;
+    let worker_id = worker.session.id.clone();
+    let closed = owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({ "room_id": &room_id, "session_id": &worker_id }),
+    )
+    .await;
+    assert!(closed.is_ok(), "close failed: {closed:?}");
+    *host
+        .list_session_calls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = 0;
+
+    assert!(
+        crate::closed_turn::is_closed_room_session(&host, &worker_id).await,
+        "a closed room session was not recognised"
+    );
+    crate::closed_turn::cancel_starting_turn(
+        &host,
+        &json!({ "session_id": &worker_id, "phase": { "phase": "pending_model" } }),
+    )
+    .await;
+    assert_eq!(
+        *host
+            .list_session_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        0,
+        "the closed-turn check listed sessions from the host"
+    );
+    let cancels = host
+        .cancels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    assert!(
+        cancels
+            .iter()
+            .any(|(_, input)| input["session_id"] == worker_id.as_str()),
+        "the starting turn of a closed session was not cancelled: {cancels:?}"
+    );
+}

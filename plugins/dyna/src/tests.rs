@@ -102,6 +102,7 @@ struct FakeHost {
     workspace_prepare_error: Mutex<Option<String>>,
     barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
     fail_next_session_list: Mutex<bool>,
+    list_session_calls: Mutex<usize>,
     timeline: Mutex<Vec<String>>,
     deliver_post_hook: Mutex<Option<DeliverPostHook>>,
 }
@@ -317,6 +318,10 @@ impl FakeHost {
     }
 
     fn list_sessions(&self) -> Result<Value, HostError> {
+        *self
+            .list_session_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
         {
             let mut fail = self
                 .fail_next_session_list
