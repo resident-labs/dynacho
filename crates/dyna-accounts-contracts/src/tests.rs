@@ -291,7 +291,14 @@ fn start_availability_contracts_round_trip() {
         provider_id: "anthropic".to_owned(),
         model: "claude-sonnet-4".to_owned(),
         session_id: "ses-1".to_owned(),
+        previous_account_id: Some("acc-2".to_owned()),
+        requested_account_id: Some("acc-1".to_owned()),
+        continuing: true,
+        excluded_account_id: None,
     };
+    let encoded = serde_json::to_value(&req).unwrap();
+    assert!(encoded.get("excluded_account_id").is_none());
+    assert_eq!(encoded["continuing"], json!(true));
     assert_eq!(
         serde_json::from_value::<StartAvailabilityRequest>(serde_json::to_value(&req).unwrap())
             .unwrap(),

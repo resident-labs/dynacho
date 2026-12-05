@@ -398,6 +398,14 @@ pub struct StartAvailabilityRequest {
     pub model: String,
     #[serde(default)]
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_account_id: Option<String>,
+    #[serde(default)]
+    pub continuing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
