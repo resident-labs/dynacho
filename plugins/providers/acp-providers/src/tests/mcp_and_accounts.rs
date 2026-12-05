@@ -633,10 +633,10 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth_a = make_mcp_auth();
-    auth_a.bearer = "token_a".to_owned();
+    auth_a.bearer = Some("token_a".to_owned());
     auth_a.excluded_tools = vec!["github_*".to_owned()];
     let mut auth_b = make_mcp_auth();
-    auth_b.bearer = "token_b".to_owned();
+    auth_b.bearer = Some("token_b".to_owned());
     registry.insert("s_a".to_owned(), auth_a);
     registry.insert("s_b".to_owned(), auth_b);
 
