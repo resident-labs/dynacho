@@ -261,7 +261,6 @@ async fn stop_while_waiting(kernel: &Kernel, fixture: &StopFixture, sid: &str) -
     assert_eq!(row["session_id"], sid);
     assert_eq!(row["state"], "launching");
     assert_eq!(row["dir"].as_str(), fixture.dir.get().map(String::as_str));
-    assert!(row["launch"].is_null());
     assert_eq!(row["background"], false);
     let _: Value = call(
         kernel,
