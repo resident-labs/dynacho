@@ -239,6 +239,30 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
     assert!(!sections.iter().any(|s| s["id"] == dyna_agents_md::ID));
 }
 
+async fn invoke_standard_tool(
+    kernel: &nacho_kernel::Kernel,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Value {
+    kernel
+        .call_service(
+            services::TOOLS,
+            "invoke",
+            Payload::json(&InvokeToolReq {
+                session_id: session_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                arguments,
+                host_only: false,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_are_mounted() {
     let dir = tempfile::tempdir().unwrap();
@@ -246,6 +270,44 @@ async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_a
     std::fs::write(&agents_md, "Local project rules.").unwrap();
     let kernel = boot_kernel_with_jobs(&agents_md, false).await;
     let sentinel = dir.path().join("must-not-exist");
+
+    let defs: Value = kernel
+        .call_service(services::TOOLS, "list_defs", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let tools = defs["tools"].as_array().unwrap();
+    let run_defs: Vec<&Value> = tools
+        .iter()
+        .filter(|tool| tool["name"].as_str() == Some("run_command"))
+        .collect();
+    assert_eq!(
+        run_defs.len(),
+        1,
+        "expected single Jobs run_command: {run_defs:?}"
+    );
+    assert!(
+        run_defs[0]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("job tool"),
+        "builtin run_command must stay disabled: {run_defs:?}"
+    );
+    let code_defs: Vec<&Value> = tools
+        .iter()
+        .filter(|tool| tool["name"].as_str() == Some("code_exec"))
+        .collect();
+    assert_eq!(
+        code_defs.len(),
+        1,
+        "expected single Jobs code_exec: {code_defs:?}"
+    );
+    assert_eq!(
+        code_defs[0]["parameters"]["required"],
+        json!(["code", "description", "language"]),
+        "builtin code_exec must stay disabled: {code_defs:?}"
+    );
 
     kernel
         .call_service(
@@ -261,7 +323,7 @@ async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_a
         .unwrap();
 
     for session_id in ["s_unbound", "s_explicit_local"] {
-        let shell_res = call_jobs_tool(
+        let shell_res = invoke_standard_tool(
             &kernel,
             session_id,
             "run_command",
@@ -275,7 +337,7 @@ async fn unbound_and_local_jobs_fail_closed_even_when_local_shell_and_codemode_a
         assert_eq!(shell_res["summary"], "error [sandbox_required]");
         assert!(shell_res["backend_used"].is_null());
 
-        let code_res = call_jobs_tool(
+        let code_res = invoke_standard_tool(
             &kernel,
             session_id,
             "code_exec",

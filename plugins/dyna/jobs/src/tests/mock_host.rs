@@ -740,6 +740,18 @@ impl MockHost {
             )),
         }
     }
+
+    fn forbidden_local(&self, service: &str, method: &str) -> Result<Value, HostError> {
+        self.state
+            .lock()
+            .unwrap()
+            .forbidden_local_calls
+            .push((service.to_owned(), method.to_owned()));
+        Err(HostError::new(
+            "forbidden_local_service",
+            format!("unexpected local service call {service}.{method}"),
+        ))
+    }
 }
 
 impl Host for MockHost {
@@ -798,15 +810,7 @@ impl Host for MockHost {
                 }
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
                 (services::SHELL_LOCAL | services::CODEMODE | services::PROJECTS, _) => {
-                    self.state
-                        .lock()
-                        .unwrap()
-                        .forbidden_local_calls
-                        .push((service.to_owned(), method.to_owned()));
-                    Err(HostError::new(
-                        "forbidden_local_service",
-                        format!("unexpected local service call {service}.{method}"),
-                    ))
+                    self.forbidden_local(service, method)
                 }
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
                 (services::SESSION, "append_event") => self.append_activity(input),
