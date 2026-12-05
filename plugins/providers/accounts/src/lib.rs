@@ -182,8 +182,12 @@ impl DynaAccountsPlugin {
     }
 
     async fn handle_start_availability(&self, input: Payload) -> Result<Payload, KernelError> {
-        let _req: StartAvailabilityRequest = input.parse_json()?;
-        Payload::json(&StartAvailability::NotDeferred)
+        let req: StartAvailabilityRequest = input.parse_json()?;
+        let quota_handoff = self.supports_quota_handoff(&req.provider_id)?;
+        let res = self
+            .quota
+            .start_availability(&req, quota_handoff, now_unix_ms());
+        Payload::json(&res)
     }
 
     async fn handle_report_outcome(&self, input: Payload) -> Result<Payload, KernelError> {
@@ -417,7 +421,13 @@ impl DynaAccountsPlugin {
         self.quota
             .clear_limit(account_id)
             .await
-            .map_err(quota_to_kernel_err)
+            .map_err(quota_to_kernel_err)?;
+        if let Some(ctx) = self.ctx.get() {
+            let _ = ctx
+                .emit(contracts::LIMIT_CLEARED_EVENT, Payload::empty())
+                .await;
+        }
+        Ok(())
     }
 }
 
