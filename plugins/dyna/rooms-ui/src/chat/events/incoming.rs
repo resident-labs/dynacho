@@ -100,25 +100,12 @@ fn render_incoming(
     }
     let mut children = vec![header];
     if is_long_session_input(surface, &display_text) {
-        children.push(UiNode::Collapsible {
-            id: format!("session-input-{session_id}-{key}"),
-            title: session_preview(&display_text),
-            subtitle: None,
-            trailing: Some(length_cue(&display_text)),
-            icon: None,
-            tone: UiTone::Default,
-            default_open: false,
-            live: false,
-            children: vec![nodes::boxed(
-                NodeStyle {
-                    axis: Axis::Vertical,
-                    gap: Some(4),
-                    padding_y: Some(2),
-                    ..NodeStyle::default()
-                },
-                body_children,
-            )],
-        });
+        children.push(long_session_disclosure(
+            session_id,
+            key,
+            &display_text,
+            body_children,
+        ));
     } else {
         children.extend(body_children);
     }
@@ -133,6 +120,33 @@ fn render_incoming(
         },
         children,
     )
+}
+
+fn long_session_disclosure(
+    session_id: &str,
+    key: &str,
+    display_text: &str,
+    body_children: Vec<UiNode>,
+) -> UiNode {
+    UiNode::Collapsible {
+        id: format!("session-input-{session_id}-{key}"),
+        title: session_preview(display_text),
+        subtitle: None,
+        trailing: Some(length_cue(display_text)),
+        icon: None,
+        tone: UiTone::Default,
+        default_open: false,
+        live: false,
+        children: vec![nodes::boxed(
+            NodeStyle {
+                axis: Axis::Vertical,
+                gap: Some(4),
+                padding_y: Some(2),
+                ..NodeStyle::default()
+            },
+            body_children,
+        )],
+    }
 }
 
 fn sender_header(display_name: &str, face: Face, surface: Surface) -> UiNode {

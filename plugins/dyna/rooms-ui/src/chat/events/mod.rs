@@ -518,8 +518,10 @@ fn user_message_parts(
     if let Some(prefix) = handoff {
         out.push(UserPart::Boundary(handoff_disclosure(event.seq, prefix)));
     }
-    if let Some((spans, suffix)) =
-        provenance.and_then(|mark| mark.validated_spans(&raw, effective_prefix))
+    let handoff_ready = handoff.is_some() || !could_carry_inline(&raw);
+    if handoff_ready
+        && let Some((spans, suffix)) =
+            provenance.and_then(|mark| mark.validated_spans(&raw, effective_prefix))
     {
         push_marked_parts(place, event.seq, &raw, spans, suffix, images, &mut out);
         return out;
@@ -589,18 +591,23 @@ fn push_marked_parts(
         && span.origin != InputOrigin::Engine
     {
         let body = incoming::append_suffix(&raw[span.body_start..span.body_end], suffix);
-        out.push(UserPart::Boundary(incoming::render_span(
-            place,
-            &seq.to_string(),
-            &span.origin,
-            span.surface,
-            &body,
-            images,
-        )));
+        if !body.trim().is_empty() || !images.is_empty() {
+            out.push(UserPart::Boundary(incoming::render_span(
+                place,
+                &seq.to_string(),
+                &span.origin,
+                span.surface,
+                &body,
+                images,
+            )));
+        }
         return;
     }
     for (idx, span) in spans.iter().enumerate() {
         let body = &raw[span.body_start..span.body_end];
+        if body.trim().is_empty() {
+            continue;
+        }
         if span.origin == InputOrigin::Engine {
             let id = format!("session-notice-{}-{seq}-{idx}", place.session_id);
             out.push(UserPart::Work(WorkEvent {
