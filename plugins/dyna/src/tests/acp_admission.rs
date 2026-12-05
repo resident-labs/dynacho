@@ -113,6 +113,34 @@ async fn legacy_selection_is_ordinary_and_must_match_the_current_turn_exactly() 
 }
 
 #[tokio::test]
+async fn matching_pending_turn_cannot_use_a_local_account_fallback() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    seed(&host, "one", "current").await;
+    legacy_admission(&host, "one").await;
+    let mut admitted = handoff_state::read(&host, "one").await.unwrap().unwrap();
+    for (saved, requested) in [
+        ("", None),
+        ("default", Some("default")),
+        (" account-a", Some(" account-a")),
+    ] {
+        admitted.binding.account = saved.into();
+        handoff_state::save(&host, "one", &admitted).await.unwrap();
+        let req = AcpToolAdmission {
+            account_id: requested.map(str::to_owned),
+            ..request("one")
+        };
+        assert_eq!(
+            acp_admission::read(&state, &host, &req)
+                .await
+                .unwrap_err()
+                .code,
+            "acp_admission_mismatch"
+        );
+    }
+}
+
+#[tokio::test]
 async fn narrow_admission_reopens_a_verified_legacy_owner_even_without_a_previous_row() {
     let host = FakeHost::default();
     legacy_admission(&host, "one").await;
