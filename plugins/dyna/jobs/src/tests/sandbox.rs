@@ -237,7 +237,7 @@ async fn no_pid_is_lost_only_after_launch_expiry_and_skew() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
+async fn stopping_during_inline_collect_does_not_touch_background_jobs() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
     let args = json!({ "command": "sleep 90" });
@@ -246,7 +246,7 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
             .await
             .ok
     );
-    let pause = host.pause_next("timeout ");
+    let pause = host.pause_inline_collect();
     let before = tokio::time::Instant::now();
     let run = tool((&state, &host), "s1", "run_command", args);
     let cancel = async {
@@ -270,35 +270,49 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_message_hands_off_while_the_remote_wait_is_still_pending() {
-    let (state, host) = rig();
-    host.set_sandbox("box-a");
-    let pause = host.pause_next("timeout ");
-    let before = tokio::time::Instant::now();
-    let run = tool(
-        (&state, &host),
-        "s1",
-        "run_command",
-        json!({ "command": "sleep 90" }),
-    );
-    let message = async {
-        pause.entered.notified().await;
-        host.set_interrupt("The owner");
-    };
-    let (result, ()) = tokio::join!(run, message);
-    assert!(before.elapsed().as_secs() < 30);
-    assert!(result.output.contains("The owner sent you a message"));
-    assert!(result.output.contains("moved to the background"));
-    assert_eq!(host.row(&host.started()[0])["state"], "running");
-    assert_eq!(host.sandbox_calls().len(), 1);
-    assert!(host.kills().is_empty());
+async fn a_message_hands_off_while_inline_collect_is_still_pending() {
+    for who in ["The owner", "An ancestor"] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        let pause = host.pause_inline_collect();
+        let before = tokio::time::Instant::now();
+        let run = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "sleep 90" }),
+        );
+        let message = async {
+            pause.entered.notified().await;
+            let started = host.started();
+            assert_eq!(started.len(), 1);
+            let row = host.row(&started[0]);
+            assert!(row["launch"].is_null());
+            assert_eq!(row["dir"], format!("/tmp/dyna-jobs/{}", started[0]));
+            host.set_interrupt(who);
+        };
+        let (result, ()) = tokio::join!(run, message);
+        assert!(before.elapsed().as_secs() < 30);
+        assert!(result.output.contains(&format!("{who} sent you a message")));
+        assert!(result.output.contains("launching in the background"));
+        let started = host.started();
+        let id = &started[0];
+        assert_eq!(host.row(id)["state"], "launching");
+        assert_eq!(host.sandbox_calls().len(), 1);
+        assert!(host.kills().is_empty());
+        host.finish_job(id, 0, "finished\n");
+        poll(host.as_ref(), id).await;
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.started(), started);
+        assert_eq!(host.notices().len(), 1);
+    }
 }
 
 #[tokio::test]
-async fn a_sandbox_job_that_exits_during_the_wait_returns_inline() {
+async fn a_sandbox_job_that_exits_during_the_fallback_wait_returns_inline() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("timeout ");
+    let pause = host.pause_next("timeout 30 sh");
     let run = tool(
         (&state, &host),
         "s1",
@@ -318,10 +332,10 @@ async fn a_sandbox_job_that_exits_during_the_wait_returns_inline() {
 }
 
 #[tokio::test]
-async fn the_single_sandbox_wait_uses_the_time_left_after_launch() {
+async fn inline_collect_and_legacy_fallback_use_the_remaining_foreground_budget() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("setsid");
+    let pause = host.pause_next(nacho_contracts::runtime::METHOD_SANDBOX_ENSURE);
     let run = tool(
         (&state, &host),
         "s1",
@@ -336,6 +350,7 @@ async fn the_single_sandbox_wait_uses_the_time_left_after_launch() {
     let (result, ()) = tokio::join!(run, launch);
     assert!(result.output.contains("stopped by its timeout after 12s"));
     assert_eq!(host.sandbox_calls().len(), 2);
+    assert!(host.shells()[0].contains("timeout 7.000s "));
     assert!(host.shells()[1].starts_with("timeout 7 "));
 }
 
@@ -494,6 +509,7 @@ async fn a_lost_sandbox_launch_reply_hands_off_without_signalling_or_relaunching
     assert!(host.notices().is_empty());
 
     host.finish_job(id, 0, "finished\n");
+    mounted(host.as_ref()).await;
     poll(host.as_ref(), id).await;
     poll(host.as_ref(), id).await;
     let row = host.row(id);

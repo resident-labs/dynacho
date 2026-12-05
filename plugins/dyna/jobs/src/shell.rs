@@ -289,6 +289,8 @@ fn parse_completion(stdout: &str) -> Result<Completion, HostError> {
     })
 }
 
+const WAIT_FOR_EXIT: &str = "while [ ! -e \"$1\" ]; do sleep 0.2; done";
+
 pub(crate) async fn wait_slice(
     host: &dyn Host,
     place: Place<'_>,
@@ -298,9 +300,7 @@ pub(crate) async fn wait_slice(
 ) -> Result<Slice, HostError> {
     let exit = quote(&format!("{dir}/exit"));
     let collect = collect_completion(dir, &exit);
-    let command = format!(
-        "timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit} && {collect}"
-    );
+    let command = format!("timeout {secs} sh -c '{WAIT_FOR_EXIT}' sh {exit} && {collect}");
     let out = run_in(host, place, command, Some(session_id)).await?;
     Ok(match out.exit_code {
         0 => Slice::Exited(parse_completion(&out.stdout)?),
@@ -326,6 +326,7 @@ pub(crate) async fn start(
     dir: &str,
     script: &str,
     expiry_ms: i64,
+    foreground_ms: Option<u64>,
 ) -> Result<Start, HostError> {
     let launcher = start_command(dir, script, expiry_ms);
     let (command, marker) = match place {
@@ -333,16 +334,7 @@ pub(crate) async fn start(
         Place::Sandbox { .. } => {
             let job_id = dir.rsplit_once('/').map_or(dir, |(_, id)| id);
             let marker = format!("@dyna-job-result:{job_id}@");
-            let frame = quote(&marker);
-            let cap = RESULT_TAIL + 1;
-            let command = format!(
-                "{launcher} && {{ if [ ! -e \"$d/exit\" ]; then sleep 0.2; fi; \
-                 if [ -e \"$d/exit\" ] && tmp=$(mktemp \"$d/inline-tail.XXXXXX\"); then \
-                 if status=$(cat \"$d/exit\") && tail -c {cap} \"$d/out\" >\"$tmp\" \
-                 && output=$(base64 -w0 <\"$tmp\"); then \
-                 printf '%s%s %s%s\\n' {frame} \"$status\" \"$output\" {frame}; fi; \
-                 rm -f \"$tmp\" || :; fi; }}"
-            );
+            let command = sandbox_start_command(&launcher, &marker, foreground_ms);
             (command, Some(marker))
         }
     };
@@ -376,6 +368,33 @@ pub(crate) async fn start(
             ),
         ),
     })
+}
+
+pub(crate) fn sandbox_start_command(
+    launcher: &str,
+    marker: &str,
+    foreground_ms: Option<u64>,
+) -> String {
+    let wait = match foreground_ms {
+        // Only the collector is subject to this timeout; the job runs in its own process group.
+        Some(ms) if ms > 0 => format!(
+            "if [ ! -e \"$d/exit\" ]; then timeout {}.{:03}s sh -c '{WAIT_FOR_EXIT}' sh \"$d/exit\" || :; fi",
+            ms / 1000,
+            ms % 1000,
+        ),
+        Some(_) => ":".to_owned(),
+        None => "if [ ! -e \"$d/exit\" ]; then sleep 0.2; fi".to_owned(),
+    };
+    let frame = quote(marker);
+    let cap = RESULT_TAIL + 1;
+    format!(
+        "{launcher} && {{ {wait}; \
+         if [ -e \"$d/exit\" ] && tmp=$(mktemp \"$d/inline-tail.XXXXXX\"); then \
+         if status=$(cat \"$d/exit\") && tail -c {cap} \"$d/out\" >\"$tmp\" \
+         && output=$(base64 -w0 <\"$tmp\"); then \
+         printf '%s%s %s%s\\n' {frame} \"$status\" \"$output\" {frame}; fi; \
+         rm -f \"$tmp\" || :; fi; }}"
+    )
 }
 
 fn parse_launch_completion(stdout: &str, marker: &str) -> Option<Completion> {

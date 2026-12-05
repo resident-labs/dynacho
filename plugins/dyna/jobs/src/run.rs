@@ -271,7 +271,18 @@ async fn submit_launch(
     dir: String,
     script: &str,
 ) -> Result<Launch, HostError> {
-    match shell::start(host, place, &dir, script, job.launch_expiry_ms()).await? {
+    let foreground_ms = (!job.wake_on_completion && matches!(place, Place::Sandbox { .. }))
+        .then(|| u64::try_from(foreground_deadline(job) - host.now_ms()).unwrap_or(0));
+    match shell::start(
+        host,
+        place,
+        &dir,
+        script,
+        job.launch_expiry_ms(),
+        foreground_ms,
+    )
+    .await?
+    {
         Start::Unconfirmed => return Ok(Launch::Unconfirmed),
         Start::Acknowledged(Some(completion)) => return Ok(Launch::Completed(dir, completion)),
         Start::Acknowledged(None) => {}
