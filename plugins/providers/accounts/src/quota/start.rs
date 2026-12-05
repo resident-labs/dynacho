@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::{AcquireAccountReq, StartAvailability, StartAvailabilityRequest};
 
+use super::recheck::account_recheck;
 use super::{AcquireDecision, QuotaError, QuotaRouter, Recheck};
 
 impl QuotaRouter {
@@ -37,15 +38,15 @@ impl QuotaRouter {
         now_ms: i64,
     ) -> Result<StartAvailability, QuotaError> {
         let views = self.routing_snapshot(provider_id, model, now_ms / 1000)?;
-        Ok(match views.iter().find(|view| view.account_id == account_id) {
-            Some(view) if view.rank.is_some() => StartAvailability::NotDeferred,
-            Some(view) if view.state == "spent" => match view.deadline {
-                Some(deadline_secs) => StartAvailability::TimedQuota {
-                    retry_at_ms: deadline_secs.saturating_mul(1000),
-                },
-                None => StartAvailability::NotDeferred,
-            },
-            Some(_) | None => StartAvailability::NotDeferred,
+        if views
+            .iter()
+            .any(|view| view.account_id == account_id && view.rank.is_some())
+        {
+            return Ok(StartAvailability::NotDeferred);
+        }
+        Ok(match account_recheck(self, provider_id, model, account_id, now_ms) {
+            Recheck::Deferred(retry_at_ms) => StartAvailability::TimedQuota { retry_at_ms },
+            Recheck::NotDeferred => StartAvailability::NotDeferred,
         })
     }
 }

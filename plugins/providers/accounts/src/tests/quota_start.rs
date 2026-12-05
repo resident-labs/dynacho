@@ -742,6 +742,37 @@ async fn an_exact_pin_keeps_its_own_later_deadline() {
 }
 
 #[tokio::test]
+async fn a_legacy_pin_cooldown_uses_the_runtime_deadline() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    cool(&host, "a1", "s1", 5_000).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a1".to_owned());
+    assert!(matches!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota { retry_at_ms }
+            if retry_at_ms > now_unix_secs().saturating_mul(1000)
+    ));
+}
+
+#[tokio::test]
+async fn a_legacy_pin_does_not_wait_when_a_refusal_masks_undated_usage() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a1".to_owned());
+    assert_eq!(send(&host, req).await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
 async fn an_excluded_account_is_not_counted_in_the_wait() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;

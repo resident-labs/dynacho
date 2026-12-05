@@ -36,7 +36,20 @@ impl QuotaRouter {
         };
         let status =
             self.continuing_account_status(&req.provider_id, &req.model, account, now_ms)?;
-        Ok(Some(match status {
+        Ok(Some(
+            self.handoff_status_decision(req, exact.is_some(), account, status, now_ms)?,
+        ))
+    }
+
+    fn handoff_status_decision(
+        &self,
+        req: &AcquireAccountReq,
+        pinned: bool,
+        account: &str,
+        status: ContinuingAccountStatus,
+        now_ms: i64,
+    ) -> Result<AcquireDecision, QuotaError> {
+        Ok(match status {
             ContinuingAccountStatus::Ready(acc) => {
                 AcquireDecision::new(AcquireAccountRes::Use { account_id: acc.id })
             }
@@ -49,7 +62,7 @@ impl QuotaRouter {
                 ))
             }
             ContinuingAccountStatus::Unusable(QuotaError::AllSpent { .. })
-                if exact.is_none()
+                if !pinned
                     && self.has_other_eligible_account(
                         &req.provider_id,
                         &req.model,
@@ -61,7 +74,7 @@ impl QuotaRouter {
                     from_account_id: account.to_owned(),
                 })
             }
-            ContinuingAccountStatus::Unusable(error) if exact.is_some() => {
+            ContinuingAccountStatus::Unusable(error) if pinned => {
                 let recheck =
                     account_recheck(self, &req.provider_id, &req.model, account, now_ms);
                 AcquireDecision::new(AcquireAccountRes::Unavailable {
@@ -78,7 +91,7 @@ impl QuotaRouter {
                     self.owner_recheck(&req.provider_id, &req.model, account, now_ms);
                 AcquireDecision::new(unavailable_from_error(error)).recheck(recheck)
             }
-        }))
+        })
     }
 
     fn paused_owner(

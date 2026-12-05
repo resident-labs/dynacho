@@ -81,9 +81,10 @@ pub(crate) fn pool_evidence(
         if block.undated {
             return Ok(PoolEvidence::Undated);
         }
-        if let Some(deadline) = block.deadline_ms {
-            earliest = Some(earliest.map_or(deadline, |held| held.min(deadline)));
-        }
+        let Some(deadline) = block.deadline_ms else {
+            return Ok(PoolEvidence::None);
+        };
+        earliest = Some(earliest.map_or(deadline, |held| held.min(deadline)));
     }
     Ok(match earliest {
         Some(deadline) => PoolEvidence::At(deadline),
