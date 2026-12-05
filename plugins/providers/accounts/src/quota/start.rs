@@ -1,7 +1,11 @@
-use dyna_accounts_contracts::{AccountState, StartAvailability, StartAvailabilityRequest};
+use dyna_accounts_contracts::{
+    AccountState, BalanceState, StartAvailability, StartAvailabilityRequest,
+};
 
-use super::rank::{QuotaHealth, RoutingPolicy, compute_rank};
-use super::{QuotaRouter, active_cooldown_remaining_ms, freshly_spent};
+use super::rank::{
+    QuotaHealth, RoutingPolicy, compute_rank, quota_window_applies, reading_is_fresh,
+};
+use super::{QuotaRouter, active_cooldown_remaining_ms, active_persisted_limit};
 use crate::store::AccountRecord;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,15 +201,42 @@ impl QuotaRouter {
         let Ok(state) = self.state.read() else {
             return Some(CandidateStatus::Unknown);
         };
-        if let Some(remaining) = active_cooldown_remaining_ms(&state, &account.id, model, now_ms) {
-            return Some(CandidateStatus::Timed(now_ms.saturating_add(remaining)));
-        }
         let now_secs = now_ms / 1000;
-        match freshly_spent(&self.store, &state, account, model, now_secs) {
-            Some(Some(until)) => Some(CandidateStatus::Timed(until.saturating_mul(1000))),
-            Some(None) => Some(CandidateStatus::Unknown),
-            None => None,
+        let mut deadline_ms: Option<i64> = None;
+        if let Some(remaining) = active_cooldown_remaining_ms(&state, &account.id, model, now_ms) {
+            deadline_ms = Some(now_ms.saturating_add(remaining));
         }
+        if let Some(until) = active_persisted_limit(&self.store, &account.id, model, now_secs) {
+            deadline_ms = Some(deadline_ms.unwrap_or(0).max(until.saturating_mul(1000)));
+        }
+        let mut undated = false;
+        if let Some(reading) = state
+            .readings
+            .get(&account.id)
+            .filter(|reading| reading_is_fresh(reading, now_secs))
+        {
+            undated = reading.balance == BalanceState::Empty;
+            for window in &reading.windows {
+                if window.used_percent < 100.0 || !quota_window_applies(window, model) {
+                    continue;
+                }
+                match window.reset_at {
+                    Some(reset_at) if reset_at <= now_secs => {}
+                    Some(reset_at) => {
+                        deadline_ms = Some(
+                            deadline_ms
+                                .unwrap_or(0)
+                                .max(reset_at.saturating_mul(1000)),
+                        );
+                    }
+                    None => undated = true,
+                }
+            }
+        }
+        if undated {
+            return Some(CandidateStatus::Unknown);
+        }
+        deadline_ms.map(CandidateStatus::Timed)
     }
 }
 

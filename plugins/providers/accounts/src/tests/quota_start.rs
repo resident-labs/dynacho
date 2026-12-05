@@ -216,6 +216,36 @@ async fn real_usage_refusal_still_dates_the_wait_after_usage_readings() {
 }
 
 #[tokio::test]
+async fn a_timed_refusal_does_not_hide_an_undated_spend() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+    publish_reading(&host, &plugin, "a1", 100.0, None).await;
+
+    assert_eq!(availability(&host, "").await, StartAvailability::NotDeferred);
+}
+
+#[tokio::test]
+async fn a_timed_refusal_does_not_shorten_a_later_spend_window() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    let reset_at = now_unix_secs() + 7200;
+    refuse(&host, "a1", None, Some(600)).await;
+    publish_reading(&host, &plugin, "a1", 100.0, Some(reset_at)).await;
+
+    assert_eq!(
+        availability(&host, "").await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: reset_at.saturating_mul(1000)
+        }
+    );
+}
+
+#[tokio::test]
 async fn undated_spend_cannot_establish_a_wait() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;

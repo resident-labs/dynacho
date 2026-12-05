@@ -14,7 +14,7 @@ use dyna_accounts_contracts::{
     ClearSessionAffinityReq, ClearSoftPinReq, ImportAccountsReq, ListAccountProvidersRes,
     ListAccountsReq, ListAccountsRes, ListModelsReq, PublishReadingReq, RegisterProviderReq,
     ReportOutcomeReq, RoutingSnapshotReq, RoutingSnapshotRes, SetAccountStateReq, SetSoftPinReq,
-    StartAvailability, StartAvailabilityRequest, UnregisterPluginReq, UpsertAccountReq,
+    StartAvailabilityRequest, UnregisterPluginReq, UpsertAccountReq,
 };
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
