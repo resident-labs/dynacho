@@ -1,6 +1,9 @@
 use dyna_room::input_provenance::{
-    INPUT_PROVENANCE_PAGE, InputProvenance, InputProvenanceReq, InputProvenanceRes, InputSpan,
+    INPUT_PROVENANCE_PAGE, InputOrigin, InputProvenance, InputProvenanceReq, InputProvenanceRes,
+    InputSpan,
 };
+use dyna_room::types::{AttachmentRef, Surface};
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
 use nacho_contracts::storage::{LogAppendReq, LogAppendRes, LogReadReq, LogReadRes};
 use nacho_contracts::topics;
@@ -8,6 +11,7 @@ use serde_json::json;
 
 use crate::handoff_log;
 use crate::host::{Host, HostError, call_json, encode};
+use crate::models::SteerItem;
 use crate::store::get_session_room;
 
 pub(crate) struct InitialProvenance {
@@ -20,6 +24,47 @@ pub(crate) struct ExpectedInput {
     pub prompt_bytes: usize,
     pub prompt_digest: [u8; 32],
     pub spans: Vec<InputSpan>,
+}
+
+pub(crate) fn collect_turn_items(
+    items: Vec<SteerItem>,
+) -> (
+    String,
+    Vec<InputSpan>,
+    Vec<ImageAttachment>,
+    Vec<AttachmentRef>,
+) {
+    let mut prompts = Vec::with_capacity(items.len());
+    let mut spans = Vec::with_capacity(items.len());
+    let mut images = Vec::new();
+    let mut attachments = Vec::new();
+    let mut offset = 0usize;
+    for (idx, item) in items.into_iter().enumerate() {
+        if idx > 0 {
+            offset += 2;
+        }
+        let item_len = item.prompt.len();
+        let span = match item.origin {
+            Some(claimed) => InputSpan {
+                body_start: offset + claimed.body_start,
+                body_end: offset + claimed.body_end,
+                origin: claimed.origin,
+                surface: claimed.surface,
+            },
+            None => InputSpan {
+                body_start: offset,
+                body_end: offset + item_len,
+                origin: InputOrigin::Unmarked,
+                surface: Surface::Dm,
+            },
+        };
+        spans.push(span);
+        offset += item_len;
+        prompts.push(item.prompt);
+        images.extend(item.images);
+        attachments.extend(item.attachments);
+    }
+    (prompts.join("\n\n"), spans, images, attachments)
 }
 
 fn provenance_stream(session_id: &str) -> String {

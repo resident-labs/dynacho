@@ -322,7 +322,8 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     drop(rt);
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
     let anchor_seq = crate::activity::append(host, session_id, activity).await;
-    let (prompt, spans, images, attachments) = collect_turn_items(items);
+    let (prompt, spans, images, attachments) =
+        crate::input_provenance::collect_turn_items(items);
     let provenance = anchor_seq
         .filter(|_| !spans.is_empty())
         .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
@@ -335,47 +336,6 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         step_budget,
         provenance,
     }))
-}
-
-fn collect_turn_items(
-    items: Vec<crate::models::SteerItem>,
-) -> (
-    String,
-    Vec<dyna_room::input_provenance::InputSpan>,
-    Vec<nacho_contracts::llm::ImageAttachment>,
-    Vec<dyna_room::types::AttachmentRef>,
-) {
-    let mut prompts = Vec::with_capacity(items.len());
-    let mut spans = Vec::with_capacity(items.len());
-    let mut images = Vec::new();
-    let mut attachments = Vec::new();
-    let mut offset = 0usize;
-    for (idx, item) in items.into_iter().enumerate() {
-        if idx > 0 {
-            offset += 2;
-        }
-        let item_len = item.prompt.len();
-        let span = match item.origin {
-            Some(claimed) => dyna_room::input_provenance::InputSpan {
-                body_start: offset + claimed.body_start,
-                body_end: offset + claimed.body_end,
-                origin: claimed.origin,
-                surface: claimed.surface,
-            },
-            None => dyna_room::input_provenance::InputSpan {
-                body_start: offset,
-                body_end: offset + item_len,
-                origin: dyna_room::input_provenance::InputOrigin::Unmarked,
-                surface: Surface::Dm,
-            },
-        };
-        spans.push(span);
-        offset += item_len;
-        prompts.push(item.prompt);
-        images.extend(item.images);
-        attachments.extend(item.attachments);
-    }
-    (prompts.join("\n\n"), spans, images, attachments)
 }
 
 pub(crate) async fn settle_active_turn<H: Host + ?Sized>(

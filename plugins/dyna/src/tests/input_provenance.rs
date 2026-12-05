@@ -238,7 +238,6 @@ async fn first_event_only_fails_closed_on_mismatch_and_handles_handoff_prefix_sh
     let (with_handoff, prefix_bytes) =
         compose_inline("Provider context handoff. Covered history.", &base);
 
-    // First user_message after anchor mismatches; second matches — must NOT scan ahead.
     log_event(&host, &session, 11, "user_message", "different text");
     log_event(&host, &session, 12, "user_message", &with_handoff);
     let miss = handoff_expected(10, &base, body, &with_handoff, prefix_bytes);
