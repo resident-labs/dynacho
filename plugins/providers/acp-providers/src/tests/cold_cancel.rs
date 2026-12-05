@@ -109,3 +109,119 @@ async fn a_cancel_while_no_prompt_runs_leaves_the_next_turn_running() {
     assert_ne!(second.answer, "Stopped.");
     assert_eq!(second.error, None);
 }
+
+
+fn flush_test_log() -> Arc<FakeAcpLog> {
+    let log = Arc::new(FakeAcpLog::default());
+    *log.prompt_delay_ms.lock().unwrap() = 40;
+    log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![json!({
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "text": "Checking." }
+        }
+    })]));
+    log
+}
+
+fn prompt_count(log: &FakeAcpLog) -> usize {
+    log.methods
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|method| *method == "session/prompt")
+        .count()
+}
+
+async fn stop_twice_around_the_flush(
+    host: &FakeHost,
+    state: &AgentCliState,
+    log: &Arc<FakeAcpLog>,
+    sid: &str,
+    fail_flush: bool,
+) -> Result<Value, HostError> {
+    let flush_gate = Arc::new(ToolInvokeGate::default());
+    *host.flush_gate.lock().unwrap() = Some(Arc::clone(&flush_gate));
+    let turn = api::dispatch(state, host, "run_external_turn", turn_req(sid, 1));
+    let stopping = async {
+        assert!(wait_for_method(log, "session/prompt").await);
+        let first = api::dispatch(state, host, "cancel_turn", json!({ "session_id": sid }));
+        tokio::join!(first, async {
+            flush_gate.entered.notified().await;
+            let second = api::dispatch(state, host, "cancel_turn", json!({ "session_id": sid }));
+            tokio::join!(second, async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                if fail_flush {
+                    *host.fail_flush.lock().unwrap() = true;
+                }
+                flush_gate.release.notify_one();
+            })
+            .1
+        })
+        .1
+    };
+    tokio::join!(turn, stopping).0
+}
+
+#[tokio::test]
+async fn a_second_stop_during_the_cancelled_flush_leaves_the_next_turn_running() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = flush_test_log();
+    let state = test_state(
+        "flush_stop",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log),
+    );
+    let sid = "ses_flush";
+    let first = stop_twice_around_the_flush(&host, &state, &log, sid, false)
+        .await
+        .expect("the cancelled turn should settle");
+    let first: ExternalTurnRes = decode(first).unwrap();
+    assert_eq!(first.answer, "Stopped.");
+
+    let second: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 2))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        prompt_count(&log),
+        2,
+        "the turn after a second stop sent no prompt"
+    );
+    assert_ne!(second.answer, "Stopped.");
+    assert_eq!(second.error, None);
+}
+
+#[tokio::test]
+async fn a_turn_that_errors_after_a_stop_leaves_the_next_turn_running() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = flush_test_log();
+    let state = test_state(
+        "flush_error",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log),
+    );
+    let sid = "ses_flush_error";
+    let first = stop_twice_around_the_flush(&host, &state, &log, sid, true).await;
+    assert!(
+        first.is_err(),
+        "the failed flush should end the turn with an error: {first:?}"
+    );
+
+    let second: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 2))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        prompt_count(&log),
+        2,
+        "the turn after the failed flush sent no prompt"
+    );
+    assert_ne!(second.answer, "Stopped.");
+    assert_eq!(second.error, None);
+}

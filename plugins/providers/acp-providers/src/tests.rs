@@ -76,6 +76,8 @@ struct FakeHost {
     tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
     code_description: Mutex<Option<String>>,
     boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
+    flush_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
+    fail_flush: Mutex<bool>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     mcp_server_override: Mutex<Option<Vec<Value>>>,
@@ -119,6 +121,8 @@ impl FakeHost {
             tool_invoke_gate: None,
             code_description: Mutex::new(None),
             boxed_call_reply: Mutex::new(None),
+            flush_gate: Mutex::new(None),
+            fail_flush: Mutex::new(false),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
             mcp_server_override: Mutex::new(None),
@@ -431,6 +435,22 @@ impl Host for FakeHost {
             return Box::pin(async move {
                 gate.entered.notify_one();
                 gate.release.notified().await;
+                self.handle(service, method, input)
+            });
+        }
+        if (service, method) == (SESSION_SERVICE, "append_event")
+            && input.get("kind").and_then(Value::as_str) == Some("assistant_message")
+            && let Some(gate) = self.flush_gate.lock().unwrap().clone()
+        {
+            return Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                if *self.fail_flush.lock().unwrap() {
+                    return Err(HostError::new(
+                        "append_failed",
+                        "the session log rejected the message",
+                    ));
+                }
                 self.handle(service, method, input)
             });
         }
