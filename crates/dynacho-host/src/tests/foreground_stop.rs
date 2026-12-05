@@ -58,6 +58,11 @@ impl StopFixture {
                 .next()
                 .unwrap();
             self.dir.set(dir.to_owned()).unwrap();
+            if !self.background {
+                assert!(command.contains("inline-tail.XXXXXX"), "{command}");
+                self.waiting.notify_one();
+                return pending().await;
+            }
             ""
         } else {
             assert!(command.contains(self.dir.get().unwrap()), "{command}");
@@ -76,10 +81,6 @@ impl StopFixture {
                     "alive"
                 }
             } else {
-                if command.starts_with("timeout ") {
-                    self.waiting.notify_one();
-                    return pending().await;
-                }
                 assert!(command.contains("kill -KILL \"-$pid\""), "{command}");
                 self.stop_probes.fetch_add(1, Ordering::SeqCst);
                 "gone"
@@ -258,7 +259,9 @@ async fn stop_while_waiting(kernel: &Kernel, fixture: &StopFixture, sid: &str) -
     let (_, id) = fixture.dir.get().unwrap().rsplit_once('/').unwrap();
     let row = job_row(kernel, id).await;
     assert_eq!(row["session_id"], sid);
-    assert_eq!(row["state"], "running");
+    assert_eq!(row["state"], "launching");
+    assert_eq!(row["dir"].as_str(), fixture.dir.get().map(String::as_str));
+    assert!(row["launch"].is_null());
     assert_eq!(row["background"], false);
     let _: Value = call(
         kernel,

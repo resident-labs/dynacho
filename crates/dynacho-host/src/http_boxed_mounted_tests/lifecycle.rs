@@ -33,7 +33,6 @@ return 'boxed lifecycle script result';
 pub(super) struct Control {
     hold_completion: bool,
     hold_stop: bool,
-    waiting_in_sandbox: Notify,
     completion_ready: Notify,
     stop_probe_released: OnceCell<()>,
     stop_probe: Notify,
@@ -45,23 +44,12 @@ pub(super) struct Control {
 }
 
 impl Control {
-    pub(super) async fn before_shell<'a>(&self, dir: &Path, command: &'a str) -> &'a str {
-        if let Some((_, collect)) = command
-            .strip_prefix("timeout ")
-            .and_then(|command| command.split_once(" && "))
-        {
-            self.waiting_in_sandbox.notify_one();
-            let exit = dir.join("exit");
-            while !exit.exists() {
-                sleep(Duration::from_millis(20)).await;
-            }
-            if self.hold_completion {
-                self.completion_ready.notify_one();
-                std::future::pending::<()>().await;
-            }
-            return collect;
+    pub(super) async fn after_launch(&self, stdout: &str) {
+        if self.hold_completion {
+            assert!(stdout.contains("@dyna-job-result:"), "{stdout}");
+            self.completion_ready.notify_one();
+            std::future::pending::<()>().await;
         }
-        command
     }
 
     pub(super) async fn finish_stop_probe(&self) -> Result<Payload, KernelError> {
@@ -87,10 +75,9 @@ impl Control {
     }
 
     pub(super) fn answer(&self, req: &CompleteReq) -> Result<&'static str, KernelError> {
-        let result =
-            req.messages.iter().rev().find(|m| {
-                m.content.contains("moved to the background") || m.content.contains(OUTPUT)
-            });
+        let result = req.messages.iter().rev().find(|m| {
+            m.content.contains("launching in the background") || m.content.contains(OUTPUT)
+        });
         let result =
             result.ok_or_else(|| fixture_error("mock model did not get a script result"))?;
         Ok(if result.content.contains(OUTPUT) {
@@ -137,10 +124,11 @@ impl Mounted {
     }
 
     async fn ready(&self) -> TestResult {
-        timeout(LIMIT, self.control()?.waiting_in_sandbox.notified()).await?;
         wait_file(&self.fixture.workspace.join("started")).await?;
         let row = self.row().await?;
-        assert_eq!(row["state"], "running");
+        assert_eq!(row["state"], "launching");
+        assert!(row["dir"].is_string());
+        assert!(row["launch"].is_null());
         assert_eq!(row["background"], false);
         assert_eq!(row["session_id"], self.session_id);
         Ok(())
@@ -206,18 +194,21 @@ impl Mounted {
 
     async fn after_handoff(&self, sender: Option<&str>) -> TestResult {
         let row = self.row().await?;
-        assert_eq!(row["state"], "running");
+        assert!(matches!(
+            row["state"].as_str(),
+            Some("launching" | "running")
+        ));
         assert_eq!(row["background"], true);
         assert_eq!(row["woken"], false);
         let holds = self.holds().await?;
         assert_eq!(holds.len(), 1);
         assert_eq!(holds[0]["id"], self.id()?);
         let expected = sender.map_or_else(
-            || "moved to the background".to_owned(),
+            || "launching in the background".to_owned(),
             |name| format!("{name} sent you a message"),
         );
         self.assert_tool_output(|out| {
-            out.contains(&expected) && out.contains("moved to the background")
+            out.contains(&expected) && out.contains("launching in the background")
         })
         .await?;
         assert!(
