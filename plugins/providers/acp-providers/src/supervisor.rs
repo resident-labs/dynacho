@@ -115,6 +115,10 @@ impl StartupToken<'_> {
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
+
+    pub(crate) fn cancelled_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
 }
 
 impl Drop for StartupToken<'_> {
@@ -211,18 +215,21 @@ impl Supervisor {
         session_id: &str,
         timeout: Duration,
     ) -> Result<(), HostError> {
+        let startup = self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned();
+        if let Some(starting) = startup {
+            starting.store(true, Ordering::SeqCst);
+        }
         let Some(managed) = self.get(session_id) else {
-            if let Some(starting) = self
-                .starting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(session_id)
-            {
-                starting.store(true, Ordering::SeqCst);
-            }
             return Ok(());
         };
-        managed.cancel_requested.store(true, Ordering::SeqCst);
+        if managed.in_flight_prompts.load(Ordering::SeqCst) > 0 {
+            managed.cancel_requested.store(true, Ordering::SeqCst);
+        }
         let _ = managed.client.session_cancel(&managed.acp_session_id).await;
         let deadline = Instant::now() + timeout;
         while managed.in_flight_prompts.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
