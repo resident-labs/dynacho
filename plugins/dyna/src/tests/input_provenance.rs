@@ -113,7 +113,7 @@ async fn seed_batch_wake(
     let lead = start_child(state, &host.inner, &room_id, "lead", &created.root_session.id).await;
     let worker = start_child(state, &host.inner, &room_id, "worker", &lead.session.id).await;
     set_room_paused(state, &host.inner, &room_id, true).await;
-    ops::post(
+    ops::post_message(
         state,
         host,
         PostInput {
@@ -125,7 +125,7 @@ async fn seed_batch_wake(
     )
     .await
     .unwrap();
-    ops::post(
+    ops::post_message(
         state,
         host,
         PostInput {
@@ -282,7 +282,7 @@ async fn missing_activity_receipt_skips_attribution_without_failing_turn() {
     let room_id = created.room.id;
     let root_id = created.root_session.id;
 
-    ops::post(
+    ops::post_message(
         &state,
         &host,
         PostInput {

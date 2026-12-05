@@ -124,6 +124,7 @@ async fn failed_api_turn(
             images: Vec::new(),
             attachments: Vec::new(),
             step_budget: None,
+            provenance: None,
         },
         has_box,
     )
