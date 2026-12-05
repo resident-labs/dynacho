@@ -3,9 +3,10 @@ use dyna_room::types::Principal;
 use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError};
+use crate::models::SessionRuntime;
 use crate::ops::load_tree;
 use crate::pending::pending_entries;
-use crate::store::get_session_room;
+use crate::store::{NS_SESS, get_kv, get_session_room, sess_key};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct InterruptReq {
@@ -59,9 +60,15 @@ pub(crate) async fn interrupt_pending<H: Host + ?Sized>(
     };
     let entries = pending_entries(host, &room_id, session_id, true).await?;
     let room = load_tree(host, &room_id).await?;
+    let active = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id))
+        .await?
+        .and_then(|rt| rt.active_turn);
+    let external =
+        crate::handoff_state::externally_driven(host, session_id, active.as_ref()).await?;
+    let since = if external { req.since_ms } else { None };
     let from = entries
         .iter()
-        .filter(|e| req.since_ms.is_none_or(|since| e.created_at_ms > since))
+        .filter(|e| since.is_none_or(|since| e.created_at_ms >= since))
         .find_map(|e| sender_of(&room, session_id, e));
     Ok(InterruptRes { from })
 }

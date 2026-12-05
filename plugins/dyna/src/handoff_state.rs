@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::handoff_admission::checkpoint;
 use crate::host::{Host, HostError, call_json};
+use crate::models::ActiveTurn;
 use crate::store::{NS_SESS, get_kv, put_kv};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,6 +78,19 @@ pub(crate) async fn read<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<Option<AdmittedTurn>, HostError> {
     get_kv(host, NS_SESS, &format!("last_binding/{session_id}")).await
+}
+
+pub(crate) async fn externally_driven<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    active: Option<&ActiveTurn>,
+) -> Result<bool, HostError> {
+    let Some(active) = active else {
+        return Ok(false);
+    };
+    Ok(read(host, session_id).await?.is_some_and(|turn| {
+        turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some()
+    }))
 }
 
 pub(crate) async fn save<H: Host + ?Sized>(

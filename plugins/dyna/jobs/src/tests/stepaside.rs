@@ -119,6 +119,7 @@ async fn one_message_backgrounds_the_running_call_and_later_calls_run_normally()
     assert_eq!(first.output, text("The owner", &id));
     assert_eq!(host.row(&id)["background"], true);
     for _ in 0..2 {
+        host.advance(1);
         let later = tool((&state, &host), "s1", "run_command", args()).await;
         assert!(
             later

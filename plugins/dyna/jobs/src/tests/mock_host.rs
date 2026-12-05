@@ -395,7 +395,7 @@ impl MockHost {
         let reason = s.interrupt.clone().filter(|_| {
             s.interrupt_ms
                 .zip(input["since_ms"].as_i64())
-                .is_none_or(|(at, since)| at > since)
+                .is_none_or(|(at, since)| at >= since)
         });
         serde_json::to_value(InterruptPendingRes {
             pending: reason.is_some(),
