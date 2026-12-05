@@ -15,16 +15,38 @@ use super::session_chat::{event, page};
 use super::*;
 
 type ProvStream = Arc<Mutex<Vec<(u64, InputProvenance)>>>;
+type ProvCalls = Arc<Mutex<Vec<u64>>>;
 
 fn read_prov_stream(stream: &ProvStream, input: &Value) -> Result<Value, HostError> {
+    read_prov_page(stream, None, input, None)
+}
+
+fn read_prov_page(
+    stream: &ProvStream,
+    calls: Option<&ProvCalls>,
+    input: &Value,
+    page_size: Option<usize>,
+) -> Result<Value, HostError> {
     let req: InputProvenanceReq = decode(input.clone()).unwrap();
+    if let Some(calls) = calls {
+        calls.lock().unwrap().push(req.after_mark_seq);
+    }
+    let limit = match (req.limit, page_size) {
+        (Some(req_limit), Some(cap)) => Some(req_limit.min(cap)),
+        (Some(req_limit), None) => Some(req_limit),
+        (None, cap) => cap,
+    };
     let guard = stream.lock().unwrap();
     let mut marks = Vec::new();
     let mut next_cursor = req.after_mark_seq;
     for (mark_seq, mark) in guard.iter() {
-        if *mark_seq > req.after_mark_seq {
-            marks.push(mark.clone());
-            next_cursor = next_cursor.max(*mark_seq);
+        if *mark_seq <= req.after_mark_seq {
+            continue;
+        }
+        marks.push(mark.clone());
+        next_cursor = next_cursor.max(*mark_seq);
+        if limit.is_some_and(|cap| marks.len() >= cap) {
+            break;
         }
     }
     encode(&InputProvenanceRes { marks, next_cursor })
@@ -473,40 +495,13 @@ async fn single_engine_notice_keeps_attachment_suffix_without_owner_bubble() {
     assert_eq!(raw.matches("\"user_bubble\"").count(), 1);
 }
 
-type ProvCalls = Arc<Mutex<Vec<u64>>>;
-
-fn read_prov_page(
-    stream: &ProvStream,
-    calls: &ProvCalls,
-    input: &Value,
-    page_size: usize,
-) -> Result<Value, HostError> {
-    let req: InputProvenanceReq = decode(input.clone()).unwrap();
-    calls.lock().unwrap().push(req.after_mark_seq);
-    let limit = req.limit.map_or(page_size, |l| l.min(page_size));
-    let guard = stream.lock().unwrap();
-    let mut marks = Vec::new();
-    let mut next_cursor = req.after_mark_seq;
-    for (mark_seq, mark) in guard.iter() {
-        if *mark_seq <= req.after_mark_seq {
-            continue;
-        }
-        marks.push(mark.clone());
-        next_cursor = next_cursor.max(*mark_seq);
-        if marks.len() >= limit {
-            break;
-        }
-    }
-    encode(&InputProvenanceRes { marks, next_cursor })
-}
-
 fn paged_provenance_host(stream: ProvStream, page_size: usize) -> (FakeHost, ProvCalls) {
     let calls: ProvCalls = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&calls);
     let host = FakeHost {
         services: Some(Box::new(move |service, method, input| {
             (service == ROOMS_SERVICE && method == "get_input_provenance")
-                .then(|| read_prov_page(&stream, &recorded, input, page_size))
+                .then(|| read_prov_page(&stream, Some(&recorded), input, Some(page_size)))
         })),
         ..FakeHost::default()
     };
