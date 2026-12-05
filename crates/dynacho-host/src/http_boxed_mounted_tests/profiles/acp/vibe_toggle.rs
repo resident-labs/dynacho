@@ -11,7 +11,6 @@ const TOGGLE_OFF: &str = "List the direct sessions, marker Vibe-Toggle-Off-19.";
 #[tokio::test]
 async fn mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode() -> TestResult {
     if !jq_available().await? {
-        // Write past libtest's capture so the skip is visible even in a passing suite.
         writeln!(
             io::stderr().lock(),
             "Skipping mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode: jq not found on PATH"
@@ -75,8 +74,6 @@ async fn jq_available() -> TestResult<bool> {
         Ok(output) if output.status.success() => Ok(true),
         Ok(output) => Err(format!("jq --version failed: {}", output.status).into()),
         Err(err) => {
-            // A missing interpreter can also cause NotFound. Only skip if no PATH entry
-            // exists, including broken symlinks (which symlink_metadata still sees).
             let missing = err.kind() == ErrorKind::NotFound
                 && std::env::var_os("PATH").is_some_and(|path| {
                     std::env::split_paths(&path).all(|dir| {
