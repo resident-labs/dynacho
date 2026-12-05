@@ -29,7 +29,7 @@ enum Case {
     Resume,
     Reject,
     Normal,
-    BoxLost,
+    BoxLostAtSecondDispatch,
 }
 
 pub(super) struct Control {
@@ -46,9 +46,7 @@ pub(super) struct Control {
 impl Control {
     pub(super) fn ensure_has_box(&self) -> bool {
         let call = self.ensures.fetch_add(1, Ordering::SeqCst);
-        // A successful narrow turn and the next Rooms admission see a real box.
-        // The following ACP dispatch sees the same runtime after it fell back to the host.
-        self.has_box && (!matches!(self.case, Case::BoxLost) || call < 3)
+        self.has_box && (!matches!(self.case, Case::BoxLostAtSecondDispatch) || call < 3)
     }
 
     pub(super) async fn complete(

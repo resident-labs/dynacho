@@ -168,7 +168,6 @@ async fn mounted_cli_profile_reopens_both_ways_and_reuses_unchanged_mode() -> Te
         .await?;
     say(&mounted, &mut rx, &sid, HISTORY).await?;
     let original = descriptor(&mounted, 0)?;
-    // A legacy owner with no admitted row must still reopen on the first narrow turn.
     let _: Value = call(
         &mounted.host.kernel,
         services::STORAGE,
@@ -330,7 +329,8 @@ async fn mounted_cli_profile_admits_one_narrow_quota_continuation() -> TestResul
 
 #[tokio::test]
 async fn mounted_cli_profile_refuses_host_fallback_after_narrow_admission() -> TestResult {
-    let (mounted, mut rx) = mount_case(Case::BoxLost, true, true, Some(CLI)).await?;
+    let (mounted, mut rx) =
+        mount_case(Case::BoxLostAtSecondDispatch, true, true, Some(CLI)).await?;
     add_account(&mounted, ACCOUNT).await?;
     configure_cli(&mounted, Some(true)).await?;
     let sid = &mounted.session_id;
