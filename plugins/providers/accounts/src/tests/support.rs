@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dyna_accounts_contracts::{
-    self as contracts, AccountProvider, AccountState, AuthKind, PendingSignIn, ProviderCapability,
-    RefreshUsageRes, RegisterProviderReq, SignInPendingRes, TOPIC_ACCOUNT_SWITCH, UpsertAccountReq,
+    self as contracts, AccountProvider, AccountState, AuthKind, LIMIT_CLEARED_EVENT,
+    PendingSignIn, ProviderCapability, RefreshUsageRes, RegisterProviderReq, SignInPendingRes,
+    TOPIC_ACCOUNT_SWITCH, UpsertAccountReq,
 };
 use nacho_contracts::storage::{KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use nacho_contracts::{services, topics};
@@ -158,6 +159,7 @@ impl PluginInstance for EventRecorder {
         Box::pin(async move {
             ctx.subscribe(topics::UI_UPDATED)?;
             ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
+            ctx.subscribe(LIMIT_CLEARED_EVENT)?;
             Ok(())
         })
     }
@@ -168,7 +170,11 @@ impl PluginInstance for EventRecorder {
         data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let value: Value = data.parse_json()?;
+            let value: Value = if data.body.is_empty() {
+                Value::Null
+            } else {
+                data.parse_json()?
+            };
             self.0.events.lock().unwrap().push((topic.to_owned(), value));
             Ok(())
         })
