@@ -8,7 +8,7 @@ const TOGGLE_OFF: &str = "List the direct sessions, marker Vibe-Toggle-Off-19.";
 
 #[tokio::test]
 async fn mounted_vibe_lists_and_calls_direct_tools_after_disabling_codemode() -> TestResult {
-    let script = include_str!("vibe_toggle.py");
+    let script = include_str!("vibe_toggle.sh");
     let (mounted, mut rx) = mount_case(Case::Normal, true, true, Some(script)).await?;
     register_vibe_account(&mounted).await?;
     let sid = &mounted.session_id;
