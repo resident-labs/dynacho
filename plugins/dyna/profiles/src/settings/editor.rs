@@ -64,7 +64,9 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     children.push(model_field(editor, data, error(Field::Model)));
     children.push(thinking_field(editor));
     if let Some(support) = codemode_support(editor.provider.as_deref(), &data.account_providers) {
-        children.push(codemode_only_field(editor, support));
+        children.push(codemode_only_field(editor, Some(support)));
+    } else if editor.codemode_only {
+        children.push(codemode_only_field(editor, None));
     }
     children.push(ratings_field(editor, profile, error(Field::Ratings)));
     if let Some(message) = error(Field::Form) {
@@ -222,12 +224,14 @@ fn thinking_field(editor: &Editor) -> UiNode {
 
 const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a supported Linux session box; the turn won't start when none is available.";
 const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge; scripts call the other Dyna tools. Needs a supported Linux session box; the turn won't start when none is available.";
+const UNSUPPORTED_CODEMODE_COPY: &str = "This provider does not support codemode-only mode; turns fail closed (codemode_unsupported_provider) until you turn it off.";
 
-fn codemode_only_field(editor: &Editor, support: CodemodeSupport) -> UiNode {
+fn codemode_only_field(editor: &Editor, support: Option<CodemodeSupport>) -> UiNode {
     let g = editor.generation;
     let description = match support {
-        CodemodeSupport::Native => NATIVE_CODEMODE_COPY,
-        CodemodeSupport::Cli => CLI_CODEMODE_COPY,
+        Some(CodemodeSupport::Native) => NATIVE_CODEMODE_COPY,
+        Some(CodemodeSupport::Cli) => CLI_CODEMODE_COPY,
+        None => UNSUPPORTED_CODEMODE_COPY,
     };
     let copy = nodes::boxed(
         NodeStyle {

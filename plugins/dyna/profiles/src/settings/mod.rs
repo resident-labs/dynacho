@@ -5,7 +5,7 @@ mod view;
 
 use std::sync::Mutex;
 
-use dyna_accounts_contracts::{AccountProvider, ModelOption, ProviderCapability};
+use dyna_accounts_contracts::{AccountProvider, ModelOption};
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 use serde_json::{Value, json};
@@ -61,6 +61,7 @@ pub(crate) struct Editor {
     pub model: String,
     pub thinking: Option<ReasoningEffort>,
     pub codemode_only: bool,
+    pub codemode_only_touched: bool,
     pub generation: u64,
     pub error: Option<(Field, String)>,
     pub status: EditorStatus,
@@ -81,14 +82,20 @@ impl UiState {
         self.next_generation
     }
 
-    fn open(&mut self, profile: Option<&Profile>, default_provider: Option<String>) {
+    fn open(
+        &mut self,
+        profile: Option<&Profile>,
+        default_provider: Option<String>,
+        default_codemode_only: bool,
+    ) {
         let generation = self.fresh();
         self.editor = Some(Editor {
             existing: profile.map(|p| p.name.clone()),
             provider: profile.map(|p| p.provider.clone()).or(default_provider),
             model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
-            codemode_only: profile.is_some_and(|p| p.codemode_only),
+            codemode_only: profile.map_or(default_codemode_only, |p| p.codemode_only),
+            codemode_only_touched: false,
             generation,
             error: None,
             status: EditorStatus::Editing,
@@ -110,22 +117,19 @@ pub(super) fn codemode_support(
     let provider = providers
         .iter()
         .find(|provider| provider.id == provider_id)?;
+    if !route::supports_codemode_only(provider) {
+        return None;
+    }
     let has_runtime = provider
         .runtime_id
         .as_deref()
         .map(str::trim)
         .is_some_and(|id| !id.is_empty());
-    if !has_runtime && !provider.service.trim().is_empty() {
-        Some(CodemodeSupport::Native)
-    } else if has_runtime
-        && provider
-            .capabilities
-            .contains(&ProviderCapability::CliCodemodeOnly)
-    {
-        Some(CodemodeSupport::Cli)
+    Some(if has_runtime {
+        CodemodeSupport::Cli
     } else {
-        None
-    }
+        CodemodeSupport::Native
+    })
 }
 
 #[derive(Default)]

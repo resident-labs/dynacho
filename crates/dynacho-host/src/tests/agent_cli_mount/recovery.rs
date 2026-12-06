@@ -321,7 +321,7 @@ async fn create_room(host: &DynachoHost) -> Value {
             dyna_profiles::SERVICE,
             "create",
             json!({
-                "profile": {"name": name, "provider": PROVIDER, "model": model}
+                "profile": {"name": name, "provider": PROVIDER, "model": model, "codemode_only": false}
             }),
         )
         .await;

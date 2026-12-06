@@ -609,12 +609,12 @@ fn test_provider(
     }
 }
 
-fn assert_codemode_switch(root: &Value, expected_copy: Option<&str>) {
+fn assert_codemode_switch(root: &Value, expected_copy: Option<&str>, expected_checked: bool) {
     let toggle = find(root, "action_id", ACTION_CODEMODE_ONLY);
     let all = texts(root);
     match expected_copy {
         Some(copy) => {
-            assert_eq!(toggle.unwrap()["checked"], false);
+            assert_eq!(toggle.unwrap()["checked"], expected_checked);
             assert!(all.iter().any(|t| t == copy));
         }
         None => assert!(toggle.is_none()),
@@ -654,17 +654,19 @@ fn codemode_switch_follows_provider_capability_and_copy() {
     let ui = Ui::default();
     assert!(act(&host, &ui, ACTION_NEW, json!({})));
     let g = generation(&ui);
-    assert_codemode_switch(&render(&host, &ui), Some(NATIVE_CODEMODE_COPY));
+    assert_codemode_switch(&render(&host, &ui), Some(NATIVE_CODEMODE_COPY), true);
 
     let cases = [
-        ("fake-acp-capable", Some(CLI_CODEMODE_COPY)),
-        ("fake-acp-unsupported", None),
-        ("antigravity", None),
+        ("fake-acp-capable", Some(CLI_CODEMODE_COPY), true),
+        ("fake-acp-unsupported", None, false),
+        ("antigravity", None, false),
+        ("fake-acp-capable", Some(CLI_CODEMODE_COPY), true),
     ];
-    for (provider_id, expected_copy) in cases {
+    for (provider_id, expected_copy, expected_checked) in cases {
         let pick = json!({ "generation": g, "provider": provider_id });
         assert!(act(&host, &ui, ACTION_PROVIDER, pick));
-        assert_codemode_switch(&render(&host, &ui), expected_copy);
+        assert_eq!(ui.get().editor.unwrap().codemode_only, expected_checked);
+        assert_codemode_switch(&render(&host, &ui), expected_copy, expected_checked);
     }
 }
 

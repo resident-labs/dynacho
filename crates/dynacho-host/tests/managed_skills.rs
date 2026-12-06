@@ -95,7 +95,7 @@ async fn room_with_mock_child() -> (DynachoHost, String, String) {
         &host,
         dyna_profiles::SERVICE,
         "create",
-        json!({"profile":{"name":"mock", "provider":"mock", "model":"mock"}}),
+        json!({"profile":{"name":"mock", "provider":"mock", "model":"mock", "codemode_only": false}}),
     )
     .await;
     let root = room(&host, "home").await;

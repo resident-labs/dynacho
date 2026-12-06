@@ -24,6 +24,7 @@ pub(super) const TEST_POOL_SERVICE: &str = "service.test_model_pool";
 mod account_providers;
 mod calls;
 mod edits;
+mod rollout;
 mod settings;
 mod settings_actions;
 mod staged_turn;

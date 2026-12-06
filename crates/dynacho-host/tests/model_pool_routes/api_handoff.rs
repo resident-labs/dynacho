@@ -546,7 +546,7 @@ async fn room_handoff_budget_denial_keeps_the_source_checkpoint_and_never_calls_
     let before = serde_json::to_value(fixture.checkpoint().await).unwrap();
     let kernel = &fixture.upstream.host.kernel;
     let _: Value = call(kernel, dyna_profiles::SERVICE, "create", json!({
-        "profile": {"name": "small-window", "provider": PROVIDER, "model": MODEL, "context_budget": 64}
+        "profile": {"name": "small-window", "provider": PROVIDER, "model": MODEL, "context_budget": 64, "codemode_only": false}
     })).await;
     fixture.set_profile("small-window").await;
     let verifications = fixture.upstream.verifications.load(Ordering::SeqCst);

@@ -1,17 +1,36 @@
 use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{Edit, Profile, ProfileRes, RemovedRes, valid_name};
 use crate::route;
 use crate::store;
 
+pub(crate) async fn decode_create_profile<H: Host + ?Sized>(
+    host: &H,
+    raw: Value,
+) -> Result<Profile, HostError> {
+    let codemode_omitted = raw.get("codemode_only").is_none_or(Value::is_null);
+    let mut profile: Profile = decode(raw)?;
+    if codemode_omitted {
+        profile.codemode_only = route::default_codemode_only(host, &profile.provider).await?;
+    }
+    Ok(profile)
+}
+
 pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result<Value, HostError> {
     match edit {
         Edit::Create { profile } => encode(&create(host, profile).await?),
-        Edit::Update { profile } => encode(&update(host, profile).await?),
+        Edit::Update { profile } => encode(&update(host, profile, true).await?),
         Edit::Remove { name } => encode(&remove(host, &name).await?),
     }
+}
+
+pub(crate) async fn update_without_codemode<H: Host + ?Sized>(
+    host: &H,
+    profile: Profile,
+) -> Result<Value, HostError> {
+    encode(&update(host, profile, false).await?)
 }
 
 async fn validate_profile<H: Host + ?Sized>(
@@ -33,14 +52,22 @@ async fn create<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
             ),
         ));
     }
-    store::put_profile(host, &profile).await?;
+    store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
+    store::put_profile_record(host, &profile).await?;
     Ok(ProfileRes { profile })
 }
 
-async fn update<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileRes, HostError> {
+async fn update<H: Host + ?Sized>(
+    host: &H,
+    profile: Profile,
+    write_codemode: bool,
+) -> Result<ProfileRes, HostError> {
     let profile = validate_profile(host, profile).await?;
     require(host, &profile.name).await?;
-    store::put_profile(host, &profile).await?;
+    if write_codemode {
+        store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
+    }
+    store::put_profile_record(host, &profile).await?;
     Ok(ProfileRes { profile })
 }
 

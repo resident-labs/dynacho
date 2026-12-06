@@ -8,6 +8,7 @@ mod manifest;
 mod models;
 mod native;
 mod prompt;
+mod rollout;
 mod route;
 mod settings;
 mod staged;
