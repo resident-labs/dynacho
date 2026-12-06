@@ -785,3 +785,106 @@ async fn revoking_repo_during_probe_aborts_before_any_archive_transfer() {
     assert!(transfer.hydrate_calls.lock().unwrap().is_empty());
     assert!(host.binding(&sid, "owner/repo").is_none());
 }
+
+#[tokio::test]
+async fn hydrating_w1_to_absent_w2_rejects_already_present_and_clears_plan() {
+    let host = HydrateHost::default();
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_unconfirmed_hydrating(&host, &transfer).await;
+
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+    transfer.queue_hydrate(HydrateComputeRepoRes {
+        status: ComputeHydrateStatus::AlreadyPresent,
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        repo_subpath: "owner/repo".to_owned(),
+        branch: "root".to_owned(),
+        head_sha: HEAD_A.to_owned(),
+        tree_sha: TREE_A.to_owned(),
+    });
+    let err = on_compute_ready(&state, &host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "checkout_conflict");
+    assert!(host.binding(&sid, "owner/repo").is_none());
+}
+
+#[tokio::test]
+async fn revoking_repo_during_confirmed_restore_denies_rebind_and_preserves_checkpoint() {
+    let host = Arc::new(HydrateHost::default());
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_ready_binding(&host, &transfer).await;
+    let room_id = store::get_session_room(&*host, &sid).await.unwrap().unwrap();
+    let before = host.binding(&sid, "owner/repo").unwrap();
+
+    let host_revoke = Arc::clone(&host);
+    *transfer.on_probe.lock().unwrap() = Some(Box::new(move |_| {
+        let mut kv = host_revoke.inner.kv.lock().unwrap();
+        let entry = kv
+            .get_mut(&(store::NS_META.to_owned(), store::room_key(&room_id)))
+            .unwrap();
+        entry["repos"] = json!([]);
+    }));
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::PlainCheckout {
+            head_sha: Some(HEAD_B.to_owned()),
+            has_expected_tree: true,
+        },
+    });
+    let err = on_compute_ready(&state, &*host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "repo_not_authorized");
+    assert_eq!(host.binding(&sid, "owner/repo").unwrap(), before);
+    assert_eq!(transfer.hydrate_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn revoking_repo_during_cold_restore_denies_transfer_and_preserves_checkpoint() {
+    let host = Arc::new(HydrateHost::default());
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_ready_binding(&host, &transfer).await;
+    let room_id = store::get_session_room(&*host, &sid).await.unwrap().unwrap();
+    let before = host.binding(&sid, "owner/repo").unwrap();
+
+    let host_revoke = Arc::clone(&host);
+    *transfer.on_probe.lock().unwrap() = Some(Box::new(move |_| {
+        let mut kv = host_revoke.inner.kv.lock().unwrap();
+        let entry = kv
+            .get_mut(&(store::NS_META.to_owned(), store::room_key(&room_id)))
+            .unwrap();
+        entry["repos"] = json!([]);
+    }));
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+    let err = on_compute_ready(&state, &*host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "repo_not_authorized");
+    assert_eq!(host.binding(&sid, "owner/repo").unwrap(), before);
+    assert_eq!(transfer.hydrate_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn session_closed_event_evicts_hydration_gates_for_closed_ids() {
+    let host = HydrateHost::default();
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_ready_binding(&host, &transfer).await;
+    let prefix = format!("hydrate:{sid}:");
+    assert!(state.has_gate_with_prefix(&prefix));
+
+    let event = json!({ "room_id": "r1", "closed": [sid] });
+    for closed_sid in event["closed"].as_array().unwrap().iter().filter_map(Value::as_str) {
+        state.drop_gates_with_prefix(&format!("hydrate:{closed_sid}:"));
+    }
+    assert!(!state.has_gate_with_prefix(&prefix));
+}

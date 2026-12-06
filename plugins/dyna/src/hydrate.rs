@@ -323,7 +323,21 @@ async fn room_authorizes_repo<H: Host + ?Sized>(
         .any(|entry| entry.repo.eq_ignore_ascii_case(repo)))
 }
 
-async fn ensure_room_authorizes_repo<H: Host + ?Sized>(
+async fn require_room_authorizes_repo<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    repo: &str,
+) -> Result<(), HostError> {
+    if room_authorizes_repo(host, room_id, repo).await? {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "repo_not_authorized",
+        format!("repository {repo} is no longer authorized for room {room_id}"),
+    ))
+}
+
+async fn require_authorized_or_clear_unconfirmed<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     repo: &str,
@@ -332,7 +346,7 @@ async fn ensure_room_authorizes_repo<H: Host + ?Sized>(
     if room_authorizes_repo(host, room_id, repo).await? {
         return Ok(());
     }
-    let _ = store::del_kv(host, NS_PUSH_BINDING, binding_key).await;
+    store::del_kv(host, NS_PUSH_BINDING, binding_key).await?;
     Err(HostError::new(
         "repo_not_authorized",
         format!("repository {repo} is no longer authorized for room {room_id}"),
@@ -385,11 +399,13 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             has_expected_tree: true,
             ..
         } => {
+            require_room_authorizes_repo(host, room_id, &binding.repo).await?;
             binding.workspace_id = ready.workspace_id.clone();
             let key = push_binding_key(&ready.session_id, &binding.repo);
             store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
         }
         ComputeCheckoutProbeState::Absent => {
+            require_room_authorizes_repo(host, room_id, &binding.repo).await?;
             first_hydrate(transfer, host, ready, room_id, &binding.repo).await
         }
         ComputeCheckoutProbeState::PlainCheckout {
@@ -423,10 +439,12 @@ async fn retry_hydrating<H: Host + ?Sized>(
         } => (planned_commit.clone(), planned_tree.clone()),
         CheckoutBindingState::Ready { .. } => return Ok(()),
     };
-    if binding.workspace_id != ready.workspace_id {
+    let allow_already_present = if binding.workspace_id != ready.workspace_id {
         reconcile_hydrating_workspace_change(transfer, host, ready, &mut binding, &planned_tree)
-            .await?;
-    }
+            .await?
+    } else {
+        true
+    };
     let (owner, name) = parse_repo_owner_name(&binding.repo)?;
     let plan = PlannedRepo {
         owner,
@@ -439,7 +457,7 @@ async fn retry_hydrating<H: Host + ?Sized>(
         room_id,
         binding,
         plan,
-        allow_already_present: true,
+        allow_already_present,
     };
     execute_hydrate_and_finalize(transfer, host, ready, exec).await
 }
@@ -450,17 +468,22 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
     ready: &ComputeReady,
     binding: &mut CheckoutBinding,
     planned_tree: &str,
-) -> Result<(), HostError> {
+) -> Result<bool, HostError> {
     let key = push_binding_key(&ready.session_id, &binding.repo);
     let probe = probe_checked(transfer, ready, &binding.repo_subpath, planned_tree).await?;
     match probe.state {
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: true,
             head_sha: Some(_),
-        }
-        | ComputeCheckoutProbeState::Absent => {
+        } => {
             binding.workspace_id = ready.workspace_id.clone();
-            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await
+            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            Ok(true)
+        }
+        ComputeCheckoutProbeState::Absent => {
+            binding.workspace_id = ready.workspace_id.clone();
+            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            Ok(false)
         }
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: true,
@@ -515,7 +538,7 @@ async fn first_hydrate<H: Host + ?Sized>(
         }
     }
     let key = push_binding_key(&ready.session_id, repo);
-    ensure_room_authorizes_repo(host, room_id, repo, &key).await?;
+    require_room_authorizes_repo(host, room_id, repo).await?;
     let binding = CheckoutBinding {
         session_id: ready.session_id.clone(),
         workspace_id: ready.workspace_id.clone(),
@@ -551,7 +574,7 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
     } = exec;
     let key = push_binding_key(&ready.session_id, &binding.repo);
     let auth = fetch_github_archive_auth(host).await?;
-    ensure_room_authorizes_repo(host, room_id, &binding.repo, &key).await?;
+    require_authorized_or_clear_unconfirmed(host, room_id, &binding.repo, &key).await?;
     let req = HydrateComputeRepoReq {
         session_id: ready.session_id.clone(),
         provider_id: ready.provider_id.clone(),
@@ -572,14 +595,14 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
     };
     let res = transfer.hydrate_repo(req).await?;
     if !allow_already_present && res.status == ComputeHydrateStatus::AlreadyPresent {
-        let _ = store::del_kv(host, NS_PUSH_BINDING, &key).await;
+        store::del_kv(host, NS_PUSH_BINDING, &key).await?;
         return Err(HostError::new(
             "checkout_conflict",
             "unexpected pre-existing checkout during fresh hydration",
         ));
     }
     verify_hydrate_receipt(&res, ready, &binding, &plan.tree_sha)?;
-    ensure_room_authorizes_repo(host, room_id, &binding.repo, &key).await?;
+    require_authorized_or_clear_unconfirmed(host, room_id, &binding.repo, &key).await?;
     binding.state = CheckoutBindingState::Ready {
         github_parent_sha: plan.commit_sha,
         expected_base_tree_sha: plan.tree_sha,

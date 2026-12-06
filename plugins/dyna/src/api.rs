@@ -78,6 +78,15 @@ impl RoomsState {
             .unwrap_or_else(|err| err.into_inner())
             .retain(|key, _| !key.starts_with(prefix));
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_gate_with_prefix(&self, prefix: &str) -> bool {
+        self.gates
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .keys()
+            .any(|key| key.starts_with(prefix))
+    }
 }
 
 #[derive(Deserialize)]
