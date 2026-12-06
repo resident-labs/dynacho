@@ -325,6 +325,36 @@ async fn handler_completion_retains_key_on_unavailable_handler_and_drains_when_a
 }
 
 #[tokio::test]
+async fn legacy_bool_only_false_handler_reply_declines_without_redelivery_on_tick() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let sid = start_workflow_handler(&state, &host, &created.room.id, &created.root_session.id).await;
+    let key = format!("completion/{sid}/j_bool_false");
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false })));
+    let _ = inbox_call(
+        &state,
+        &host,
+        METHOD_DELIVER,
+        job_completion_req(&sid, "j_bool_false"),
+    )
+    .await
+    .unwrap();
+    crate::wake::on_tick(&state, &host).await;
+    assert_eq!(host.handler_calls.lock().unwrap().len(), 1);
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn rooms_session_inbox_link_deliver_and_interrupts() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

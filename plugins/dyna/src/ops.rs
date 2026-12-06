@@ -448,6 +448,10 @@ pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
                 delivered: Some(true),
                 outcome: None,
             }) => HandlerDeliveryOutcome::Delivered,
+            Ok(HandlerDeliveryReply {
+                delivered: Some(false),
+                outcome: None,
+            }) => HandlerDeliveryOutcome::Declined,
             _ => HandlerDeliveryOutcome::Unavailable,
         },
         Err(_) => HandlerDeliveryOutcome::Unavailable,
