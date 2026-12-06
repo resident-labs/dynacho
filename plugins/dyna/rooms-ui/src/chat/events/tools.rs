@@ -1,14 +1,19 @@
 use std::collections::BTreeMap;
 
+use dyna_session_contracts::BoxedSubcallRecord;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{TextSize, UiNode, UiTone};
 use serde_json::Value;
 
 use crate::chat::nodes;
 
-use super::ToolResult;
+use super::{ToolResult, subcall};
 
-pub(super) fn tool_call(event: &SessionEvent, results: &BTreeMap<String, ToolResult>) -> UiNode {
+pub(super) fn tool_call(
+    event: &SessionEvent,
+    results: &BTreeMap<String, ToolResult>,
+    subcalls: Option<&[BoxedSubcallRecord]>,
+) -> UiNode {
     let call_id = event
         .payload
         .get("call_id")
@@ -23,6 +28,9 @@ pub(super) fn tool_call(event: &SessionEvent, results: &BTreeMap<String, ToolRes
         UiTone::Danger
     };
     let mut children = call_input(event);
+    if let Some(records) = subcalls {
+        children.extend(records.iter().map(subcall::render_row));
+    }
     if let Some(item) = result {
         children.extend(output(item));
     }

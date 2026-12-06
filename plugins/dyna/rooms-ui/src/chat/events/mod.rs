@@ -54,6 +54,8 @@ pub(super) struct ToolResult {
     pub(super) mcp_started_at_ms: Option<u64>,
     #[serde(skip)]
     pub(super) mcp_finished_at_ms: Option<u64>,
+    #[serde(skip)]
+    pub(super) boxed_run_id: Option<String>,
 }
 
 enum UserPart {
@@ -272,14 +274,12 @@ fn push_tool_rows(
             if slice.len() > 1 {
                 out.push(file_rw_group(slice, ctx.results));
             } else {
-                out.push(tool_call(slice[0], ctx.results));
+                out.push(tool_call(slice[0], ctx.results, None));
             }
         } else {
             let event = batch[idx];
-            out.push(tool_call(event, ctx.results));
-            if let Some(records) = ctx.subcalls.get(event_call_id(event)) {
-                out.extend(records.iter().map(subcall::render_row));
-            }
+            let subcalls = ctx.subcalls.get(event_call_id(event)).map(Vec::as_slice);
+            out.push(tool_call(event, ctx.results, subcalls));
             idx += 1;
         }
     }
@@ -351,7 +351,7 @@ impl RwGroupStats {
 fn file_rw_group(group: &[&SessionEvent], results: &BTreeMap<String, ToolResult>) -> UiNode {
     let stats = RwGroupStats::collect(group, results);
     let first_id = group.first().map_or("group", |e| event_call_id(e));
-    let children = group.iter().map(|e| tool_call(e, results)).collect();
+    let children = group.iter().map(|e| tool_call(e, results, None)).collect();
     let icon = if stats.writes > 0 {
         "file-pen-line"
     } else {
@@ -441,6 +441,16 @@ fn collect_results(events: &[SessionEvent]) -> BTreeMap<String, ToolResult> {
                 .payload
                 .get("mcp_finished_at_ms")
                 .and_then(Value::as_u64);
+            let backend = event
+                .payload
+                .get("backend_used")
+                .and_then(Value::as_str)
+                .unwrap_or(&parsed.backend_used);
+            parsed.boxed_run_id = backend
+                .strip_prefix("sandbox:")
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
             Some((call_id.to_owned(), parsed))
         })
         .collect()

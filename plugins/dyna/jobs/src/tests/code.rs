@@ -148,9 +148,9 @@ async fn boxed_stream_enforces_snapshotted_exclusions_and_blocks_recursive_tools
     .await;
     assert!(res.ok);
     assert_eq!(res.output, "checked\n");
-    assert_eq!(res.backend_used.as_deref(), Some("sandbox"));
     let opened = transport.opened();
     assert_eq!(opened.len(), 1);
+    assert_eq!(res.backend_used, Some(format!("sandbox:{}", opened[0].1)));
     assert_eq!(opened[0].2, sandbox_codemode::node_source_with_tools(code));
     let sent = transport.sent();
     assert_eq!(sent.len(), 4);

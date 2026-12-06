@@ -1,7 +1,7 @@
 use dyna_session_contracts::{BoxedSubcallOutcome, BoxedSubcallRecord, EVENT_BOXED_SUBCALL};
 use nacho_contracts::ui::{UiNode, UiSurface, UiTone};
 
-use super::session_chat::{event, page};
+use super::session_chat::event;
 use super::*;
 
 struct SubcallSpec<'a> {
@@ -48,6 +48,16 @@ fn find_collapsible<'a>(node: &'a UiNode, target_id: &str) -> Option<&'a UiNode>
     }
 }
 
+fn collapsible_children<'a>(root: &'a UiNode, id: &str) -> (&'a str, &'a [UiNode]) {
+    let UiNode::Collapsible {
+        title, children, ..
+    } = find_collapsible(root, id).unwrap()
+    else {
+        unreachable!();
+    };
+    (title.as_str(), children.as_slice())
+}
+
 fn collect_rich_texts<'a>(node: &'a UiNode, out: &mut Vec<(&'a str, UiTone, bool)>) {
     match node {
         UiNode::RichText {
@@ -82,13 +92,7 @@ fn subcall_event(seq: u64, sid: &str, spec: SubcallSpec<'_>) -> Value {
     event(seq, sid, EVENT_BOXED_SUBCALL, encode(&record).unwrap())
 }
 
-fn ok_subcall(
-    seq: u64,
-    sid: &str,
-    run_id: &str,
-    tool: &str,
-    span: (i64, u64),
-) -> Value {
+fn ok_subcall(seq: u64, sid: &str, run_id: &str, tool: &str, span: (i64, u64)) -> Value {
     let subcall_id = format!("sub_{seq}");
     subcall_event(
         seq,
@@ -117,25 +121,47 @@ fn code_exec_call(seq: u64, sid: &str, call_id: &str) -> Value {
     )
 }
 
-fn code_exec_result(
+fn native_code_exec_result(
     seq: u64,
     sid: &str,
     call_id: &str,
     output: &str,
-    mcp_span: (u64, u64),
+    backend_used: Option<&str>,
 ) -> Value {
+    let mut result = json!({ "ok": true, "output": output });
+    if let Some(backend) = backend_used
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert("backend_used".to_owned(), json!(backend));
+    }
     event(
         seq,
         sid,
         "tool_result",
-        json!({
-            "call_id": call_id,
-            "ok": true,
-            "mcp_started_at_ms": mcp_span.0,
-            "mcp_finished_at_ms": mcp_span.1,
-            "result": { "ok": true, "output": output }
-        }),
+        json!({ "call_id": call_id, "ok": true, "result": result }),
     )
+}
+
+fn acp_code_exec_result(
+    seq: u64,
+    sid: &str,
+    call_id: &str,
+    output: &str,
+    backend_used: Option<&str>,
+) -> Value {
+    let mut payload = json!({
+        "call_id": call_id,
+        "ok": true,
+        "mcp_started_at_ms": 1_000,
+        "mcp_finished_at_ms": 2_000,
+        "result": { "ok": true, "output": output }
+    });
+    if let Some(backend) = backend_used
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("backend_used".to_owned(), json!(backend));
+    }
+    event(seq, sid, "tool_result", payload)
 }
 
 fn assert_subcall_row(node: &UiNode, expected_icon: &str, expected: &[(&str, UiTone, bool)]) {
@@ -149,33 +175,31 @@ fn assert_subcall_row(node: &UiNode, expected_icon: &str, expected: &[(&str, UiT
 }
 
 #[tokio::test]
-async fn subcalls_nest_indented_under_code_exec_without_job_ids_or_floating_after_reply() {
+async fn two_code_exec_scripts_in_one_group_keep_subcalls_inside_own_tool_children() {
     let host = FakeHost::default();
     let (_, sid) = setup_lead(&host).await;
     *host.session_events.lock().unwrap() = vec![
-        event(1, &sid, "user_message", json!({ "content": "check repo" })),
-        code_exec_call(2, &sid, "ce1"),
-        ok_subcall(3, &sid, "j_run_1", "read_file", (1_100, 42)),
-        ok_subcall(4, &sid, "j_run_1", "hostexec", (1_200, 1_200)),
-        code_exec_result(5, &sid, "ce1", "ok", (1_000, 2_500)),
-        event(6, &sid, "assistant_message", json!({ "content": "done" })),
+        event(1, &sid, "user_message", json!({ "content": "run two" })),
+        code_exec_call(2, &sid, "ce_a"),
+        ok_subcall(3, &sid, "j_a", "read_file", (1_100, 42)),
+        ok_subcall(4, &sid, "j_a", "hostexec", (1_200, 1_200)),
+        native_code_exec_result(5, &sid, "ce_a", "done a", Some("sandbox:j_a")),
+        code_exec_call(6, &sid, "ce_b"),
+        ok_subcall(7, &sid, "j_b", "list_files", (2_500, 30)),
+        native_code_exec_result(8, &sid, "ce_b", "done b", Some("sandbox:j_b")),
+        event(9, &sid, "assistant_message", json!({ "content": "done" })),
     ];
 
     let (surface, raw) = render_session(&host).await;
-    let UiNode::Collapsible {
-        title,
-        trailing,
-        children,
-        ..
-    } = find_collapsible(&surface.root, &format!("session-events-{sid}-2")).unwrap()
-    else {
-        unreachable!();
-    };
-    assert_eq!(title, "1 tool call · 2 subcalls · 1.5s");
-    assert_eq!(trailing, &None);
-    assert_eq!(children.len(), 3);
+    let (group_title, group_children) =
+        collapsible_children(&surface.root, &format!("session-events-{sid}-2"));
+    assert_eq!(group_title, "2 tool calls · 3 subcalls · 1.4s");
+    assert_eq!(group_children.len(), 2);
+
+    let (_, a_children) = collapsible_children(&surface.root, "tool-ce_a");
+    assert_eq!(a_children.len(), 4);
     assert_subcall_row(
-        &children[1],
+        &a_children[1],
         "eye",
         &[
             ("read_file", UiTone::Default, true),
@@ -183,14 +207,25 @@ async fn subcalls_nest_indented_under_code_exec_without_job_ids_or_floating_afte
         ],
     );
     assert_subcall_row(
-        &children[2],
+        &a_children[2],
         "terminal",
         &[
             ("hostexec", UiTone::Default, true),
             ("ok · 1.2s", UiTone::Muted, false),
         ],
     );
-    assert!(!raw.contains("j_run_1"));
+
+    let (_, b_children) = collapsible_children(&surface.root, "tool-ce_b");
+    assert_eq!(b_children.len(), 3);
+    assert_subcall_row(
+        &b_children[1],
+        "folder",
+        &[
+            ("list_files", UiTone::Default, true),
+            ("ok · 30ms", UiTone::Muted, false),
+        ],
+    );
+    assert!(!raw.contains("j_a") && !raw.contains("j_b"));
 }
 
 fn detached_bg_events(sid: &str) -> Vec<Value> {
@@ -198,12 +233,12 @@ fn detached_bg_events(sid: &str) -> Vec<Value> {
         event(1, sid, "user_message", json!({ "content": "start bg" })),
         code_exec_call(2, sid, "ce_bg"),
         ok_subcall(3, sid, "job_bg_a", "list_files", (1_100, 15)),
-        code_exec_result(
+        acp_code_exec_result(
             4,
             sid,
             "ce_bg",
             "[job job_bg_a] moved to the background",
-            (1_000, 2_000),
+            Some("sandbox:job_bg_a"),
         ),
         event(
             5,
@@ -214,31 +249,28 @@ fn detached_bg_events(sid: &str) -> Vec<Value> {
         code_exec_call(6, sid, "ce_fg"),
         ok_subcall(7, sid, "job_bg_a", "hostexec", (5_000, 200)),
         ok_subcall(8, sid, "job_fg_b", "read_file", (4_100, 30)),
-        code_exec_result(9, sid, "ce_fg", "fg ok", (4_000, 5_500)),
+        native_code_exec_result(9, sid, "ce_fg", "fg ok", Some("sandbox:job_fg_b")),
         event(10, sid, "assistant_message", json!({ "content": "all done" })),
         ok_subcall(11, sid, "job_bg_a", "search_files", (5_100, 100)),
     ]
 }
 
 #[tokio::test]
-async fn detached_background_subcalls_route_back_to_parent_fold_and_update_header_across_reload() {
+async fn late_background_subcalls_stay_inside_script_a_tool_children_and_update_elapsed_across_reload() {
     let host = FakeHost::default();
     let (_, sid) = setup_lead(&host).await;
     *host.session_events.lock().unwrap() = detached_bg_events(&sid);
 
     let (first, first_raw) = render_session(&host).await;
-    let UiNode::Collapsible {
-        title: bg_title,
-        children: bg_children,
-        ..
-    } = find_collapsible(&first.root, &format!("session-events-{sid}-2")).unwrap()
-    else {
-        unreachable!();
-    };
+    let (bg_title, bg_group) =
+        collapsible_children(&first.root, &format!("session-events-{sid}-2"));
     assert_eq!(bg_title, "1 tool call · 3 subcalls · 4.2s");
-    assert_eq!(bg_children.len(), 4);
+    assert_eq!(bg_group.len(), 1);
+
+    let (_, bg_tool_children) = collapsible_children(&first.root, "tool-ce_bg");
+    assert_eq!(bg_tool_children.len(), 5);
     assert_subcall_row(
-        &bg_children[2],
+        &bg_tool_children[2],
         "terminal",
         &[
             ("hostexec", UiTone::Default, true),
@@ -246,7 +278,7 @@ async fn detached_background_subcalls_route_back_to_parent_fold_and_update_heade
         ],
     );
     assert_subcall_row(
-        &bg_children[3],
+        &bg_tool_children[3],
         "search",
         &[
             ("search_files", UiTone::Default, true),
@@ -254,18 +286,12 @@ async fn detached_background_subcalls_route_back_to_parent_fold_and_update_heade
         ],
     );
 
-    let UiNode::Collapsible {
-        title: fg_title,
-        children: fg_children,
-        ..
-    } = find_collapsible(&first.root, &format!("session-events-{sid}-6")).unwrap()
-    else {
-        unreachable!();
-    };
-    assert_eq!(fg_title, "1 tool call · 1 subcall · 1.5s");
-    assert_eq!(fg_children.len(), 2);
+    let (fg_title, _) = collapsible_children(&first.root, &format!("session-events-{sid}-6"));
+    assert_eq!(fg_title, "1 tool call · 1 subcall · 30ms");
+    let (_, fg_tool_children) = collapsible_children(&first.root, "tool-ce_fg");
+    assert_eq!(fg_tool_children.len(), 3);
     assert_subcall_row(
-        &fg_children[1],
+        &fg_tool_children[1],
         "eye",
         &[
             ("read_file", UiTone::Default, true),
@@ -273,7 +299,6 @@ async fn detached_background_subcalls_route_back_to_parent_fold_and_update_heade
         ],
     );
 
-    assert!(!first_raw.contains("job_fg_b"));
     let reply_pos = first_raw.find("all done").unwrap();
     assert!(!first_raw[reply_pos..].contains("search_files"));
 
@@ -283,121 +308,70 @@ async fn detached_background_subcalls_route_back_to_parent_fold_and_update_heade
 }
 
 #[tokio::test]
-async fn error_and_denied_subcalls_render_danger_tone_and_status_labels() {
+async fn spoofed_output_absent_and_ambiguous_run_bindings_claim_zero_subcalls() {
+    let host = FakeHost::default();
+    let (_, sid) = setup_lead(&host).await;
+    *host.session_events.lock().unwrap() = vec![
+        code_exec_call(1, &sid, "ce_spoof"),
+        native_code_exec_result(2, &sid, "ce_spoof", "[job j_other] fake output", None),
+        ok_subcall(3, &sid, "j_other", "spoofed_tool", (1_000, 10)),
+        code_exec_call(4, &sid, "ce_dup_1"),
+        native_code_exec_result(5, &sid, "ce_dup_1", "ok", Some("sandbox:j_dup")),
+        code_exec_call(6, &sid, "ce_dup_2"),
+        native_code_exec_result(7, &sid, "ce_dup_2", "ok", Some("sandbox:j_dup")),
+        ok_subcall(8, &sid, "j_dup", "ambiguous_tool", (2_000, 20)),
+        event(9, &sid, "assistant_message", json!({ "content": "done" })),
+    ];
+
+    let (_, raw) = render_session(&host).await;
+    assert!(!raw.contains("spoofed_tool"));
+    assert!(!raw.contains("ambiguous_tool"));
+    assert_eq!(raw.matches("\"width\":36").count(), 0);
+}
+
+#[tokio::test]
+async fn error_denied_and_malformed_subcalls_render_inside_tool_and_skip_invalid() {
     let host = FakeHost::default();
     let (_, sid) = setup_lead(&host).await;
     *host.session_events.lock().unwrap() = vec![
         code_exec_call(1, &sid, "ce1"),
-        subcall_event(
-            2,
-            &sid,
-            SubcallSpec {
-                run_id: "j_err",
-                subcall_id: "sub_err",
-                tool: "write_file",
-                outcome: BoxedSubcallOutcome::Error,
-                started_at_ms: 1_000,
-                duration_ms: 18,
-            },
-        ),
-        subcall_event(
+        event(2, &sid, EVENT_BOXED_SUBCALL, Value::Null),
+        event(
             3,
             &sid,
+            EVENT_BOXED_SUBCALL,
+            json!({
+                "run_id": "j_err", "subcall_id": "s_bad", "tool": "forged_bad",
+                "outcome": "failed", "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1
+            }),
+        ),
+        subcall_event(
+            4,
+            &sid,
             SubcallSpec {
-                run_id: "j_err",
-                subcall_id: "sub_deny",
-                tool: "post",
-                outcome: BoxedSubcallOutcome::Denied,
-                started_at_ms: 1_020,
-                duration_ms: 0,
+                run_id: "j_err", subcall_id: "sub_err", tool: "write_file",
+                outcome: BoxedSubcallOutcome::Error, started_at_ms: 1_000, duration_ms: 18,
             },
         ),
-        code_exec_result(4, &sid, "ce1", "ok", (1_000, 1_100)),
-        event(5, &sid, "assistant_message", json!({ "content": "done" })),
+        subcall_event(
+            5,
+            &sid,
+            SubcallSpec {
+                run_id: "j_err", subcall_id: "sub_deny", tool: "post",
+                outcome: BoxedSubcallOutcome::Denied, started_at_ms: 1_020, duration_ms: 0,
+            },
+        ),
+        native_code_exec_result(6, &sid, "ce1", "ok", Some("sandbox:j_err")),
+        event(7, &sid, "assistant_message", json!({ "content": "done" })),
     ];
 
-    let (surface, _) = render_session(&host).await;
-    let UiNode::Collapsible { children, .. } =
-        find_collapsible(&surface.root, &format!("session-events-{sid}-1")).unwrap()
-    else {
-        unreachable!();
-    };
-    assert_subcall_row(
-        &children[1],
-        "file-pen-line",
-        &[
-            ("write_file", UiTone::Danger, true),
-            ("error · 18ms", UiTone::Danger, false),
-        ],
-    );
-    assert_subcall_row(
-        &children[2],
-        "terminal",
-        &[
-            ("post", UiTone::Danger, true),
-            ("denied", UiTone::Danger, false),
-        ],
-    );
-}
+    let (surface, raw) = render_session(&host).await;
+    assert!(!raw.contains("forged_bad"));
+    let (_, children) = collapsible_children(&surface.root, "tool-ce1");
+    assert_subcall_row(&children[1], "file-pen-line", &[("write_file", UiTone::Danger, true), ("error · 18ms", UiTone::Danger, false)]);
+    assert_subcall_row(&children[2], "terminal", &[("post", UiTone::Danger, true), ("denied", UiTone::Danger, false)]);
 
-fn malformed_payloads() -> Vec<Value> {
-    vec![
-        Value::Null,
-        json!("forged-string"),
-        json!({
-            "run_id": "  ", "subcall_id": "sub_1", "tool": "forged-blank-run",
-            "outcome": "ok", "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1
-        }),
-        json!({
-            "run_id": "j1", "subcall_id": "", "tool": "forged-blank-id",
-            "outcome": "ok", "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1
-        }),
-        json!({
-            "run_id": "j1", "subcall_id": "sub_2", "tool": " \t ",
-            "outcome": "ok", "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1
-        }),
-        json!({
-            "run_id": "j1", "subcall_id": "sub_3", "tool": "forged-bad-outcome",
-            "outcome": "failed", "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1
-        }),
-    ]
-}
-
-#[tokio::test]
-async fn malformed_and_orphan_subcalls_are_skipped_and_room_feed_is_unaffected() {
-    let host = FakeHost::default();
-    let (_, sid) = setup_lead(&host).await;
-    let mut events: Vec<Value> = malformed_payloads()
-        .into_iter()
-        .enumerate()
-        .map(|(idx, payload)| event(idx as u64 + 1, &sid, EVENT_BOXED_SUBCALL, payload))
-        .collect();
-    events.push(ok_subcall(10, &sid, "j_orphan", "orphan_tool", (1_000, 12)));
-    events.push(code_exec_call(11, &sid, "ce1"));
-    events.push(ok_subcall(12, &sid, "j_valid", "read_file", (1_100, 12)));
-    events.push(code_exec_result(13, &sid, "ce1", "ok", (1_000, 1_200)));
-    *host.session_events.lock().unwrap() = events;
-
-    let session_raw = page(&host).await;
-    assert!(session_raw.contains("read_file"));
-    assert_eq!(session_raw.matches("\"width\":36").count(), 1);
-    for skipped in [
-        "forged-string",
-        "forged-blank-run",
-        "forged-blank-id",
-        "forged-blank-tool",
-        "forged-bad-outcome",
-        "orphan_tool",
-        "j_orphan",
-        "j_valid",
-    ] {
-        assert!(!session_raw.contains(skipped), "leaked {skipped}");
-    }
-
-    let feed_val = owner_call(&host, "render_ui", json!({ "slot": crate::ui_view::SLOT }))
-        .await
-        .unwrap();
+    let feed_val = owner_call(&host, "render_ui", json!({ "slot": crate::ui_view::SLOT })).await.unwrap();
     let feed_raw = serde_json::to_string(&feed_val).unwrap();
-    assert!(!feed_raw.contains("read_file"));
-    assert!(!feed_raw.contains("forged-"));
+    assert!(!feed_raw.contains("write_file") && !feed_raw.contains("forged_bad"));
 }

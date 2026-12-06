@@ -310,6 +310,7 @@ fn build_tool_result_payload(
 fn normalize_tool_result(ok: bool, raw: Value) -> Value {
     match raw {
         Value::Object(mut map) if map.contains_key("output") || map.contains_key("summary") => {
+            map.remove("backend_used");
             map.entry("ok".to_owned()).or_insert(Value::Bool(ok));
             Value::Object(map)
         }

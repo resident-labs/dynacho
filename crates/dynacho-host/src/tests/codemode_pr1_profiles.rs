@@ -433,5 +433,85 @@ async fn native_codemode_only_profile_declares_single_enriched_code_exec_and_run
         }
     }
     assert_eq!(rig.tool.calls.load(Ordering::SeqCst), 1);
+    assert_native_boxed_subcall_bound_in_session_and_ui(&rig.host.kernel, &rig.room, &rig.sid).await;
     rig.host.shutdown().await;
+}
+
+async fn wait_session_subcall_events(kernel: &Kernel, sid: &str) -> Vec<Value> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let res: Value = call_json(
+                kernel,
+                services::SESSION,
+                "get_events",
+                json!({ "session_id": sid, "after_seq": 0, "limit": 200 }),
+            )
+            .await;
+            let list = res["events"].as_array().cloned().unwrap_or_default();
+            if list.iter().any(|e| e["kind"] == dyna_session_contracts::EVENT_BOXED_SUBCALL) {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("boxed_subcall event did not land in session log")
+}
+
+async fn assert_native_boxed_subcall_bound_in_session_and_ui(
+    kernel: &Kernel,
+    room: &str,
+    sid: &str,
+) {
+    let events = wait_session_subcall_events(kernel, sid).await;
+    let subcall = events
+        .iter()
+        .find(|e| e["kind"] == dyna_session_contracts::EVENT_BOXED_SUBCALL)
+        .unwrap();
+    let run_id = subcall["payload"]["run_id"].as_str().unwrap();
+    assert_eq!(subcall["payload"]["tool"], "probe_tool");
+    let tool_res = events
+        .iter()
+        .find(|e| e["kind"] == "tool_result" && e["payload"]["call_id"] == "call_1")
+        .unwrap();
+    assert_eq!(tool_res["payload"]["result"]["backend_used"], format!("sandbox:{run_id}"));
+
+    kernel
+        .register_plugin(Arc::new(dyna_rooms_ui::DynaRoomsUiNativePlugin::new()), Payload::empty())
+        .await
+        .unwrap();
+    call_void(
+        kernel,
+        services::STORAGE,
+        "kv_put",
+        json!({
+            "namespace": "dyna_ui_state",
+            "key": "selection",
+            "value": { "active_room_id": room, "active_session_id": sid }
+        }),
+    )
+    .await;
+    let surface: Value = call_json(
+        kernel,
+        "service.dyna_rooms_ui",
+        "render_ui",
+        json!({ "slot": "dyna_rooms_session" }),
+    )
+    .await;
+    let tool_node = find_json_collapsible(&surface, "tool-call_1").expect("tool-call_1 missing");
+    let tool_raw = serde_json::to_string(tool_node).unwrap();
+    assert!(tool_raw.contains("probe_tool") && tool_raw.contains("\"width\":36"));
+}
+
+fn find_json_collapsible<'a>(val: &'a Value, id: &str) -> Option<&'a Value> {
+    if val.get("type").and_then(Value::as_str) == Some("collapsible")
+        && val.get("id").and_then(Value::as_str) == Some(id)
+    {
+        return Some(val);
+    }
+    match val {
+        Value::Object(map) => map.values().find_map(|v| find_json_collapsible(v, id)),
+        Value::Array(items) => items.iter().find_map(|v| find_json_collapsible(v, id)),
+        _ => None,
+    }
 }

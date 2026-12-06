@@ -509,6 +509,42 @@ async fn two_open_acp_calls_cannot_share_the_only_completed_bridge_reply() {
     }
 }
 
+#[tokio::test]
+async fn acp_tool_result_preserves_host_backend_used_strips_vendor_spoof_and_omits_when_absent_or_ambiguous() {
+    let host = FakeHost::new();
+    let telemetry = Arc::new(ToolTelemetry::default());
+    let mut projection = TurnProjection::with_mcp(Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true));
+    let code_inv = |code: &str| Invocation { name: "code_exec".to_owned(), arguments: json!({ "code": code }) };
+    let record = |backend: &str| ToolCallTelemetry {
+        ok: true, duration_ms: 42, mcp_started_at_ms: 1_000, mcp_finished_at_ms: 1_042,
+        output: Some("host-out".to_owned()), backend_used: Some(backend.to_owned()),
+    };
+    telemetry.begin(code_inv("one")).unwrap().set(record("sandbox:job_acp_1")).unwrap();
+    let spoof = json!({ "rawOutput": { "ok": true, "output": "done", "backend_used": "sandbox:spoofed" } });
+    let tool = "Run mcp__sandbox__code_exec";
+    project_results(&host, &mut projection, [
+        call("c_ok", tool, json!({ "code": "one" })),
+        completion("c_ok", spoof.clone()),
+        call("c_absent", tool, json!({ "code": "two" })),
+        completion("c_absent", spoof.clone()),
+    ]).await;
+
+    let dup = telemetry.begin(code_inv("dup")).unwrap();
+    assert!(telemetry.begin(code_inv("dup")).is_none());
+    dup.set(record("sandbox:job_dup")).unwrap();
+    project_results(&host, &mut projection, [
+        call("c_dup_1", tool, json!({ "code": "dup" })),
+        completion("c_dup_1", spoof),
+    ]).await;
+
+    let results = saved_results(&host);
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["backend_used"], "sandbox:job_acp_1");
+    assert!(results[0]["result"].get("backend_used").is_none());
+    assert!(results[1].get("backend_used").is_none() && results[1]["result"].get("backend_used").is_none());
+    assert!(results[2].get("backend_used").is_none() && results[2]["result"].get("backend_used").is_none());
+}
+
 #[test]
 fn late_telemetry_from_an_old_attempt_cannot_match_in_the_next_attempt() {
     let registry = McpRegistry::default();

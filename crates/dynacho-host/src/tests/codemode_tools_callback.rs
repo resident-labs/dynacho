@@ -390,7 +390,12 @@ async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() 
     .await;
     assert!(code_res.ok, "{code_res:?}");
     assert_eq!(code_res.output, "codemode-ok\n");
-    assert_eq!(code_res.backend_used.as_deref(), Some("sandbox"));
+    assert!(
+        code_res
+            .backend_used
+            .as_deref()
+            .is_some_and(|b| b.starts_with("sandbox:") && b.len() > "sandbox:".len())
+    );
 
     assert_codemode_callbacks(&sent.lock().unwrap());
     let calls = room_tool.calls.lock().unwrap();

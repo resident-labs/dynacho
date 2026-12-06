@@ -80,10 +80,13 @@ async fn boxed_script_runs_over_stream_transport_and_routes_callbacks_with_paren
     .await;
     assert!(output.ok);
     assert_eq!(output.output, "hello from stream\n");
-    assert_eq!(output.backend_used.as_deref(), Some("sandbox"));
     let opened = transport.opened();
     assert_eq!(opened.len(), 1);
     let run_id = &opened[0].1;
+    assert_eq!(
+        output.backend_used.as_deref(),
+        Some(format!("sandbox:{run_id}").as_str())
+    );
     let tool_calls = host.tool_calls();
     assert_eq!(tool_calls[0].0, "list_defs");
     assert_eq!(tool_calls[0].1["session_id"], "s1");
