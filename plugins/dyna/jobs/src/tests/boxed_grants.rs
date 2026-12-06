@@ -625,3 +625,60 @@ async fn unacknowledged_cancel_disconnect_settles_to_lost_never_cancelled() {
             .contains("disconnected before exit was confirmed")
     );
 }
+
+#[tokio::test]
+async fn restart_between_terminal_key_and_row_settlement_preserves_inline_and_detached_done() {
+    for detached in [false, true] {
+        let (_, host) = rig();
+        let id = if detached { "det1" } else { "inl1" };
+        host.put_row(
+            id,
+            json!({
+                "id": id,
+                "session_id": "s1",
+                "command": "return 42;",
+                "description": "crash mid settle",
+                "started_ms": 990_000,
+                "state": "running",
+                "exit_code": null,
+                "dir": format!("/tmp/dyna-jobs/{id}"),
+                "background": detached,
+                "woken": false,
+                "timeout_ms": null,
+                "cause": null,
+                "ended_ms": null,
+                "read_offset": 0,
+                "polls": 0,
+                "sandbox_service": "service.fake.box-a",
+                "kind": "boxed_script"
+            }),
+        );
+        crate::store::write_terminal_once(
+            host.as_ref(),
+            id,
+            &crate::boxed_tools::StreamTerminal::Exit {
+                code: 0,
+                output_truncated: false,
+            },
+        )
+        .await
+        .unwrap();
+        if detached {
+            crate::store::write_background_key(host.as_ref(), id)
+                .await
+                .unwrap();
+        }
+
+        crate::poll::reconcile(host.as_ref()).await.unwrap();
+        crate::poll::poll(host.as_ref(), id).await.unwrap();
+        assert_eq!(host.row(id)["state"], "done");
+        assert_eq!(host.row(id)["exit_code"], 0);
+        if detached {
+            assert_eq!(host.notices().len(), 1);
+            assert!(host.notices()[0]["text"].as_str().unwrap().contains("ended, exit 0"));
+        } else {
+            assert!(!crate::store::has_background_key(host.as_ref(), id).await.unwrap());
+            assert!(host.notices().is_empty());
+        }
+    }
+}

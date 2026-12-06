@@ -68,7 +68,8 @@ pub struct ToolFrameError {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamTerminal {
     Exit { code: i32, output_truncated: bool },
     Cancelled,

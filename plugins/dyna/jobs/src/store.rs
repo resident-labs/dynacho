@@ -2,7 +2,8 @@ use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, call_void, decode};
+use crate::boxed_tools::StreamTerminal;
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{
     JOB_PREFIX, NAMESPACE, background_key, job_key, terminal_key, wake_key,
 };
@@ -312,22 +313,68 @@ async fn kv_put_key(host: &dyn Host, key: &str, value: Value) -> Result<(), Host
     .await
 }
 
+pub(crate) async fn begin_boxed_background(
+    host: &dyn Host,
+    id: &str,
+) -> Result<Option<JobState>, HostError> {
+    let job = {
+        let _hold = host.gate().hold().await;
+        let Some(mut job) = get_job(host, id).await? else {
+            return Ok(None);
+        };
+        if !job.state.in_flight() || has_terminal(host, id).await? {
+            return Ok(None);
+        }
+        write_background_key(host, id).await?;
+        if !job.wake_on_completion {
+            job.wake_on_completion = true;
+            put_job(host, &job).await?;
+            crate::activity::append(
+                host,
+                &job,
+                format!("Job {} moved to the background", job.id),
+            )
+            .await;
+        }
+        job
+    };
+    host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
+        .await?;
+    Ok(Some(job.state))
+}
+
 pub(crate) async fn write_terminal_once(
     host: &dyn Host,
     id: &str,
-    value: Value,
-) -> Result<bool, HostError> {
+    terminal: &StreamTerminal,
+) -> Result<StreamTerminal, HostError> {
     let _hold = host.gate().hold().await;
-    let key = terminal_key(id);
-    if kv_exists(host, &key).await? {
-        return Ok(false);
+    if let Some(existing) = read_terminal(host, id).await? {
+        return Ok(existing);
     }
-    kv_put_key(host, &key, value).await?;
-    Ok(true)
+    kv_put_key(host, &terminal_key(id), encode(terminal)?).await?;
+    Ok(terminal.clone())
+}
+
+pub(crate) async fn read_terminal(
+    host: &dyn Host,
+    id: &str,
+) -> Result<Option<StreamTerminal>, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_get",
+        &json!({ "namespace": NAMESPACE, "key": terminal_key(id) }),
+    )
+    .await?;
+    match res.get("value") {
+        Some(value) if !value.is_null() => decode(value.clone()).map(Some),
+        _ => Ok(None),
+    }
 }
 
 pub(crate) async fn has_terminal(host: &dyn Host, id: &str) -> Result<bool, HostError> {
-    kv_exists(host, &terminal_key(id)).await
+    Ok(read_terminal(host, id).await?.is_some())
 }
 
 pub(crate) async fn write_background_key(host: &dyn Host, id: &str) -> Result<(), HostError> {

@@ -15,8 +15,8 @@ use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
-    End, Job, JobKind, JobState, LaunchSpec, begin_background, finish, finish_if, get_job,
-    has_terminal, insert_job, prune_finished, put_job, session_jobs, update, write_background_key,
+    End, Job, JobKind, JobState, LaunchSpec, begin_background, begin_boxed_background, finish,
+    finish_if, get_job, has_terminal, insert_job, prune_finished, put_job, session_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -465,10 +465,22 @@ async fn step_aside_stream(
     reason: WaitEnd,
 ) -> Result<InvokeToolRes, HostError> {
     match reason {
-        WaitEnd::Stopped => match handle.terminal() {
-            Some(terminal) => terminal_to_response(job, &terminal, handle),
-            None => Ok(cancelled_result()),
-        },
+        WaitEnd::Stopped => {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(2_500),
+                handle.wait_terminal(),
+            )
+            .await
+            {
+                Ok(terminal) => terminal_to_response(job, &terminal, handle),
+                Err(_) => Ok(result(
+                    false,
+                    "Stop requested".to_owned(),
+                    "Stop requested; waiting for the sandbox to confirm exit.".to_owned(),
+                    None,
+                )),
+            }
+        }
         WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
             let _ = request_stop(host, &job.id, true, "timeout").await?;
             let lasted = format_duration(host.now_ms() - job.started_ms);
@@ -502,11 +514,10 @@ async fn background_stream(
     handle: &RunHandle,
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
-    let Some(state) = begin_background(host, &job.id).await? else {
+    let Some(state) = begin_boxed_background(host, &job.id).await? else {
         let terminal = handle.wait_terminal().await;
         return terminal_to_response(job, &terminal, handle);
     };
-    write_background_key(host, &job.id).await?;
     if handle.terminal().is_some() || has_terminal(host, &job.id).await? {
         crate::poll::maybe_wake_stream(host, &job.id).await?;
     }
