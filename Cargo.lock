@@ -1144,6 +1144,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dyna-machines"
+version = "0.1.0"
+dependencies = [
+ "dyna-machines-contracts",
+ "dyna-ui-nodes",
+ "getrandom 0.3.4",
+ "nacho-contracts",
+ "nacho-kernel",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dyna-machines-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dyna-marketplace"
 version = "0.1.0"
 dependencies = [
@@ -1463,6 +1487,8 @@ dependencies = [
  "dyna-context",
  "dyna-goals",
  "dyna-jobs",
+ "dyna-machines",
+ "dyna-machines-contracts",
  "dyna-marketplace",
  "dyna-model-usage",
  "dyna-office-preview",
