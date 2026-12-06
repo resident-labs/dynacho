@@ -371,7 +371,7 @@ pub(crate) async fn pending_background_count(
                 format!("malformed background key '{}'", entry.key),
             ));
         };
-        if !has_terminal(host, run_id).await? {
+        if !has_terminal(host, run_id).await? && has_background_key(host, session_id, run_id).await? {
             count += 1;
         }
     }

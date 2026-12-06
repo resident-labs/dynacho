@@ -905,66 +905,6 @@ async fn pending_background_count_rejects_malformed_kv_list_response() {
     assert_eq!(err.code, "deserialize");
 }
 
-struct FailBgDeleteHost {
-    inner: Arc<crate::tests::mock_host::MockHost>,
-    fail_once: std::sync::atomic::AtomicBool,
-}
-
-impl crate::host::Host for FailBgDeleteHost {
-    fn clone_host(&self) -> Arc<dyn crate::host::Host> {
-        Arc::new(Self {
-            inner: Arc::clone(&self.inner),
-            fail_once: std::sync::atomic::AtomicBool::new(
-                self.fail_once.load(std::sync::atomic::Ordering::SeqCst),
-            ),
-        })
-    }
-
-    fn gate(&self) -> &crate::host::Gate {
-        self.inner.gate()
-    }
-
-    fn call<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: serde_json::Value,
-    ) -> HostFuture<'a, Result<serde_json::Value, HostError>> {
-        if method == "kv_delete"
-            && input["key"].as_str() == Some("background/s1/bgdel")
-            && self
-                .fail_once
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            return Box::pin(async { Err(HostError::new("storage", "transient delete failure")) });
-        }
-        self.inner.call(service, method, input)
-    }
-
-    fn emit<'a>(
-        &'a self,
-        topic: &'a str,
-        payload: serde_json::Value,
-    ) -> HostFuture<'a, Result<serde_json::Value, HostError>> {
-        self.inner.emit(topic, payload)
-    }
-
-    fn job_wait(
-        &self,
-        event: dyna_session_contracts::JobWait,
-    ) -> HostFuture<'_, Result<bool, HostError>> {
-        self.inner.job_wait(event)
-    }
-
-    fn boxed_runs(&self) -> &crate::boxed_tools::BoxedRuns {
-        self.inner.boxed_runs()
-    }
-
-    fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {
-        self.inner.sleep(ms)
-    }
-}
-
 #[tokio::test]
 async fn failed_background_delete_keeps_terminal_and_row_intact_until_retry() {
     let (_, host) = rig();
@@ -996,11 +936,8 @@ async fn failed_background_delete_keeps_terminal_and_row_intact_until_retry() {
         seed_done_boxed_row(&host, &format!("keep{i}"), 990_000 + i64::try_from(i).unwrap());
     }
 
-    let failing = FailBgDeleteHost {
-        inner: Arc::clone(&host),
-        fail_once: std::sync::atomic::AtomicBool::new(true),
-    };
-    assert!(crate::store::prune_finished(&failing, "s1").await.is_err());
+    host.fail_kv_delete(Some("transient delete failure"));
+    assert!(crate::store::prune_finished(host.as_ref(), "s1").await.is_err());
     assert!(crate::store::get_job(host.as_ref(), "bgdel").await.unwrap().is_some());
     assert!(crate::store::has_terminal(host.as_ref(), "bgdel").await.unwrap());
     assert_eq!(
@@ -1010,7 +947,8 @@ async fn failed_background_delete_keeps_terminal_and_row_intact_until_retry() {
         0
     );
 
-    crate::store::prune_finished(&failing, "s1").await.unwrap();
+    host.fail_kv_delete(None);
+    crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
     assert!(crate::store::get_job(host.as_ref(), "bgdel").await.unwrap().is_none());
     assert!(!crate::store::has_background_key(host.as_ref(), "s1", "bgdel").await.unwrap());
     assert!(!crate::store::has_terminal(host.as_ref(), "bgdel").await.unwrap());
@@ -1020,4 +958,46 @@ async fn failed_background_delete_keeps_terminal_and_row_intact_until_retry() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn concurrent_prune_during_pending_background_count_never_false_counts() {
+    let (_, host) = rig();
+    seed_boxed_row(&host, "race1", "concurrent prune");
+    assert!(
+        crate::store::begin_boxed_background(host.as_ref(), "race1")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    crate::store::write_terminal_once(
+        host.as_ref(),
+        "race1",
+        &crate::store::PersistedTerminal {
+            terminal: crate::boxed_tools::StreamTerminal::Exit {
+                code: 0,
+                output_truncated: false,
+            },
+            tail: None,
+        },
+    )
+    .await
+    .unwrap();
+    crate::store::write_wake_key(host.as_ref(), "race1")
+        .await
+        .unwrap();
+    seed_done_boxed_row(&host, "race1", 980_000);
+    for i in 0..crate::manifest::KEEP_FINISHED {
+        seed_done_boxed_row(&host, &format!("keep{i}"), 990_000 + i64::try_from(i).unwrap());
+    }
+
+    let pause = host.pause_next("kv_get");
+    let count_task = crate::store::pending_background_count(host.as_ref(), "s1");
+    let prune_task = async {
+        pause.entered.notified().await;
+        crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
+        pause.resume.notify_one();
+    };
+    let (count, ()) = tokio::join!(count_task, prune_task);
+    assert_eq!(count.unwrap(), 0);
 }

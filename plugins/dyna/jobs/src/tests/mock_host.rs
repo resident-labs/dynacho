@@ -182,6 +182,7 @@ struct MockState {
     notices: Vec<Value>,
     fail_notices: usize,
     kv_put_error: Option<&'static str>,
+    kv_delete_error: Option<&'static str>,
     activity_calls: Vec<Value>,
     fail_activity: usize,
     tool_calls: Vec<(String, Value)>,
@@ -267,6 +268,7 @@ impl MockHost {
                 notices: Vec::new(),
                 fail_notices: 0,
                 kv_put_error: None,
+                kv_delete_error: None,
                 activity_calls: Vec::new(),
                 fail_activity: 0,
                 tool_calls: Vec::new(),
@@ -436,6 +438,10 @@ impl MockHost {
 
     pub(crate) fn fail_kv_put(&self, error: Option<&'static str>) {
         self.state.lock().unwrap().kv_put_error = error;
+    }
+
+    pub(crate) fn fail_kv_delete(&self, error: Option<&'static str>) {
+        self.state.lock().unwrap().kv_delete_error = error;
     }
 
     pub(crate) fn fail_notices(&self, count: usize) {
@@ -984,6 +990,17 @@ impl Host for MockHost {
                     if self.state.lock().unwrap().kv_put_error.is_some() =>
                 {
                     let message = self.state.lock().unwrap().kv_put_error.unwrap_or_default();
+                    Err(HostError::new("storage", message))
+                }
+                (services::STORAGE, "kv_delete")
+                    if self.state.lock().unwrap().kv_delete_error.is_some() =>
+                {
+                    let message = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .kv_delete_error
+                        .unwrap_or_default();
                     Err(HostError::new("storage", message))
                 }
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
