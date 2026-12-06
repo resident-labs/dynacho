@@ -96,7 +96,7 @@ pub async fn dispatch<H: Host + ?Sized>(
         CHECK_NARROW_READY => {
             let req: CheckNarrowReadyReq = decode(input)?;
             turn::vendor_for(state, req.provider_id.trim())?.check_narrow_ready()?;
-            Ok(json!({ "ok": true }))
+            Ok(Value::Null)
         }
         _ => dispatch_accounts(state, host, method, input).await,
     }

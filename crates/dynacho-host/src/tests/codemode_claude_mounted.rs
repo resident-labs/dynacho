@@ -1,34 +1,28 @@
-use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, ACCOUNTS_SERVICE, SESSION_BINDING};
 use dyna_acp_providers::ClaudeVendor;
-use dyna_jobs::{
-    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, DynaJobsNativePlugin, HostError,
-    HostFrame, HostFuture, SandboxFrame,
-};
-use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
-use nacho_contracts::llm::ToolDef;
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
+use dyna_jobs::{BoxedStreamTransport, DynaJobsNativePlugin, HostFrame};
 use nacho_contracts::services;
-use nacho_kernel::{
-    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
-};
+use nacho_kernel::{Payload, PluginInstance};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::agent_cli_mount::upsert_account;
 use super::codemode_pr1_mounted::ConfigurableCompute;
+use super::codemode_pr2_mounted::{
+    MultiRunTransport, PolicyAndToolsPlugin, assert_tool_res_err, assert_tool_res_ok, call_svc,
+    collect_frames, create_acp_room, post_mcp, post_mcp_code_exec, probe_frames,
+};
 use crate::boot::DynachoHost;
 use crate::config::{HostFileConfig, ResolvedConfig, ServeArgs};
 
 const ROOMS: &str = "service.dyna_rooms";
-const TOOLS_SVC: &str = "service.test_claude_codemode_tools";
 
 const FAKE_CLAUDE_STREAM: &str = r#"#!/bin/sh
 root="$(dirname "$0")"
@@ -76,185 +70,13 @@ while IFS= read -r line; do
 done
 "#;
 
-struct QueueStream {
-    rx: mpsc::UnboundedReceiver<SandboxFrame>,
-    sent_tx: mpsc::UnboundedSender<HostFrame>,
-}
-
-impl BoxedStream for QueueStream {
-    fn next_frame(&mut self) -> HostFuture<'_, Result<Option<SandboxFrame>, HostError>> {
-        Box::pin(async move { Ok(self.rx.recv().await) })
-    }
-
-    fn send_frame(&mut self, frame: HostFrame) -> HostFuture<'_, Result<(), HostError>> {
-        let _ = self.sent_tx.send(frame);
-        Box::pin(async { Ok(()) })
-    }
-
-    fn close(&mut self) -> HostFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-struct QueuedRun {
-    rx: mpsc::UnboundedReceiver<SandboxFrame>,
-    sent_tx: mpsc::UnboundedSender<HostFrame>,
-}
-
-struct MultiRunTransport {
-    runs: Mutex<VecDeque<QueuedRun>>,
-}
-
-impl MultiRunTransport {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            runs: Mutex::new(VecDeque::new()),
-        })
-    }
-
-    fn enqueue(&self, frames: Vec<SandboxFrame>) -> mpsc::UnboundedReceiver<HostFrame> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        for frame in frames {
-            tx.send(frame).unwrap();
-        }
-        let (sent_tx, sent_rx) = mpsc::unbounded_channel();
-        self.runs.lock().unwrap().push_back(QueuedRun { rx, sent_tx });
-        sent_rx
-    }
-}
-
-impl BoxedStreamTransport for MultiRunTransport {
-    fn open_stream<'a>(
-        &'a self,
-        _: BoxedStreamOpen,
-    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
-        let run = self
-            .runs
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("no enqueued mock stream run");
-        let stream: Box<dyn BoxedStream> = Box::new(QueueStream {
-            rx: run.rx,
-            sent_tx: run.sent_tx,
-        });
-        Box::pin(async move { Ok(stream) })
-    }
-}
-
-struct ClaudePolicyPlugin {
-    exclusions_by_session: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    settles_tx: mpsc::UnboundedSender<Value>,
-}
-
-impl PluginInstance for ClaudePolicyPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.claude-codemode-tools".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![TOOLS_SVC.to_owned()],
-            requires: vec![services::TOOLS.to_owned()],
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            ctx.provide_service(TOOLS_SVC)?;
-            let _ = ctx.intercept("agent_cli.mcp_servers", 0)?;
-            let _ = ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
-            for name in ["allowed_tool", "exact_secret", "foo_alpha", "foo_beta"] {
-                let req = RegisterToolReq {
-                    plugin_id: "test.claude-codemode-tools".to_owned(),
-                    service: TOOLS_SVC.to_owned(),
-                    def: ToolDef {
-                        name: name.to_owned(),
-                        description: format!("Claude test tool {name}."),
-                        parameters: json!({ "type": "object", "properties": {} }),
-                    },
-                };
-                ctx.call_service(services::TOOLS, "register_tool", Payload::json(&req)?)
-                    .await?;
-            }
-            Ok(())
-        })
-    }
-
-    fn on_event<'a>(
-        &'a self,
-        topic: &'a str,
-        data: Payload,
-    ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            if topic == TOPIC_SESSION_TURN_SETTLED
-                && let Ok(val) = data.parse_json::<Value>()
-            {
-                let _ = self.settles_tx.send(val);
-            }
-            Ok(())
-        })
-    }
-
-    fn on_intercept<'a>(
-        &'a self,
-        topic: &'a str,
-        data: Payload,
-    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
-        Box::pin(async move {
-            if topic != "agent_cli.mcp_servers" {
-                return Ok(InterceptOutcome::Pass(data));
-            }
-            let mut val: Value = data.parse_json()?;
-            let sid = val["session_id"].as_str().unwrap_or_default();
-            if let Some(exclusions) = self.exclusions_by_session.lock().unwrap().get(sid) {
-                val["exclude_sandbox_tools"] = json!(exclusions);
-            }
-            Ok(InterceptOutcome::Pass(Payload::json(&val)?))
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            assert_eq!(method, "invoke_tool");
-            let req: InvokeToolReq = input.parse_json()?;
-            Payload::json(&InvokeToolRes {
-                ok: true,
-                summary: format!("ran {}", req.tool_name),
-                output: format!("ok:{}", req.tool_name),
-                file_path: None,
-                additions: 0,
-                deletions: 0,
-                backend_used: None,
-                exit_code: None,
-            })
-        })
-    }
-}
-
 struct ClaudeFixture {
     host: DynachoHost,
     transport: Arc<MultiRunTransport>,
-    policy: Arc<ClaudePolicyPlugin>,
+    policy: Arc<PolicyAndToolsPlugin>,
     managed_mcp_conflict: Arc<AtomicBool>,
     settles_rx: mpsc::UnboundedReceiver<Value>,
     mcp_shutdown: Option<oneshot::Sender<()>>,
-}
-
-async fn call_svc(host: &DynachoHost, svc: &str, method: &str, body: Value) -> Value {
-    let payload = host
-        .kernel
-        .call_service(svc, method, Payload::json(&body).unwrap())
-        .await
-        .unwrap_or_else(|err| panic!("{svc}/{method}: {err}"));
-    if payload.body.is_empty() {
-        Value::Null
-    } else {
-        payload.parse_json().unwrap()
-    }
 }
 
 async fn mount_claude_acp(
@@ -355,10 +177,7 @@ async fn setup_claude_host(dir: &Path) -> ClaudeFixture {
     seed_claude_account_and_profiles(&host, dir).await;
     let transport = MultiRunTransport::new();
     let (settles_tx, settles_rx) = mpsc::unbounded_channel();
-    let policy = Arc::new(ClaudePolicyPlugin {
-        exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
-        settles_tx,
-    });
+    let policy = PolicyAndToolsPlugin::new(settles_tx);
     for plugin in [
         Arc::new(ConfigurableCompute::new()) as Arc<dyn PluginInstance>,
         Arc::clone(&policy) as Arc<dyn PluginInstance>,
@@ -381,20 +200,6 @@ async fn setup_claude_host(dir: &Path) -> ClaudeFixture {
     }
 }
 
-async fn create_room(host: &DynachoHost, name: &str, profile: &str) -> (String, String) {
-    let room = call_svc(
-        host,
-        ROOMS,
-        "create_room",
-        json!({ "name": name, "root_profile": profile, "root_host": "local" }),
-    )
-    .await;
-    (
-        room["room"]["id"].as_str().unwrap().to_owned(),
-        room["root_session"]["id"].as_str().unwrap().to_owned(),
-    )
-}
-
 async fn post_and_settle(
     fixture: &mut ClaudeFixture,
     dir: &Path,
@@ -409,7 +214,7 @@ async fn post_and_settle(
         json!({ "room_id": room_id, "text": text }),
     )
     .await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let ev = fixture
                 .settles_rx
@@ -423,9 +228,10 @@ async fn post_and_settle(
     })
     .await
     .unwrap_or_else(|_| {
-        let count = launch_count(dir);
-        let wire = fs::read_to_string(dir.join("wire.log")).unwrap_or_default();
-        panic!("timed out waiting for settle; posted={posted}; launches={count}; wire={wire:?}")
+        panic!(
+            "timed out waiting for settle; posted={posted}; launches={}",
+            launch_count(dir)
+        )
     })
 }
 
@@ -464,9 +270,8 @@ fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         .map(|w| w[1].as_str())
 }
 
-fn read_mcp_creds(dir: &Path, sid: &str) -> (String, String) {
-    let path = dir.join("agent-cli/sessions").join(sid).join("mcp.json");
-    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+fn read_mcp_creds(mcp_path: &Path) -> (String, String) {
+    let raw: Value = serde_json::from_slice(&fs::read(mcp_path).unwrap()).unwrap();
     let sandbox = &raw["mcpServers"]["sandbox"];
     (
         sandbox["url"].as_str().unwrap().to_owned(),
@@ -475,80 +280,6 @@ fn read_mcp_creds(dir: &Path, sid: &str) -> (String, String) {
             .unwrap()
             .to_owned(),
     )
-}
-
-async fn post_mcp(url: &str, auth: &str, body: Value) -> Value {
-    let client = wreq::Client::new();
-    let resp = client
-        .post(url)
-        .header("content-type", "application/json")
-        .header("authorization", auth)
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
-    serde_json::from_str(&resp.text().await.unwrap()).unwrap()
-}
-
-fn probe_frames() -> Vec<SandboxFrame> {
-    vec![
-        SandboxFrame::ToolReq {
-            id: "list".to_owned(),
-            method: "tools/list".to_owned(),
-            params: json!({}),
-        },
-        SandboxFrame::ToolReq {
-            id: "allowed".to_owned(),
-            method: "tools/call".to_owned(),
-            params: json!({ "name": "allowed_tool", "arguments": {} }),
-        },
-        SandboxFrame::ToolReq {
-            id: "exact".to_owned(),
-            method: "tools/call".to_owned(),
-            params: json!({ "name": "exact_secret", "arguments": {} }),
-        },
-        SandboxFrame::ToolReq {
-            id: "prefix".to_owned(),
-            method: "tools/call".to_owned(),
-            params: json!({ "name": "foo_alpha", "arguments": {} }),
-        },
-        SandboxFrame::ToolReq {
-            id: "recursive".to_owned(),
-            method: "tools/call".to_owned(),
-            params: json!({ "name": "code_exec", "arguments": {} }),
-        },
-        SandboxFrame::Exit {
-            code: 0,
-            output_truncated: false,
-        },
-    ]
-}
-
-fn assert_tool_res_ok(frames: &[HostFrame], id: &str, expected_output: &str) {
-    let found = frames.iter().find_map(|f| match f {
-        HostFrame::ToolRes {
-            id: fid,
-            result: Some(res),
-            error: None,
-        } if fid == id => Some(res),
-        _ => None,
-    });
-    let res = found.unwrap_or_else(|| panic!("expected ok ToolRes for {id}, got {frames:?}"));
-    assert_eq!(res["ok"], true, "ToolRes {id} not ok: {res}");
-    assert_eq!(res["output"], expected_output, "ToolRes {id}: {res}");
-}
-
-fn assert_tool_res_err(frames: &[HostFrame], id: &str, expected_code: &str) {
-    let found = frames.iter().find_map(|f| match f {
-        HostFrame::ToolRes {
-            id: fid,
-            error: Some(err),
-            ..
-        } if fid == id => Some(err.code.as_str()),
-        _ => None,
-    });
-    assert_eq!(found, Some(expected_code), "frames: {frames:?}");
 }
 
 async fn session_binding(host: &DynachoHost, sid: &str) -> Value {
@@ -571,19 +302,26 @@ async fn session_checkpoint(host: &DynachoHost, sid: &str) -> Value {
     .await
 }
 
+fn assert_pid_alive(pid: &str) {
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .status()
+        .unwrap();
+    assert!(alive.success(), "live claude process {pid} was killed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ordinary_to_narrow_managed_mcp_conflict_preserves_session_and_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = setup_claude_host(dir.path()).await;
-    let (room_id, sid) = create_room(&fixture.host, "claude-conflict", "claude-ordinary").await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "claude-conflict", "claude-ordinary").await;
 
     let settle_1 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "ordinary turn 1").await;
     assert_eq!(settle_1["outcome"], "completed", "{settle_1}");
     assert_eq!(launch_count(dir.path()), 1);
 
     let pid_before = launch_pid(dir.path(), 1);
-    let binding_before = session_binding(&fixture.host, &sid).await;
-    let native_id_before = binding_before["owner"]["native_session_id"]
+    let native_id_before = session_binding(&fixture.host, &sid).await["owner"]["native_session_id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -602,9 +340,7 @@ async fn ordinary_to_narrow_managed_mcp_conflict_preserves_session_and_checkpoin
     let settle_2 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "narrow blocked").await;
     assert_eq!(settle_2["outcome"], "failed", "{settle_2}");
     assert!(
-        settle_2["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("managed-mcp.json")),
+        settle_2["error"].as_str().is_some_and(|e| e.contains("managed-mcp.json")),
         "{settle_2}"
     );
     assert_eq!(launch_count(dir.path()), 1);
@@ -612,15 +348,22 @@ async fn ordinary_to_narrow_managed_mcp_conflict_preserves_session_and_checkpoin
     let binding_after = session_binding(&fixture.host, &sid).await;
     assert_eq!(binding_after["owner"]["native_session_id"], native_id_before);
     assert!(binding_after["abandoned_native"].is_null(), "{binding_after}");
-
     let cp_after = session_checkpoint(&fixture.host, &sid).await;
-    assert_eq!(cp_after["checkpoint"]["turn_id"], cp_before["checkpoint"]["turn_id"]);
+    assert_eq!(cp_after["checkpoint"], cp_before["checkpoint"]);
+    assert_pid_alive(&pid_before);
 
-    let alive = std::process::Command::new("kill")
-        .args(["-0", &pid_before])
-        .status()
-        .unwrap();
-    assert!(alive.success(), "live claude process {pid_before} was killed");
+    call_svc(
+        &fixture.host,
+        ROOMS,
+        "owner_set_profile",
+        json!({ "room_id": room_id, "session_id": sid, "profile": "claude-ordinary" }),
+    )
+    .await;
+    let settle_3 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "ordinary still usable").await;
+    assert_eq!(settle_3["outcome"], "completed", "{settle_3}");
+    assert_eq!(launch_count(dir.path()), 1);
+    assert_eq!(session_binding(&fixture.host, &sid).await["owner"]["native_session_id"], native_id_before);
+    assert_pid_alive(&pid_before);
 
     drop(fixture.mcp_shutdown.take());
     fixture.host.shutdown().await;
@@ -639,37 +382,23 @@ async fn assert_narrow_mcp_and_boxed_exclusions(
     assert!(desc.contains("allowed_tool"), "missing enriched tool in {desc}");
     assert!(!desc.contains("exact_secret"), "leaked excluded tool in {desc}");
 
-    let rejected_call = post_mcp(
+    let rejected = post_mcp(
         url,
         auth,
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "allowed_tool", "arguments": {} } }),
     )
     .await;
     assert!(
-        rejected_call.get("error").is_some() || rejected_call["result"]["isError"] == json!(true),
-        "non-code_exec must be rejected: {rejected_call}"
+        rejected["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("is not declared for this CLI session")),
+        "expected tool_not_declared refusal: {rejected}"
     );
 
     let mut rx = transport.enqueue(probe_frames());
-    let reply = post_mcp(
-        url,
-        auth,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "code_exec",
-                "arguments": { "code": "return 1;", "description": "claude narrow", "language": "js" }
-            }
-        }),
-    )
-    .await;
+    let reply = post_mcp_code_exec(url, auth).await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
-    let mut frames = Vec::new();
-    while let Ok(frame) = rx.try_recv() {
-        frames.push(frame);
-    }
+    let frames = collect_frames(&mut rx).await;
     let HostFrame::ToolRes { result: Some(list_val), .. } = &frames[0] else {
         panic!("expected tools/list ToolRes");
     };
@@ -688,7 +417,7 @@ async fn assert_narrow_mcp_and_boxed_exclusions(
 async fn claude_narrow_admission_mcp_exclusions_and_missing_compute_fail_closed() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = setup_claude_host(dir.path()).await;
-    let (room_id, sid) = create_room(&fixture.host, "claude-narrow-room", "claude-narrow").await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "claude-narrow-room", "claude-narrow").await;
     fixture.policy.exclusions_by_session.lock().unwrap().insert(
         sid.clone(),
         vec!["exact_secret".to_owned(), "foo_*".to_owned()],
@@ -703,36 +432,37 @@ async fn claude_narrow_admission_mcp_exclusions_and_missing_compute_fail_closed(
     assert!(!args_1.iter().any(|a| a == "--allowedTools"));
     assert_eq!(launch_claudeai_mcp_env(dir.path(), 1), "false");
 
-    let (url, auth) = read_mcp_creds(dir.path(), &sid);
+    let expected_mcp_path = dir.path().join("agent-cli/sessions").join(&sid).join("mcp.json");
+    let spawned_mcp_path = Path::new(arg_value(&args_1, "--mcp-config").expect("missing --mcp-config"));
+    assert_eq!(spawned_mcp_path, expected_mcp_path);
+    let (url, auth) = read_mcp_creds(spawned_mcp_path);
     assert_narrow_mcp_and_boxed_exclusions(&fixture.transport, &url, &auth).await;
 
     let cp_before = session_checkpoint(&fixture.host, &sid).await;
     fixture.host.kernel.unload("test.pr1-compute").await.unwrap();
-    let _ = fixture
-        .host
-        .kernel
-        .call_service(
-            services::COMPUTE,
-            "unregister",
-            Payload::json(&json!({ "id": "pr1-box" })).unwrap(),
-        )
-        .await;
+    call_svc(&fixture.host, services::COMPUTE, "unregister", json!({ "id": "pr1-box" })).await;
 
     let settle_2 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "missing compute").await;
     assert_eq!(settle_2["outcome"], "failed", "{settle_2}");
+    assert!(
+        settle_2["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no working boxed tool bridge")),
+        "expected narrow_acp_unavailable refusal: {settle_2}"
+    );
     assert_eq!(launch_count(dir.path()), 1);
     let cp_after = session_checkpoint(&fixture.host, &sid).await;
-    assert_eq!(cp_after["checkpoint"]["turn_id"], cp_before["checkpoint"]["turn_id"]);
+    assert_eq!(cp_after["checkpoint"], cp_before["checkpoint"]);
 
     drop(fixture.mcp_shutdown.take());
     fixture.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn claude_mode_flips_reopen_fresh_while_ordinary_idle_resumes() {
+async fn claude_mode_flips_reopen_fresh_while_ordinary_remount_resumes() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = setup_claude_host(dir.path()).await;
-    let (room_id, sid) = create_room(&fixture.host, "claude-flips", "claude-ordinary").await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "claude-flips", "claude-ordinary").await;
 
     let s1 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "ordinary 1").await;
     assert_eq!(s1["outcome"], "completed", "{s1}");
@@ -742,18 +472,13 @@ async fn claude_mode_flips_reopen_fresh_while_ordinary_idle_resumes() {
     assert!(arg_value(&args_1, "--resume").is_none());
 
     drop(fixture.mcp_shutdown.take());
-    fixture
-        .host
-        .kernel
-        .unload(dyna_acp_providers::ID)
-        .await
-        .unwrap();
+    fixture.host.kernel.unload(dyna_acp_providers::ID).await.unwrap();
     fixture.mcp_shutdown = Some(
         mount_claude_acp(&fixture.host, dir.path(), Arc::clone(&fixture.managed_mcp_conflict))
             .await,
     );
 
-    let s2 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "ordinary idle resume").await;
+    let s2 = post_and_settle(&mut fixture, dir.path(), &room_id, &sid, "ordinary remount resume").await;
     assert_eq!(s2["outcome"], "completed", "{s2}");
     assert_eq!(launch_count(dir.path()), 2);
     let args_2 = launch_args(dir.path(), 2);

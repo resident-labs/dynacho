@@ -301,7 +301,7 @@ impl FakeHost {
             | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
                 self.record_clear(service, input)
             }
-            (_, dyna_accounts_contracts::CHECK_NARROW_READY) => Ok(json!({ "ok": true })),
+            (_, dyna_accounts_contracts::CHECK_NARROW_READY) => Ok(Value::Null),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }

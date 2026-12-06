@@ -785,7 +785,7 @@ async fn claude_api_check_narrow_ready_fails_closed_on_managed_mcp_conflict() {
     )
     .await
     .unwrap();
-    assert_eq!(ok, json!({ "ok": true }));
+    assert_eq!(ok, Value::Null);
 
     flag.store(true, std::sync::atomic::Ordering::SeqCst);
     let err = api::dispatch(
@@ -797,6 +797,33 @@ async fn claude_api_check_narrow_ready_fails_closed_on_managed_mcp_conflict() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "claude_managed_mcp_conflict");
+}
+
+#[test]
+fn claude_stream_init_tools_rejects_malformed_or_mixed_arrays() {
+    let valid = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s_narrow_init",
+        "claude_code_version": "2.1.42",
+        "tools": ["mcp__sandbox__code_exec"],
+    });
+    assert_eq!(
+        crate::claude::stream::parse_init_tools(&valid),
+        Some(vec!["mcp__sandbox__code_exec"])
+    );
+    for malformed in [
+        json!({ "type": "system", "subtype": "init" }),
+        json!({ "type": "system", "subtype": "init", "tools": "mcp__sandbox__code_exec" }),
+        json!({ "type": "system", "subtype": "init", "tools": ["mcp__sandbox__code_exec", 42] }),
+        json!({ "type": "system", "subtype": "init", "tools": ["mcp__sandbox__code_exec", null] }),
+    ] {
+        assert_eq!(
+            crate::claude::stream::parse_init_tools(&malformed),
+            None,
+            "malformed tools must not parse as a valid list: {malformed}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -815,6 +842,7 @@ async fn claude_stream_handles_system_init_and_narrow_can_use_tool() {
     let init_frame = json!({
         "type": "system",
         "subtype": "init",
+        "session_id": "s_narrow_init",
         "claude_code_version": "2.1.42",
         "tools": ["mcp__sandbox__code_exec"],
         "mcp_servers": [{ "name": "sandbox", "token": "secret-not-logged" }]

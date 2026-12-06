@@ -304,7 +304,7 @@ async fn handle_frame(handles: &ClaudeReaderHandles, msg: Value) {
         return;
     }
     match kind {
-        "system" => handle_system_frame(&msg),
+        "system" => handle_system_frame(handles.direct_tool.as_deref(), &msg),
         "control_response" => handle_control_response(&handles.pending_controls, &msg),
         "control_request" => {
             handle_inbound_control(
@@ -324,26 +324,47 @@ async fn handle_frame(handles: &ClaudeReaderHandles, msg: Value) {
     }
 }
 
-fn handle_system_frame(msg: &Value) {
-    if msg.get("subtype").and_then(Value::as_str) != Some("init") {
+pub(crate) fn parse_init_tools(msg: &Value) -> Option<Vec<&str>> {
+    msg.get("tools")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect()
+}
+
+fn handle_system_frame(direct_tool: Option<&str>, msg: &Value) {
+    if direct_tool.is_none()
+        || msg.get("subtype").and_then(Value::as_str) != Some("init")
+        || !tracing::enabled!(target: "dyna_acp_cli", tracing::Level::DEBUG)
+    {
         return;
     }
+    let session_id = msg
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     let version = msg
         .get("claude_code_version")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let tools: Vec<&str> = msg
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    tracing::info!(
-        target: "dyna_acp_cli",
-        claude_code_version = %version,
-        tools_count = tools.len(),
-        tools = ?tools,
-        "claude stream init"
-    );
+    if let Some(tools) = parse_init_tools(msg) {
+        tracing::debug!(
+            target: "dyna_acp_cli",
+            claude_session_id = %session_id,
+            claude_code_version = %version,
+            tools_count = tools.len(),
+            tools = ?tools,
+            "claude stream init advertisement"
+        );
+    } else {
+        tracing::debug!(
+            target: "dyna_acp_cli",
+            claude_session_id = %session_id,
+            claude_code_version = %version,
+            tools_malformed = true,
+            "claude stream init advertisement"
+        );
+    }
 }
 
 fn handle_control_response(pending_controls: &PendingControls, msg: &Value) {
