@@ -53,9 +53,11 @@ type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + S
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_put: Mutex<Option<String>>,
+    fail_put_key: Mutex<Option<String>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
+    pending_background_jobs: Mutex<BTreeMap<String, u32>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
     resume_reqs: Mutex<Vec<ResumeReq>>,
@@ -246,6 +248,9 @@ impl FakeHost {
             (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
+            (crate::manifest::JOBS_SERVICE, "has_pending_background") => {
+                self.has_pending_background(&input)
+            }
             (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => self.handle_handoff(service, method, input),
         }
@@ -494,6 +499,23 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((svc.to_owned(), input));
         Ok(Value::Null)
+    }
+
+    fn has_pending_background(&self, input: &Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let count = self
+            .pending_background_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(sid)
+            .copied();
+        match count {
+            Some(count) => Ok(json!({ "pending": count > 0, "count": count })),
+            None => Err(HostError::new(
+                "service_not_found",
+                "service.dyna_jobs.has_pending_background",
+            )),
+        }
     }
 
     fn record_steer(&self, input: Value) -> Result<Value, HostError> {
@@ -747,6 +769,16 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
+        {
+            let mut failing_key = self
+                .fail_put_key
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if failing_key.as_deref() == Some(req.key.as_str()) {
+                *failing_key = None;
+                return Err(HostError::new("put_failed", "injected kv_put key failure"));
+            }
+        }
         let mut failing = self.fail_put.lock().unwrap_or_else(|e| e.into_inner());
         if failing.as_deref() == Some(req.namespace.as_str()) {
             *failing = None;

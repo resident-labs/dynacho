@@ -7,13 +7,44 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 
+use serde::Deserialize;
+use serde_json::json;
+
 use crate::fold::standing;
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::JOBS_SERVICE;
 use crate::models::{EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime};
 use crate::resp::{self, RespHold};
 use crate::store::{self, NS_SESS, generate_id, get_kv, sess_key};
 
 const OWED_REPLY_NOTICE_TEXT: &str = "What you were waiting for is gone without a result: a job lost with its box, or a child that was closed.";
+
+#[derive(Deserialize)]
+struct PendingBackgroundRes {
+    #[serde(default)]
+    pending: bool,
+    #[serde(default)]
+    count: u32,
+}
+
+pub(crate) async fn pending_background_jobs<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<usize, HostError> {
+    match call_json::<_, _, PendingBackgroundRes>(
+        host,
+        JOBS_SERVICE,
+        "has_pending_background",
+        &json!({ "session_id": session_id }),
+    )
+    .await
+    {
+        Ok(res) if res.pending => Ok(usize::try_from(res.count).unwrap_or(usize::MAX).max(1)),
+        Ok(_) => Ok(0),
+        Err(err) if err.code == "service_not_found" => Ok(0),
+        Err(err) => Err(err),
+    }
+}
 
 pub(crate) fn has_pending_wake(rt: &SessionRuntime) -> bool {
     !rt.queued_steers.is_empty()
@@ -34,13 +65,19 @@ pub(crate) async fn compute_waits<H: Host + ?Sized>(
         }
         let busy = standing(host, &sess.id).await?.busy;
         let holds = resp::list_holds(host, &sess.id).await?;
-        facts.push(wait_fact(sess, busy, &holds));
+        let boxed_jobs = pending_background_jobs(host, &sess.id).await?;
+        facts.push(wait_fact(sess, busy, &holds, boxed_jobs));
     }
     Ok(session_waits(&facts))
 }
 
-fn wait_fact(sess: &SessionRecord, busy: bool, holds: &[RespHold]) -> WaitFact {
-    let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
+fn wait_fact(
+    sess: &SessionRecord,
+    busy: bool,
+    holds: &[RespHold],
+    boxed_jobs: usize,
+) -> WaitFact {
+    let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count() + boxed_jobs;
     let owner_pending = holds
         .iter()
         .filter(|h| resp::is_owner_kind(&h.kind))
@@ -131,7 +168,9 @@ async fn child_is_at_work<H: Host + ?Sized>(
         return Ok(true);
     }
     let holds = resp::list_holds(host, child_id).await?;
-    if holds.iter().any(|h| resp::is_job_kind(&h.kind)) {
+    if holds.iter().any(|h| resp::is_job_kind(&h.kind))
+        || pending_background_jobs(host, child_id).await? > 0
+    {
         return Ok(true);
     }
     let feed = store::read_feed(host, room_id, rt.watermark, None).await?;
@@ -149,7 +188,9 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<bool, HostError> {
     let holds = resp::list_holds(host, session_id).await?;
-    if holds.iter().any(|h| resp::is_job_kind(&h.kind)) {
+    if holds.iter().any(|h| resp::is_job_kind(&h.kind))
+        || pending_background_jobs(host, session_id).await? > 0
+    {
         return Ok(false);
     }
     if descendant_is_at_work(host, room_id, room_tree, session_id).await? {

@@ -54,6 +54,7 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     host: &H,
     req: &DeliverReq,
     job: &JobCompletion,
+    entry_id: &str,
 ) -> Result<DeliverRes, HostError> {
     let session_id = &req.session_id;
     let skipped = DeliverRes {
@@ -76,9 +77,13 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     if has_handler && job.status == JobCompletionStatus::Cancelled {
         return Ok(skipped);
     }
+    if completion_already_in_feed(host, &room_id, entry_id).await? {
+        let _ = store::put_kv(host, store::NS_INDEX, entry_id, &skipped).await;
+        return Ok(skipped);
+    }
     let paused =
         ops::load_meta(host, &room_id).await?.paused || standing(host, session_id).await?.paused;
-    let entry = completion_entry(host, req, job)?;
+    let entry = completion_entry(host, req, job, entry_id);
     let seq = store::append_post(host, &room_id, &entry).await?;
     drop(session);
     let woke = !has_handler && !paused;
@@ -101,13 +106,25 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     })
 }
 
+async fn completion_already_in_feed<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    entry_id: &str,
+) -> Result<bool, HostError> {
+    Ok(store::read_feed(host, room_id, 0, None)
+        .await?
+        .iter()
+        .any(|entry| entry.id == entry_id))
+}
+
 fn completion_entry<H: Host + ?Sized>(
     host: &H,
     req: &DeliverReq,
     job: &JobCompletion,
-) -> Result<FeedEntry, HostError> {
-    Ok(FeedEntry {
-        id: store::generate_id("evt")?,
+    entry_id: &str,
+) -> FeedEntry {
+    FeedEntry {
+        id: entry_id.to_owned(),
         seq: 0,
         from: Principal::Engine,
         surface: Surface::Engine,
@@ -131,5 +148,5 @@ fn completion_entry<H: Host + ?Sized>(
         end_turn: false,
         notice_kind: Some(NoticeKind::JobCompletion(job.clone())),
         attachments: Vec::new(),
-    })
+    }
 }

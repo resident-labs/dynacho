@@ -86,12 +86,67 @@ async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails(
         "dedupe_key": "j_fail"
     });
     assert!(inbox_call(&state, &host, METHOD_DELIVER, missing).await.is_err());
-    let key = "inbox_dedupe:scope:room_missing:j_fail";
+    let key = "completion/scope:room_missing/j_fail";
     assert!(
         store::get_kv::<_, Value>(&host, store::NS_INDEX, key)
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn job_completion_retry_after_dedupe_kv_failure_does_not_duplicate_or_rewake() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let req = json!({
+        "session_id": lead.session.id,
+        "text": "job j_kv ended",
+        "kind": "job",
+        "wake": true,
+        "immediate": true,
+        "job_completion": { "id": "j_kv", "status": "finished" }
+    });
+
+    let key = format!("completion/{}/j_kv", lead.session.id);
+    *host.fail_put_key.lock().unwrap() = Some(key.clone());
+    let err = inbox_call(&state, &host, METHOD_DELIVER, req.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "put_failed");
+    assert_eq!(host.wakes.lock().unwrap().len(), 1);
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let retry: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
+    assert_eq!(
+        retry,
+        DeliverRes {
+            delivered: false,
+            woke: false,
+        }
+    );
+    assert_eq!(host.wakes.lock().unwrap().len(), 1);
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|e| e.post.text == "job j_kv ended")
+            .count(),
+        1
+    );
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_some()
     );
 }
 

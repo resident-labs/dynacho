@@ -470,3 +470,62 @@ async fn startup_discards_waits_and_debt_for_a_durably_closed_id() {
             .unwrap();
     assert!(runtime.replies_owed.is_empty());
 }
+
+#[tokio::test]
+async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+
+    owner_dm(&state, &host, (room, sid), "Run the build.").await;
+    claim_pending_as_orphan(&state, &host, room, sid, "turn1").await;
+    host.pending_background_jobs
+        .lock()
+        .unwrap()
+        .insert(sid.clone(), 1);
+    settle(&state, &host, (room, sid), "turn1", "Waiting for build.").await;
+
+    let rt = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert_eq!(rt.replies_owed.len(), 1);
+    assert!(session_replies(&host, (room, sid)).await.is_empty());
+    assert_eq!(
+        host.session_events.lock().unwrap().last(),
+        Some(&json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}}))
+    );
+
+    let tree = ops::load_tree(&host, room).await.unwrap();
+    assert!(
+        !crate::waiting::wake_stranded_owed(&host, room, &tree, sid)
+            .await
+            .unwrap()
+    );
+    let restarted = RoomsState::new(RoomsConfig::default());
+    wake::reconcile_startup(&restarted, &host).await.unwrap();
+    let rt = load_session(&restarted, &host, room, sid)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(rt.replies_owed.len(), 1);
+    assert!(
+        !crate::waiting::wake_stranded_owed(&host, room, &tree, sid)
+            .await
+            .unwrap()
+    );
+
+    host.pending_background_jobs
+        .lock()
+        .unwrap()
+        .insert(sid.clone(), 0);
+    job_notice(&restarted, &host, sid, "job_box_1", JobCompletionStatus::Finished).await;
+    wake_with_answer(&restarted, &host, (room, sid), 2, "Build finished.").await;
+
+    let rt = load_session(&restarted, &host, room, sid)
+        .await
+        .unwrap()
+        .value;
+    assert!(rt.replies_owed.is_empty());
+    let replies = session_replies(&host, (room, sid)).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].post.text, "Build finished.");
+}

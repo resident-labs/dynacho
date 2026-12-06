@@ -125,20 +125,20 @@ async fn deliver<H: Host + ?Sized>(
                 "job completion requires a session ID, job ID and wake",
             ));
         }
-        let dedupe_key = format!("inbox_dedupe:{}:{}", req.session_id, job.id);
-        return deliver_once(state, host, &req.session_id, Some(&dedupe_key), async {
-            crate::job_wait::post_completion(state, host, &req, job).await
+        let completion_key = completion_key(&req.session_id, &job.id);
+        return deliver_once(state, host, &req.session_id, Some(&completion_key), async {
+            crate::job_wait::post_completion(state, host, &req, job, &completion_key).await
         })
         .await;
     }
     let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
-    let dedupe_key = req
+    let key = req
         .dedupe_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .map(|id| format!("inbox_dedupe:{dedupe_scope}:{id}"));
-    deliver_once(state, host, &dedupe_scope, dedupe_key.as_deref(), async {
+        .map(|id| completion_key(&dedupe_scope, id));
+    deliver_once(state, host, &dedupe_scope, key.as_deref(), async {
         let has_target = target_session_id.is_some();
         ops::post_notice(
             state,
@@ -162,6 +162,10 @@ async fn deliver<H: Host + ?Sized>(
     .await
 }
 
+fn completion_key(scope: &str, dedupe_key: &str) -> String {
+    format!("completion/{scope}/{dedupe_key}")
+}
+
 async fn deliver_once<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -171,10 +175,10 @@ async fn deliver_once<H: Host + ?Sized>(
 ) -> Result<DeliverRes, HostError> {
     let Some(key) = key else { return deliver.await };
     let _guard = state
-        .gate(&format!("inbox_dedupe:{scope}"))
+        .gate(&format!("completion/{scope}"))
         .hold_owned()
         .await;
-    if has_dedupe(host, key).await? {
+    if has_completion(host, key).await? {
         return Ok(DeliverRes {
             delivered: false,
             woke: false,
@@ -182,12 +186,12 @@ async fn deliver_once<H: Host + ?Sized>(
     }
     let res = deliver.await?;
     if res.delivered {
-        store::put_kv(host, NS_INDEX, key, &true).await?;
+        store::put_kv(host, NS_INDEX, key, &res).await?;
     }
     Ok(res)
 }
 
-async fn has_dedupe<H: Host + ?Sized>(host: &H, key: &str) -> Result<bool, HostError> {
+async fn has_completion<H: Host + ?Sized>(host: &H, key: &str) -> Result<bool, HostError> {
     let existing = store::get_kv::<H, Value>(host, NS_INDEX, key).await?;
     Ok(matches!(existing, Some(val) if !val.is_null()))
 }

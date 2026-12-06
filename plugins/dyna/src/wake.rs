@@ -31,7 +31,9 @@ use crate::store::{
 use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn};
 use crate::turn_settlement::{self, PendingSettlement};
 pub(crate) use crate::waiting::compute_waits;
-use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
+use crate::waiting::{
+    find_child_at_work, has_pending_wake, pending_background_jobs, wake_stranded_owed,
+};
 
 pub(crate) struct SettleRequest {
     pub room_id: String,
@@ -454,7 +456,8 @@ async fn build_settle_input<H: Host + ?Sized>(
     let child_at_work =
         find_child_at_work(host, &meta.req.room_id, room_tree, &meta.req.session_id).await?;
     let holds = resp::list_holds(host, &meta.req.session_id).await?;
-    let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
+    let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count()
+        + pending_background_jobs(host, &meta.req.session_id).await?;
     Ok(SettleInput {
         session: meta.req.session_id.clone(),
         session_name: meta.sess_name.clone(),
