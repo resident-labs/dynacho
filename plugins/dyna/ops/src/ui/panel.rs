@@ -1,140 +1,85 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize,
-    UiActionTarget, UiNode, UiSurface, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiNode, UiSurface,
+    UiTone,
 };
 use serde_json::{Value, json};
 
 use super::{
-    ACTION_CLOSE_MODAL, OVERLAY_PROVIDER_ID, actor_label, collect_pending, empty_box,
-    fetch_active_room, fetch_active_session, nodes, session_label, session_names, surface,
+    DETAILS_PROVIDER_ID, actor_label, collect_pending, nodes, session_label, session_names,
+    surface,
 };
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Operation, QuestionRecord};
-use crate::store::{delete_requests_modal, get_requests_modal};
 
 pub(super) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let Some(stored) = get_requests_modal(host).await? else {
-        return Ok(surface(OVERLAY_PROVIDER_ID, empty_box()));
-    };
-    let active_room = fetch_active_room(host).await.unwrap_or_default();
-    let active_session = fetch_active_session(host).await;
-    if stored.room_id != active_room || stored.session_id != active_session {
-        let _ = delete_requests_modal(host).await;
-        return Ok(surface(OVERLAY_PROVIDER_ID, empty_box()));
-    }
     let (ops, questions, room_ids) = collect_pending(host).await?;
-    let names = session_names(host, &room_ids).await;
-    let mut items = Vec::with_capacity(ops.len() + questions.len());
-    for op in &ops {
-        items.push(render_op_card(op, &names));
-    }
-    for q in &questions {
-        items.push(render_question_card(q, &names));
-    }
-    Ok(surface(OVERLAY_PROVIDER_ID, overlay(items)))
-}
-
-fn overlay(items: Vec<UiNode>) -> UiNode {
-    let count = items.len();
-    let panel = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            max_height_pct: Some(100),
-            bg: Some(SurfaceBg::Panel),
-            border: Some(BorderSide::All),
-            radius: Some(12),
-            ..NodeStyle::default()
-        },
-        vec![modal_header(count), modal_scroll(items)],
-    );
-    let modal = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            width: Some(520),
-            ..NodeStyle::default()
-        },
-        vec![panel],
-    );
-    UiNode::Overlay {
-        id: "dyna.ops.requests-modal".to_owned(),
-        dim_backdrop: true,
-        dismiss: Some(UiActionTarget {
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            action_id: ACTION_CLOSE_MODAL.to_owned(),
-            payload: Value::Null,
-        }),
-        children: vec![modal],
-    }
-}
-
-fn modal_scroll(items: Vec<UiNode>) -> UiNode {
-    let count = items.len();
-    let body = if items.is_empty() {
-        vec![nodes::boxed(
-            NodeStyle {
-                padding_x: Some(8),
-                ..NodeStyle::default()
-            },
-            vec![nodes::text(
-                "No pending requests",
-                TextSize::Sm,
-                UiTone::Muted,
-            )],
-        )]
+    let total = ops.len() + questions.len();
+    let mut children = vec![section_heading(total)];
+    if total == 0 {
+        children.push(empty_row());
     } else {
-        items
-    };
-    UiNode::Scroll {
-        id: "dyna.ops.requests-modal-scroll".to_owned(),
-        style: NodeStyle {
+        let names = session_names(host, &room_ids).await;
+        for op in &ops {
+            children.push(render_op_card(op, &names));
+        }
+        for q in &questions {
+            children.push(render_question_card(q, &names));
+        }
+    }
+    let root = nodes::boxed(
+        NodeStyle {
             axis: Axis::Vertical,
-            height: (count > 2).then_some(480),
-            padding_x: Some(12),
-            padding_y: Some(10),
+            padding_y: Some(2),
+            gap: Some(6),
             ..NodeStyle::default()
         },
-        mode: ScrollMode::Standard,
-        on_near_start: None,
-        on_near_end: None,
-        children: vec![nodes::column(8, body)],
-    }
+        children,
+    );
+    Ok(surface(DETAILS_PROVIDER_ID, root))
 }
 
-fn modal_header(count: usize) -> UiNode {
-    let title = nodes::row(
-        6,
-        vec![
-            nodes::bold("Requests", TextSize::Sm, UiTone::Default),
-            nodes::text(count.to_string(), TextSize::Sm, UiTone::Muted),
-        ],
-    );
-    let inset = nodes::boxed(
+fn section_heading(total: usize) -> UiNode {
+    let count_tone = if total > 0 {
+        UiTone::Warning
+    } else {
+        UiTone::Muted
+    };
+    let mut items = vec![
+        nodes::bold("Requests", TextSize::Xs, UiTone::Default),
+        nodes::mono(total.to_string(), TextSize::Xs, count_tone),
+    ];
+    if total > 0 {
+        items.push(UiNode::StatusDot {
+            tone: UiTone::Warning,
+            size: Some(6),
+        });
+    }
+    nodes::boxed(
         NodeStyle {
-            padding_x: Some(12),
+            padding_x: Some(8),
+            padding_y: Some(2),
             ..NodeStyle::default()
         },
-        vec![title],
-    );
-    let close = UiNode::ActionButton {
-        id: "dyna.ops.requests-modal.close".to_owned(),
-        label: None,
-        icon: Some("x".to_owned()),
-        tooltip: Some("Close".to_owned()),
-        variant: ButtonVariant::Icon,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: ACTION_CLOSE_MODAL.to_owned(),
-        payload: Value::Null,
-        field_ids: Vec::new(),
-        disabled: false,
-    };
-    let mut style = nodes::header_style();
-    style.justify = Some(Justify::Between);
-    nodes::boxed(style, vec![inset, close])
+        vec![nodes::row(6, items)],
+    )
+}
+
+fn empty_row() -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            padding_x: Some(8),
+            padding_y: Some(4),
+            ..NodeStyle::default()
+        },
+        vec![nodes::text(
+            "No pending requests",
+            TextSize::Xs,
+            UiTone::Muted,
+        )],
+    )
 }
 
 fn item_card(children: Vec<UiNode>) -> UiNode {
@@ -143,10 +88,10 @@ fn item_card(children: Vec<UiNode>) -> UiNode {
             axis: Axis::Vertical,
             bg: Some(SurfaceBg::Card),
             border: Some(BorderSide::All),
-            radius: Some(10),
-            padding_x: Some(12),
-            padding_y: Some(12),
-            gap: Some(8),
+            radius: Some(8),
+            padding_x: Some(10),
+            padding_y: Some(10),
+            gap: Some(6),
             ..NodeStyle::default()
         },
         children,
@@ -200,7 +145,10 @@ fn append_card_details(details: &Value, children: &mut Vec<UiNode>) {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        children.push(command_box(cmd));
+        children.push(UiNode::Code {
+            value: cmd.to_owned(),
+            language: None,
+        });
     }
 }
 
@@ -253,13 +201,6 @@ fn append_detail_array(key: &str, items: &[Value], children: &mut Vec<UiNode>) {
         },
         list,
     ));
-}
-
-fn command_box(command: &str) -> UiNode {
-    UiNode::Code {
-        value: command.to_owned(),
-        language: None,
-    }
 }
 
 fn op_decide_button(op: &Operation, approve: bool) -> UiNode {
@@ -322,7 +263,6 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
         plugin_id: ID.to_owned(),
         submit_action: None,
     };
-    let grown_input = nodes::grow(input);
     let answer_button = UiNode::ActionButton {
         id: format!("dyna.ops.answer.{}", q.id),
         label: Some("Answer".to_owned()),
@@ -343,6 +283,6 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![grown_input, answer_button],
+        vec![nodes::grow(input), answer_button],
     )
 }

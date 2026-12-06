@@ -1,7 +1,7 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -16,18 +16,8 @@ pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
 pub(crate) const NS_UI_SELECTION: &str = "dyna_ops_ui_selection";
-pub(crate) const NS_UI_MODAL: &str = "dyna_ops";
 const ACTIVE_ROOM_KEY: &str = "active_room_id";
-const ACTIVE_SESSION_KEY: &str = "active_session_id";
-const REQUESTS_MODAL_KEY: &str = "ui_requests_modal";
 const ROOM_PREFIX: &str = "room:";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RequestsModal {
-    pub room_id: String,
-    #[serde(default)]
-    pub session_id: Option<String>,
-}
 
 pub(crate) fn bucket_location(room_id: &str) -> (&'static str, String) {
     if room_id.is_empty() {
@@ -83,19 +73,6 @@ async fn put_kv<H: Host + ?Sized, T: Serialize>(
         value: encode(value)?,
     };
     call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
-    Ok(())
-}
-
-async fn delete_kv<H: Host + ?Sized>(
-    host: &H,
-    namespace: &str,
-    key: &str,
-) -> Result<(), HostError> {
-    let req = KvDeleteReq {
-        namespace: namespace.to_owned(),
-        key: key.to_owned(),
-    };
-    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
     Ok(())
 }
 
@@ -293,37 +270,4 @@ pub(crate) async fn set_active_room<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let value = room_id.unwrap_or_default().to_owned();
     put_kv(host, NS_UI_SELECTION, ACTIVE_ROOM_KEY.to_owned(), &value).await
-}
-
-pub(crate) async fn get_active_session<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Option<String>, HostError> {
-    get_kv(host, NS_UI_SELECTION, ACTIVE_SESSION_KEY).await
-}
-
-pub(crate) async fn set_active_session<H: Host + ?Sized>(
-    host: &H,
-    session_id: Option<&str>,
-) -> Result<(), HostError> {
-    let value = session_id.unwrap_or_default().to_owned();
-    put_kv(host, NS_UI_SELECTION, ACTIVE_SESSION_KEY.to_owned(), &value).await
-}
-
-pub(crate) async fn get_requests_modal<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Option<RequestsModal>, HostError> {
-    get_kv(host, NS_UI_MODAL, REQUESTS_MODAL_KEY).await
-}
-
-pub(crate) async fn set_requests_modal<H: Host + ?Sized>(
-    host: &H,
-    modal: &RequestsModal,
-) -> Result<(), HostError> {
-    put_kv(host, NS_UI_MODAL, REQUESTS_MODAL_KEY.to_owned(), modal).await
-}
-
-pub(crate) async fn delete_requests_modal<H: Host + ?Sized>(
-    host: &H,
-) -> Result<(), HostError> {
-    delete_kv(host, NS_UI_MODAL, REQUESTS_MODAL_KEY).await
 }
