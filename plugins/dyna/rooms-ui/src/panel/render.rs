@@ -1,32 +1,17 @@
 use dyna_room::api::SessionSummary;
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
-use serde::Deserialize;
-use serde_json::json;
 
-use super::{holds, nodes};
-use crate::host::{Host, call_json};
-use crate::ui::UI_SHELL;
-
-pub(crate) const SLOT_DETAILS_PANEL: &str = "dyna_rooms_details_panel";
-
-#[derive(Deserialize)]
-struct RenderSlotRes {
-    nodes: Vec<UiNode>,
-}
-
-async fn slot_nodes<H: Host + ?Sized>(host: &H, slot: &str) -> Vec<UiNode> {
-    call_json::<_, _, RenderSlotRes>(host, UI_SHELL, "render_slot", &json!({ "slot": slot }))
-        .await
-        .map_or_else(|_| Vec::new(), |res| res.nodes)
-}
+use super::{holds, nodes, providers};
+use crate::host::Host;
 
 pub(crate) async fn render<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     session_id: &str,
     sessions: &[SessionSummary],
 ) -> UiNode {
     let child_count = holds::children(sessions, session_id).len();
-    let contributed = slot_nodes(host, SLOT_DETAILS_PANEL).await;
+    let contributed = providers::render_all(host, room_id, session_id).await;
     nodes::frame(vec![header(), body(child_count, contributed)])
 }
 

@@ -1,7 +1,12 @@
 use super::*;
 
-fn render(host: &FakeHost, slot: &str) -> Result<nacho_contracts::ui::UiSurface, HostError> {
-    call(host, "render_ui", json!({ "slot": slot })).and_then(decode)
+fn render_details(host: &FakeHost, room_id: &str) -> Result<nacho_contracts::ui::UiNode, HostError> {
+    call(
+        host,
+        "render_details",
+        json!({ "room_id": room_id, "session_id": "root" }),
+    )
+    .and_then(decode)
 }
 
 fn ui_action(
@@ -31,14 +36,13 @@ fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
 }
 
 fn heading_items(tree: &Value) -> &Vec<Value> {
-    tree["root"]["children"][0]["children"][0]["children"]
+    tree["children"][0]["children"][0]["children"]
         .as_array()
         .unwrap()
 }
 
-fn pending_count(host: &FakeHost) -> Value {
-    let surface = render(host, "dyna_rooms_details_panel").unwrap();
-    let tree = encode(&surface).unwrap();
+fn pending_count(host: &FakeHost, room_id: &str) -> Value {
+    let tree = encode(&render_details(host, room_id).unwrap()).unwrap();
     heading_items(&tree)[1]["value"].clone()
 }
 
@@ -75,25 +79,20 @@ fn ask_root_question(host: &FakeHost, room_id: &str, text: &str) -> QuestionAskR
 }
 
 #[test]
-fn render_ui_rejects_unknown_and_removed_slots() {
+fn render_ui_slot_endpoint_is_removed() {
     let host = FakeHost::default();
-    for slot in [
-        "sidebar_top",
-        "status_bar",
-        "composer_top",
-        "overlay",
-        "dyna_rooms_details_overlay",
-    ] {
-        assert_eq!(render(&host, slot).unwrap_err().code, "unknown_slot");
-    }
+    assert_eq!(
+        call(&host, "render_ui", json!({ "slot": "status_bar" }))
+            .unwrap_err()
+            .code,
+        "unknown_method"
+    );
 }
 
 #[test]
 fn details_panel_renders_empty_state() {
     let host = FakeHost::default();
-    let surface = render(&host, "dyna_rooms_details_panel").unwrap();
-    assert_eq!(surface.id, "dyna.ops.requests-row");
-    let tree = encode(&surface).unwrap();
+    let tree = encode(&render_details(&host, "r1").unwrap()).unwrap();
     let heading = heading_items(&tree);
     assert_eq!(heading[0]["value"], "Requests");
     assert_eq!(heading[1]["value"], "0");
@@ -105,11 +104,10 @@ fn details_panel_renders_empty_state() {
 #[test]
 fn details_panel_renders_inline_cards_with_exact_op_ids_and_updates() {
     let host = FakeHost::default();
-    host.select_room(Some("r1"));
     let op = submit_owner_op(&host, "r1", "start helper");
     let asked = ask_root_question(&host, "r1", "ship it?");
 
-    let tree = encode(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
+    let tree = encode(&render_details(&host, "r1").unwrap()).unwrap();
     let heading = heading_items(&tree);
     assert_eq!(heading[1]["value"], "2");
     assert_eq!(heading[1]["tone"], "warning");
@@ -131,13 +129,12 @@ fn details_panel_renders_inline_cards_with_exact_op_ids_and_updates() {
         json!({"id": op.operation.id, "decision": "deny"}),
     )
     .unwrap();
-    assert_eq!(pending_count(&host), json!("1"));
+    assert_eq!(pending_count(&host, "r1"), json!("1"));
 }
 
 #[test]
 fn inline_op_card_uses_code_node_preserving_whitespace() {
     let host = FakeHost::default();
-    host.select_room(Some("r1"));
     let exact_cmd = "mv \"a  b.txt\" \"c\td.txt\"\nprintf '  keep  spaces  '\n";
     call(
         &host,
@@ -162,7 +159,7 @@ fn inline_op_card_uses_code_node_preserving_whitespace() {
         }),
     )
     .unwrap();
-    let panel = encode(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
+    let panel = encode(&render_details(&host, "r1").unwrap()).unwrap();
     assert_eq!(
         find(&panel, "value", "Run command on ovh-rise5").unwrap()["bold"],
         json!(true)
@@ -181,7 +178,6 @@ fn inline_op_card_uses_code_node_preserving_whitespace() {
 #[test]
 fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
     let host = FakeHost::default();
-    host.select_room(Some("r1"));
     call(
         &host,
         "op_submit",
@@ -208,7 +204,7 @@ fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
         }),
     )
     .unwrap();
-    let panel = encode(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
+    let panel = encode(&render_details(&host, "r1").unwrap()).unwrap();
     for expected in [
         "create_branch:",
         "false",
@@ -223,26 +219,35 @@ fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
 }
 
 #[test]
-fn switching_active_room_shows_only_selected_rooms_requests() {
+fn render_details_scopes_strictly_to_requested_room_without_selection_events() {
     let host = FakeHost::default();
-    let _ = submit_owner_op(&host, "r1", "room-a-op");
-    let _ = submit_owner_op(&host, "r2", "room-b-op");
+    let op_a = submit_owner_op(&host, "r1", "room-a-op");
+    let op_b = submit_owner_op(&host, "r2", "room-b-op");
 
-    host.select_room(Some("r1"));
-    let r1_json = serde_json::to_string(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
-    assert!(r1_json.contains("room-a-op"));
-    assert!(!r1_json.contains("room-b-op"));
+    let r1 = encode(&render_details(&host, "r1").unwrap()).unwrap();
+    assert!(r1.to_string().contains("room-a-op"));
+    assert!(!r1.to_string().contains("room-b-op"));
+    assert_eq!(
+        find(&r1, "id", &format!("dyna.ops.approve.{}", op_a.operation.id)).unwrap()["payload"]["id"],
+        op_a.operation.id
+    );
 
-    host.select_room(Some("r2"));
-    let r2_json = serde_json::to_string(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
-    assert!(r2_json.contains("room-b-op"));
-    assert!(!r2_json.contains("room-a-op"));
+    let r2 = encode(&render_details(&host, "r2").unwrap()).unwrap();
+    assert!(r2.to_string().contains("room-b-op"));
+    assert!(!r2.to_string().contains("room-a-op"));
+    assert_eq!(
+        find(&r2, "id", &format!("dyna.ops.approve.{}", op_b.operation.id)).unwrap()["payload"]["id"],
+        op_b.operation.id
+    );
+    assert_eq!(
+        find(&r2, "id", &format!("dyna.ops.deny.{}", op_b.operation.id)).unwrap()["payload"]["id"],
+        op_b.operation.id
+    );
 }
 
 #[test]
 fn inline_cards_show_session_names_not_ids() {
     let host = FakeHost::default();
-    host.select_room(Some("r1"));
     *host.sessions.lock().unwrap_or_else(|e| e.into_inner()) = vec![
         json!({"session": {"id": "worker", "name": "rooms-implementer", "parent": null, "state": "open"}}),
     ];
@@ -253,14 +258,13 @@ fn inline_cards_show_session_names_not_ids() {
         json!({"room_id": "r1", "actor_session": "worker", "text": "ship it?", "meanwhile": "testing"}),
     )
     .unwrap();
-    let panel_json =
-        serde_json::to_string(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
+    let panel_json = serde_json::to_string(&render_details(&host, "r1").unwrap()).unwrap();
     assert_eq!(panel_json.matches("rooms-implementer").count(), 2);
     assert!(!panel_json.contains("\"label\":\"worker\""));
 }
 
 #[test]
-fn render_ui_filters_to_owner_decided_and_selected_room() {
+fn render_details_filters_to_owner_decided_ops() {
     let host = FakeHost::default();
     let delegated: OpSubmitRes = decode(
         call(
@@ -278,10 +282,7 @@ fn render_ui_filters_to_owner_decided_and_selected_room() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(pending_count(&host), json!("0"));
-
-    host.select_room(Some("r1"));
-    assert_eq!(pending_count(&host), json!("0"));
+    assert_eq!(pending_count(&host, "r1"), json!("0"));
 
     call(
         &host,
@@ -289,7 +290,7 @@ fn render_ui_filters_to_owner_decided_and_selected_room() {
         json!({"id": delegated.operation.id, "decision": "forward", "actor_session": "root"}),
     )
     .unwrap();
-    assert_eq!(pending_count(&host), json!("1"));
+    assert_eq!(pending_count(&host, "r1"), json!("1"));
 }
 
 #[test]
@@ -305,7 +306,6 @@ fn ui_action_rejects_unknown_and_removed_modal_actions() {
 #[test]
 fn ui_action_decides_drops_actor_session_and_answers_from_fields() {
     let host = FakeHost::default();
-    host.select_room(Some("r1"));
     let submitted = submit_owner_op(&host, "r1", "start helper");
     let denied = ui_action(
         &host,

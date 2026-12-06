@@ -11,7 +11,7 @@ use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_tick, schedule_tick};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    TOPIC_ROOMS_UI_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -107,7 +107,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
-            let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
+            let _ = ctx.subscribe(TOPIC_ROOMS_UI_READY)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_indexes(&host).await;
@@ -164,6 +164,12 @@ impl PluginInstance for DynaOpsNativePlugin {
             };
             let value = request_json(&data).unwrap_or(Value::Null);
             let host = ContextHost { ctx };
+            if topic == TOPIC_ROOMS_UI_READY {
+                tokio::spawn(async move {
+                    ui::register_providers(&host).await;
+                });
+                return Ok(());
+            }
             api::on_event(&host, &self.gate, topic, value).await;
             Ok(())
         })

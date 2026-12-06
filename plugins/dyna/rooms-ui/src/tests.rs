@@ -5,7 +5,9 @@ use dyna_room::api::{PostRes, SessionRecord, StartSessionRes};
 use dyna_room::types::{Principal, Surface};
 use dyna_rooms::DynaRoomsNativePlugin;
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use nacho_contracts::tools::InvokeToolRes;
 use nacho_host_local::SqliteStoragePlugin;
 use nacho_kernel::{
@@ -426,6 +428,18 @@ impl FakeHost {
                 let req: KvDeleteReq = decode(input)?;
                 kv.remove(&(req.namespace, req.key));
                 Ok(Value::Null)
+            }
+            "kv_list" => {
+                let req: KvListReq = decode(input)?;
+                let entries = kv
+                    .iter()
+                    .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+                    .map(|((_, key), value)| KvEntry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                encode(&KvListRes { entries })
             }
             _ => Err(HostError::new(
                 "service_not_found",

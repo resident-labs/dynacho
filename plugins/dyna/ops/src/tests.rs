@@ -72,15 +72,6 @@ impl FakeHost {
         *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    fn select_room(&self, room_id: Option<&str>) {
-        block_on(api::on_event(
-            self,
-            &Gate::default(),
-            nacho_contracts::topics::UI_UPDATED,
-            json!({ "kind": "selection", "active_room_id": room_id }),
-        ));
-    }
-
     fn entry_to_node(entry: &Value) -> SessionTreeNode {
         let s = &entry["session"];
         SessionTreeNode {

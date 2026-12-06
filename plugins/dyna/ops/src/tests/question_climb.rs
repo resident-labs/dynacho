@@ -28,14 +28,8 @@ fn last_hold_label(host: &FakeHost) -> String {
 }
 
 fn pending_count(host: &FakeHost) -> String {
-    host.select_room(Some("r1"));
-    let panel = call(
-        host,
-        "render_ui",
-        json!({"slot": "dyna_rooms_details_panel"}),
-    )
-    .unwrap();
-    panel["root"]["children"][0]["children"][0]["children"][1]["value"]
+    let panel = call(host, "render_details", json!({"room_id": "r1"})).unwrap();
+    panel["children"][0]["children"][0]["children"][1]["value"]
         .as_str()
         .unwrap()
         .to_owned()

@@ -1,27 +1,26 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiNode, UiSurface,
-    UiTone,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::{Value, json};
 
-use super::{
-    DETAILS_PROVIDER_ID, actor_label, collect_pending, nodes, session_label, session_names,
-    surface,
-};
+use super::{actor_label, collect_pending_for_room, nodes, session_label, session_names};
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Operation, QuestionRecord};
 
-pub(super) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let (ops, questions, room_ids) = collect_pending(host).await?;
+pub(super) async fn render<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<UiNode, HostError> {
+    let (ops, questions) = collect_pending_for_room(host, room_id).await?;
     let total = ops.len() + questions.len();
     let mut children = vec![section_heading(total)];
     if total == 0 {
         children.push(empty_row());
     } else {
-        let names = session_names(host, &room_ids).await;
+        let names = session_names(host, room_id).await;
         for op in &ops {
             children.push(render_op_card(op, &names));
         }
@@ -29,7 +28,7 @@ pub(super) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             children.push(render_question_card(q, &names));
         }
     }
-    let root = nodes::boxed(
+    Ok(nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             padding_y: Some(2),
@@ -37,8 +36,7 @@ pub(super) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             ..NodeStyle::default()
         },
         children,
-    );
-    Ok(surface(DETAILS_PROVIDER_ID, root))
+    ))
 }
 
 fn section_heading(total: usize) -> UiNode {

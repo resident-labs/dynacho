@@ -53,8 +53,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    if meta.method == "render_ui" {
-        return encode(&ui::render_ui(host, decode(input)?).await?);
+    if meta.method == "render_details" {
+        return encode(&ui::render_details(host, decode(input)?).await?);
     }
     if meta.method == "ui_action" {
         return encode(&ui::handle_action(host, gate, decode(input)?).await);
@@ -775,9 +775,6 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
             if let Ok(event) = decode::<SessionClosedEvent>(data) {
                 let _ = handle_session_closed(host, gate, event).await;
             }
-        }
-        nacho_contracts::topics::UI_UPDATED => {
-            ui::record_selection(host, &data).await;
         }
         _ => {}
     }

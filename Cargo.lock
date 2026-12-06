@@ -1501,6 +1501,7 @@ dependencies = [
  "dyna-proxy-providers",
  "dyna-responsibilities",
  "dyna-rooms",
+ "dyna-rooms-ui",
  "dyna-runtime-boat",
  "dyna-runtime-incus",
  "dyna-session-contracts",

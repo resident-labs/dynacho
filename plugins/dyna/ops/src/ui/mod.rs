@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use dyna_room::types::Principal;
 use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use nacho_contracts::topics;
-use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode, UiSurface};
+use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,19 +14,20 @@ use crate::api;
 use crate::authority::load_room_view;
 use crate::domain::is_expired;
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, SERVICE};
+use crate::manifest::{ID, ROOMS_UI_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::question_climb;
-use crate::store::{get_active_room, get_op_bucket, get_room_questions, set_active_room};
-
-const UI_SHELL: &str = "service.ui.shell";
+use crate::store::{get_op_bucket, get_room_questions};
 
 pub(super) const DETAILS_PROVIDER_ID: &str = "dyna.ops.requests-row";
-pub(super) const SLOT_DETAILS_PANEL: &str = "dyna_rooms_details_panel";
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct RenderSlotReq {
-    slot: String,
+pub(crate) struct RenderDetailsReq {
+    #[serde(default)]
+    room_id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    session_id: Option<String>,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
@@ -34,15 +35,21 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
         "id": DETAILS_PROVIDER_ID,
         "plugin_id": ID,
         "service": SERVICE,
-        "slot": SLOT_DETAILS_PANEL,
+        "method": "render_details",
         "priority": 10,
     });
-    let _ = host.call(UI_SHELL, "register_slot_provider", provider).await;
+    let _ = host
+        .call(ROOMS_UI_SERVICE, "register_details_provider", provider)
+        .await;
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
     let _ = host
-        .call(UI_SHELL, "unregister_plugin", json!({ "plugin_id": ID }))
+        .call(
+            ROOMS_UI_SERVICE,
+            "unregister_details_provider",
+            json!({ "plugin_id": ID }),
+        )
         .await;
 }
 
@@ -52,65 +59,21 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
         .await;
 }
 
-pub(crate) async fn render_ui<H: Host + ?Sized>(
+pub(crate) async fn render_details<H: Host + ?Sized>(
     host: &H,
-    req: RenderSlotReq,
-) -> Result<UiSurface, HostError> {
-    match req.slot.as_str() {
-        SLOT_DETAILS_PANEL => panel::render(host).await,
-        _ => Err(HostError::new(
-            "unknown_slot",
-            "unsupported UI slot for dyna.ops",
-        )),
-    }
+    req: RenderDetailsReq,
+) -> Result<UiNode, HostError> {
+    panel::render(host, req.room_id.trim()).await
 }
 
-pub(super) fn surface(id: &str, root: UiNode) -> UiSurface {
-    UiSurface {
-        id: id.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SERVICE.to_owned(),
-        priority: 10,
-        root,
-    }
-}
+pub(super) type Pending = (Vec<Operation>, Vec<QuestionRecord>);
 
-pub(crate) async fn record_selection<H: Host + ?Sized>(host: &H, payload: &Value) {
-    if payload.get("kind").and_then(Value::as_str) != Some("selection") {
-        return;
-    }
-    let Some(field) = payload.get("active_room_id") else {
-        return;
-    };
-    let room_id = field
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let _ = set_active_room(host, room_id.as_deref()).await;
-}
-
-async fn fetch_active_room<H: Host + ?Sized>(host: &H) -> Option<String> {
-    get_active_room(host)
-        .await
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())
-}
-
-pub(super) type Pending = (Vec<Operation>, Vec<QuestionRecord>, Vec<String>);
-
-pub(super) async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pending, HostError> {
-    let mut room_ids: Vec<String> = fetch_active_room(host).await.into_iter().collect();
-    room_ids.push(String::new());
+pub(super) async fn collect_pending_for_room<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Pending, HostError> {
     let now = host.now_ms();
-    let mut ops = Vec::new();
-    let mut questions = Vec::new();
-    for room_id in &room_ids {
-        let (room_ops, room_questions) = collect_room_pending(host, room_id, now).await?;
-        ops.extend(room_ops);
-        questions.extend(room_questions);
-    }
+    let (mut ops, mut questions) = collect_room_pending(host, room_id, now).await?;
     ops.sort_by(|a, b| {
         a.created_at_ms
             .cmp(&b.created_at_ms)
@@ -121,14 +84,14 @@ pub(super) async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pendin
             .cmp(&b.asked_at_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
-    Ok((ops, questions, room_ids))
+    Ok((ops, questions))
 }
 
 async fn collect_room_pending<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     now: i64,
-) -> Result<(Vec<Operation>, Vec<QuestionRecord>), HostError> {
+) -> Result<Pending, HostError> {
     let bucket = get_op_bucket(host, room_id).await?;
     if room_id.is_empty() {
         let ops = bucket
@@ -165,21 +128,22 @@ async fn collect_room_pending<H: Host + ?Sized>(
 
 pub(super) async fn session_names<H: Host + ?Sized>(
     host: &H,
-    room_ids: &[String],
+    room_id: &str,
 ) -> BTreeMap<String, String> {
     let mut names = BTreeMap::new();
-    for room_id in room_ids.iter().filter(|id| !id.is_empty()) {
-        let req = ListNodesReq {
-            scope_id: Some(room_id.clone()),
-            include_inactive: true,
-        };
-        if let Ok(listed) =
-            call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req).await
-        {
-            for node in listed.nodes {
-                if let Some(name) = node.name.filter(|n| !n.is_empty()) {
-                    names.insert(node.session_id, name);
-                }
+    if room_id.is_empty() {
+        return names;
+    }
+    let req = ListNodesReq {
+        scope_id: Some(room_id.to_owned()),
+        include_inactive: true,
+    };
+    if let Ok(listed) =
+        call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req).await
+    {
+        for node in listed.nodes {
+            if let Some(name) = node.name.filter(|n| !n.is_empty()) {
+                names.insert(node.session_id, name);
             }
         }
     }
