@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 dyna-accounts-contracts = { workspace = true }
 dyna-handoff = { workspace = true }
 dyna-room = { workspace = true }
@@ -12,7 +13,6 @@ dyna-session-contracts = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
-sandbox-binding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -24,9 +24,11 @@ dyna-ops = { path = "ops", features = ["native"] }
 dyna-responsibilities = { path = "responsibilities", features = ["native"] }
 dyna-skills = { path = "skills" }
 dyna-subscriptions = { path = "subscriptions", features = ["native"] }
-nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477", features = ["native"] }
-nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477", features = ["native"] }
-session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477", features = ["native"] }
+nacho-compute-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
 
 [lints]
 workspace = true

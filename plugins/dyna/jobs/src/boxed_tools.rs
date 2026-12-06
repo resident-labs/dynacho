@@ -1,120 +1,405 @@
-use serde::Deserialize;
-use serde_json::json;
+mod dispatch;
+mod pump;
 
-use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::{LAUNCH_WINDOW_MS, TIMEOUT_CAP_MS};
-use crate::shell::{self, BoxedBootstrap, Place};
-use crate::store::{Job, JobKind};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-const SERVICE: &str = "service.dyna_acp_agent";
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS, TOPIC_BOXED_TOOL_EXCLUSIONS};
+use crate::store::{Job, JobKind, LaunchSpec};
+
 pub(crate) const EXCLUDED_TOOLS: [&str; 2] = [crate::code::CODE_EXEC, crate::manifest::RUN_COMMAND];
+const MAX_STREAM_OUTPUT_BYTES: usize = RESULT_TAIL * 32;
 
-pub(crate) async fn available(host: &dyn Host) -> bool {
-    call_json(
-        host,
-        SERVICE,
-        "boxed_tools_available",
-        &serde_json::Value::Null,
-    )
-    .await
-    .unwrap_or(false)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedToolExclusions {
+    pub session_id: String,
+    #[serde(default)]
+    pub excluded_tools: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SandboxFrame {
+    Stdout {
+        chunk: String,
+    },
+    Stderr {
+        chunk: String,
+    },
+    ToolReq {
+        id: String,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    Exit {
+        code: i32,
+        #[serde(default)]
+        output_truncated: bool,
+    },
+    Cancelled,
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostFrame {
+    ToolRes {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ToolFrameError>,
+    },
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolFrameError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamTerminal {
+    Exit { code: i32, output_truncated: bool },
+    Cancelled,
+    Failed { message: String },
+    Disconnected,
+    LaunchFailed(HostError),
+}
+
+pub struct BoxedStreamOpen {
+    pub session_id: String,
+    pub run_id: String,
+    pub service: String,
+    pub generation: Option<String>,
+    pub cwd: Option<String>,
+    pub script: String,
+    pub ttl_ms: i64,
+}
+
+pub trait BoxedStream: Send {
+    fn next_frame(&mut self) -> HostFuture<'_, Result<Option<SandboxFrame>, HostError>>;
+    fn send_frame(&mut self, frame: HostFrame) -> HostFuture<'_, Result<(), HostError>>;
+    fn close(&mut self) -> HostFuture<'_, ()>;
+}
+
+pub trait BoxedStreamTransport: Send + Sync {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        req: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>>;
+}
+
+pub(crate) struct StreamRead {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) actual_start: usize,
+    pub(crate) skipped_bytes: usize,
+}
+
+#[derive(Default)]
+struct StreamOutput {
+    bytes: Vec<u8>,
+    dropped_bytes: usize,
+    truncated: bool,
+}
+
+impl StreamOutput {
+    fn append(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > MAX_STREAM_OUTPUT_BYTES {
+            let excess = self.bytes.len() - MAX_STREAM_OUTPUT_BYTES;
+            self.bytes.drain(..excess);
+            self.dropped_bytes = self.dropped_bytes.saturating_add(excess);
+            self.truncated = true;
+        }
+    }
+
+    fn read_page_from(&self, requested_offset: usize) -> StreamRead {
+        if requested_offset < self.dropped_bytes {
+            StreamRead {
+                bytes: self.bytes.clone(),
+                actual_start: self.dropped_bytes,
+                skipped_bytes: self.dropped_bytes - requested_offset,
+            }
+        } else {
+            let local = requested_offset - self.dropped_bytes;
+            StreamRead {
+                bytes: self.bytes.get(local..).unwrap_or(&[]).to_vec(),
+                actual_start: requested_offset,
+                skipped_bytes: 0,
+            }
+        }
+    }
+
+    fn tail(&self, max_bytes: usize) -> (Vec<u8>, u64, bool) {
+        let start = self.bytes.len().saturating_sub(max_bytes);
+        let abs_start = u64::try_from(self.dropped_bytes.saturating_add(start)).unwrap_or(u64::MAX);
+        let cut = start > 0 || self.truncated;
+        (self.bytes[start..].to_vec(), abs_start, cut)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TerminalOutcome {
+    Persisted(StreamTerminal),
+    PersistFailed {
+        observed: StreamTerminal,
+        message: String,
+    },
+}
+
+impl TerminalOutcome {
+    pub(crate) fn observed(&self) -> StreamTerminal {
+        match self {
+            Self::Persisted(terminal)
+            | Self::PersistFailed {
+                observed: terminal, ..
+            } => terminal.clone(),
+        }
+    }
+}
+
+pub(crate) struct RunHandle {
+    cancel_tx: watch::Sender<bool>,
+    _cancel_rx: watch::Receiver<bool>,
+    done_tx: watch::Sender<Option<TerminalOutcome>>,
+    _done_rx: watch::Receiver<Option<TerminalOutcome>>,
+    output: Mutex<StreamOutput>,
+}
+
+impl RunHandle {
+    fn new() -> Self {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (done_tx, done_rx) = watch::channel(None);
+        Self {
+            cancel_tx,
+            _cancel_rx: cancel_rx,
+            done_tx,
+            _done_rx: done_rx,
+            output: Mutex::new(StreamOutput::default()),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel_tx.send_replace(true);
+    }
+
+    pub(crate) fn subscribe_cancel(&self) -> watch::Receiver<bool> {
+        self.cancel_tx.subscribe()
+    }
+
+    pub(crate) fn append_output(&self, chunk: &[u8]) {
+        self.output
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .append(chunk);
+    }
+
+    pub(crate) fn mark_truncated(&self) {
+        self.output
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .truncated = true;
+    }
+
+    pub(crate) fn finish(&self, outcome: TerminalOutcome) {
+        self.done_tx.send_replace(Some(outcome));
+    }
+
+    pub(crate) fn outcome(&self) -> Option<TerminalOutcome> {
+        self.done_tx.borrow().clone()
+    }
+
+    pub(crate) fn terminal(&self) -> Option<StreamTerminal> {
+        self.done_tx.borrow().as_ref().map(TerminalOutcome::observed)
+    }
+
+    pub(crate) async fn wait_outcome(&self) -> TerminalOutcome {
+        let mut rx = self.done_tx.subscribe();
+        loop {
+            if let Some(outcome) = rx.borrow().clone() {
+                return outcome;
+            }
+            if rx.changed().await.is_err() {
+                return TerminalOutcome::Persisted(StreamTerminal::Disconnected);
+            }
+        }
+    }
+
+    pub(crate) fn snapshot_output(&self) -> (Vec<u8>, bool) {
+        let out = self.output.lock().unwrap_or_else(|err| err.into_inner());
+        (out.bytes.clone(), out.truncated)
+    }
+
+    pub(crate) fn tail_snapshot(&self, max_bytes: usize) -> (Vec<u8>, u64, bool) {
+        let out = self.output.lock().unwrap_or_else(|err| err.into_inner());
+        out.tail(max_bytes)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BoxedRuns(Mutex<HashMap<(String, String), Arc<RunHandle>>>);
+
+impl BoxedRuns {
+    fn register(&self, session_id: &str, run_id: &str) -> Arc<RunHandle> {
+        let handle = Arc::new(RunHandle::new());
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert((session_id.to_owned(), run_id.to_owned()), Arc::clone(&handle));
+        handle
+    }
+
+    pub(crate) fn get(&self, session_id: &str, run_id: &str) -> Option<Arc<RunHandle>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&(session_id.to_owned(), run_id.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn revoke(&self, session_id: &str, run_id: &str) -> bool {
+        if let Some(handle) = self.get(session_id, run_id) {
+            handle.cancel();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn revoke_session(&self, session_id: &str) {
+        let handles: Vec<Arc<RunHandle>> = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .filter(|((sid, _), _)| sid == session_id)
+            .map(|(_, handle)| Arc::clone(handle))
+            .collect();
+        for handle in handles {
+            handle.cancel();
+        }
+    }
+
+    pub(crate) fn revoke_all(&self) {
+        let handles: Vec<Arc<RunHandle>> = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for handle in handles {
+            handle.cancel();
+        }
+    }
+
+    pub(crate) fn read_page(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        offset: usize,
+    ) -> Option<StreamRead> {
+        let handle = self.get(session_id, run_id)?;
+        let out = handle.output.lock().unwrap_or_else(|err| err.into_inner());
+        Some(out.read_page_from(offset))
+    }
+
+    pub(crate) fn tail_snapshot(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        max_bytes: usize,
+    ) -> Option<(Vec<u8>, u64, bool)> {
+        let handle = self.get(session_id, run_id)?;
+        let out = handle.output.lock().unwrap_or_else(|err| err.into_inner());
+        Some(out.tail(max_bytes))
+    }
+
+    pub(crate) fn purge(&self, session_id: &str, run_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&(session_id.to_owned(), run_id.to_owned()));
+    }
+}
+
+pub(crate) fn available(host: &dyn Host) -> bool {
+    host.boxed_transport()
+        .is_some_and(|transport| transport.available())
 }
 
 pub(crate) async fn tool_exclusions(
     host: &dyn Host,
     session_id: &str,
 ) -> Result<Vec<String>, HostError> {
-    call_json(
-        host,
-        SERVICE,
-        "boxed_tool_exclusions",
-        &json!({ "session_id": session_id }),
-    )
-    .await
+    let query = BoxedToolExclusions {
+        session_id: session_id.to_owned(),
+        excluded_tools: Vec::new(),
+    };
+    let reply = host
+        .emit(TOPIC_BOXED_TOOL_EXCLUSIONS, encode(&query)?)
+        .await?;
+    if reply.is_null() {
+        return Ok(Vec::new());
+    }
+    let response: BoxedToolExclusions = decode(reply)?;
+    Ok(response.excluded_tools)
 }
 
-pub(crate) fn bootstrap_error() -> HostError {
-    HostError::new(
-        "boxed_tools_bootstrap",
-        "Could not prepare the boxed tools credential; the sandbox requires Node.js.",
-    )
-}
-
-pub(crate) async fn bootstrap(
-    host: &dyn Host,
-    job: &Job,
-    place: Place<'_>,
-    dir: &str,
-) -> Result<Option<(BoxedBootstrap, i64)>, HostError> {
-    let now = host.now_ms();
-    let expires_at = now.saturating_add(LAUNCH_WINDOW_MS);
-    let deadline = job.timeout_ms.map(|ms| job.started_ms.saturating_add(ms));
-    let until = deadline.map_or(expires_at, |deadline| expires_at.min(deadline));
-    let budget = until.saturating_sub(now);
-    let wait = std::time::Duration::from_millis(u64::try_from(budget).unwrap_or(0));
-    let command = format!(
-        "node -e {} {} {until} {budget}",
-        shell::quote(sandbox_codemode::BOXED_TOOLS_BOOTSTRAP),
-        shell::quote(dir),
-    );
-    match tokio::time::timeout(wait, shell::boxed_tools_bootstrap(host, place, command)).await {
-        Ok(out) => Ok(Some((out?, until))),
-        Err(_) if deadline == Some(until) => Ok(None),
-        Err(_) => Err(bootstrap_error()),
+pub(crate) fn revoke(host: &dyn Host, job: &Job) {
+    if job.kind == JobKind::BoxedScript {
+        host.boxed_runs().revoke(&job.session_id, &job.id);
     }
 }
 
-pub(crate) async fn issue(
+pub(crate) fn revoke_session(host: &dyn Host, session_id: &str) {
+    host.boxed_runs().revoke_session(session_id);
+}
+
+pub(crate) fn spawn_run(
     host: &dyn Host,
     job: &Job,
-    attempt: BoxedBootstrap,
-    script: &str,
-    exclusions: &[String],
-) -> Result<String, HostError> {
-    let excluded_tools: Vec<_> = EXCLUDED_TOOLS
-        .into_iter()
-        .chain(exclusions.iter().map(String::as_str))
-        .collect();
+    spec: LaunchSpec,
+) -> Result<Arc<RunHandle>, HostError> {
+    let transport = host.boxed_transport().ok_or_else(|| {
+        HostError::new(
+            "boxed_tools_unavailable",
+            "Boxed tools stream transport is not available.",
+        )
+    })?;
     let ttl_ms = job
         .timeout_ms
         .unwrap_or(TIMEOUT_CAP_MS)
         .saturating_sub(host.now_ms().saturating_sub(job.started_ms))
         .clamp(1, TIMEOUT_CAP_MS);
-    #[derive(Deserialize)]
-    struct Grant {
-        url: String,
-    }
-    let grant: Grant = call_json(
-        host,
-        SERVICE,
-        "issue_boxed_run",
-        &json!({
-            "session_id": job.session_id, "run_id": job.id, "ttl_ms": ttl_ms,
-            "bearer_sha256": attempt.digest, "excluded_tools": excluded_tools,
-        }),
-    )
-    .await
-    .map_err(|_| {
-        HostError::new(
-            "boxed_tools_issue",
-            "Could not authorize boxed tools for this run.",
-        )
-    })?;
-    Ok(format!(
-        "export DYNA_BOXED_TOOLS_URL={} DYNA_BOXED_TOOLS_SOCKET={}; {script}",
-        shell::quote(&grant.url),
-        shell::quote(&attempt.socket_name)
-    ))
-}
-
-pub(crate) async fn revoke(host: &dyn Host, job: &Job) {
-    if job.kind == JobKind::BoxedScript {
-        let _ = call_void(
-            host,
-            SERVICE,
-            "revoke_boxed_run",
-            &json!({ "session_id": job.session_id, "run_id": job.id }),
-        )
+    let handle = host.boxed_runs().register(&job.session_id, &job.id);
+    let owner_host = host.clone_host();
+    let owner_handle = Arc::clone(&handle);
+    let owned_job = job.clone();
+    tokio::spawn(async move {
+        pump::run_owner(pump::OwnerArgs {
+            host: owner_host,
+            transport,
+            handle: owner_handle,
+            job: owned_job,
+            spec,
+            ttl_ms,
+        })
         .await;
-    }
+    });
+    Ok(handle)
 }

@@ -7,10 +7,15 @@ use crate::manifest::{OUTPUT_PAGE_BYTES, STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
-use crate::store::{Job, JobState, delete_job, get_job, list_jobs, session_jobs, update};
+use crate::store::{
+    Job, JobKind, JobState, delete_job, get_job, has_background_key, list_jobs, put_job,
+    session_jobs, update,
+};
 use crate::text::{clip, format_duration, output_page, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
+const LEGACY_LOST_NOTE: &str = "This job predates sandbox-only execution; no host process was probed or signalled, so it may still be running.";
+const LEGACY_OUTPUT_UNAVAILABLE: &str = "[historical host output is unavailable]";
 
 #[derive(Deserialize)]
 struct JobArgs {
@@ -61,9 +66,34 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
         (state, None) => format!("{}, {lasted}", state.name()),
     };
-    let raw = match &job.dir {
-        Some(dir) => shell::tail(host, job.place(), dir, tail_bytes + 1).await,
-        None => Vec::new(),
+    if job.is_legacy_local() {
+        let detail = if job.state == JobState::Lost {
+            LEGACY_LOST_NOTE
+        } else {
+            LEGACY_OUTPUT_UNAVAILABLE
+        };
+        return format!(
+            "job {} {how}: {}\n{detail}",
+            job.id,
+            clip(&job.command, 100)
+        );
+    }
+    let raw = if job.kind == crate::store::JobKind::BoxedScript {
+        match host
+            .boxed_runs()
+            .tail_snapshot(&job.session_id, &job.id, tail_bytes + 1)
+        {
+            Some((bytes, _, _)) => bytes,
+            None => job
+                .stream_tail
+                .as_ref()
+                .map_or_else(Vec::new, |tail| tail.text.as_bytes().to_vec()),
+        }
+    } else {
+        match (&job.dir, job.place()) {
+            (Some(dir), Some(place)) => shell::tail(host, place, dir, tail_bytes + 1).await,
+            _ => Vec::new(),
+        }
     };
     let (tail, _) = tail_lossy(&raw, tail_bytes);
     let note = job.stop_note.map_or("", crate::store::StopNote::message);
@@ -92,15 +122,27 @@ async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<S
 }
 
 async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    let bytes = match &job.dir {
-        Some(dir) => shell::read_from(host, job.place(), dir, job.read_offset).await?,
-        None => Vec::new(),
+    if job.is_legacy_local() {
+        return Err(HostError::new(
+            "legacy_local_unsupported",
+            "output for historical local jobs cannot be read from the host",
+        ));
+    }
+    let (bytes, actual_start, skipped_bytes) = if job.kind == crate::store::JobKind::BoxedScript {
+        read_stream_output(host, &job)?
+    } else {
+        let bytes = match (&job.dir, job.place()) {
+            (Some(dir), Some(place)) => shell::read_from(host, place, dir, job.read_offset).await?,
+            _ => Vec::new(),
+        };
+        (bytes, job.read_offset, 0)
     };
     let (fresh, consumed, has_more) = output_page(&bytes, OUTPUT_PAGE_BYTES, job.state.active());
     let from = job.read_offset;
+    let next_offset = actual_start.saturating_add(consumed);
     let advanced = update(host, &job.id, |row| {
         (row.read_offset == from).then(|| {
-            row.read_offset += consumed;
+            row.read_offset = next_offset;
         })
     })
     .await?;
@@ -113,15 +155,46 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
             "another read of this job ran at the same time; ask again{note}"
         ));
     }
+    let prefix = if skipped_bytes > 0 {
+        format!("[{skipped_bytes} bytes of earlier output were evicted from the retained buffer]\n")
+    } else {
+        String::new()
+    };
     if fresh.is_empty() {
-        return Ok(format!("no new output{note}"));
+        return Ok(format!("{prefix}no new output{note}"));
     }
     let more = if has_more {
         "\n[more output available; call job output again]"
     } else {
         ""
     };
-    Ok(format!("{fresh}{more}{note}"))
+    Ok(format!("{prefix}{fresh}{more}{note}"))
+}
+
+fn read_stream_output(host: &dyn Host, job: &Job) -> Result<(Vec<u8>, usize, usize), HostError> {
+    if let Some(read) = host
+        .boxed_runs()
+        .read_page(&job.session_id, &job.id, job.read_offset)
+    {
+        return Ok((read.bytes, read.actual_start, read.skipped_bytes));
+    }
+    if let Some(tail) = job.stream_tail.as_ref() {
+        let tail_start = usize::try_from(tail.start_offset).unwrap_or(usize::MAX);
+        let raw = tail.text.as_bytes();
+        if job.read_offset < tail_start {
+            return Ok((raw.to_vec(), tail_start, tail_start - job.read_offset));
+        }
+        let local = job.read_offset - tail_start;
+        let bytes = raw.get(local..).unwrap_or(&[]).to_vec();
+        return Ok((bytes, job.read_offset, 0));
+    }
+    if job.dir.is_none() {
+        return Ok((Vec::new(), job.read_offset, 0));
+    }
+    Err(HostError::new(
+        "stream_output_unavailable",
+        "stream output is no longer available after host restart",
+    ))
 }
 
 pub(crate) async fn request_stop(
@@ -130,10 +203,7 @@ pub(crate) async fn request_stop(
     foreground_only: bool,
     cause: &str,
 ) -> Result<bool, HostError> {
-    request_stop_if(host, id, cause, |row| {
-        !foreground_only || !row.wake_on_completion
-    })
-    .await
+    request_stop_gated(host, id, cause, |_row, is_bg| !foreground_only || !is_bg).await
 }
 
 pub(crate) async fn request_stop_if(
@@ -142,37 +212,46 @@ pub(crate) async fn request_stop_if(
     cause: &str,
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<bool, HostError> {
-    let updated = update(host, id, |row| {
-        if !applies(row) {
-            return None;
-        }
-        if row.state.in_flight() {
+    request_stop_gated(host, id, cause, |row, _is_bg| applies(row)).await
+}
+
+async fn request_stop_gated(
+    host: &dyn Host,
+    id: &str,
+    cause: &str,
+    applies: impl FnOnce(&Job, bool) -> bool,
+) -> Result<bool, HostError> {
+    let updated = {
+        let _hold = host.gate().hold().await;
+        let Some(mut row) = get_job(host, id).await? else {
+            return Ok(false);
+        };
+        let is_bg = if row.kind == JobKind::BoxedScript {
+            has_background_key(host, &row.session_id, id).await?
+        } else {
+            row.wake_on_completion
+        };
+        if !applies(&row, is_bg) {
+            None
+        } else if row.state.in_flight() {
             row.state = JobState::Stopping;
             row.cause = Some(cause.to_owned());
-            #[cfg(not(any(feature = "native", test)))]
-            {
-                row.wake_on_completion &= matches!(cause, "timeout" | "launch");
-            }
-            return Some(row.clone());
-        }
-        if row.state == JobState::Stopping
-            && row.wake_on_completion
+            put_job(host, &row).await?;
+            Some(row)
+        } else if row.state == JobState::Stopping
+            && is_bg
             && row.cause.as_deref() != Some("cancelled")
             && cause == "cancelled"
         {
-            #[cfg(not(any(feature = "native", test)))]
-            {
-                row.wake_on_completion = false;
-            }
             row.cause = Some(cause.to_owned());
-            return Some(row.clone());
+            put_job(host, &row).await?;
+            Some(row)
+        } else {
+            None
         }
-        None
-    })
-    .await?;
-    if let Some(_job) = updated {
-        #[cfg(any(feature = "native", test))]
-        crate::boxed_tools::revoke(host, &_job).await;
+    };
+    if let Some(job) = updated {
+        crate::boxed_tools::revoke(host, &job);
         schedule(host, id, 0).await;
         return Ok(true);
     }
@@ -181,7 +260,7 @@ pub(crate) async fn request_stop_if(
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
     if request_stop(host, &job.id, false, "cancelled").await? {
-        return Ok(format!("job {} is stopping", job.id));
+        return Ok(format!("job {}: stop requested", job.id));
     }
     Err(HostError::new(
         "not_running",
@@ -191,7 +270,7 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn cancel_foreground(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.wake_on_completion && job.state.in_flight() {
+        if job.state.in_flight() {
             request_stop(host, &job.id, true, "cancelled").await?;
         }
     }
@@ -205,6 +284,9 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
         closed: Vec<String>,
     }
     let event: Closed = decode(payload)?;
+    for sid in &event.closed {
+        crate::boxed_tools::revoke_session(host, sid);
+    }
     for job in list_jobs(host).await? {
         if !event.closed.contains(&job.session_id) {
             continue;

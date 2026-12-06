@@ -125,11 +125,7 @@ async fn deliver<H: Host + ?Sized>(
                 "job completion requires a session ID, job ID and wake",
             ));
         }
-        let dedupe_key = format!("inbox_dedupe:{}:{}", req.session_id, job.id);
-        return deliver_once(state, host, &req.session_id, Some(&dedupe_key), async {
-            crate::job_wait::post_completion(state, host, &req, job).await
-        })
-        .await;
+        return crate::job_wait::post_completion(state, host, &req, job).await;
     }
     let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
     let dedupe_key = req

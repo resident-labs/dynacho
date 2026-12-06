@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::api;
-use crate::boxed_mcp;
 use crate::external_turn;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
@@ -29,7 +28,6 @@ use crate::vendor::AcpVendor;
 struct PluginConfig {
     #[serde(default)]
     data_dir: Option<PathBuf>,
-    boxed_mcp_base_url: Option<String>,
 }
 
 struct MountedState {
@@ -72,17 +70,6 @@ impl DynaAgentCliNativePlugin {
     pub fn sandbox_mcp_router(self: Arc<Self>) -> Router {
         mcp::sandbox_router(move || {
             let (ctx, state) = self.mounted_pair().ok()?;
-            Some((
-                Arc::new(ContextHost { ctx }),
-                Arc::clone(&state.mcp_registry),
-            ))
-        })
-    }
-
-    pub fn boxed_mcp_router(self: Arc<Self>) -> Router {
-        mcp::boxed_router(move || {
-            let (ctx, state) = self.mounted_pair().ok()?;
-            state.boxed_mcp_base_url.as_ref()?;
             Some((
                 Arc::new(ContextHost { ctx }),
                 Arc::clone(&state.mcp_registry),
@@ -163,6 +150,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
+            let _ = ctx.subscribe(topics::AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let mut state = AgentCliState::new(
@@ -172,12 +160,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             );
             state.require_rooms_admission = self.require_rooms_admission;
             state.mcp_addr = Some(sandbox_mcp_addr);
-            state.boxed_mcp_base_url = cfg
-                .boxed_mcp_base_url
-                .as_deref()
-                .map(boxed_mcp::base_url)
-                .transpose()
-                .map_err(kernel_error)?;
             let state = Arc::new(state);
             let emit_host = Arc::clone(&host);
             state.set_ui_notifier(Arc::new(move |reason| {
@@ -213,7 +195,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(mounted) = taken {
-                mounted.state.mcp_registry.boxed.close();
                 let host = ContextHost { ctx: mounted.ctx };
                 api::unregister_services(&mounted.state, &host).await;
             }
@@ -266,18 +247,24 @@ impl PluginInstance for DynaAgentCliNativePlugin {
 
     fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_USAGE_REFRESH_REQUESTED {
-                return Ok(());
-            }
             let Ok((ctx, state)) = self.mounted_pair() else {
                 return Ok(());
             };
             let payload = request_json(&data).unwrap_or(Value::Null);
+            let host = ContextHost { ctx };
+            if topic == topics::AGENT_CANCEL_REQUESTED {
+                if let Ok(req) = serde_json::from_value(payload) {
+                    let _ = external_turn::cancel_external_turn(&state, &host, req).await;
+                }
+                return Ok(());
+            }
+            if topic != TOPIC_USAGE_REFRESH_REQUESTED {
+                return Ok(());
+            }
             let source_id = payload
                 .get("source_id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let host = ContextHost { ctx };
             crate::usage_sync::handle_refresh_requested(&state, &host, source_id.as_deref()).await;
             Ok(())
         })

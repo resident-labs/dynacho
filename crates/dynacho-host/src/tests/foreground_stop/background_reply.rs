@@ -138,7 +138,7 @@ async fn idle_cancellation_uses_the_owed_dm_route_once() {
         session_id: sid.clone(),
         tool_name: "job".to_owned(),
         arguments: json!({ "action": "cancel", "id": id }),
-        host_only: true,
+        parent_call_id: None,
     });
     let accepted: InvokeToolRes = call(kernel, services::TOOLS, "invoke", cancel.clone()).await;
     assert!(accepted.ok, "{}", accepted.output);

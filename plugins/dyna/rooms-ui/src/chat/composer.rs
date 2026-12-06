@@ -141,6 +141,7 @@ pub(super) fn runtime_picker(
     session: &SessionRecord,
     room_runtime: Option<&str>,
     runtimes: &ListRuntimesRes,
+    active_runtime: Option<&str>,
 ) -> UiNode {
     let fallback_id = room_runtime
         .map(str::trim)
@@ -148,22 +149,21 @@ pub(super) fn runtime_picker(
         .unwrap_or(runtimes.default_runtime_id.as_str());
     let default_name = runtime_label(runtimes, fallback_id);
     let default_label = format!("Default ({default_name})");
-    let chosen = session
-        .runtime
-        .as_deref()
-        .map(str::trim)
-        .filter(|rt| !rt.is_empty());
-    let label = chosen.map_or_else(
-        || default_label.clone(),
-        |id| runtime_label(runtimes, id).to_owned(),
-    );
-    let mut items = vec![runtime_item(session, "default", default_label, None, chosen.is_none())];
+    let effective = active_runtime.map(str::trim).filter(|rt| !rt.is_empty());
+    let active_target =
+        effective.and_then(|id| runtimes.runtimes.iter().find(|rt| rt.id == id));
+    let label = match (effective, active_target) {
+        (_, Some(target)) => target.label.clone(),
+        (Some(id), None) => format!("{id} (unavailable)"),
+        (None, None) => "Runtime unavailable".to_owned(),
+    };
+    let mut items = vec![runtime_item(session, "default", default_label, None, false)];
     for target in runtimes
         .runtimes
         .iter()
         .filter(|rt| rt.readiness == RuntimeReadiness::Ready)
     {
-        let active = chosen == Some(target.id.as_str());
+        let active = active_target.is_some_and(|cur| cur.id == target.id);
         items.push(runtime_item(
             session,
             &target.id,

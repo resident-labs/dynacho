@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+mod compute_adapters;
 pub mod config;
 mod connect_browser;
 pub mod connect_http;

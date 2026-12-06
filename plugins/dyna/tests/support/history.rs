@@ -19,6 +19,7 @@ async fn history_kernel() -> (Kernel, Arc<MemoryStoragePlugin>) {
         Arc::new(ToolsCoreNativePlugin::new()),
         Arc::new(TestOwnerPlugin::default()),
         Arc::new(MockProfilesPlugin),
+        Arc::new(support::MockRuntimesPlugin::default()),
         Arc::new(DynaRoomsNativePlugin::new()),
     ];
     for plugin in plugins {

@@ -4,19 +4,19 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use nacho_contracts::compute::{ComputeState, ComputeStatus};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{
-    ComputeState, ComputeStatus, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE,
-    METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, RegisterRuntimeReq, RuntimeReadiness,
-    SandboxCapacityRes, SandboxEnsureRes,
-};
+use nacho_contracts::runtime::RegisterRuntimeReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
 use serde_json::{Value, json};
 
-use crate::api;
+use crate::api::{
+    self, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
+};
 use crate::client::instance_name_for_session;
 use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
@@ -286,18 +286,11 @@ fn instance_name_sanitizes_and_stays_within_incus_limits() {
 }
 
 #[tokio::test]
-async fn mount_unconfigured_registers_needs_auth_and_unhealthy_capacity() {
+async fn mount_unconfigured_does_not_register_turn_runtime_and_has_unhealthy_capacity() {
     let host = FakeHost::default();
     let gate = Gate::default();
     api::mount(&host).await.unwrap();
-
-    {
-        let reg = host.registered.lock().unwrap();
-        assert_eq!(reg.len(), 1);
-        assert_eq!(reg[0].target.id, "incus");
-        assert_eq!(reg[0].target.readiness, RuntimeReadiness::NeedsAuth);
-        assert!(reg[0].target.inventory.is_none());
-    }
+    assert!(host.registered.lock().unwrap().is_empty());
 
     let cap: SandboxCapacityRes = decode(
         api::dispatch(&host, &gate, SERVICE, METHOD_SANDBOX_CAPACITY, Value::Null)
@@ -322,10 +315,7 @@ async fn configure_https_requires_bearer_token_and_disconnect_resets() {
     )
     .await
     .unwrap();
-    {
-        let reg = host.registered.lock().unwrap();
-        assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::NeedsAuth);
-    }
+    assert!(!api::load_config(&host).await.unwrap().is_configured());
 
     let _ = api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
         .await
@@ -333,16 +323,12 @@ async fn configure_https_requires_bearer_token_and_disconnect_resets() {
     let stored = api::load_config(&host).await.unwrap();
     assert!(stored.is_configured());
     assert_eq!(stored.auth_mode_label(), "Bearer token");
-    {
-        let reg = host.registered.lock().unwrap();
-        assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::Ready);
-    }
 
     let _ = api::dispatch(&host, &gate, SERVICE, "disconnect", Value::Null)
         .await
         .unwrap();
-    let reg = host.registered.lock().unwrap();
-    assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::NeedsAuth);
+    assert!(!api::load_config(&host).await.unwrap().is_configured());
+    assert!(host.registered.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

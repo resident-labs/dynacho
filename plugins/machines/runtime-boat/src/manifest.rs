@@ -5,9 +5,8 @@ pub(crate) const VERSION: &str = "0.1.0";
 pub(crate) const SERVICE: &str = "service.runtime.boat";
 pub(crate) const RUNTIME_ID: &str = "boat";
 pub(crate) const PROVIDES: [&str; 1] = [SERVICE];
-pub(crate) const REQUIRES: [&str; 4] = [
+pub(crate) const REQUIRES: [&str; 3] = [
     services::STORAGE,
-    services::RUNTIMES,
     services::HTTP,
     services::TIMER,
 ];

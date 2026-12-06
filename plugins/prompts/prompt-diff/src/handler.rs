@@ -16,7 +16,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     let payload: SystemPromptPayload = decode(input)?;
     let is_probe = payload.sections.iter().any(|s| s.id == ID);
     if !is_probe {
-        let _ = store::save_baseline(host, &payload.session_id, &payload.render()).await;
+        let _ = store::save_baseline(host, &payload.session_id, &render_prompt(&payload)).await;
     }
     encode(&payload)
 }
@@ -81,15 +81,35 @@ fn hidden(content: String) -> PreModelMessage {
 }
 
 async fn probe_prompt<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<String, HostError> {
-    let mut request = SystemPromptPayload::initial(session_id);
-    request.sections.push(SystemPromptSection {
-        id: ID.to_owned(),
-        priority: 0,
-        content: String::new(),
-    });
+    let request = SystemPromptPayload {
+        session_id: session_id.to_owned(),
+        base: String::new(),
+        sections: vec![SystemPromptSection {
+            id: ID.to_owned(),
+            priority: 0,
+            content: String::new(),
+        }],
+    };
     let output = host
         .emit_intercept(TOPIC_SYSTEM_PROMPT, encode(&request)?)
         .await?;
     let response: SystemPromptPayload = decode(output)?;
-    Ok(response.render())
+    Ok(render_prompt(&response))
+}
+
+fn render_prompt(payload: &SystemPromptPayload) -> String {
+    let mut sections: Vec<&SystemPromptSection> = payload.sections.iter().collect();
+    sections.sort_by_key(|section| section.priority);
+    let mut parts = Vec::new();
+    let base = payload.base.trim();
+    if !base.is_empty() {
+        parts.push(base);
+    }
+    for section in sections {
+        let text = section.content.trim();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join("\n\n")
 }

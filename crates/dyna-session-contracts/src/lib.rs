@@ -195,6 +195,14 @@ impl Default for SessionTreeNode {
     }
 }
 
+pub const TOPIC_PENDING_BACKGROUND_JOBS: &str = "dyna.jobs.pending_background";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBackgroundJobs {
+    pub session_id: String,
+    pub count: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListNodesRes {
     pub nodes: Vec<SessionTreeNode>,

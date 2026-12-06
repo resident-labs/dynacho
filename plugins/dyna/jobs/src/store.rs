@@ -1,9 +1,13 @@
 use nacho_contracts::services;
+use nacho_contracts::storage::KvListRes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, call_void, decode};
-use crate::manifest::{JOB_PREFIX, NAMESPACE, job_key};
+use crate::boxed_tools::StreamTerminal;
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+use crate::manifest::{
+    JOB_PREFIX, NAMESPACE, background_key, background_prefix, job_key, terminal_key, wake_key,
+};
 use crate::shell::{self, Place};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -66,7 +70,6 @@ pub(crate) enum JobKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LaunchSpec {
-    pub require_sandbox: bool,
     pub cwd: Option<String>,
     pub script: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,7 +77,6 @@ pub(crate) struct LaunchSpec {
 }
 
 impl LaunchSpec {
-    #[cfg(any(feature = "native", test))]
     pub(crate) fn boxed_exclusions(&self, kind: JobKind) -> Result<Option<&[String]>, HostError> {
         match (kind, self.boxed_tool_exclusions.as_deref()) {
             (JobKind::Workspace, _) => Ok(None),
@@ -85,6 +87,22 @@ impl LaunchSpec {
             )),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StreamTail {
+    pub text: String,
+    #[serde(default)]
+    pub start_offset: u64,
+    #[serde(default)]
+    pub output_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistedTerminal {
+    pub terminal: StreamTerminal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<StreamTail>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +128,8 @@ pub(crate) struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -117,10 +137,11 @@ pub(crate) struct Job {
     pub launch_ms: Option<i64>,
     #[serde(default)]
     pub kind: JobKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_tail: Option<StreamTail>,
 }
 
 impl Job {
-    #[cfg(any(feature = "native", test))]
     pub(crate) fn wait_event(
         &self,
         transition: dyna_session_contracts::JobWaitTransition,
@@ -134,15 +155,20 @@ impl Job {
         }
     }
 
-    pub(crate) fn place(&self) -> Place<'_> {
-        match self.sandbox_service.as_deref() {
-            Some(service) => Place::Sandbox {
-                service,
-                session_id: &self.session_id,
-                cwd: Some("/"),
-            },
-            None => Place::Local("/"),
-        }
+    pub(crate) fn is_legacy_local(&self) -> bool {
+        self.dir.is_some() && self.sandbox_service.as_deref().is_none_or(str::is_empty)
+    }
+
+    pub(crate) fn place(&self) -> Option<Place<'_>> {
+        let service = self
+            .sandbox_service
+            .as_deref()
+            .filter(|service| !service.is_empty())?;
+        Some(Place {
+            service,
+            session_id: &self.session_id,
+            cwd: None,
+        })
     }
 
     pub(crate) fn label(&self) -> &str {
@@ -238,13 +264,8 @@ pub(crate) async fn begin_background(
         return Ok(None);
     }
     if !job.wake_on_completion {
-        #[cfg(any(feature = "native", test))]
-        if job.dir.is_none() {
-            crate::boxed_tools::revoke(host, &job).await;
-        }
         job.wake_on_completion = true;
         put_job(host, &job).await?;
-        #[cfg(any(feature = "native", test))]
         crate::activity::append(
             host,
             &job,
@@ -252,7 +273,6 @@ pub(crate) async fn begin_background(
         )
         .await;
     }
-    #[cfg(any(feature = "native", test))]
     host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
         .await?;
     Ok(Some(job.state))
@@ -265,6 +285,155 @@ pub(crate) struct End<'a> {
     pub stop_note: Option<StopNote>,
     pub ended_ms: Option<i64>,
     pub error: Option<&'a str>,
+}
+
+pub(crate) async fn persist_stream_tail(
+    host: &dyn Host,
+    id: &str,
+    tail: Option<StreamTail>,
+) -> Result<(), HostError> {
+    let _ = update(host, id, |job| {
+        job.stream_tail = tail;
+        Some(())
+    })
+    .await?;
+    Ok(())
+}
+
+async fn kv_exists(host: &dyn Host, key: &str) -> Result<bool, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_get",
+        &json!({ "namespace": NAMESPACE, "key": key }),
+    )
+    .await?;
+    Ok(res.get("value").is_some_and(|v| !v.is_null()))
+}
+
+async fn kv_put_key(host: &dyn Host, key: &str, value: Value) -> Result<(), HostError> {
+    call_void(
+        host,
+        services::STORAGE,
+        "kv_put",
+        &json!({ "namespace": NAMESPACE, "key": key, "value": value }),
+    )
+    .await
+}
+
+pub(crate) async fn begin_boxed_background(
+    host: &dyn Host,
+    id: &str,
+) -> Result<Option<JobState>, HostError> {
+    let (job, wrote) = {
+        let _hold = host.gate().hold().await;
+        let Some(job) = get_job(host, id).await? else {
+            return Ok(None);
+        };
+        if !job.state.in_flight() || has_terminal(host, id).await? {
+            return Ok(None);
+        }
+        if has_background_key(host, &job.session_id, id).await? {
+            (job, false)
+        } else {
+            write_background_key(host, &job.session_id, id).await?;
+            (job, true)
+        }
+    };
+    if wrote {
+        crate::activity::append(
+            host,
+            &job,
+            format!("Job {} moved to the background", job.id),
+        )
+        .await;
+    }
+    Ok(Some(job.state))
+}
+
+pub(crate) async fn pending_background_count(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<usize, HostError> {
+    let prefix = background_prefix(session_id);
+    let res: KvListRes = call_json(
+        host,
+        services::STORAGE,
+        "kv_list",
+        &json!({ "namespace": NAMESPACE, "prefix": prefix }),
+    )
+    .await?;
+    let mut count = 0usize;
+    for entry in res.entries {
+        let Some(run_id) = entry.key.strip_prefix(&prefix).filter(|id| !id.is_empty()) else {
+            return Err(HostError::new(
+                "storage",
+                format!("malformed background key '{}'", entry.key),
+            ));
+        };
+        if !has_terminal(host, run_id).await? && has_background_key(host, session_id, run_id).await? {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub(crate) async fn write_terminal_once(
+    host: &dyn Host,
+    id: &str,
+    record: &PersistedTerminal,
+) -> Result<PersistedTerminal, HostError> {
+    let _hold = host.gate().hold().await;
+    if let Some(existing) = read_terminal(host, id).await? {
+        return Ok(existing);
+    }
+    kv_put_key(host, &terminal_key(id), encode(record)?).await?;
+    Ok(record.clone())
+}
+
+pub(crate) async fn read_terminal(
+    host: &dyn Host,
+    id: &str,
+) -> Result<Option<PersistedTerminal>, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_get",
+        &json!({ "namespace": NAMESPACE, "key": terminal_key(id) }),
+    )
+    .await?;
+    match res.get("value") {
+        Some(value) if !value.is_null() => decode(value.clone()).map(Some),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) async fn has_terminal(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+    Ok(read_terminal(host, id).await?.is_some())
+}
+
+pub(crate) async fn write_background_key(
+    host: &dyn Host,
+    session_id: &str,
+    id: &str,
+) -> Result<(), HostError> {
+    kv_put_key(host, &background_key(session_id, id), json!(true)).await
+}
+
+pub(crate) async fn has_background_key(
+    host: &dyn Host,
+    session_id: &str,
+    id: &str,
+) -> Result<bool, HostError> {
+    kv_exists(host, &background_key(session_id, id)).await
+}
+
+pub(crate) async fn write_wake_key(host: &dyn Host, id: &str) -> Result<(), HostError> {
+    kv_put_key(host, &wake_key(id), json!(true)).await
+}
+
+pub(crate) async fn has_wake_key(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+    kv_exists(host, &wake_key(id)).await
 }
 
 pub(crate) async fn finish(
@@ -297,9 +466,8 @@ pub(crate) async fn finish_if(
         Some(job.clone())
     })
     .await?;
-    #[cfg(any(feature = "native", test))]
     if let Some(job) = &finished {
-        crate::boxed_tools::revoke(host, job).await;
+        crate::boxed_tools::revoke(host, job);
     }
     Ok(finished)
 }
@@ -333,6 +501,15 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         if !matches!(get_job(host, &job.id).await?, Some(current) if !current.state.active()) {
             return Ok(());
         }
+        if job.kind == JobKind::BoxedScript {
+            call_void(
+                host,
+                services::STORAGE,
+                "kv_delete",
+                &json!({ "namespace": NAMESPACE, "key": background_key(&job.session_id, &job.id) }),
+            )
+            .await?;
+        }
         call_void(
             host,
             services::STORAGE,
@@ -341,8 +518,19 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         )
         .await?;
     }
-    if let Some(dir) = &job.dir {
-        shell::remove(host, job.place(), dir).await;
+    if job.kind == JobKind::BoxedScript {
+        host.boxed_runs().purge(&job.session_id, &job.id);
+        for key in [terminal_key(&job.id), wake_key(&job.id)] {
+            let _ = call_void(
+                host,
+                services::STORAGE,
+                "kv_delete",
+                &json!({ "namespace": NAMESPACE, "key": key }),
+            )
+            .await;
+        }
+    } else if let (Some(dir), Some(place)) = (&job.dir, job.place()) {
+        shell::remove(host, place, dir).await;
     }
     Ok(())
 }
@@ -360,7 +548,13 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
         if excess == 0 {
             break;
         }
-        if job.wake_on_completion && !job.woken {
+        let awaiting_wake = if job.kind == JobKind::BoxedScript {
+            has_background_key(host, &job.session_id, &job.id).await?
+                && !has_wake_key(host, &job.id).await?
+        } else {
+            job.wake_on_completion && !job.woken
+        };
+        if awaiting_wake {
             continue;
         }
         delete_job(host, &job).await?;

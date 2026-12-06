@@ -9,6 +9,7 @@ use dyna_accounts_contracts::{
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::runtime::ListRuntimesRes;
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::{services, topics};
 use nacho_kernel::Payload;
 
@@ -19,6 +20,63 @@ mod pinned;
 mod recovery;
 mod restriction;
 
+async fn seed_legacy_direct_acp_runtime(config: &ResolvedConfig) {
+    let host = DynachoHost::boot(config).await.unwrap();
+    let legacy_target = json!({
+        "id": dyna_acp_providers::RUNTIME_ID,
+        "plugin_id": dyna_acp_providers::ID,
+        "service": dyna_acp_providers::SERVICE,
+        "label": "Agent CLI",
+        "icon": "terminal",
+        "description": "Legacy direct ACP runtime",
+        "readiness": "ready"
+    });
+    host.kernel
+        .call_service(
+            services::RUNTIMES,
+            "register",
+            Payload::json(&json!({ "target": legacy_target })).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !has_direct_acp_runtime(&host).await,
+        "runtime-registry allowlist must refuse direct ACP runtime registration"
+    );
+    let mut targets: Value = host
+        .kernel
+        .call_service(
+            services::STORAGE,
+            "kv_get",
+            Payload::json(&KvGetReq {
+                namespace: "runtimes".to_owned(),
+                key: "targets".to_owned(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json::<KvGetRes>()
+        .unwrap()
+        .value
+        .unwrap_or_else(|| json!({}));
+    targets[dyna_acp_providers::RUNTIME_ID] = legacy_target;
+    host.kernel
+        .call_service(
+            services::STORAGE,
+            "kv_put",
+            Payload::json(&KvPutReq {
+                namespace: "runtimes".to_owned(),
+                key: "targets".to_owned(),
+                value: targets,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
     let dir = tempfile::tempdir().unwrap();
@@ -27,24 +85,7 @@ async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
         ..ServeArgs::default()
     };
     let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
-    {
-        let host = DynachoHost::boot(&config).await.unwrap();
-        let legacy = json!({ "target": {
-            "id": dyna_acp_providers::RUNTIME_ID,
-            "plugin_id": dyna_acp_providers::ID,
-            "service": dyna_acp_providers::SERVICE,
-            "label": "Agent CLI",
-            "icon": "terminal",
-            "description": "Legacy direct ACP runtime",
-            "readiness": "ready"
-        }});
-        host.kernel
-            .call_service(services::RUNTIMES, "register", Payload::json(&legacy).unwrap())
-            .await
-            .unwrap();
-        assert!(has_direct_acp_runtime(&host).await);
-        host.shutdown().await;
-    }
+    seed_legacy_direct_acp_runtime(&config).await;
     let host = DynachoHost::boot(&config).await.unwrap();
     assert!(
         !has_direct_acp_runtime(&host).await,

@@ -10,12 +10,12 @@ use crate::poll::{cancel_timers, reconcile};
 use crate::run::run_command;
 use crate::state::JobsState;
 
-const RUN_DESCRIPTION: &str = "Run a shell command in the local project or the session's sandbox and return its output. Always provide a concise human-readable description. The command waits up to 30 seconds, or until the owner or a session above you messages you. Then it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to 7200000); a background job stopped by its timeout also wakes you.";
+const RUN_DESCRIPTION: &str = "Run a shell command in the session's sandbox and return its output. Always provide a concise human-readable description. The command waits up to 30 seconds, or until the owner or a session above you messages you. Then it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to 7200000); a background job stopped by its timeout also wakes you.";
 
 const JOB_DESCRIPTION: &str = "Manage commands that moved to the background. status shows one job (id) or all of this session's jobs with their state, running time and the end of their output; output reads the next page of new output (up to 8 KiB of text); call it again if the reply says more output is available; cancel stops a job; if the room is waiting for it, you receive a cancellation result once it stops. It starts nothing: use run_command for that.";
 
 fn tool_defs() -> Vec<ToolDef> {
-    let defs = vec![
+    vec![
         ToolDef {
             name: RUN_COMMAND.to_owned(),
             description: RUN_DESCRIPTION.to_owned(),
@@ -42,13 +42,8 @@ fn tool_defs() -> Vec<ToolDef> {
                 "required": ["action"]
             }),
         },
-    ];
-    #[cfg(any(feature = "native", test))]
-    let defs = defs
-        .into_iter()
-        .chain([crate::code::definition(false)])
-        .collect();
-    defs
+        crate::code::definition(),
+    ]
 }
 
 async fn set_disabled_builtins(host: &dyn Host, names: &[&str]) {
@@ -70,14 +65,12 @@ pub(crate) async fn mounted(host: &dyn Host) {
         };
         let _ = call_void(host, services::TOOLS, "register_tool", &req).await;
     }
-    #[cfg(any(feature = "native", test))]
     set_disabled_builtins(host, &[RUN_COMMAND, crate::code::CODE_EXEC]).await;
-    #[cfg(not(any(feature = "native", test)))]
-    set_disabled_builtins(host, &[RUN_COMMAND]).await;
     let _ = reconcile(host).await;
 }
 
 pub(crate) async fn unmounted(host: &dyn Host) {
+    host.boxed_runs().revoke_all();
     let _ = call_void(
         host,
         services::TOOLS,
@@ -97,7 +90,6 @@ pub(crate) async fn invoke_tool(
     let req: InvokeToolReq = decode(input)?;
     let outcome = match req.tool_name.as_str() {
         RUN_COMMAND => run_command(state, host, &req.session_id, req.arguments).await,
-        #[cfg(any(feature = "native", test))]
         crate::code::CODE_EXEC => {
             crate::code::invoke(state, host, &req.session_id, req.arguments).await
         }

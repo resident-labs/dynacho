@@ -65,8 +65,6 @@ pub fn node_source(code: &str) -> String {
     format!("{CODEMODE_PRELUDE}{code}{CODEMODE_EPILOGUE}")
 }
 
-pub const BOXED_TOOLS_BOOTSTRAP: &str = include_str!("tools_bootstrap.cjs");
-
 pub fn node_source_with_tools(code: &str) -> String {
     format!(
         "{}\nrunBoxedScript(\"{}\").catch(err => {{ console.error(err); process.exitCode = 1; }});\n",

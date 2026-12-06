@@ -1,6 +1,6 @@
 use nacho_contracts::agent::{ClearReq, ClearRes};
 use nacho_contracts::projects::{GitChangedFile, GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{
+use nacho_contracts::compute::{
     ComputeSessionReq, ComputeState, ComputeStatus, PullChangesRes, RemoteGitDiffReq,
 };
 use nacho_contracts::ui::{DiffLine, DiffLineKind};

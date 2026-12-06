@@ -1,19 +1,17 @@
 use super::mocked_script;
 
-const LIST_MOCK: &str = r#"
+const LIST_HANDLER: &str = r#"
 const assert = require('node:assert/strict');
-globalThis.fetch = async (_, { body }) => {
-  const { method, params } = JSON.parse(body);
-  assert.equal(method, 'tools/list');
-  assert.deepEqual(params, {});
-  return { ok: true, json: async () => ({ result: { tools: [{
-    name: 'read_file', description: 'Read a workspace file',
-    inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-  }, {
-    name: 'post', description: 'Send a message',
-    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-  }] } }) };
-};
+assert.equal(req.type, 'tool_req');
+assert.equal(req.method, 'tools/list');
+assert.deepEqual(req.params, {});
+return { result: { tools: [{
+  name: 'read_file', description: 'Read a workspace file',
+  inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+}, {
+  name: 'post', description: 'Send a message',
+  inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+}] } };
 "#;
 
 #[test]
@@ -29,7 +27,7 @@ assert.deepEqual(names(await tools.search()), ['read_file', 'post']);
 assert.deepEqual(await tools.search({ query: 'code_exec' }), []);
 return 'done';
 "#;
-    assert_eq!(mocked_script("search", LIST_MOCK, code), b"done\n");
+    assert_eq!(mocked_script(LIST_HANDLER, code), b"done\n");
 }
 
 #[test]
@@ -54,7 +52,7 @@ fn boxed_describe_example_prints_the_exact_tool_definition() {
         "return await tools.describe({ name: 'post' })",
         "return await tools.describe('post')",
     ] {
-        assert_eq!(mocked_script("describe", LIST_MOCK, code), expected);
+        assert_eq!(mocked_script(LIST_HANDLER, code), expected);
     }
 }
 
@@ -69,15 +67,13 @@ for (const name of ['POST', 'code_exec']) {
 }
 return 'done';
 "#;
-    assert_eq!(mocked_script("unavailable", LIST_MOCK, code), b"done\n");
+    assert_eq!(mocked_script(LIST_HANDLER, code), b"done\n");
 }
 
 #[test]
 fn boxed_discovery_preserves_bridge_errors_and_rejects_invalid_arguments() {
-    let mock = r#"
-globalThis.fetch = async () => ({ ok: true, json: async () => ({
-  error: { message: 'Could not list tools', data: { code: 'storage_error' } },
-}) });
+    let handler = r#"
+return { error: { code: 'storage_error', message: 'Could not list tools' } };
 "#;
     let code = r#"
 const assert = require('node:assert/strict');
@@ -98,5 +94,5 @@ for (const input of [undefined, null, '', ' ', [], {}, { name: 1 }]) {
 }
 return 'done';
 "#;
-    assert_eq!(mocked_script("discovery-errors", mock, code), b"done\n");
+    assert_eq!(mocked_script(handler, code), b"done\n");
 }

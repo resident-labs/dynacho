@@ -1,417 +1,8 @@
 use super::*;
-use crate::profile::SET_PROFILE_KIND;
 
-fn with_agent_cli_profile(host: &FakeHost, name: &str) {
-    host.profile_runtimes
-        .lock()
-        .unwrap()
-        .insert(name.to_owned(), "agent-cli".to_owned());
-    let provider = decode(json!({
-        "id":"mock", "name":"mock", "icon":"", "service":"service.mock.cli", "runtime_id":"agent-cli"
-    })).unwrap();
-    host.account_providers.lock().unwrap().push(provider);
-}
-
-async fn admit_cli(host: &FakeHost, session_id: &str, turn_id: &str) {
-    use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
-    handoff_state::save(
-        host,
-        session_id,
-        &AdmittedTurn {
-            binding: BoundModel {
-                provider: "mock".into(),
-                model: "default".into(),
-                account: "mock-account".into(),
-                reasoning: None,
-                runtime: Some("agent-cli".into()),
-            },
-            room_turn_id: turn_id.into(),
-            loop_turn_id: 1,
-            route_provider: "mock".into(),
-            route_model: "default".into(),
-            acp_direct_tool: None,
-            delivery: Delivery::Pending,
-            had_prefix: false,
-        },
-    )
-    .await
-    .unwrap();
-}
-
-fn set_steer_reply(host: &FakeHost, reply: Result<Value, HostError>) {
-    *host.runtime_steer_reply.lock().unwrap() = Some(reply);
-}
-
-struct NewSession<'a> {
-    room_id: &'a str,
-    parent: &'a str,
-    name: &'a str,
-    profile: &'a str,
-    box_host: &'a str,
-}
-
-async fn start_with_profile(
-    state: &RoomsState,
-    host: &FakeHost,
-    spec: NewSession<'_>,
-) -> StartSessionRes {
-    decode(
-        owner_call(
-            state,
-            host,
-            "owner_start_session",
-            json!({
-                "room_id": spec.room_id,
-                "name": spec.name,
-                "parent": spec.parent,
-                "profile": spec.profile,
-                "host": spec.box_host,
-            }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap()
-}
-
-async fn apply_profile(
-    state: &RoomsState,
-    host: &FakeHost,
-    ids: (&str, &str, &str),
-    profile: &str,
-) {
-    let (room_id, actor_id, session_id) = ids;
-    owner_call(
-        state,
-        host,
-        "execute_approved",
-        json!({
-            "op_id": "op_profile",
-            "kind": SET_PROFILE_KIND,
-            "room_id": room_id,
-            "actor": { "kind": "session", "session": actor_id },
-            "args": { "room_id": room_id, "session_id": session_id, "profile": profile },
-            "requested_by": crate::manifest::ID,
-        }),
-    )
-    .await
-    .unwrap();
-}
-
-async fn steer_call(
-    state: &RoomsState,
-    host: &FakeHost,
-    room_id: &str,
-    session_id: &str,
-    text: &str,
-) -> SteerSessionRes {
-    decode(
-        link_call(
-            state,
-            host,
-            "steer_session",
-            json!({ "room_id": room_id, "session_id": session_id, "text": text }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap()
-}
-
-#[tokio::test]
-async fn start_session_binds_agent_cli_runtime_from_profile() {
-    let state = RoomsState::new(RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
-        ..RoomsConfig::default()
-    });
-    let host = FakeHost::default();
-    with_agent_cli_profile(&host, "neon");
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let parent = &created.root_session.id;
-
-    let cli = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "cli", profile: "neon", box_host: "box-1" },
-    )
-    .await;
-    let pod = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "pod", profile: "test", box_host: "box-1" },
-    )
-    .await;
-
-    let bound = host.thread_runtimes.lock().unwrap().clone();
-    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
-    assert!(bound.contains(&(cli.session.id.clone(), "local".to_owned())));
-    assert!(bound.contains(&(pod.session.id.clone(), "local".to_owned())));
-    assert!(sandboxes.contains(&(cli.session.id, "podman".to_owned())));
-    assert!(sandboxes.contains(&(pod.session.id, "podman".to_owned())));
-}
-
-#[tokio::test]
-async fn set_profile_rebinds_between_agent_cli_podman_and_local() {
-    let state = RoomsState::new(RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
-        ..RoomsConfig::default()
-    });
-    let host = FakeHost::default();
-    with_agent_cli_profile(&host, "neon");
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let parent = &created.root_session.id;
-
-    let boxed = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "boxed", profile: "neon", box_host: "box-1" },
-    )
-    .await;
-    let local = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "local", profile: "neon", box_host: "local" },
-    )
-    .await;
-    host.thread_runtimes.lock().unwrap().clear();
-    host.thread_sandboxes.lock().unwrap().clear();
-
-    apply_profile(&state, &host, (room_id, parent, &boxed.session.id), "test").await;
-    apply_profile(&state, &host, (room_id, parent, &local.session.id), "test").await;
-
-    let rebound = host.thread_runtimes.lock().unwrap().clone();
-    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
-    assert_eq!(
-        rebound,
-        vec![
-            (boxed.session.id.clone(), "local".to_owned()),
-            (local.session.id.clone(), "local".to_owned()),
-        ]
-    );
-    assert_eq!(
-        sandboxes,
-        vec![
-            (boxed.session.id, "podman".to_owned()),
-            (local.session.id, "local".to_owned()),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn late_input_stays_in_rooms_during_admission_and_during_a_live_cli_turn() {
-    for admitted_turn in ["previous", "live"] {
-        let state = RoomsState::new(RoomsConfig::default());
-        let host = FakeHost::default();
-        with_agent_cli_profile(&host, "neon");
-        let created: CreateRoomRes = decode(
-            owner_call(&state, &host, "create_room", json!({"name":"cli", "root_profile":"neon"}))
-                .await.unwrap(),
-        ).unwrap();
-        let (room_id, sid) = (&created.room.id, &created.root_session.id);
-        admit_cli(&host, sid, admitted_turn).await;
-        set_active_turn(&state, &host, room_id, sid, "live").await;
-        set_steer_reply(&host, Ok(json!({"queued":1})));
-
-        owner_call(&state, &host, "owner_dm", json!({
-            "room_id":room_id, "session_id":sid, "text":"late DM",
-        })).await.unwrap();
-        steer_call(&state, &host, room_id, sid, "private instructions").await;
-
-        assert!(host.runtime_steers.lock().unwrap().is_empty());
-        if admitted_turn == "live" {
-            let payload = pre_model_payload(sid.clone(), 1, 1, Vec::new());
-            let pre = pre_model::on_pre_model_local(&state, &host, payload).await.unwrap();
-            assert!(pre.messages.iter().all(|message| !message.visible));
-        }
-        let rt = load_session(&state, &host, room_id, sid).await.unwrap().value;
-        assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
-        assert!(rt.open_deliveries[0].turn.is_none());
-        assert_eq!(rt.queued_steers[0].prompt, "private instructions");
-    }
-}
-
-#[tokio::test]
-async fn create_room_binds_agent_cli_runtime_for_root_profile() {
-    let state = RoomsState::new(RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
-        ..RoomsConfig::default()
-    });
-    let host = FakeHost::default();
-    with_agent_cli_profile(&host, "neon");
-    let created: CreateRoomRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "create_room",
-            json!({ "name": "agy-room", "root_profile": "neon" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(created.root_session.id, "local".to_owned())));
-}
-
-#[tokio::test]
-async fn empty_host_defaults_to_remote_runtime_while_explicit_local_stays_unboxed() {
-    let state = RoomsState::new(RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
-        ..RoomsConfig::default()
-    });
-    let host = FakeHost::default();
-    let created: CreateRoomRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "create_room",
-            json!({ "name": "default-box", "root_profile": "test" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    let room_id = &created.room.id;
-    let parent = &created.root_session.id;
-
-    let default_child = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "worker", profile: "test", box_host: "" },
-    )
-    .await;
-    let local_child = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent, name: "unboxed", profile: "test", box_host: "local" },
-    )
-    .await;
-
-    let bound = host.thread_runtimes.lock().unwrap().clone();
-    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
-    assert!(bound.contains(&(created.root_session.id.clone(), "local".to_owned())));
-    assert!(bound.contains(&(default_child.session.id.clone(), "local".to_owned())));
-    assert!(bound.contains(&(local_child.session.id.clone(), "local".to_owned())));
-    assert!(sandboxes.contains(&(created.root_session.id, "podman".to_owned())));
-    assert!(sandboxes.contains(&(default_child.session.id, "podman".to_owned())));
-    assert!(sandboxes.contains(&(local_child.session.id, "local".to_owned())));
-}
-
-#[tokio::test]
-async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
-    let state = RoomsState::new(RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
-        ..RoomsConfig::default()
-    });
-    let host = FakeHost::default();
-    let create_in = json!({ "name": "rt-room", "root_profile": "test", "runtime": "cloudflare" });
-    let created: CreateRoomRes = decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
-    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
-    assert_eq!(created.room.runtime.as_deref(), Some("cloudflare"));
-
-    let child_in = json!({
-        "room_id": room_id, "name": "boat-worker", "parent": root_id, "profile": "test", "runtime": "boat"
-    });
-    let child: StartSessionRes = decode(owner_call(&state, &host, "owner_start_session", child_in).await.unwrap()).unwrap();
-    assert_eq!(child.session.runtime.as_deref(), Some("boat"));
-
-    let bound = host.thread_runtimes.lock().unwrap().clone();
-    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
-    assert!(bound.contains(&(root_id.clone(), "local".to_owned())));
-    assert!(bound.contains(&(child.session.id.clone(), "local".to_owned())));
-    assert!(sandboxes.contains(&(root_id.clone(), "cloudflare".to_owned())));
-    assert!(sandboxes.contains(&(child.session.id.clone(), "boat".to_owned())));
-
-    let set_room = json!({ "room_id": room_id, "runtime": "sandbox-router" });
-    let updated_room: crate::models::RoomMeta = decode(owner_call(&state, &host, "set_room_runtime", set_room).await.unwrap()).unwrap();
-    assert_eq!(updated_room.runtime.as_deref(), Some("sandbox-router"));
-
-    let clear_sess = json!({ "room_id": room_id, "session_id": &child.session.id, "runtime": null });
-    let cleared: crate::models::SessionRecord = decode(owner_call(&state, &host, "owner_set_session_runtime", clear_sess).await.unwrap()).unwrap();
-    assert_eq!(cleared.runtime, None);
-    assert_eq!(
-        host.thread_runtimes.lock().unwrap().last(),
-        Some(&(child.session.id.clone(), "local".to_owned()))
-    );
-    assert_eq!(
-        host.thread_sandboxes.lock().unwrap().last(),
-        Some(&(child.session.id.clone(), "sandbox-router".to_owned()))
-    );
-}
-
-#[tokio::test]
-async fn service_backed_profile_binds_local_loop_and_honest_sandbox_runtime() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    with_agent_cli_profile(&host, "haiku");
-    host.profile_providers
-        .lock()
-        .unwrap()
-        .insert("astra".to_owned(), "service.test_model_provider".to_owned());
-
-    let create_in = json!({ "name": "demo", "root_profile": "haiku", "runtime": "sandbox-router" });
-    let created: CreateRoomRes =
-        decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
-    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
-    assert_eq!(host.thread_runtimes.lock().unwrap().last(), Some(&(root_id.clone(), "local".to_owned())));
-    assert_eq!(host.thread_sandboxes.lock().unwrap().last(), Some(&(root_id.clone(), "sandbox-router".to_owned())));
-
-    host.thread_runtimes.lock().unwrap().clear();
-    host.thread_sandboxes.lock().unwrap().clear();
-    let set_astra = json!({ "room_id": room_id, "session_id": root_id, "profile": "astra" });
-    owner_call(&state, &host, "owner_set_profile", set_astra).await.unwrap();
-    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
-    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "sandbox-router".to_owned())]);
-
-    host.thread_runtimes.lock().unwrap().clear();
-    host.thread_sandboxes.lock().unwrap().clear();
-    let set_cf = json!({ "room_id": room_id, "session_id": root_id, "runtime": "cloudflare" });
-    let updated: crate::models::SessionRecord =
-        decode(owner_call(&state, &host, "owner_set_session_runtime", set_cf).await.unwrap()).unwrap();
-    assert_eq!(updated.runtime.as_deref(), Some("cloudflare"));
-    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
-    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "cloudflare".to_owned())]);
-
-    host.thread_runtimes.lock().unwrap().clear();
-    host.thread_sandboxes.lock().unwrap().clear();
-    let set_haiku = json!({ "room_id": room_id, "session_id": root_id, "profile": "haiku" });
-    owner_call(&state, &host, "owner_set_profile", set_haiku).await.unwrap();
-    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
-    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "cloudflare".to_owned())]);
-}
-
-#[tokio::test]
-async fn wake_rebinds_local_loop_and_sandbox_before_run_turn() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    host.profile_providers
-        .lock()
-        .unwrap()
-        .insert("astra".to_owned(), "service.test_model_provider".to_owned());
-
-    let create_in = json!({
-        "name": "demo",
-        "root_profile": "astra",
-        "runtime": "sandbox-router",
-    });
-    let created: CreateRoomRes =
-        decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
-    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
-
-    host.thread_runtimes.lock().unwrap().clear();
-    host.thread_sandboxes.lock().unwrap().clear();
-    owner_call(
-        &state,
-        &host,
-        "owner_post",
-        json!({ "room_id": room_id, "text": "hello astra" }),
-    )
-    .await
-    .unwrap();
+fn queue_completed_turn(host: &FakeHost, sid: &str) {
     host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
-        session_id: root_id.clone(),
+        session_id: sid.to_owned(),
         turn_id: 1,
         step: 1,
         phase: LoopPhase::Completed {
@@ -419,19 +10,400 @@ async fn wake_rebinds_local_loop_and_sandbox_before_run_turn() {
         },
         steps_executed: 1,
     }));
-    wake::wake_session(&state, &host, room_id, root_id)
+}
+
+async fn post_and_run_turn(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str, text: &str) {
+    owner_call(state, host, "owner_post", json!({ "room_id": room_id, "text": text }))
         .await
         .unwrap();
+    queue_completed_turn(host, sid);
+    wake::wake_session(state, host, room_id, sid).await.unwrap();
+}
 
+#[tokio::test]
+async fn rooms_never_pre_places_compute_on_local_or_cloudflare_wake() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+
+    let local_room: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "local-loop", "root_profile": "test", "runtime": "local" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    post_and_run_turn(&state, &host, &local_room.room.id, &local_room.root_session.id, "hi local").await;
+    assert!(host.sandbox_ensures.lock().unwrap().is_empty());
+    assert!(host.native_compute_pins.lock().unwrap().is_empty());
+
+    let cf_room: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "cf-loop", "root_profile": "test", "runtime": "cloudflare" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (cf_room_id, cf_root_id) = (&cf_room.room.id, &cf_room.root_session.id);
+    post_and_run_turn(&state, &host, cf_room_id, cf_root_id, "hi cloudflare").await;
+    assert!(host.sandbox_ensures.lock().unwrap().is_empty());
+    assert!(!host.native_compute_pins.lock().unwrap().contains_key(cf_root_id));
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), 2);
     assert_eq!(
-        host.thread_runtimes.lock().unwrap().as_slice(),
-        &[(root_id.clone(), "local".to_owned())]
+        *host.turn_expected_runtimes.lock().unwrap(),
+        vec![Some("local".to_owned()), Some("cloudflare".to_owned())]
     );
+
+    host.native_compute_pins
+        .lock()
+        .unwrap()
+        .insert(cf_root_id.clone(), "cf-container".to_owned());
+    post_and_run_turn(&state, &host, cf_room_id, cf_root_id, "with stale pin").await;
+    let feed = store::read_feed(&host, cf_room_id, 0, None).await.unwrap();
+    assert!(
+        feed.iter()
+            .any(|ev| ev.post.text.contains("cloudflare loop cannot run with a native compute pin"))
+    );
+}
+
+#[tokio::test]
+async fn global_and_room_default_changes_only_affect_new_sessions() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(&state, &host, "create_room", json!({ "name": "policy", "root_profile": "test" }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    assert_eq!(host.effective_runtime_id(root_id), "local");
+
+    *host.default_runtime_id.lock().unwrap() = Some("cloudflare".to_owned());
+    assert_eq!(host.effective_runtime_id(root_id), "local");
+
+    let pinned_local: StartSessionRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({ "room_id": room_id, "name": "pinned", "parent": root_id, "profile": "test", "runtime": "local" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let rejecting = RejectingSettingsHost {
+        inner: &host,
+        mode: RejectionMode::RejectRuntimeAndCompute,
+    };
+    api::dispatch(
+        &state,
+        &rejecting,
+        CallMeta { service: SERVICE, method: "set_room_runtime" },
+        json!({ "room_id": room_id, "runtime": "cloudflare" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(host.effective_runtime_id(root_id), "local");
+    assert_eq!(host.effective_runtime_id(&pinned_local.session.id), "local");
+
+    let next_child: StartSessionRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({ "room_id": room_id, "name": "new-child", "parent": root_id, "profile": "test" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(host.effective_runtime_id(&next_child.session.id), "cloudflare");
+}
+
+#[tokio::test]
+async fn close_delegates_to_runtimes_unpin_compute_and_surfaces_failure() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "cf-close", "root_profile": "test", "runtime": "cloudflare" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let worker_a = start_child(&state, &host, room_id, "worker-a", root_id).await;
+    owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": worker_a.session.id }),
+    )
+    .await
+    .unwrap();
+    assert!(host.compute_clears.lock().unwrap().is_empty());
+    assert!(host.cf_compute_clears.lock().unwrap().is_empty());
     assert_eq!(
-        host.thread_sandboxes.lock().unwrap().as_slice(),
-        &[(root_id.clone(), "sandbox-router".to_owned())]
+        *host.unpin_compute_calls.lock().unwrap(),
+        vec![worker_a.session.id.clone()]
     );
-    let turns = host.turn_reqs.lock().unwrap();
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].model_config.provider, "service.test_model_provider");
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert!(!feed.iter().any(|ev| ev.post.text.contains("could not release their sandboxes")));
+
+    let worker_b = start_child(&state, &host, room_id, "worker-b", root_id).await;
+    *host.unpin_compute_error.lock().unwrap() = Some("do unreachable".to_owned());
+    owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": worker_b.session.id }),
+    )
+    .await
+    .unwrap();
+    assert!(host.compute_clears.lock().unwrap().is_empty());
+    assert!(host.cf_compute_clears.lock().unwrap().is_empty());
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert!(feed.iter().any(|ev| {
+        ev.post.text.contains("could not release their sandboxes")
+            && ev.post.text.contains(&worker_b.session.id)
+    }));
+}
+
+#[tokio::test]
+async fn missing_runtimes_authority_fails_closed_without_native_pin() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let base = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &base,
+            "create_room",
+            json!({ "name": "cf-absent", "root_profile": "test", "runtime": "cloudflare" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    owner_call(&state, &base, "owner_post", json!({ "room_id": room_id, "text": "hello" }))
+        .await
+        .unwrap();
+    let absent_host = RejectingSettingsHost {
+        inner: &base,
+        mode: RejectionMode::RuntimesAbsent,
+    };
+    wake::wake_session(&state, &absent_host, room_id, root_id)
+        .await
+        .unwrap();
+    assert!(base.sandbox_ensures.lock().unwrap().is_empty());
+    assert!(base.native_compute_pins.lock().unwrap().is_empty());
+    assert!(base.turn_reqs.lock().unwrap().is_empty());
+    let feed = store::read_feed(&base, room_id, 0, None).await.unwrap();
+    assert!(
+        feed.iter()
+            .any(|ev| ev.post.text.contains("service.runtimes is unavailable"))
+    );
+}
+
+#[tokio::test]
+async fn creation_validation_fails_before_binding_runtime() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "id": "room_dup", "name": "dup", "root_profile": "test" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let _child: StartSessionRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({ "room_id": room_id, "name": "worker", "parent": root_id, "profile": "test" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let bound_before = host.thread_runtimes.lock().unwrap().len();
+
+    assert!(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "id": "room_dup", "name": "dup2", "root_profile": "test" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({ "room_id": room_id, "name": "bad-parent", "parent": "missing", "profile": "test" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({ "room_id": room_id, "name": "worker", "parent": root_id, "profile": "test" }),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(host.thread_runtimes.lock().unwrap().len(), bound_before);
+}
+
+#[derive(Clone, Copy)]
+enum RejectionMode {
+    RuntimesAbsent,
+    RejectRuntimeAndCompute,
+}
+
+struct RejectingSettingsHost<'a> {
+    inner: &'a FakeHost,
+    mode: RejectionMode,
+}
+
+impl Host for RejectingSettingsHost<'_> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        Box::pin(async move {
+            match (self.mode, service, method) {
+                (RejectionMode::RuntimesAbsent, services::RUNTIMES, _) => Err(HostError::new(
+                    "service_not_found",
+                    "service.runtimes not mounted",
+                )),
+                (RejectionMode::RejectRuntimeAndCompute, services::RUNTIMES, "set_thread_runtime") => {
+                    Err(HostError::new("runtime_switch_refused", "switch guard refused"))
+                }
+                (RejectionMode::RejectRuntimeAndCompute, services::COMPUTE, "set_session_compute") => {
+                    Err(HostError::new("unknown_provider", "compute provider is not registered"))
+                }
+                _ => self.inner.call(service, method, input).await,
+            }
+        })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.inner.emit(topic, data)
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.inner.emit_intercept(topic, data)
+    }
+}
+
+#[tokio::test]
+async fn bind_before_publish_leaves_rooms_trees_briefs_and_holds_untouched_on_failure() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let base = FakeHost::default();
+    let absent_host = RejectingSettingsHost {
+        inner: &base,
+        mode: RejectionMode::RuntimesAbsent,
+    };
+
+    let err = api::dispatch(
+        &state,
+        &absent_host,
+        CallMeta { service: SERVICE, method: "create_room" },
+        json!({ "id": "room_uncreated", "name": "cf", "root_profile": "test", "runtime": "cloudflare" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "runtime_unavailable");
+    assert!(store::get_room_ids(&base).await.unwrap().is_empty());
+    assert!(store::get_stored_tree(&base, "room_uncreated").await.unwrap().is_none());
+
+    let created = setup_room(&state, &base).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let rejecting_host = RejectingSettingsHost {
+        inner: &base,
+        mode: RejectionMode::RejectRuntimeAndCompute,
+    };
+    let start_err = api::dispatch(
+        &state,
+        &rejecting_host,
+        CallMeta { service: SERVICE, method: "owner_start_session" },
+        json!({
+            "room_id": room_id, "name": "never-created", "parent": root_id,
+            "profile": "test", "runtime": "cloudflare", "brief": "do work"
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(start_err.code, "runtime_switch_refused");
+    let tree = store::get_tree(&base, room_id).await.unwrap().unwrap();
+    assert_eq!(tree.sessions.len(), 1);
+    assert!(store::read_feed(&base, room_id, 0, None).await.unwrap().is_empty());
+    assert!(base.resp_holds.lock().unwrap().get(root_id).is_none());
+}
+
+#[tokio::test]
+async fn rejected_runtime_or_compute_override_surfaces_error_and_does_not_persist() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let base = FakeHost::default();
+    let created = setup_room(&state, &base).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    let host = RejectingSettingsHost {
+        inner: &base,
+        mode: RejectionMode::RejectRuntimeAndCompute,
+    };
+    let rt_err = api::dispatch(
+        &state,
+        &host,
+        CallMeta { service: SERVICE, method: "owner_set_session_runtime" },
+        json!({ "room_id": room_id, "session_id": root_id, "runtime": "bogus" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(rt_err.code, "unknown_runtime");
+    let tree = store::get_tree(&base, room_id).await.unwrap().unwrap();
+    assert_eq!(tree.sessions[root_id].runtime, None);
+
+    let compute_err = api::dispatch(
+        &state,
+        &host,
+        CallMeta { service: SERVICE, method: "owner_set_session_compute" },
+        json!({ "room_id": room_id, "session_id": root_id, "provider_id": "cloudflare" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(compute_err.code, "unknown_method");
+    assert!(base.session_computes.lock().unwrap().is_empty());
 }

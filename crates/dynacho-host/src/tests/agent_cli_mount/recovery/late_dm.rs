@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dyna_accounts_contracts::{REGISTER_PROVIDER, REPORT_OUTCOME};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq, SandboxEnsureRes,
-};
+use nacho_contracts::topics;
+use nacho_kernel::InterceptOutcome;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
@@ -13,8 +12,6 @@ use super::*;
 
 const FIXTURE: &str = "test.cli-switch-late-dm";
 const API: &str = "service.test_cli_switch_api";
-const SANDBOX: &str = "service.test_cli_switch_sandbox";
-const RUNTIME: &str = "cli-switch-sandbox";
 const OTHER: &str = "cli-switch-account-b";
 const API_ACCOUNT: &str = "cli-switch-api-account";
 const SWITCH_REQUEST: &str = "Begin the switch with marker Spruce-21.";
@@ -25,7 +22,7 @@ const SWITCH_NOTICE: &str = "Starting a fresh conversation on another account.";
 
 #[derive(Default)]
 struct Fixture {
-    hold_next_ensure: AtomicBool,
+    hold_next_switch: AtomicBool,
     claimed: Notify,
     release: Notify,
     completions: Mutex<Vec<CompleteReq>>,
@@ -36,7 +33,7 @@ impl PluginInstance for Fixture {
         Manifest {
             id: FIXTURE.to_owned(),
             version: "0.1.0".to_owned(),
-            provides: vec![API.to_owned(), SANDBOX.to_owned()],
+            provides: vec![API.to_owned()],
             requires: Vec::new(),
         }
     }
@@ -44,8 +41,30 @@ impl PluginInstance for Fixture {
     fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(API)?;
-            ctx.provide_service(SANDBOX)?;
+            let _ = ctx.intercept(topics::SESSION_EVENT, 0)?;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            let is_error = topic == topics::SESSION_EVENT
+                && data
+                    .parse_json::<Value>()
+                    .ok()
+                    .and_then(|v| v["kind"].as_str().map(|k| k == "error"))
+                    .unwrap_or(false);
+            if is_error && self.hold_next_switch.swap(false, Ordering::SeqCst) {
+                self.claimed.notify_one();
+                timeout(Duration::from_secs(15), self.release.notified())
+                    .await
+                    .expect("test did not release the pre-admission switch gate");
+            }
+            Ok(InterceptOutcome::Pass(data))
         })
     }
 
@@ -57,23 +76,6 @@ impl PluginInstance for Fixture {
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             match (service, method) {
-                (SANDBOX, METHOD_SANDBOX_ENSURE) => {
-                    let req: SandboxEnsureReq = input.parse_json()?;
-                    if self.hold_next_ensure.swap(false, Ordering::SeqCst) {
-                        self.claimed.notify_one();
-                        timeout(Duration::from_secs(15), self.release.notified())
-                            .await
-                            .expect("test did not release the pre-admission workspace gate");
-                    }
-                    Payload::json(&SandboxEnsureRes {
-                        session_id: req.session_id,
-                        runtime_id: RUNTIME.to_owned(),
-                        ready: true,
-                        instance_id: None,
-                        detail: None,
-                    })
-                }
-                (SANDBOX, METHOD_SANDBOX_LIST_TOOLS) => Payload::json(&json!({"tools": []})),
                 (API, "complete") => {
                     self.completions.lock().unwrap().push(input.parse_json()?);
                     Payload::json(&CompleteRes {
@@ -106,7 +108,7 @@ async fn late_dm_during_cli_admission_switch_reaches_b_once_and_does_not_steer_a
     assert_owner(kernel, sid, ACCOUNT).await;
     limit_original(&host, sid).await;
 
-    fixture.hold_next_ensure.store(true, Ordering::SeqCst);
+    fixture.hold_next_switch.store(true, Ordering::SeqCst);
     post(kernel, room_id, SWITCH_REQUEST).await;
     timeout(Duration::from_secs(15), fixture.claimed.notified())
         .await
@@ -153,16 +155,6 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Value {
         .register_plugin(fixture, Payload::empty())
         .await
         .unwrap();
-    call(
-        kernel,
-        services::RUNTIMES,
-        "register",
-        json!({"target": {
-            "id": RUNTIME, "plugin_id": FIXTURE, "service": SANDBOX, "label": "Fixture sandbox",
-            "icon": "", "description": "Mock pre-admission workspace", "readiness": "ready"
-        }}),
-    )
-    .await;
     register_provider(
         kernel,
         json!({
@@ -191,7 +183,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Value {
         ROOMS,
         "create_room",
         json!({
-            "name": "Late DM fixture", "runtime": RUNTIME, "root_profile": "late-dm-cli"
+            "name": "Late DM fixture", "root_profile": "late-dm-cli"
         }),
     )
     .await

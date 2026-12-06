@@ -24,12 +24,12 @@ use crate::events;
 use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
 use crate::mcp::{McpRegistry, PendingMcp};
+use crate::session_binding;
 use crate::supervisor::{
     DEFAULT_CANCEL_TIMEOUT, ManagedSession, StartupToken, Supervisor, save_acp_session,
 };
 use crate::tool_admission::TurnAdmission;
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
-use crate::{sandbox, session_binding};
 
 pub type ClientFactory = Arc<
     dyn Fn(VendorTransport, &VendorLaunchSpec, &Path) -> Result<SessionClient, HostError>
@@ -43,7 +43,6 @@ pub struct AgentCliState {
     pub(crate) supervisor: Arc<Supervisor>,
     pub(crate) mcp_registry: Arc<McpRegistry>,
     pub(crate) mcp_addr: Option<SocketAddr>,
-    pub(crate) boxed_mcp_base_url: Option<String>,
     pub(crate) require_rooms_admission: bool,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
@@ -64,7 +63,6 @@ impl AgentCliState {
             supervisor: Arc::new(Supervisor::default()),
             mcp_registry: Arc::new(McpRegistry::default()),
             mcp_addr: None,
-            boxed_mcp_base_url: None,
             require_rooms_admission: false,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
@@ -228,9 +226,6 @@ pub(crate) async fn clear<H: Host + ?Sized>(
     state.mcp_registry.remove(&req.session_id);
     cleanup_session_files(&state.data_dir.join("sessions").join(&req.session_id));
     events::clear_stream(host, &req.session_id).await;
-    if let Some(service) = sandbox::resolve_sandbox_service(host, &req.session_id).await {
-        sandbox::clear_sandbox(host, &service, &req.session_id).await;
-    }
     let res = state.supervisor.clear(host, &req.session_id).await;
     events::emit_ui_updated(host, &req.session_id).await;
     res

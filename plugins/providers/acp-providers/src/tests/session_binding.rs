@@ -126,10 +126,9 @@ async fn ambiguous_resume_and_restriction_never_open_a_replacement_or_submit() {
         assert_eq!(
             turn(&state, &host, "a", "small", 4)
                 .await
-                .unwrap()
-                .error_code
-                .as_deref(),
-            Some(expected)
+                .unwrap_err()
+                .code,
+            expected
         );
         assert_eq!(log.params_for("session/resume")[0]["sessionId"], "prior");
         assert!(log.params_for("session/new").is_empty());
@@ -159,8 +158,8 @@ async fn restriction_is_reported_even_if_the_refusal_fact_cannot_be_saved() {
         ..Default::default()
     });
     let state = fake_state(&log);
-    let res = turn(&state, &host, "a", "small", 3).await.unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    let err = turn(&state, &host, "a", "small", 3).await.unwrap_err();
+    assert_eq!(err.code, "account_restricted");
     assert_eq!(
         facts(&state, &host).await.unwrap().last_prompt,
         delivery(3, PromptOutcome::Uncertain)
@@ -185,8 +184,8 @@ async fn cold_model_selection_refusal_never_sends_a_prompt_or_creates_an_owner()
             ..Default::default()
         });
         let state = fake_state(&log);
-        let res = turn(&state, &host, "a", "small", 1).await.unwrap();
-        assert_eq!(res.error_code.as_deref(), Some(expected));
+        let err = turn(&state, &host, "a", "small", 1).await.unwrap_err();
+        assert_eq!(err.code, expected);
         let binding = facts(&state, &host).await.unwrap();
         assert_eq!(binding.owner, prior.map(|native| owner("a", native)));
         assert_eq!(binding.abandoned_native, binding.owner);
@@ -218,10 +217,9 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
     assert_eq!(
         turn(&state, &host, "a", "small", 1)
             .await
-            .unwrap()
-            .error_code
-            .as_deref(),
-        Some("same_native_id_returned")
+            .unwrap_err()
+            .code,
+        "same_native_id_returned"
     );
     let same_id = facts(&state, &host).await.unwrap();
     assert_eq!(
@@ -259,10 +257,9 @@ async fn assert_failed_open_keeps_abandonment(
     assert_eq!(
         turn(&restarted, host, "a", "small", 1)
             .await
-            .unwrap()
-            .error_code
-            .as_deref(),
-        Some("acp_-32000")
+            .unwrap_err()
+            .code,
+        "acp_-32000"
     );
     assert_eq!(
         facts(&restarted, host).await.unwrap().abandoned_native,
@@ -274,8 +271,6 @@ async fn assert_failed_open_keeps_abandonment(
 #[tokio::test]
 async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_held() {
     use super::mcp_and_accounts::post_mcp;
-    use crate::boxed_mcp::{ISSUE, RunKey};
-    use sha2::{Digest, Sha256};
 
     let gate = Arc::new(ToolInvokeGate::default());
     let host = Arc::new(FakeHost {
@@ -287,7 +282,6 @@ async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_hel
     let server =
         spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&state.mcp_registry)).await;
     state.mcp_addr = Some(server.addr);
-    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
     turn(&state, &host, "a", "small", 1).await.unwrap();
     let frame = log.params_for("session/new");
     let local = &frame[0]["mcpServers"][0];
@@ -299,27 +293,11 @@ async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_hel
         .unwrap();
     let ping = json!({"jsonrpc":"2.0", "id":1, "method":"ping"});
     assert_eq!(post_mcp(url, bearer, ping.clone()).await.0, 200);
-    const BOXED_BEARER: &str = "warm-switch-boxed-fixture";
-    let key = RunKey {
-        session_id: SESSION.into(),
-        run_id: "warm-switch".into(),
-    };
-    api::dispatch(&state, &*host, ISSUE, json!({
-        "session_id":SESSION, "run_id":key.run_id, "ttl_ms":10_000,
-        "bearer_sha256":format!("{:x}", Sha256::digest(BOXED_BEARER)), "excluded_tools":["code_exec"]
-    })).await.unwrap();
     *log.model_rpc_error.lock().unwrap() = Some(json!({"code":-32601,"message":"no such method"}));
     let held_call = hold_loopback_call(url.to_owned(), bearer.to_owned(), &gate).await;
     assert_warm_model_refusal(&state, &host).await;
     assert!(!held_call.is_finished());
     assert_eq!(post_mcp(url, bearer, ping).await.0, 401);
-    assert!(
-        state
-            .mcp_registry
-            .boxed
-            .authorize(&key, BOXED_BEARER)
-            .is_some()
-    );
     gate.release.notify_one();
     let (status, response) = tokio::time::timeout(Duration::from_secs(5), held_call)
         .await
@@ -355,11 +333,8 @@ async fn hold_loopback_call(
 
 async fn assert_warm_model_refusal(state: &AgentCliState, host: &FakeHost) {
     assert!(facts(state, host).await.unwrap().in_flight);
-    let refused = turn(state, host, "a", "large", 2).await.unwrap();
-    assert_eq!(
-        refused.error_code.as_deref(),
-        Some("model_switch_unsupported")
-    );
+    let refused = turn(state, host, "a", "large", 2).await.unwrap_err();
+    assert_eq!(refused.code, "model_switch_unsupported");
     let binding = facts(state, host).await.unwrap();
     assert_eq!(binding.owner, Some(owner("a", "acp_1")));
     assert_eq!(binding.abandoned_native, binding.owner);
@@ -419,8 +394,8 @@ async fn only_current_prompt_output_or_terminal_success_proves_acceptance() {
         });
         log.prompt_outcomes.lock().unwrap().push_back(Ok(updates));
         let state = fake_state(&log);
-        let result = turn(&state, &host, "a", "small", 17).await.unwrap();
-        assert_eq!(result.error.is_some(), fails);
+        let result = turn(&state, &host, "a", "small", 17).await;
+        assert_eq!(result.is_err(), fails);
         assert_eq!(
             facts(&state, &host).await.unwrap().last_prompt,
             delivery(17, expected)
@@ -480,8 +455,8 @@ async fn dropped_local_submission_records_a_positive_drop_without_a_second_wire_
         )
         .await
         .unwrap();
-    let dropped = turn(&state, &host, "a", "small", 2).await.unwrap();
-    assert!(dropped.error.is_some());
+    let dropped = turn(&state, &host, "a", "small", 2).await;
+    assert!(dropped.is_err());
     assert_eq!(
         facts(&state, &host).await.unwrap().last_prompt,
         delivery(2, PromptOutcome::PromptDropped)

@@ -23,9 +23,9 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.model-pool",
     "dyna.responsibilities",
     "dyna.profiles",
+    "nacho.runtime.cloudflare",
     "dyna.runtime-boat",
     "dyna.runtime-incus",
-    "dyna.sandbox-router",
     "nacho.file-store-local",
     "nacho.media-viewer",
     "dyna.office-preview",
@@ -57,6 +57,7 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.session-log",
     "nacho.llm",
     "nacho.codemode",
+    "nacho.compute.registry",
     "nacho.projects",
     "nacho.tools.core",
     "nacho.commands",
@@ -67,7 +68,6 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.github",
     "nacho.runtime.registry",
     "nacho.runtime.local",
-    "nacho.runtime.cloudflare",
     "nacho.ui.theme-obsidian",
     "nacho.ui.shell",
     "nacho.rpc-acp",
@@ -198,6 +198,24 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
     assert!(
         missing.is_empty() && unexpected.is_empty(),
         "missing plugins: {missing:?}, unexpected plugins: {unexpected:?}"
+    );
+    assert!(
+        !active_ids.contains("nacho.compute.local"),
+        "nacho.compute.local must stay unloaded"
+    );
+    let providers: nacho_contracts::compute::ListComputeProvidersRes = host
+        .kernel
+        .call_service(nacho_contracts::services::COMPUTE, "list", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        providers
+            .providers
+            .iter()
+            .all(|provider| provider.id != "local-host"),
+        "local-host compute provider must not be registered: {providers:?}"
     );
 
     host.shutdown().await;
@@ -664,9 +682,17 @@ async fn boot_registers_all_expected_runtimes() {
         .iter()
         .filter_map(|rt| rt["id"].as_str().map(str::to_owned))
         .collect();
-    for expected in ["local", "cloudflare", "boat", "incus", "sandbox-router"] {
-        assert!(ids.contains(expected), "missing runtime {expected} in {ids:?}");
-    }
+    assert_eq!(ids, BTreeSet::from(["local".to_owned()]));
+    let active_plugins: BTreeSet<String> = host
+        .kernel
+        .status()
+        .plugins
+        .into_iter()
+        .filter(|p| p.state == PluginState::Active)
+        .map(|p| p.id)
+        .collect();
+    assert!(active_plugins.contains("nacho.compute.registry"));
+    assert!(!active_plugins.contains("nacho.compute.local"));
     host.shutdown().await;
 }
 
@@ -693,6 +719,8 @@ async fn append_activity_sentinel(kernel: &nacho_kernel::Kernel, session_id: &st
 
 mod agent_cli_mount;
 mod allowed_tools;
+mod codemode_tools_callback;
+mod compute_pr2_mounted;
 mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
@@ -701,5 +729,4 @@ mod marketplace;
 mod office_preview;
 mod optional_local_services;
 mod profile_resolution;
-mod sandbox_failover;
 mod wasm_sources;

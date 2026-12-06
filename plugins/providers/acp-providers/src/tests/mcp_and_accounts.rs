@@ -6,12 +6,7 @@ use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, DeleteAccountCredentialsReq,
     NativeSessionOwner, REPORT_OUTCOME,
 };
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
-};
 use serde_json::{Value, json};
-
-const SANDBOX_ROUTER_SERVICE: &str = "service.sandbox_router";
 
 use super::*;
 use crate::accounts::{reconcile_missing_credentials, record_signin_completed};
@@ -24,8 +19,6 @@ use crate::mcp::{self, McpRegistry, SessionMcpAuth};
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::SignInCompleted;
 
-#[path = "boxed_mcp.rs"]
-mod boxed;
 #[path = "mcp_parallel.rs"]
 mod parallel;
 
@@ -73,7 +66,6 @@ fn turn_req(sid: &str, provider: &str, model: &str) -> Value {
 #[tokio::test]
 async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let host = Arc::new(FakeHost::new());
-    host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
     let registry = Arc::new(McpRegistry::default());
     let server = crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     registry.insert("s_remote".to_owned(), make_mcp_auth());
@@ -90,7 +82,6 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let list_calls = host.calls_to(TOOLS_SERVICE, "list_defs");
     assert_eq!(list_calls.len(), 1);
     assert_eq!(list_calls[0]["session_id"], "s_remote");
-    assert_eq!(list_calls[0]["host_only"], false);
 
     let (_, remote_call) = post_mcp(
         &remote_url,
@@ -117,11 +108,7 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let invokes = host.calls_to(TOOLS_SERVICE, "invoke");
     assert_eq!(invokes.len(), 2);
     assert_eq!(invokes[0]["session_id"], "s_remote");
-    assert_eq!(invokes[0]["host_only"], false);
     assert_eq!(invokes[1]["session_id"], "s_local");
-    assert_eq!(invokes[1]["host_only"], false);
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
     assert!(host.calls_to(TOOLS_SERVICE, "get_session_tool_mode").is_empty());
 }
 
@@ -566,20 +553,14 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let payload = invokes.last().unwrap();
     assert_eq!(payload["session_id"], "s_box");
     assert_eq!(payload["tool_name"], "code_exec");
-    assert_eq!(payload["host_only"], false);
     assert_eq!(payload["arguments"]["language"], "js");
     assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
     assert!(payload["arguments"].get("toolSummary").is_none());
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 }
 
 #[tokio::test]
 async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct_runtime_calls() {
     let host = Arc::new(FakeHost::new());
-    host.thread_sandboxes
-        .lock()
-        .unwrap()
-        .insert("s_managed".to_owned(), "fake-sandbox".to_owned());
     host.tool_defs.lock().unwrap().extend([
         json!({ "name": "managed_shell", "description": "registered managed tool", "parameters": {} }),
         json!({ "name": "github_whoami", "description": "excluded tool", "parameters": {} }),
@@ -622,9 +603,6 @@ async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct
     assert_eq!(invokes.len(), 1);
     assert_eq!(invokes[0]["session_id"], "s_managed");
     assert_eq!(invokes[0]["tool_name"], "managed_shell");
-    assert_eq!(invokes[0]["host_only"], false);
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 }
 
 #[tokio::test]
@@ -666,68 +644,29 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
 }
 
 #[tokio::test]
-async fn legacy_acp_sandbox_methods_are_removed() {
+async fn legacy_acp_sandbox_and_boxed_mcp_methods_are_removed() {
     let host = FakeHost::new();
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("legacy-sandbox", vec![FakeVendor::arc("fake-agy", true)], log);
 
-    let err_sess = api::dispatch(
-        &state,
-        &host,
+    for method in [
         "set_session_sandbox",
-        json!({ "session_id": "s_remote", "runtime_id": "fake-sandbox" }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err_sess.code, "unknown_method");
-    let err_def = api::dispatch(
-        &state,
-        &host,
         "set_default_sandbox",
-        json!({ "runtime_id": "fake-sandbox" }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err_def.code, "unknown_method");
-}
-
-#[tokio::test]
-async fn sandbox_routing_uses_thread_sandbox_binding_without_eager_ensure_or_fallback() {
-    let host = FakeHost::new();
-    host.runtimes.lock().unwrap().push(json!({
-        "id": "sandbox-router",
-        "plugin_id": "dyna.sandbox-router",
-        "service": SANDBOX_ROUTER_SERVICE,
-        "label": "Sandbox Router",
-        "icon": "box",
-        "description": "router",
-        "priority": 10,
-        "readiness": "ready"
-    }));
-    seed_account(&host, "acct_1", "fake-agy", true).await;
-    let log = Arc::new(FakeAcpLog::default());
-    let state = test_state("sandbox-route", vec![FakeVendor::arc("fake-agy", true)], log);
-
-    host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
-    host.thread_sandboxes.lock().unwrap().insert("s_explicit_local".to_owned(), "local".to_owned());
-
-    let _ = api::dispatch(&state, &host, "run_external_turn", turn_req("s_remote", "fake-agy", "m")).await.unwrap();
-    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).is_empty());
-
-    let status = api::dispatch(&state, &host, "compute_status", json!({ "session_id": "s_remote" })).await.unwrap();
-    assert_eq!(status["state"], "awake");
-
-    for sid in ["s_explicit_local", "s_unbound"] {
-        let local_status = api::dispatch(&state, &host, "compute_status", json!({ "session_id": sid })).await.unwrap();
-        assert_eq!(local_status["state"], "none");
-        let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": sid })).await.unwrap();
+        "compute_status",
+        "sleep_compute",
+        "pull_changes",
+        "remote_git_status",
+        "remote_git_diff",
+        "boxed_mcp_available",
+        "boxed_tool_exclusions",
+        "issue_boxed_run",
+        "revoke_boxed_run",
+    ] {
+        let err = api::dispatch(&state, &host, method, json!({ "session_id": "s_remote" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "unknown_method", "expected unknown_method for {method}");
     }
-    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_remote" })).await.unwrap();
-    let clears = host.calls_to(FAKE_SANDBOX_SERVICE, "clear");
-    assert_eq!(clears.len(), 1);
-    assert_eq!(clears[0]["session_id"], "s_remote");
-    assert!(host.calls_to(SANDBOX_ROUTER_SERVICE, "compute_status").is_empty());
-    assert!(host.calls_to(SANDBOX_ROUTER_SERVICE, "clear").is_empty());
 }
 
 #[tokio::test]
@@ -740,13 +679,10 @@ async fn usage_limit_returns_structured_rate_limited_without_reporting() {
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "rate_limited");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
 }
@@ -761,13 +697,10 @@ async fn restricted_error_returns_account_restricted_without_reporting() {
         .push_back(Err("RESTRICTED_403".to_owned()));
     let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "account_restricted");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 

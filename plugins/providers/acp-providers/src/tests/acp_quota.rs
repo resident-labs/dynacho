@@ -17,8 +17,8 @@ async fn agy_current_rpc_status_supplies_quota_and_its_own_reset() {
         Some(STALE_QUOTA),
     )
     .await;
-    assert_eq!(quota.error_code.as_deref(), Some("rate_limited"));
-    let message = quota.error.unwrap();
+    assert_eq!(quota.code, "rate_limited");
+    let message = quota.message;
     assert!(message.contains("Resets in 100h54m"));
     assert!(message.ends_with(" (retry_after_secs=363240)"), "{message}");
     assert_eq!(message.matches("retry_after_secs=").count(), 1);
@@ -32,8 +32,8 @@ async fn agy_quota_without_valid_current_reset_has_no_retry_hint() {
         Some(STALE_QUOTA),
     )
     .await;
-    assert_eq!(quota.error_code.as_deref(), Some("rate_limited"));
-    let message = quota.error.unwrap();
+    assert_eq!(quota.code, "rate_limited");
+    let message = quota.message;
     assert!(message.contains("Quota reached"));
     assert!(!message.contains("retry_after_secs="), "{message}");
 }
@@ -46,13 +46,8 @@ async fn agy_stale_step_and_generic_error_prose_cannot_pause_the_account() {
         Some(STALE_QUOTA),
     )
     .await;
-    assert_eq!(failure.error_code.as_deref(), Some("acp_turn_failed"));
-    assert!(
-        failure
-            .error
-            .unwrap()
-            .contains("Failed to parse quoted input")
-    );
+    assert_eq!(failure.code, "acp_turn_failed");
+    assert!(failure.message.contains("Failed to parse quoted input"));
 }
 
 #[tokio::test]
@@ -63,11 +58,8 @@ async fn agy_quota_prose_beats_the_generic_internal_retry_marker() {
         None,
     )
     .await;
-    assert_eq!(failure.error_code.as_deref(), Some("acp_turn_failed"));
-    assert_eq!(
-        failure.error.as_deref(),
-        Some("acp_-32603: INTERNAL: QUOTA_EXHAUSTED")
-    );
+    assert_eq!(failure.code, "acp_turn_failed");
+    assert_eq!(failure.message, "acp_-32603: INTERNAL: QUOTA_EXHAUSTED");
 }
 
 #[tokio::test]
@@ -78,11 +70,8 @@ async fn explicit_current_403_wins_over_a_stale_quota_step() {
         Some(STALE_QUOTA),
     )
     .await;
-    assert_eq!(
-        restriction.error_code.as_deref(),
-        Some("account_restricted")
-    );
-    assert!(restriction.error.unwrap().contains("request blocked"));
+    assert_eq!(restriction.code, "account_restricted");
+    assert!(restriction.message.contains("request blocked"));
 }
 
 #[tokio::test]
@@ -93,11 +82,8 @@ async fn saved_restriction_still_stops_a_generic_agy_failure() {
         Some("VALIDATION_REQUIRED"),
     )
     .await;
-    assert_eq!(
-        restriction.error_code.as_deref(),
-        Some("account_restricted")
-    );
-    assert_eq!(restriction.error.as_deref(), Some("VALIDATION_REQUIRED"));
+    assert_eq!(restriction.code, "account_restricted");
+    assert_eq!(restriction.message, "VALIDATION_REQUIRED");
 }
 
 #[tokio::test]
@@ -108,8 +94,8 @@ async fn vibe_rate_limit_code_has_no_reset_but_generic_budget_prose_is_not_quota
         None,
     )
     .await;
-    assert_eq!(quota.error_code.as_deref(), Some("rate_limited"));
-    let message = quota.error.unwrap();
+    assert_eq!(quota.code, "rate_limited");
+    let message = quota.message;
     assert!(message.contains("Rate limit exceeded"));
     assert!(!message.contains("retry_after_secs="), "{message}");
 
@@ -119,13 +105,8 @@ async fn vibe_rate_limit_code_has_no_reset_but_generic_budget_prose_is_not_quota
         None,
     )
     .await;
-    assert_eq!(generic.error_code.as_deref(), Some("acp_turn_failed"));
-    assert!(
-        generic
-            .error
-            .unwrap()
-            .contains("Monthly usage limit exceeded")
-    );
+    assert_eq!(generic.code, "acp_turn_failed");
+    assert!(generic.message.contains("Monthly usage limit exceeded"));
 }
 
 #[test]
@@ -234,11 +215,10 @@ async fn stop_wins_over_a_quota_rpc_error_from_the_pending_prompt() {
     .await
     .unwrap();
     gate.notify_one();
-    let stopped = task.await.unwrap();
+    let stopped = task.await.unwrap().unwrap();
     stop.await.unwrap();
     assert!(wait_for_method(&log, "session/cancel").await);
     assert_eq!(stopped.answer, "Stopped.");
-    assert_eq!(stopped.error_code, None);
     assert_eq!(log.params_for("session/prompt").len(), 1);
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
@@ -280,7 +260,7 @@ async fn run_error(
     vendor: Arc<dyn AcpVendor>,
     error: Value,
     saved_step: Option<&str>,
-) -> ExternalTurnRes {
+) -> HostError {
     let host = FakeHost::new();
     let provider = vendor.provider().id;
     let log = Arc::new(FakeAcpLog {
@@ -302,24 +282,24 @@ async fn run_error(
         conn.execute("INSERT INTO steps VALUES (1, 17, ?1)", [saved_step])
             .unwrap();
     }
-    let result = run_prompt(&state, &host, &provider).await;
-    assert!(result.answer.is_empty());
+    let result = run_prompt(&state, &host, &provider).await.unwrap_err();
     assert_eq!(log.params_for("session/prompt").len(), 1);
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     result
 }
 
-async fn run_prompt(state: &AgentCliState, host: &FakeHost, provider: &str) -> ExternalTurnRes {
+async fn run_prompt(
+    state: &AgentCliState,
+    host: &FakeHost,
+    provider: &str,
+) -> Result<ExternalTurnRes, HostError> {
     let req = json!({
         "session_id": SESSION_ID,
         "turn_id": 1,
         "model_config": { "provider": provider, "model": "fake-model" },
         "prompt": "hello",
     });
-    decode(
-        api::dispatch(state, host, "run_external_turn", req)
-            .await
-            .unwrap(),
-    )
-    .unwrap()
+    api::dispatch(state, host, "run_external_turn", req)
+        .await
+        .map(|val| decode(val).unwrap())
 }

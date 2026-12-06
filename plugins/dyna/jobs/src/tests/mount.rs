@@ -1,18 +1,20 @@
 use serde_json::{Value, json};
 
 use crate::api::dispatch;
-use crate::manifest::{GUEST_REQUIRES, REQUIRES, SERVICE};
+use crate::manifest::{REQUIRES, SERVICE};
 use crate::tests::mock_host::rig;
 use crate::tools::{mounted, unmounted};
 
 #[test]
-fn only_native_jobs_require_the_session_log() {
-    use nacho_contracts::services::{SESSION, SHELL_LOCAL};
+fn requires_compute_and_never_local_services() {
+    use nacho_contracts::services::{CODEMODE, COMPUTE, PROJECTS, RUNTIMES, SESSION, SHELL_LOCAL};
 
     assert!(REQUIRES.contains(&SESSION));
-    assert!(!GUEST_REQUIRES.contains(&SESSION));
+    assert!(REQUIRES.contains(&COMPUTE));
     assert!(!REQUIRES.contains(&SHELL_LOCAL));
-    assert!(GUEST_REQUIRES.contains(&SHELL_LOCAL));
+    assert!(!REQUIRES.contains(&CODEMODE));
+    assert!(!REQUIRES.contains(&PROJECTS));
+    assert!(!REQUIRES.contains(&RUNTIMES));
 }
 
 #[tokio::test]
@@ -33,7 +35,8 @@ async fn mount_registers_the_tools_then_hides_the_builtin_shell() {
     assert_eq!(last.1, json!({ "names": ["run_command", "code_exec"] }));
     let description = calls[0].1["def"]["description"].as_str().unwrap();
     assert!(description.contains("30 seconds"));
-    assert!(!description.contains("cloud"));
+    assert!(description.contains("job tool"));
+    assert!(!description.contains("local project"));
     assert_eq!(
         calls[0].1["def"]["parameters"]["required"],
         json!(["command", "description"])

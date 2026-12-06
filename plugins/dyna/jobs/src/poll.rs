@@ -1,25 +1,26 @@
-use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
-#[cfg(any(feature = "native", test))]
 use dyna_session_contracts::{
-    GetNodeReq, JobCompletion, JobCompletionStatus, JobWaitTransition, METHOD_GET_NODE,
-    SESSION_TREE, SessionTreeNode,
+    DeliverReq, GetNodeReq, JobCompletion, JobCompletionStatus, JobWaitTransition, METHOD_DELIVER,
+    METHOD_GET_NODE, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::services;
 use serde_json::json;
 
-use crate::host::{Host, HostError, call_void};
+use crate::boxed_tools::StreamTerminal;
+use crate::host::{Host, HostError, call_json, call_void};
 use crate::manage::{request_stop, request_stop_if};
 use crate::manifest::{
-    GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
+    GONE_RECHECK_MS, ID, POLL_LOCAL_MS, RESULT_TAIL, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL,
+    timer_id,
 };
 use crate::run::{Launch, launch, launch_failed};
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
-    End, Job, JobState, StopNote, begin_background, finish, finish_if, get_job, list_jobs, update,
+    End, Job, JobKind, JobState, PersistedTerminal, StopNote, StreamTail, begin_background,
+    begin_boxed_background, delete_job, finish, finish_if, get_job, has_background_key,
+    has_terminal, has_wake_key, list_jobs, persist_stream_tail, read_terminal, update,
+    write_terminal_once, write_wake_key,
 };
 use crate::text::{format_duration, tail_lossy};
-#[cfg(any(feature = "native", test))]
-use crate::{host::call_json, store::delete_job};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
     let req = json!({
@@ -66,9 +67,8 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn notice_text(host: &dyn Host, job: &Job) -> String {
-    let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
-    let head = match (job.state, job.cause.as_deref(), job.exit_code) {
+fn notice_head(job: &Job, lasted: &str) -> String {
+    match (job.state, job.cause.as_deref(), job.exit_code) {
         (state, _, _) if job.stop_note.is_some() => format!(
             "job {} {}: {}. {}",
             job.id,
@@ -87,10 +87,10 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             job.id,
             job.error.as_deref().unwrap_or("the launch failed")
         ),
-        (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
         }
+        (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (_, Some("timeout"), _) => format!(
             "job {} stopped by its timeout after {lasted}: {}",
             job.id,
@@ -102,17 +102,71 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             code.unwrap_or(-1),
             job.label()
         ),
+    }
+}
+
+fn stream_notice_text(host: &dyn Host, job: &Job, lasted: &str) -> String {
+    let head = if job.state == JobState::Lost {
+        format!(
+            "job {} lost: {}. The sandbox stream disconnected before exit was confirmed; the remote script may still be running.",
+            job.id,
+            job.label()
+        )
+    } else {
+        notice_head(job, lasted)
     };
-    let Some(dir) = &job.dir else {
+    let (tail, cut) = match host
+        .boxed_runs()
+        .tail_snapshot(&job.session_id, &job.id, WAKE_TAIL + 1)
+    {
+        Some((raw, _, truncated)) => {
+            let (shown, cut) = tail_lossy(&raw, WAKE_TAIL);
+            (shown, cut || truncated)
+        }
+        None => match job.stream_tail.as_ref() {
+            Some(saved) => {
+                let (shown, cut) = tail_lossy(saved.text.as_bytes(), WAKE_TAIL);
+                (shown, cut || saved.output_truncated)
+            }
+            None => return head,
+        },
+    };
+    if tail.is_empty() {
+        return head;
+    }
+    if cut {
+        format!("{head}\n{tail}\n[output truncated; use job output to read pages]")
+    } else {
+        format!("{head}\n{tail}")
+    }
+}
+
+async fn notice_text(host: &dyn Host, job: &Job) -> String {
+    let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
+    if job.is_legacy_local() {
+        if job.state == JobState::Lost {
+            return format!(
+                "job {} lost: {}. This job predates sandbox-only execution; no host process was probed or signalled, so it may still be running.",
+                job.id,
+                job.label()
+            );
+        }
+        let head = notice_head(job, &lasted);
+        return format!("{head}\nHistorical host output is unavailable.");
+    }
+    if job.kind == JobKind::BoxedScript {
+        return stream_notice_text(host, job, &lasted);
+    }
+    let head = notice_head(job, &lasted);
+    let (Some(dir), Some(place)) = (&job.dir, job.place()) else {
         return head;
     };
-    let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
+    let raw = shell::tail(host, place, dir, WAKE_TAIL + 1).await;
     let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
     let text = format!("{head}\n{tail}\nfull output: {dir}/out");
-    #[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
     if matches!(job.state, JobState::Failed | JobState::Lost)
         && job.cause.as_deref() != Some("cancelled")
-        && let Some(kib) = shell::free_space_kib(host, job.place(), dir).await
+        && let Some(kib) = shell::free_space_kib(host, place, dir).await
     {
         return format!("{text}\nWorkspace free space: {kib} KiB");
     }
@@ -123,25 +177,33 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     let Some(fresh) = get_job(host, &job.id).await? else {
         return Ok(true);
     };
-    if fresh.woken || !fresh.wake_on_completion {
+    if fresh.kind == JobKind::BoxedScript {
+        if has_wake_key(host, &fresh.id).await?
+            || !has_background_key(host, &fresh.session_id, &fresh.id).await?
+        {
+            return Ok(true);
+        }
+    } else if fresh.woken || !fresh.wake_on_completion {
         return Ok(true);
     }
-    #[cfg(any(feature = "native", test))]
+    let is_cancelled = if fresh.kind == JobKind::BoxedScript {
+        fresh.state == JobState::Cancelled
+    } else {
+        fresh.cause.as_deref() == Some("cancelled")
+    };
     let job_completion = Some(JobCompletion {
         id: fresh.id.clone(),
-        status: if fresh.cause.as_deref() == Some("cancelled") {
+        status: if is_cancelled {
             JobCompletionStatus::Cancelled
         } else {
             JobCompletionStatus::Finished
         },
     });
-    #[cfg(any(feature = "native", test))]
-    let should_deliver = fresh.cause.as_deref() != Some("cancelled")
+    let should_deliver = fresh.kind == JobKind::BoxedScript
+        || !is_cancelled
         || host
             .job_wait(fresh.wait_event(JobWaitTransition::Cancelled))
             .await?;
-    #[cfg(not(any(feature = "native", test)))]
-    let should_deliver = fresh.state != JobState::Cancelled;
     if should_deliver {
         let req = DeliverReq {
             text: notice_text(host, &fresh).await,
@@ -149,8 +211,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
             kind: "job".to_owned(),
             wake: true,
             immediate: true,
-            dedupe_key: Some(fresh.id),
-            #[cfg(any(feature = "native", test))]
+            dedupe_key: Some(fresh.id.clone()),
             job_completion,
             ..DeliverReq::default()
         };
@@ -160,6 +221,9 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         {
             return Ok(false);
         }
+    }
+    if fresh.kind == JobKind::BoxedScript && write_wake_key(host, &fresh.id).await.is_err() {
+        return Ok(false);
     }
     update(host, &job.id, |row| (!row.woken).then(|| row.woken = true)).await?;
     Ok(true)
@@ -172,31 +236,150 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
+async fn owner_closed(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
+    let node: Result<SessionTreeNode, HostError> = call_json(
+        host,
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await;
+    match node {
+        Ok(node) => Ok(!node.active),
+        Err(error) if error.code == "session_not_found" => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    #[cfg(any(feature = "native", test))]
-    {
-        let node: Result<SessionTreeNode, HostError> = call_json(
-            host,
-            SESSION_TREE,
-            METHOD_GET_NODE,
-            &GetNodeReq {
-                session_id: job.session_id.clone(),
-            },
-        )
-        .await;
-        let closed = match node {
-            Ok(node) => !node.active,
-            Err(error) if error.code == "session_not_found" => true,
-            Err(error) => return Err(error),
-        };
-        if closed {
-            return delete_job(host, job).await;
-        }
+    if owner_closed(host, &job.session_id).await? {
+        return delete_job(host, job).await;
     }
     if job.wake_on_completion && !job.woken {
         wake_or_retry(host, job).await?;
     }
     Ok(())
+}
+
+pub(crate) async fn maybe_wake_stream(host: &dyn Host, id: &str) -> Result<(), HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(());
+    };
+    if row.state.active() {
+        return Ok(());
+    }
+    if owner_closed(host, &row.session_id).await? {
+        return delete_job(host, &row).await;
+    }
+    if has_terminal(host, id).await?
+        && has_background_key(host, &row.session_id, id).await?
+        && !has_wake_key(host, id).await?
+    {
+        wake_or_retry(host, &row).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn build_persisted_terminal(
+    tail_snapshot: Option<(Vec<u8>, u64, bool)>,
+    terminal: StreamTerminal,
+) -> PersistedTerminal {
+    let remote_truncated = matches!(
+        terminal,
+        StreamTerminal::Exit {
+            output_truncated: true,
+            ..
+        }
+    );
+    let tail = tail_snapshot.map(|(raw, abs_start, cut)| {
+        let mut lead = 0usize;
+        while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
+            lead += 1;
+        }
+        let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
+        let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
+        StreamTail {
+            text,
+            start_offset,
+            output_truncated: cut || remote_truncated,
+        }
+    });
+    PersistedTerminal { terminal, tail }
+}
+
+pub(crate) async fn persist_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    record: &PersistedTerminal,
+) -> Result<PersistedTerminal, HostError> {
+    write_terminal_once(host, id, record).await
+}
+
+pub(crate) async fn project_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    winning: &PersistedTerminal,
+) -> Result<(), HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(());
+    };
+    if row.state.active() {
+        if winning.tail.is_some() {
+            persist_stream_tail(host, id, winning.tail.clone()).await?;
+        }
+        let (state, code, cause, error) = stream_end_fields(&row, &winning.terminal);
+        let outcome = End {
+            state,
+            code,
+            cause,
+            stop_note: None,
+            ended_ms: None,
+            error,
+        };
+        let _ = finish_if(host, id, outcome, |current| current.state.active()).await?;
+    }
+    maybe_wake_stream(host, id).await
+}
+
+pub(crate) async fn settle_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    record: &PersistedTerminal,
+) -> Result<(), HostError> {
+    let winning = persist_stream_terminal(host, id, record).await?;
+    project_stream_terminal(host, id, &winning).await
+}
+
+fn stream_end_fields<'a>(
+    row: &'a Job,
+    terminal: &'a StreamTerminal,
+) -> (JobState, Option<i32>, Option<&'a str>, Option<&'a str>) {
+    match terminal {
+        StreamTerminal::Exit { code: 0, .. } => (JobState::Done, Some(0), None, None),
+        StreamTerminal::Exit { code, .. } => (JobState::Failed, Some(*code), None, None),
+        StreamTerminal::Cancelled => (JobState::Cancelled, None, Some("cancelled"), None),
+        StreamTerminal::Failed { message } => (
+            JobState::Failed,
+            None,
+            row.cause.as_deref(),
+            Some(message.as_str()),
+        ),
+        StreamTerminal::Disconnected => {
+            let cause = match row.cause.as_deref() {
+                Some("cancelled") => Some("stop_requested"),
+                other => other,
+            };
+            (JobState::Lost, None, cause, None)
+        }
+        StreamTerminal::LaunchFailed(err) => (
+            JobState::Failed,
+            None,
+            Some("launch"),
+            Some(err.message.as_str()),
+        ),
+    }
 }
 
 async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
@@ -269,6 +452,42 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     }
 }
 
+async fn poll_boxed(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    if !job.state.active() {
+        return maybe_wake_stream(host, &job.id).await;
+    }
+    if let Some(record) = read_terminal(host, &job.id).await? {
+        return settle_stream_terminal(host, &job.id, &record).await;
+    }
+    if let Some(handle) = host.boxed_runs().get(&job.session_id, &job.id) {
+        if let Some(terminal) = handle.terminal() {
+            let record =
+                build_persisted_terminal(Some(handle.tail_snapshot(RESULT_TAIL)), terminal);
+            return settle_stream_terminal(host, &job.id, &record).await;
+        }
+        if job.state == JobState::Stopping {
+            handle.cancel();
+        }
+        return Ok(());
+    }
+    if job.state.in_flight() && !has_background_key(host, &job.session_id, &job.id).await? {
+        let _ = begin_boxed_background(host, &job.id).await?;
+    }
+    let terminal = if job.dir.is_some() {
+        StreamTerminal::Disconnected
+    } else {
+        StreamTerminal::LaunchFailed(HostError::new(
+            "not_submitted",
+            "the command was not submitted to the sandbox",
+        ))
+    };
+    let record = PersistedTerminal {
+        terminal,
+        tail: None,
+    };
+    settle_stream_terminal(host, &job.id, &record).await
+}
+
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.wake_on_completion {
         return Ok(());
@@ -291,11 +510,14 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         )
         .await;
     };
+    let Some(place) = job.place() else {
+        return lost(host, job).await;
+    };
     let began_ms = host.now_ms();
-    let mut process = shell::probe(host, job.place(), dir, false).await?;
+    let mut process = shell::probe(host, place, dir, false).await?;
     if matches!(process, Process::Gone | Process::Unverified) {
         host.sleep(GONE_RECHECK_MS).await;
-        process = shell::probe(host, job.place(), dir, false).await?;
+        process = shell::probe(host, place, dir, false).await?;
     }
     match process {
         Process::Exited(info) => return ended(host, job, info).await,
@@ -318,8 +540,11 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let (lost, stop_note) = if let Some(dir) = &job.dir {
+        let Some(place) = job.place() else {
+            return settle_stopping(host, job, true, None).await;
+        };
         let began_ms = host.now_ms();
-        match shell::probe(host, job.place(), dir, true).await? {
+        match shell::probe(host, place, dir, true).await? {
             Process::Gone | Process::Exited(_) => (false, None),
             Process::Unverified => (false, Some(StopNote::GroupUnverified)),
             Process::Pending if job.launch_expired(began_ms) => (true, None),
@@ -331,6 +556,15 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     } else {
         (false, None)
     };
+    settle_stopping(host, job, lost, stop_note).await
+}
+
+async fn settle_stopping(
+    host: &dyn Host,
+    job: &Job,
+    lost: bool,
+    stop_note: Option<StopNote>,
+) -> Result<(), HostError> {
     let state = if lost {
         JobState::Lost
     } else if job.cause.as_deref() == Some("cancelled") {
@@ -360,6 +594,9 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
     let Some(job) = get_job(host, id).await? else {
         return Ok(());
     };
+    if job.kind == JobKind::BoxedScript {
+        return poll_boxed(host, &job).await;
+    }
     match job.state {
         JobState::Launching | JobState::Running => poll_running(host, &job).await,
         JobState::Stopping => poll_stopping(host, &job).await,
@@ -369,6 +606,10 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
+        if job.kind == JobKind::BoxedScript {
+            schedule(host, &job.id, 0).await;
+            continue;
+        }
         if job.state.in_flight() {
             let _ = begin_background(host, &job.id).await;
             if update(host, &job.id, |row| row.launch.take().map(|_| ()))

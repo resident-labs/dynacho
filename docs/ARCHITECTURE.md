@@ -20,7 +20,6 @@ dynacho/
 │   ├── dyna-room/
 │   ├── dyna-session-contracts/
 │   ├── dyna-ui-nodes/
-│   ├── sandbox-binding/       # Shared runtime registry lookup
 │   └── sandbox-codemode/
 └── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
     ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
@@ -43,8 +42,7 @@ dynacho/
     │   └── office-preview/
     ├── machines/
     │   ├── runtime-boat/
-    │   ├── runtime-incus/
-    │   └── sandbox-router/
+    │   └── runtime-incus/
     ├── prompts/
     │   ├── agents-md/
     │   └── prompt-diff/
@@ -73,7 +71,7 @@ dynacho/
 
 `dyna.home`, `dyna.ui`, and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 
-Before loading Dyna plugins, `dynacho-host` unloads `nacho.orchestration`, `nacho.swarm`, `nacho.plugin-devtools`, `nacho.ui.sidebar`, `nacho.ui.conversation`, and `nacho.ui.workbench`. Agents coordinate through rooms' `session` tool, and there is no stock conversation fallback.
+Before loading Dyna plugins, `dynacho-host` unloads `nacho.compute.local`, `nacho.orchestration`, `nacho.swarm`, `nacho.plugin-devtools`, `nacho.ui.sidebar`, `nacho.ui.conversation`, and `nacho.ui.workbench`. `nacho.compute.registry` stays mounted so sessions route compute through `service.compute` and fail closed without a remote compute provider. Agents coordinate through rooms' `session` tool, and there is no stock conversation fallback.
 
 The same boot step unloads `nacho.providers` and all eight stock provider adapters (Anthropic, DeepSeek, OpenAI, OpenRouter, Gemini, Ollama, Alibaba Token Plan, and OpenCode Go), along with `nacho.plugin-repos` and `nacho.host.browser-auth`. Local WASM loading is separate from the stock plugin repository.
 

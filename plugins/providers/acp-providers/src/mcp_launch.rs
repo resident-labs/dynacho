@@ -32,10 +32,7 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
     });
     let payload = json!({ "session_id": session_id, "servers": local.as_slice() });
     let (mut servers, excluded_tools) = if let Some(tool) = direct_tool {
-        let local = local
-            .as_ref()
-            .filter(|_| state.boxed_mcp_base_url.is_some())
-            .ok_or_else(bridge_unavailable)?;
+        let local = local.as_ref().ok_or_else(bridge_unavailable)?;
         let excluded = narrow_exclusions(host, (session_id, tool), payload, local).await?;
         (vec![local.clone()], excluded)
     } else {

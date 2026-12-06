@@ -5,28 +5,23 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 base64 = { workspace = true }
 dyna-session-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
-sandbox-binding = { workspace = true, optional = true }
 sandbox-codemode = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-nacho-sdk = { workspace = true }
-
 [features]
 default = []
-native = ["dep:nacho-kernel", "dep:sandbox-binding", "dep:sandbox-codemode", "dep:tokio"]
+native = ["dep:nacho-kernel", "dep:sandbox-codemode", "dep:tokio"]
 
 [dev-dependencies]
-sandbox-binding = { workspace = true }
 sandbox-codemode = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

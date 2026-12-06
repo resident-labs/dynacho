@@ -74,7 +74,7 @@ async fn the_command_is_written_as_base64_and_started_detached_in_the_project() 
     host.finish_on_start(0, "");
     tool((&state, &host), "s1", "run_command", echo("echo 'hi'")).await;
     let start = host.shells()[0].clone();
-    assert_eq!(host.cwds()[0], "/work");
+    assert_eq!(host.cwds()[0], "");
     assert!(start.contains("printf %s ZWNobyAnaGkn | base64 -d >\"$d/cmd.sh\""));
     assert!(start.contains("setsid sh -c '"));
     assert!(start.contains("mv \"$d/pid.tmp\" \"$d/pid\""));
@@ -149,11 +149,13 @@ async fn only_the_last_20_finished_rows_are_kept() {
 }
 
 #[tokio::test]
-async fn a_session_without_a_project_gets_an_error_and_nothing_starts() {
+async fn a_session_without_compute_gets_an_error_and_nothing_starts() {
     let (state, host) = rig();
-    host.set_project(None);
+    host.clear_sandbox();
     let res = tool((&state, &host), "s1", "run_command", echo("ls")).await;
     assert!(!res.ok);
-    assert_eq!(res.summary, "error [no_project]");
+    assert_eq!(res.summary, "error [compute_unavailable]");
+    assert!(res.backend_used.is_none());
     assert!(host.shells().is_empty());
+    host.assert_zero_legacy_calls();
 }

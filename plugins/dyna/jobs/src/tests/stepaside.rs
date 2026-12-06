@@ -13,57 +13,6 @@ fn text(who: &str, id: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_slice_cancelled_by_stop_kills_the_job_and_sends_no_wake() {
-    let (state, host) = rig();
-    host.cancel_slices(1);
-    let res = tool((&state, &host), "s1", "run_command", args()).await;
-    assert!(!res.ok);
-    assert_eq!(res.output, "Command cancelled.");
-    let id = host.started()[0].clone();
-    assert_eq!(host.row(&id)["state"], "stopping");
-    assert!(host.kills().is_empty());
-    for _ in 0..2 {
-        crate::api::on_event(
-            host.as_ref(),
-            crate::manifest::TOPIC_POLL,
-            json!({ "job_id": id }),
-        )
-        .await;
-    }
-    assert_eq!(host.kills(), [host.pgid(&id)]);
-    assert_eq!(host.row(&id)["state"], "cancelled");
-    assert!(host.notices().is_empty());
-    assert!(host.activity_calls().is_empty());
-}
-
-#[tokio::test]
-async fn the_wait_runs_in_two_second_slices_that_carry_the_session_id() {
-    let (state, host) = rig();
-    tool((&state, &host), "s1", "run_command", args()).await;
-    let id = host.started()[0].clone();
-    let shells = host.shells();
-    let sessions = host.sessions();
-    let slices: Vec<usize> = (0..shells.len())
-        .filter(|at| shells[*at].starts_with("timeout "))
-        .collect();
-    assert_eq!(slices.len(), 15);
-    let first = &shells[slices[0]];
-    assert!(first.starts_with("timeout 2 sh -c "));
-    assert!(first.contains(&format!(" sh '/tmp/dyna-jobs/{id}/exit' && cat ")));
-    assert!(
-        slices
-            .iter()
-            .all(|at| sessions[*at].as_deref() == Some("s1"))
-    );
-    assert!(sessions[0].is_none());
-    assert_eq!(host.interrupt_calls().len(), 16);
-    assert_eq!(
-        host.interrupt_calls()[0],
-        json!({ "session_id": "s1", "since_ms": 1_000_000 })
-    );
-}
-
-#[tokio::test]
 async fn a_message_from_the_owner_a_parent_or_an_ancestor_moves_the_job_at_once() {
     let cases = ["The owner", "Your parent lead", "root, above you,"];
     for who in cases {
@@ -97,12 +46,11 @@ async fn without_a_message_the_wait_lasts_the_full_30_seconds() {
 }
 
 #[tokio::test]
-async fn a_background_job_is_not_touched_by_a_later_stop_or_message() {
+async fn a_background_job_is_not_touched_by_a_later_message() {
     let (state, host) = rig();
     tool((&state, &host), "s1", "run_command", args()).await;
     let first = host.started()[0].clone();
     host.interrupt_after_launch("The owner");
-    host.cancel_slices(1);
     let second = tool((&state, &host), "s1", "run_command", args()).await;
     assert!(second.output.contains("sent you a message"));
     assert_eq!(host.row(&first)["state"], "running");
@@ -128,7 +76,11 @@ async fn one_message_backgrounds_the_running_call_and_later_calls_run_normally()
             "{}",
             later.output
         );
-        assert!(!later.output.contains("sent you a message"), "{}", later.output);
+        assert!(
+            !later.output.contains("sent you a message"),
+            "{}",
+            later.output
+        );
     }
 }
 
@@ -157,33 +109,25 @@ async fn both_running_calls_step_aside_when_one_message_arrives() {
     for id in &started {
         assert_eq!(host.row(id)["background"], true, "{id}");
     }
-    assert!(first.output.contains("The owner sent you a message"), "{}", first.output);
-    assert!(second.output.contains("The owner sent you a message"), "{}", second.output);
+    assert!(
+        first.output.contains("The owner sent you a message"),
+        "{}",
+        first.output
+    );
+    assert!(
+        second.output.contains("The owner sent you a message"),
+        "{}",
+        second.output
+    );
 }
 
 #[tokio::test]
-async fn a_short_timeout_shortens_the_last_slice() {
-    let (state, host) = rig();
-    let short = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 5000 });
-    tool((&state, &host), "s1", "run_command", short).await;
-    let slices: Vec<String> = host
-        .shells()
-        .into_iter()
-        .filter(|c| c.starts_with("timeout "))
-        .collect();
-    let secs: Vec<&str> = slices.iter().map(|c| &c[8..9]).collect();
-    assert_eq!(secs, ["2", "2", "1"]);
-}
-
-#[tokio::test]
-async fn a_completed_foreground_slice_returns_exit_and_output_in_one_call() {
+async fn a_completed_foreground_launch_returns_exit_and_output_inline() {
     let (state, host) = rig();
     host.finish_on_start(0, "hi");
     let result = tool((&state, &host), "s1", "run_command", args()).await;
     assert_eq!(result.exit_code, Some(0));
     assert_eq!(result.output, "hi");
-    let calls = host.shells();
-    assert_eq!(calls.len(), 2);
-    assert!(calls[1].contains(" && cat "));
-    assert!(calls[1].contains(" && tail -c "));
+    assert_eq!(result.backend_used.as_deref(), Some("sandbox"));
+    assert_eq!(host.shells().len(), 1);
 }

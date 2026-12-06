@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 
 use dyna_accounts_contracts::NativeSessionOwner;
 
-use crate::boxed_mcp::{BoxedRuns, Grant, IssueReq};
 use crate::host::HostError;
 use crate::tool_telemetry::ToolTelemetry;
 use crate::vendor::AcpVendor;
@@ -25,23 +24,9 @@ pub(crate) struct SessionMcpAuth {
 #[derive(Default)]
 pub(crate) struct McpRegistry {
     sessions: RwLock<HashMap<String, SessionMcpAuth>>,
-    pub(crate) boxed: BoxedRuns,
 }
 
 impl McpRegistry {
-    pub(crate) fn boxed_tool_exclusions(&self, session_id: &str) -> Vec<String> {
-        self.sessions
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .get(session_id)
-            .map_or_else(Vec::new, |auth| auth.excluded_tools.clone())
-    }
-
-    pub(crate) fn issue_boxed(&self, base_url: &str, input: IssueReq) -> Result<Grant, HostError> {
-        let _sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
-        self.boxed.issue(base_url, input)
-    }
-
     #[cfg(test)]
     pub(crate) fn insert(&self, session_id: String, auth: SessionMcpAuth) {
         self.sessions
@@ -53,7 +38,6 @@ impl McpRegistry {
     pub(crate) fn remove(&self, session_id: &str) {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
         sessions.remove(session_id);
-        self.boxed.revoke_session(session_id);
     }
 
     pub(crate) fn reuse_exclusions(

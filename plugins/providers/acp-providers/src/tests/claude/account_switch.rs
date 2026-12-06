@@ -63,10 +63,6 @@ fn assert_fresh_launch(log: &FakeClaudeLog, count: usize) {
 #[tokio::test]
 async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() {
     let host = FakeHost::new();
-    host.thread_sandboxes
-        .lock()
-        .unwrap()
-        .insert(SESSION.to_owned(), "fake-sandbox".to_owned());
     let log = Arc::new(FakeClaudeLog::default());
     let (state, dir) = claude_test_state("claude-switch", Arc::clone(&log));
     turn_for(&state, &host, "a", "original work").await.unwrap();

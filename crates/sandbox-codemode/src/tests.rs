@@ -1,61 +1,51 @@
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{BOXED_TOOLS_BOOTSTRAP, node_source_with_tools};
-
-fn fixture_dir(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("boxed-{label}-{}", std::process::id()))
-}
-
-fn bootstrap(dir: &Path, lifetime_ms: u128) -> (String, String) {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    let output = Command::new("node")
-        .args(["-e", BOXED_TOOLS_BOOTSTRAP])
-        .arg(dir)
-        .arg((now + lifetime_ms).to_string())
-        .arg(lifetime_ms.to_string())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(output.stderr.is_empty());
-    let reply = String::from_utf8(output.stdout).unwrap();
-    let (socket, digest) = reply.split_once(' ').unwrap();
-    assert_eq!(digest.len(), 64);
-    assert!(digest.bytes().all(|ch| ch.is_ascii_hexdigit()));
-    assert!(dir.join(socket).exists());
-    (socket.to_owned(), digest.to_owned())
-}
-
-fn script(dir: &Path, socket: &str, source: impl AsRef<std::ffi::OsStr>) -> Output {
-    Command::new("node")
-        .arg("-e")
-        .arg(source)
-        .env(
-            "DYNA_BOXED_TOOLS_URL",
-            "http://box-fixture.invalid/mcp/boxed/s1/run1",
-        )
-        .env("DYNA_BOXED_TOOLS_SOCKET", socket)
-        .env("d", dir)
-        .output()
-        .unwrap()
-}
+use crate::node_source_with_tools;
 
 mod discovery;
 
-fn mocked_script(label: &str, mock: &str, code: &str) -> Vec<u8> {
-    let dir = fixture_dir(label);
-    let (socket, _) = bootstrap(&dir, 10_000);
-    let output = script(
-        &dir,
-        &socket,
-        format!("{mock}{}", node_source_with_tools(code)),
-    );
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    std::fs::remove_dir(dir).unwrap();
+fn run_with_fd_handler(handler_js: &str, code: &str) -> Output {
+    let child_source = node_source_with_tools(code);
+    let harness = r#"
+const { spawn } = require('node:child_process');
+const handler = new Function('req', process.argv[1]);
+const childSource = process.argv[2];
+const child = spawn(process.execPath, ['-e', childSource], {
+  stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  env: { ...process.env, NACHO_TOOL_FD: '3' },
+});
+const ipc = child.stdio[3];
+ipc.setEncoding('utf8');
+let buf = '';
+ipc.on('data', (chunk) => {
+  buf += chunk;
+  for (;;) {
+    const nl = buf.indexOf('\n');
+    if (nl === -1) break;
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const req = JSON.parse(line);
+    const reply = handler(req);
+    if (reply === '__CLOSE__') {
+      ipc.end();
+      continue;
+    }
+    ipc.write(JSON.stringify({ id: req.id, ...reply }) + '\n');
+  }
+});
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+child.on('exit', (code) => process.exit(code ?? 1));
+"#;
+    Command::new("node")
+        .args(["-e", harness, handler_js, &child_source])
+        .output()
+        .unwrap()
+}
+
+pub(super) fn mocked_script(handler_js: &str, code: &str) -> Vec<u8> {
+    let output = run_with_fd_handler(handler_js, code);
     assert!(
         output.status.success(),
         "{}",
@@ -66,28 +56,23 @@ fn mocked_script(label: &str, mock: &str, code: &str) -> Vec<u8> {
 }
 
 #[test]
-fn boxed_script_calls_tools_and_gets_structured_failures() {
-    let mock = r#"
+fn boxed_script_calls_tools_over_nacho_tool_fd_and_gets_structured_failures() {
+    let handler = r#"
 const assert = require('node:assert/strict');
-globalThis.fetch = async (url, options) => {
-  assert.equal(url, 'http://box-fixture.invalid/mcp/boxed/s1/run1');
-  assert.match(options.headers.Authorization, /^Bearer [a-f0-9]{64}$/);
-  assert.equal(options.redirect, 'error');
-  const { method, params } = JSON.parse(options.body);
-  assert.equal(method, 'tools/call');
-  assert.deepEqual(params.arguments, { path: 'README.md' });
-  const payload = {
-    read_file: { result: { ok: true, summary: 'Read 5 bytes', output: 'hello' } },
-    run_command: { result: { ok: false, exit_code: 7, output: 'failed' } },
-    search: { result: { ok: true, output: 'registered search tool' } },
-    then: { result: { ok: true, output: 'registered then tool' } },
-    code_exec: { error: { message: 'Recursive scripts are not allowed', data: { code: 'tool_excluded' } } },
-  }[params.name];
-  return { ok: true, json: async () => payload };
-};
+assert.equal(req.type, 'tool_req');
+assert.equal(req.method, 'tools/call');
+assert.deepEqual(req.params.arguments, { path: 'README.md' });
+return {
+  read_file: { result: { ok: true, summary: 'Read 5 bytes', output: 'hello' } },
+  run_command: { result: { ok: false, exit_code: 7, output: 'failed' } },
+  search: { result: { ok: true, output: 'registered search tool' } },
+  then: { result: { ok: true, output: 'registered then tool' } },
+  code_exec: { error: { code: 'tool_excluded', message: 'Recursive scripts are not allowed' } },
+}[req.params.name];
 "#;
     let code = r#"
 const assert = require('node:assert/strict');
+assert.equal(process.env.NACHO_TOOL_FD, undefined);
 assert.equal(process.env.DYNA_BOXED_TOOLS_URL, undefined);
 assert.equal(process.env.DYNA_BOXED_TOOLS_BEARER, undefined);
 assert.equal(process.env.DYNA_BOXED_TOOLS_SOCKET, undefined);
@@ -100,74 +85,62 @@ assert.deepEqual(await tools.code_exec({ path: 'README.md' }), {
 });
 return 'done';
 "#;
-    assert_eq!(mocked_script("call", mock, code), b"done\n");
+    assert_eq!(mocked_script(handler, code), b"done\n");
 }
 
 #[test]
-fn boxed_script_consumes_credential_before_a_syntax_failure() {
-    let dir = fixture_dir("syntax");
-    let (socket, _) = bootstrap(&dir, 10_000);
-    let output = script(&dir, &socket, node_source_with_tools("return ("));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    std::fs::remove_dir(dir).unwrap();
+fn boxed_script_polls_requests_status_over_nacho_tool_fd() {
+    let handler = r#"
+globalThis.__polls = (globalThis.__polls || 0) + 1;
+if (req.method === 'requests/status' && req.params.id === 'req-1') {
+  return { result: { state: 'allowed', result: { ok: true } } };
+}
+return { error: { code: 'unexpected', message: 'unexpected method' } };
+"#;
+    let code = r#"
+const assert = require('node:assert/strict');
+const status = await tools.waitForRequest('req-1');
+assert.deepEqual(status, { state: 'allowed', result: { ok: true } });
+return 'ok';
+"#;
+    assert_eq!(mocked_script(handler, code), b"ok\n");
+}
+
+#[test]
+fn boxed_script_without_nacho_tool_fd_returns_unavailable() {
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(node_source_with_tools(
+            "return await tools.post({ text: 'hi' });",
+        ))
+        .env_remove("NACHO_TOOL_FD")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("boxed_tools_unavailable"), "{stdout}");
+}
+
+#[test]
+fn boxed_script_reports_stream_closed_when_fd_closes_mid_call() {
+    let handler = "return '__CLOSE__';";
+    let code = r#"
+const assert = require('node:assert/strict');
+const res = await tools.post({ text: 'hi' });
+assert.equal(res.ok, false);
+assert.equal(res.code, 'sandbox_stream_closed');
+return 'closed';
+"#;
+    assert_eq!(mocked_script(handler, code), b"closed\n");
+}
+
+#[test]
+fn boxed_script_reports_syntax_error_cleanly() {
+    let output = run_with_fd_handler("return { result: {} };", "return (");
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("SyntaxError"));
-}
-
-#[test]
-fn abandoned_bootstrap_does_not_block_a_second_attempt_in_the_same_directory() {
-    let dir = fixture_dir("abandoned");
-    let (abandoned, abandoned_digest) = bootstrap(&dir, 4_000);
-    let (resumed, resumed_digest) = bootstrap(&dir, 10_000);
-    assert_ne!(abandoned, resumed);
-    assert_ne!(abandoned_digest, resumed_digest);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-
-    let mock = format!(
-        r#"
-const assert = require('node:assert/strict');
-const {{ createHash }} = require('node:crypto');
-globalThis.fetch = async (_, {{ headers }}) => {{
-  const bearer = headers.Authorization.split(' ')[1];
-  assert.equal(createHash('sha256').update(bearer).digest('hex'), '{resumed_digest}');
-  return {{ ok: true, json: async () => ({{ result: {{ ok: true }} }}) }};
-}};
-"#
-    );
-    let output = script(
-        &dir,
-        &resumed,
-        format!(
-            "{mock}{}",
-            node_source_with_tools("return (await tools.history({})).ok;")
-        ),
-    );
-    assert!(output.status.success());
-    assert_eq!(output.stdout, b"true\n");
-    assert!(!dir.join(&resumed).exists());
-    assert!(dir.join(&abandoned).exists());
-
-    let output = script(
-        &dir,
-        &abandoned,
-        r#"
-const fs = require('node:fs');
-const { dirname, join } = require('node:path');
-const dir = process.env.d;
-const watcher = fs.watch(dirname(dir), done, { persistent: false });
-const timeout = setTimeout(() => { watcher.close(); process.exitCode = 1; }, 8000);
-function done() {
-  if (fs.existsSync(join(dir, process.env.DYNA_BOXED_TOOLS_SOCKET))) return;
-  clearTimeout(timeout);
-  watcher.close();
-}
-done();
-"#,
-    );
-    assert!(output.status.success());
-    assert!(!dir.join(abandoned).exists());
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        assert_eq!(entries.count(), 0);
-        let _ = std::fs::remove_dir(dir);
-    }
 }

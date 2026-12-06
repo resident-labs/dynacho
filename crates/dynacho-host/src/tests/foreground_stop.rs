@@ -6,11 +6,11 @@ use std::time::Duration;
 use dyna_jobs::manifest::{NAMESPACE, TOPIC_POLL, job_key};
 use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 use nacho_contracts::agent::{LoopPhase, TurnRes};
-use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq,
-    SandboxEnsureRes,
+use nacho_contracts::compute::{
+    ComputeCapacityRes, ComputeCapability, ComputeEnsureReq, ComputeEnsureRes, ComputeProvider,
+    ComputeTier, ProviderAdmission, RegisterComputeProviderReq,
 };
+use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
 use nacho_contracts::services;
 use nacho_contracts::session::GetEventsRes;
 use nacho_contracts::storage::KvGetRes;
@@ -152,18 +152,30 @@ impl PluginInstance for StopFixture {
                         usage: None,
                     })
                 }
-                (SANDBOX, METHOD_SANDBOX_LIST_TOOLS) => Payload::json(&json!({ "tools": [] })),
-                (SANDBOX, METHOD_SANDBOX_ENSURE) => {
-                    let req: SandboxEnsureReq = input.parse_json()?;
-                    Payload::json(&SandboxEnsureRes {
+                (SANDBOX, "capacity") => Payload::json(&ComputeCapacityRes {
+                    admission: ProviderAdmission::Open,
+                    available_slots: Some(4),
+                    active_sessions: 0,
+                }),
+                (SANDBOX, "ensure") => {
+                    let req: ComputeEnsureReq = input.parse_json()?;
+                    Payload::json(&ComputeEnsureRes {
                         session_id: req.session_id,
-                        runtime_id: RUNTIME.to_owned(),
-                        ready: true,
-                        instance_id: None,
+                        provider_id: RUNTIME.to_owned(),
+                        service: SANDBOX.to_owned(),
+                        tier: ComputeTier::Container,
+                        generation: Some("gen-stop".to_owned()),
+                        workspace_id: Some("ws-stop".to_owned()),
+                        capabilities: vec![
+                            ComputeCapability::WorkspaceFiles,
+                            ComputeCapability::Shell,
+                            ComputeCapability::CodeExec,
+                            ComputeCapability::ExecStream,
+                        ],
                         detail: None,
                     })
                 }
-                (SANDBOX, METHOD_SANDBOX_INVOKE_TOOL) => self.shell(input.parse_json()?).await,
+                (SANDBOX, "invoke_tool") => self.shell(input.parse_json()?).await,
                 _ => panic!("unexpected fixture call {service}/{method}"),
             }
         })
@@ -198,16 +210,42 @@ async fn call<T: DeserializeOwned>(kernel: &Kernel, service: &str, method: &str,
         .unwrap_or_else(|err| panic!("{service}/{method} response: {err}"))
 }
 
+fn test_sandbox_provider() -> ComputeProvider {
+    ComputeProvider {
+        id: RUNTIME.to_owned(),
+        plugin_id: MOCK_ID.to_owned(),
+        service: SANDBOX.to_owned(),
+        label: "Test sandbox".to_owned(),
+        description: "Held sandbox".to_owned(),
+        tier: ComputeTier::Container,
+        priority: 100,
+        admission: ProviderAdmission::Open,
+        capabilities: vec![
+            ComputeCapability::WorkspaceFiles,
+            ComputeCapability::Shell,
+            ComputeCapability::CodeExec,
+            ComputeCapability::ExecStream,
+        ],
+        container_capabilities: None,
+        status_detail: None,
+    }
+}
+
 async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
     let kernel = &host.kernel;
     kernel
         .register_plugin(fixture, Payload::empty())
         .await
         .unwrap();
-    let _: Value = call(kernel, services::RUNTIMES, "register", json!({
-        "target": { "id": RUNTIME, "plugin_id": MOCK_ID, "service": SANDBOX,
-            "label": "Test sandbox", "icon": "", "description": "Held sandbox", "readiness": "ready" }
-    })).await;
+    let _: Value = call(
+        kernel,
+        services::COMPUTE,
+        "register",
+        json!(RegisterComputeProviderReq {
+            provider: test_sandbox_provider(),
+        }),
+    )
+    .await;
     kernel
         .call_service(
             dyna_accounts_contracts::ACCOUNTS_SERVICE,
@@ -233,7 +271,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
         kernel,
         ROOMS,
         "create_room",
-        json!({ "id": ROOM, "name": ROOM, "root_profile": "mock", "runtime": RUNTIME }),
+        json!({ "id": ROOM, "name": ROOM, "root_profile": "mock" }),
     )
     .await;
     room["root_session"]["id"].as_str().unwrap().to_owned()

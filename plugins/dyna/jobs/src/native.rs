@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_session_contracts::{
-    CodemodeAdmission, JobWait, TOPIC_CODEMODE_ADMISSION, TOPIC_JOB_WAIT, TOPIC_TOOL_DECLARATIONS,
-    ToolDeclarations,
+    CodemodeAdmission, JobWait, PendingBackgroundJobs, TOPIC_CODEMODE_ADMISSION, TOPIC_JOB_WAIT,
+    TOPIC_PENDING_BACKGROUND_JOBS, TOPIC_TOOL_DECLARATIONS, ToolDeclarations,
 };
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use nacho_kernel::{
@@ -11,6 +11,7 @@ use nacho_kernel::{
 };
 use serde_json::Value;
 
+use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED, VERSION};
 use crate::state::JobsState;
@@ -21,6 +22,8 @@ pub struct DynaJobsNativePlugin {
     ctx: Mutex<Option<Context>>,
     state: JobsState,
     gate: Arc<Gate>,
+    boxed_runs: Arc<BoxedRuns>,
+    boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
 impl DynaJobsNativePlugin {
@@ -29,6 +32,15 @@ impl DynaJobsNativePlugin {
             ctx: Mutex::new(None),
             state: JobsState::new(),
             gate: Arc::new(Gate::default()),
+            boxed_runs: Arc::new(BoxedRuns::default()),
+            boxed_transport: None,
+        }
+    }
+
+    pub fn with_boxed_transport(transport: Arc<dyn BoxedStreamTransport>) -> Self {
+        Self {
+            boxed_transport: Some(transport),
+            ..Self::new()
         }
     }
 
@@ -44,6 +56,8 @@ impl DynaJobsNativePlugin {
         ContextHost {
             ctx,
             gate: Arc::clone(&self.gate),
+            boxed_runs: Arc::clone(&self.boxed_runs),
+            boxed_transport: self.boxed_transport.clone(),
         }
     }
 }
@@ -54,12 +68,19 @@ impl Default for DynaJobsNativePlugin {
     }
 }
 
+#[derive(Clone)]
 struct ContextHost {
     ctx: Context,
     gate: Arc<Gate>,
+    boxed_runs: Arc<BoxedRuns>,
+    boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
 impl Host for ContextHost {
+    fn clone_host(&self) -> Arc<dyn Host> {
+        Arc::new(self.clone())
+    }
+
     fn gate(&self) -> &Gate {
         &self.gate
     }
@@ -81,6 +102,15 @@ impl Host for ContextHost {
         })
     }
 
+    fn emit<'a>(&'a self, topic: &'a str, payload: Value) -> HostFuture<'a, Result<Value, HostError>> {
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let payload = Payload::json(&payload).map_err(host_error)?;
+            let response = ctx.emit(topic, payload).await.map_err(host_error)?;
+            response_json(&response)
+        })
+    }
+
     fn job_wait(&self, event: JobWait) -> HostFuture<'_, Result<bool, HostError>> {
         Box::pin(async move {
             let payload = Payload::json(&event).map_err(host_error)?;
@@ -95,6 +125,14 @@ impl Host for ContextHost {
             let wait: JobWait = response.parse_json().map_err(host_error)?;
             Ok(wait.waiting)
         })
+    }
+
+    fn boxed_transport(&self) -> Option<Arc<dyn BoxedStreamTransport>> {
+        self.boxed_transport.clone()
+    }
+
+    fn boxed_runs(&self) -> &BoxedRuns {
+        &self.boxed_runs
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {
@@ -124,6 +162,7 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.subscribe(AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.intercept(TOPIC_TOOL_DECLARATIONS, 0)?;
             let _ = ctx.intercept(TOPIC_CODEMODE_ADMISSION, 0)?;
+            let _ = ctx.intercept(TOPIC_PENDING_BACKGROUND_JOBS, 0)?;
             let host = self.host(ctx.clone());
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             tools::mounted(&host).await;
@@ -172,9 +211,24 @@ impl PluginInstance for DynaJobsNativePlugin {
             };
             let host = self.host(ctx);
             match topic {
-                TOPIC_CODEMODE_ADMISSION if crate::boxed_tools::available(&host).await => {
+                TOPIC_CODEMODE_ADMISSION if crate::boxed_tools::available(&host) => {
                     let mut payload: CodemodeAdmission = data.parse_json()?;
-                    payload.direct_tool = Some(crate::code::CODE_EXEC.to_owned());
+                    if crate::sandbox::has_boxed_capabilities(&host, &payload.session_id)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        payload.direct_tool = Some(crate::code::CODE_EXEC.to_owned());
+                        Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
+                    } else {
+                        Ok(InterceptOutcome::Pass(data))
+                    }
+                }
+                TOPIC_PENDING_BACKGROUND_JOBS => {
+                    let mut payload: PendingBackgroundJobs = data.parse_json()?;
+                    let count = crate::store::pending_background_count(&host, &payload.session_id)
+                        .await
+                        .map_err(kernel_error)?;
+                    payload.count = u32::try_from(count).unwrap_or(u32::MAX);
                     Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
                 }
                 TOPIC_TOOL_DECLARATIONS => {

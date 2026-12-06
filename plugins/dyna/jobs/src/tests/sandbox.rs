@@ -101,7 +101,6 @@ async fn missing_or_malformed_sandbox_completion_uses_the_wait_without_relaunch(
 #[tokio::test]
 async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
     let (state, host) = rig();
-    host.set_project(None);
     host.set_sandbox("router");
     let before = host.now_ms();
     let result = tool(
@@ -399,7 +398,7 @@ async fn a_sandbox_job_that_exits_during_the_fallback_wait_returns_inline() {
 async fn inline_collect_and_legacy_fallback_use_the_remaining_foreground_budget() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next(nacho_contracts::runtime::METHOD_SANDBOX_ENSURE);
+    let pause = host.pause_next("ensure");
     let run = tool(
         (&state, &host),
         "s1",
@@ -435,26 +434,6 @@ async fn a_raw_sandbox_wait_error_hands_off_without_another_wait() {
     assert!(result.output.contains("moved to the background"));
     assert_eq!(host.sandbox_calls().len(), 2);
     assert_eq!(host.row(&host.started()[0])["state"], "running");
-}
-
-#[tokio::test]
-async fn a_non_timeout_sandbox_wait_exit_hands_off_without_stopping_the_job() {
-    let (state, host) = rig();
-    host.set_sandbox("box-a");
-    host.cancel_slices(1);
-    let before = host.now_ms();
-    let result = tool(
-        (&state, &host),
-        "s1",
-        "run_command",
-        json!({ "command": "sleep 90", "timeout_ms": 5000 }),
-    )
-    .await;
-    assert_eq!(host.now_ms(), before);
-    assert!(result.output.contains("moved to the background"));
-    assert_eq!(host.sandbox_calls().len(), 2);
-    assert_eq!(host.row(&host.started()[0])["state"], "running");
-    assert!(host.kills().is_empty());
 }
 
 #[tokio::test]
@@ -663,4 +642,55 @@ async fn a_definite_sandbox_refusal_fails_immediately_without_a_timer() {
     assert!(host.timers().is_empty());
     assert!(host.kills().is_empty());
     assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn housekeeping_commands_omit_cwd_while_user_launch_keeps_explicit_cwd() {
+    let (state, host) = rig();
+    host.set_sandbox("router");
+    let launched = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90", "cwd": "/work/repo" }),
+    )
+    .await;
+    assert!(launched.ok);
+    let id = host.started()[0].clone();
+    host.write_out(&id, "still running\n");
+
+    let output = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(output.ok);
+
+    poll(host.as_ref(), &id).await;
+
+    let stopped = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "cancel", "id": id }),
+    )
+    .await;
+    assert!(stopped.ok);
+    poll(host.as_ref(), &id).await;
+
+    let calls = host.sandbox_exec_args();
+    assert!(
+        calls.len() >= 5,
+        "expected launch + wait + output + probe + stop, got {}",
+        calls.len()
+    );
+    assert_eq!(calls[0]["cwd"], "/work/repo");
+    for (idx, arguments) in calls.iter().enumerate().skip(1) {
+        assert!(
+            arguments.get("cwd").is_none(),
+            "housekeeping call #{idx} unexpectedly sent cwd: {arguments}"
+        );
+    }
 }

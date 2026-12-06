@@ -36,7 +36,6 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     action: WakeAction,
-    has_box: bool,
 ) -> PreparedTurn {
     match action {
         WakeAction::Start {
@@ -57,7 +56,6 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
                     images,
                     attachments,
                     step_budget,
-                    has_box,
                     provenance,
                 },
             )
@@ -89,11 +87,12 @@ impl PreparedTurn {
             let req = ResumeReq {
                 session_id: session_id.to_owned(),
                 step_budget: self.step_budget,
+                expected_runtime_id: None,
             };
-            return execute_resume_turn(host, &req).await;
+            return execute_resume_turn(host, req).await;
         };
         let (request, expected) = request?;
-        let result = execute_run_turn(host, &request).await;
+        let result = execute_run_turn(host, request).await;
         let _ = handoff_log::reconcile(host, session_id).await;
         if let Some(expected) = expected {
             input_provenance::record_if_matched(host, session_id, &expected).await;
@@ -107,7 +106,6 @@ struct TurnInput {
     images: Vec<ImageAttachment>,
     attachments: Vec<AttachmentRef>,
     step_budget: Option<u32>,
-    has_box: bool,
     provenance: Option<InitialProvenance>,
 }
 
@@ -118,11 +116,7 @@ async fn prepare_input<H: Host + ?Sized>(
     input: TurnInput,
 ) -> Result<(RunTurnReq, Option<ExpectedInput>), HostError> {
     handoff_log::reconcile(host, session_id).await?;
-    let mut model = profile::turn_model(host, session_id).await?;
-    if let Some(binding) = model.api_binding.as_mut() {
-        binding.codemode_only &= input.has_box;
-    }
-    model.acp_codemode_only &= input.has_box;
+    let model = profile::turn_model(host, session_id).await?;
     let mut request = RunTurnReq {
         session_id: session_id.to_owned(),
         prompt: input.prompt,
@@ -133,6 +127,7 @@ async fn prepare_input<H: Host + ?Sized>(
         step_budget: input.step_budget,
         supports_vision: model.supports_vision,
         context_window: model.context_window,
+        expected_runtime_id: None,
     };
     let prefix_bytes = match handoff_prepare::prepare(host, session_id, turn_id, model, &mut request)
         .await
@@ -156,26 +151,18 @@ async fn prepare_input<H: Host + ?Sized>(
 
 async fn execute_run_turn<H: Host + ?Sized>(
     host: &H,
-    req: &RunTurnReq,
+    mut req: RunTurnReq,
 ) -> Result<TurnRes, HostError> {
-    match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await {
-        Ok(res) => Ok(res),
-        Err(err) if err.code == "service_not_found" => {
-            call_json::<_, _, TurnRes>(host, services::LOOP, "run_turn", req).await
-        }
-        Err(err) => Err(err),
-    }
+    let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
+    req.expected_runtime_id = Some(assignment.runtime_id);
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", &req).await
 }
 
 pub(crate) async fn execute_resume_turn<H: Host + ?Sized>(
     host: &H,
-    req: &ResumeReq,
+    mut req: ResumeReq,
 ) -> Result<TurnRes, HostError> {
-    match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", req).await {
-        Ok(res) => Ok(res),
-        Err(err) if err.code == "service_not_found" => {
-            call_json::<_, _, TurnRes>(host, services::LOOP, "resume", req).await
-        }
-        Err(err) => Err(err),
-    }
+    let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
+    req.expected_runtime_id = Some(assignment.runtime_id);
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", &req).await
 }

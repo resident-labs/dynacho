@@ -3,19 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use nacho_contracts::compute::{ComputeState, ComputeStatus};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{
-    ComputeState, ComputeStatus, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE,
-    METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, RegisterRuntimeReq, RuntimeReadiness,
-    SandboxCapacityRes, SandboxEnsureRes,
-};
+use nacho_contracts::runtime::RegisterRuntimeReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
 use serde_json::{Value, json};
 
-use crate::api;
+use crate::api::{
+    self, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
+};
 use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
 use crate::sweep;
@@ -152,18 +152,12 @@ fn configure_host(host: &FakeHost) {
 }
 
 #[test]
-fn mount_unconfigured_registers_needs_auth_and_configure_marks_ready() {
+fn mount_unconfigured_does_not_register_turn_runtime_target() {
     let host = FakeHost::default();
     run(api::mount(&host)).unwrap();
-    assert_eq!(
-        host.registered.lock().unwrap().last().unwrap().target.readiness,
-        RuntimeReadiness::NeedsAuth
-    );
+    assert!(host.registered.lock().unwrap().is_empty());
     configure_host(&host);
-    assert_eq!(
-        host.registered.lock().unwrap().last().unwrap().target.readiness,
-        RuntimeReadiness::Ready
-    );
+    assert!(host.registered.lock().unwrap().is_empty());
 }
 
 #[test]

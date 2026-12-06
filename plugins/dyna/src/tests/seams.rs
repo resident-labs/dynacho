@@ -95,6 +95,265 @@ async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails(
     );
 }
 
+fn job_completion_req(session_id: &str, job_id: &str) -> Value {
+    json!({
+        "session_id": session_id,
+        "text": format!("job {job_id} ended"),
+        "kind": "job",
+        "wake": true,
+        "immediate": true,
+        "job_completion": { "id": job_id, "status": "finished" }
+    })
+}
+
+#[tokio::test]
+async fn job_completion_enqueues_drains_and_deletes_without_reading_feed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let key = format!("completion/{}/j_ok", lead.session.id);
+
+    *host.log_read_calls.lock().unwrap() = 0;
+    let res: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_DELIVER,
+            job_completion_req(&lead.session.id, "j_ok"),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: true });
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
+    assert_eq!(host.wakes.lock().unwrap().len(), 1);
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|e| e.post.text == "job j_ok ended")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn job_completion_survives_append_failure_and_drains_on_startup_reconcile() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let key = format!("completion/{}/j_append_fail", lead.session.id);
+
+    *host.fail_next_log_append.lock().unwrap() = true;
+    let res: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_DELIVER,
+            job_completion_req(&lead.session.id, "j_append_fail"),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: false });
+    assert!(host.wakes.lock().unwrap().is_empty());
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.wakes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(r, s)| r == room_id && s == &lead.session.id)
+    );
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|e| e.post.text == "job j_append_fail ended")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn job_completion_delete_failure_redelivers_at_least_once_and_cleans_up() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let key = format!("completion/{}/j_del_fail", lead.session.id);
+
+    *host.fail_delete_key.lock().unwrap() = Some(key.clone());
+    let res: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_DELIVER,
+            job_completion_req(&lead.session.id, "j_del_fail"),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: false });
+    assert_eq!(host.wakes.lock().unwrap().len(), 1);
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    *host.fail_delete_key.lock().unwrap() = None;
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|e| e.post.text == "job j_del_fail ended")
+            .count(),
+        2
+    );
+}
+
+async fn start_workflow_handler(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    parent_id: &str,
+) -> String {
+    let handler: crate::ops::StartSessionRes = decode(
+        owner_call(
+            state,
+            host,
+            "owner_start_session",
+            json!({
+                "room_id": room_id,
+                "name": "wf-run",
+                "parent": parent_id,
+                "profile": "test",
+                "handler_service": "service.dyna_workflows",
+                "handler_owner": "dyna.workflows",
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    handler.session.id
+}
+
+#[tokio::test]
+async fn handler_completion_retains_key_on_unavailable_handler_and_drains_when_available() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let sid = start_workflow_handler(&state, &host, &created.room.id, &created.root_session.id).await;
+    let key = format!("completion/{sid}/j_handler");
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Err(HostError::new("service_not_found", "workflows not mounted")));
+    let res: DeliverRes = decode(
+        inbox_call(&state, &host, METHOD_DELIVER, job_completion_req(&sid, "j_handler"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: false });
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_some());
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false, "outcome": "unavailable" })));
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_some());
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": true, "outcome": "delivered" })));
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_none());
+    assert_eq!(host.handler_calls.lock().unwrap().len(), 3);
+
+    let declined_key = format!("completion/{sid}/j_declined");
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false, "outcome": "declined" })));
+    let _ = inbox_call(&state, &host, METHOD_DELIVER, job_completion_req(&sid, "j_declined"))
+        .await
+        .unwrap();
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &declined_key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn legacy_bool_only_false_handler_reply_declines_without_redelivery_on_tick() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let sid = start_workflow_handler(&state, &host, &created.room.id, &created.root_session.id).await;
+    let key = format!("completion/{sid}/j_bool_false");
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false })));
+    let _ = inbox_call(
+        &state,
+        &host,
+        METHOD_DELIVER,
+        job_completion_req(&sid, "j_bool_false"),
+    )
+    .await
+    .unwrap();
+    crate::wake::on_tick(&state, &host).await;
+    assert_eq!(host.handler_calls.lock().unwrap().len(), 1);
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn rooms_session_inbox_link_deliver_and_interrupts() {
     let state = RoomsState::new(RoomsConfig::default());

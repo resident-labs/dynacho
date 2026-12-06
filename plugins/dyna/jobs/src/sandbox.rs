@@ -1,65 +1,74 @@
-use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
-use nacho_contracts::services::RUNTIMES;
-use sandbox_binding::{LookupError, bound_runtime_id, registered_runtime_service};
+#[cfg(feature = "native")]
+use nacho_contracts::compute::{SessionCapabilitiesRes, SessionComputeReq};
+use nacho_contracts::compute::{ComputeCapability, ComputeEnsureReq, ComputeEnsureRes, ComputeTier};
+use nacho_contracts::services::COMPUTE;
 
 use crate::host::{Host, HostError, call_json};
 
-pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
-    Ok(bound_runtime_id(
-        |svc, method, input| host.call(svc, method, input),
-        session_id,
+pub(crate) struct EnsuredSandbox {
+    pub(crate) service: String,
+    pub(crate) generation: Option<String>,
+}
+
+#[cfg(feature = "native")]
+pub(crate) async fn has_boxed_capabilities(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let caps: SessionCapabilitiesRes = call_json(
+        host,
+        COMPUTE,
+        "capabilities",
+        &SessionComputeReq {
+            session_id: session_id.to_owned(),
+        },
     )
-    .await?
-    .is_some())
+    .await?;
+    Ok(caps.capabilities.contains(&ComputeCapability::Shell)
+        && caps.capabilities.contains(&ComputeCapability::CodeExec)
+        && caps.capabilities.contains(&ComputeCapability::ExecStream))
 }
 
 pub(crate) async fn ensure(
     host: &dyn Host,
     session_id: &str,
     require_box: bool,
-) -> Result<String, HostError> {
-    let sandbox: SandboxEnsureRes = call_json(
+) -> Result<EnsuredSandbox, HostError> {
+    let required_capabilities = if require_box {
+        vec![
+            ComputeCapability::Shell,
+            ComputeCapability::CodeExec,
+            ComputeCapability::ExecStream,
+        ]
+    } else {
+        vec![ComputeCapability::Shell]
+    };
+    let ensured: ComputeEnsureRes = call_json(
         host,
-        RUNTIMES,
-        METHOD_SANDBOX_ENSURE,
-        &SandboxEnsureReq {
+        COMPUTE,
+        "ensure",
+        &ComputeEnsureReq {
             session_id: session_id.to_owned(),
+            min_tier: Some(ComputeTier::Container),
+            required_capabilities,
         },
     )
     .await?;
-    if !sandbox.ready {
-        return Err(HostError::new(
-            "sandbox_unavailable",
-            "the sandbox is not ready",
-        ));
-    }
-    if require_box && sandbox.instance_id.as_deref().is_none_or(str::is_empty) {
+    if require_box && ensured.tier < ComputeTier::Container {
         return Err(HostError::new(
             "boxed_tools_need_box",
             "JavaScript tools require a provisioned Linux session box, not host fallback or an isolate.",
         ));
     }
-    registered_runtime_service(
-        |svc, method, input| host.call(svc, method, input),
-        &sandbox.runtime_id,
-    )
-    .await?
-    .ok_or_else(|| {
-        HostError::new(
-            "sandbox_unavailable",
-            format!(
-                "the execution sandbox '{}' is not registered",
-                sandbox.runtime_id
-            ),
-        )
-    })
-}
-
-impl From<LookupError<HostError>> for HostError {
-    fn from(err: LookupError<HostError>) -> Self {
-        match err {
-            LookupError::Call(err) => err,
-            LookupError::Decode(err) => Self::new("deserialize", err.to_string()),
-        }
+    let service = ensured.service.trim();
+    if service.is_empty() {
+        return Err(HostError::new(
+            "compute_unavailable",
+            "the compute provider did not return an execution service",
+        ));
     }
+    Ok(EnsuredSandbox {
+        service: service.to_owned(),
+        generation: ensured.generation,
+    })
 }

@@ -24,6 +24,7 @@ fn external_req(
         prompt: prompt.to_owned(),
         images: Vec::new(),
         system_prompt: system_prompt.map(str::to_owned),
+        fresh: false,
         model_config: ModelConfig {
             provider: provider.to_owned(),
             model: "fake-model".to_owned(),
@@ -124,8 +125,6 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
     )
     .unwrap();
     assert_eq!(res.answer, "Done now.");
-    assert_eq!(res.error, None);
-    assert_eq!(res.error_code, None);
 
     let events = host.session_events.lock().unwrap().clone();
     let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -194,8 +193,7 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
             gate.notify_one();
         },
     );
-    let res: ExternalTurnRes = decode(res.unwrap()).unwrap();
-    assert_eq!(res.error, None);
+    let _res: ExternalTurnRes = decode(res.unwrap()).unwrap();
     let events = host.session_events.lock().unwrap();
     let result = &events.iter().find(|e| e["kind"] == "tool_result").unwrap()["payload"];
     assert_eq!(result["name"], "Run mcp_sandbox_read_file");
@@ -244,7 +242,7 @@ async fn explicit_default_account_uses_cli_account_discovery() {
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("ext_default", vec![FakeVendor::arc("fake-agy", true)], log);
     std::fs::create_dir_all(state.account_dir("fake-agy", "discovered")).unwrap();
-    let res: ExternalTurnRes = decode(
+    let _res: ExternalTurnRes = decode(
         api::dispatch(
             &state,
             &host,
@@ -261,7 +259,6 @@ async fn explicit_default_account_uses_cli_account_discovery() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(res.error, None);
     assert_eq!(
         state.supervisor.get("ses_default").unwrap().account_id,
         "discovered"
@@ -279,19 +276,16 @@ async fn run_external_turn_returns_structured_rate_limited_without_reporting_to_
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("ext_switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: ExternalTurnRes = decode(
-        api::dispatch(
-            &state,
-            &host,
-            "run_external_turn",
-            external_req("ses_sw", "fake-agy", "hi", Some("a1"), Some("")),
-        )
-        .await
-        .unwrap(),
+    let err = api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        external_req("ses_sw", "fake-agy", "hi", Some("a1"), Some("")),
     )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
-    assert!(res.error.is_some());
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "rate_limited");
+    assert!(!err.message.is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
     assert!(
@@ -340,7 +334,6 @@ async fn cancel_external_turn_forwards_session_cancel() {
 
     let res: ExternalTurnRes = decode(task.await.unwrap().unwrap()).unwrap();
     assert_eq!(res.answer, "Stopped.");
-    assert_eq!(res.error, None);
     assert!(wait_for_method(&log, "session/cancel").await);
 }
 
@@ -357,7 +350,7 @@ async fn run_external_turn_emits_pre_model_at_step_zero_and_prepends_prompt_diff
         Arc::clone(&log),
     );
 
-    let res: ExternalTurnRes = decode(
+    let _res: ExternalTurnRes = decode(
         api::dispatch(
             &state,
             &host,
@@ -368,7 +361,6 @@ async fn run_external_turn_emits_pre_model_at_step_zero_and_prepends_prompt_diff
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(res.error, None);
 
     let pre_events: Vec<Value> = host
         .events
