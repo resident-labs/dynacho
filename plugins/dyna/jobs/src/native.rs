@@ -18,23 +18,27 @@ use crate::state::JobsState;
 use crate::tools;
 use crate::{api, declaration};
 
+#[derive(Clone)]
+struct Mounted {
+    ctx: Context,
+    subcall_sink: Arc<SubcallSink>,
+}
+
 pub struct DynaJobsNativePlugin {
-    ctx: Mutex<Option<Context>>,
+    mounted: Mutex<Option<Mounted>>,
     state: JobsState,
     gate: Arc<Gate>,
     boxed_runs: Arc<BoxedRuns>,
-    subcall_sink: Arc<SubcallSink>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
 impl DynaJobsNativePlugin {
     pub fn new() -> Self {
         Self {
-            ctx: Mutex::new(None),
+            mounted: Mutex::new(None),
             state: JobsState::new(),
             gate: Arc::new(Gate::default()),
             boxed_runs: Arc::new(BoxedRuns::default()),
-            subcall_sink: Arc::new(SubcallSink::default()),
             boxed_transport: None,
         }
     }
@@ -45,28 +49,44 @@ impl DynaJobsNativePlugin {
         plugin
     }
 
-    fn context(&self) -> Result<Context, KernelError> {
-        self.ctx
+    fn mounted(&self) -> Result<Mounted, KernelError> {
+        self.mounted
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
             .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.jobs plugin is not mounted"))
     }
 
-    fn host(&self, ctx: Context) -> ContextHost {
+    fn host(&self, mounted: Mounted) -> ContextHost {
         ContextHost {
-            ctx,
+            ctx: mounted.ctx,
             gate: Arc::clone(&self.gate),
             boxed_runs: Arc::clone(&self.boxed_runs),
-            subcall_sink: Arc::clone(&self.subcall_sink),
+            subcall_sink: mounted.subcall_sink,
             boxed_transport: self.boxed_transport.clone(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_subcall_sink(&self) -> Option<Arc<SubcallSink>> {
+        self.mounted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|mounted| Arc::clone(&mounted.subcall_sink))
     }
 }
 
 impl Drop for DynaJobsNativePlugin {
     fn drop(&mut self) {
-        self.subcall_sink.shutdown();
+        if let Some(prev) = self
+            .mounted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            prev.subcall_sink.shutdown();
+        }
     }
 }
 
@@ -176,8 +196,19 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.intercept(TOPIC_TOOL_DECLARATIONS, 0)?;
             let _ = ctx.intercept(TOPIC_CODEMODE_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_PENDING_BACKGROUND_JOBS, 0)?;
-            let host = self.host(ctx.clone());
-            *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
+            let mounted = Mounted {
+                ctx,
+                subcall_sink: Arc::new(SubcallSink::default()),
+            };
+            let host = self.host(mounted.clone());
+            let prev = self
+                .mounted
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .replace(mounted);
+            if let Some(prev) = prev {
+                prev.subcall_sink.shutdown();
+            }
             tools::mounted(&host).await;
             Ok(())
         })
@@ -185,14 +216,14 @@ impl PluginInstance for DynaJobsNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            self.subcall_sink.shutdown();
             let prev = self
-                .ctx
+                .mounted
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .take();
-            if let Some(ctx) = prev {
-                tools::unmounted(&self.host(ctx)).await;
+            if let Some(prev) = prev {
+                prev.subcall_sink.shutdown();
+                tools::unmounted(&self.host(prev)).await;
             }
             Ok(())
         })
@@ -205,7 +236,7 @@ impl PluginInstance for DynaJobsNativePlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
-            let host = self.host(self.context()?);
+            let host = self.host(self.mounted()?);
             let value = request_json(&input)?;
             let output = api::dispatch(&self.state, &host, (service, method), value)
                 .await
@@ -220,10 +251,10 @@ impl PluginInstance for DynaJobsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            let Ok(ctx) = self.context() else {
+            let Ok(mounted) = self.mounted() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
-            let host = self.host(ctx);
+            let host = self.host(mounted);
             match topic {
                 TOPIC_CODEMODE_ADMISSION if crate::boxed_tools::available(&host) => {
                     let mut payload: CodemodeAdmission = data.parse_json()?;
@@ -264,11 +295,11 @@ impl PluginInstance for DynaJobsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let Ok(ctx) = self.context() else {
+            let Ok(mounted) = self.mounted() else {
                 return Ok(());
             };
             let value = request_json(&data).unwrap_or(Value::Null);
-            api::on_event(&self.host(ctx), topic, value).await;
+            api::on_event(&self.host(mounted), topic, value).await;
             Ok(())
         })
     }

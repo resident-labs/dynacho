@@ -380,3 +380,110 @@ async fn successive_runs_share_single_mount_wide_64_row_subcall_bound() {
     assert_eq!(run1_count, 40);
     assert_eq!(run2_count, 25);
 }
+
+#[cfg(feature = "native")]
+struct RequiredServicesStub;
+
+#[cfg(feature = "native")]
+impl nacho_kernel::PluginInstance for RequiredServicesStub {
+    fn describe(&self) -> nacho_kernel::Manifest {
+        nacho_kernel::Manifest {
+            id: "test.jobs.deps".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: crate::manifest::REQUIRES.map(str::to_owned).to_vec(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: nacho_kernel::Context,
+        _: nacho_kernel::Payload,
+    ) -> nacho_kernel::BoxFuture<'a, Result<(), nacho_kernel::KernelError>> {
+        Box::pin(async move {
+            for svc in crate::manifest::REQUIRES {
+                let _ = ctx.provide_service(svc)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: nacho_kernel::Payload,
+    ) -> nacho_kernel::BoxFuture<'a, Result<nacho_kernel::Payload, nacho_kernel::KernelError>> {
+        Box::pin(async { nacho_kernel::Payload::json(&json!({ "entries": [] })) })
+    }
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn remount_allocates_fresh_subcall_sink_and_permanently_rejects_old_mount_producer() {
+    use nacho_kernel::{Kernel, Payload, PluginInstance};
+
+    let kernel = Kernel::new();
+    kernel
+        .register_plugin(Arc::new(RequiredServicesStub), Payload::empty())
+        .await
+        .unwrap();
+    let plugin = Arc::new(crate::DynaJobsNativePlugin::new());
+    kernel
+        .register_plugin(
+            Arc::clone(&plugin) as Arc<dyn PluginInstance>,
+            Payload::empty(),
+        )
+        .await
+        .unwrap();
+    let old_sink = plugin.current_subcall_sink().unwrap();
+
+    kernel.unload(crate::manifest::ID).await.unwrap();
+    assert!(plugin.current_subcall_sink().is_none());
+
+    kernel
+        .register_plugin(
+            Arc::clone(&plugin) as Arc<dyn PluginInstance>,
+            Payload::empty(),
+        )
+        .await
+        .unwrap();
+    let new_sink = plugin.current_subcall_sink().unwrap();
+    assert!(!Arc::ptr_eq(&old_sink, &new_sink));
+
+    let (_, host) = rig();
+    let old_accepted = old_sink.try_send(
+        host.as_ref(),
+        "s1".to_owned(),
+        BoxedSubcallRecord {
+            run_id: "j_old".to_owned(),
+            subcall_id: "sub_old".to_owned(),
+            tool: "read_file".to_owned(),
+            outcome: BoxedSubcallOutcome::Ok,
+            started_at_ms: 1,
+            finished_at_ms: 2,
+            duration_ms: 1,
+        },
+    );
+    assert!(!old_accepted);
+
+    let new_accepted = new_sink.try_send(
+        host.as_ref(),
+        "s1".to_owned(),
+        BoxedSubcallRecord {
+            run_id: "j_new".to_owned(),
+            subcall_id: "sub_new".to_owned(),
+            tool: "list_files".to_owned(),
+            outcome: BoxedSubcallOutcome::Ok,
+            started_at_ms: 10,
+            finished_at_ms: 25,
+            duration_ms: 15,
+        },
+    );
+    assert!(new_accepted);
+
+    let drained = wait_subcalls(&host, 1).await;
+    assert_eq!(drained.len(), 1);
+    assert_eq!(drained[0].1.run_id, "j_new");
+    assert_eq!(drained[0].1.tool, "list_files");
+}

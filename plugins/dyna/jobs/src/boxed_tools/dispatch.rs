@@ -40,14 +40,6 @@ impl Default for SubcallSink {
 }
 
 impl SubcallSink {
-    pub(crate) fn reopen(&self) {
-        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        if let SinkState::Active(active) = std::mem::replace(&mut *guard, SinkState::Idle) {
-            drop(active.tx);
-            active.task.abort();
-        }
-    }
-
     pub(crate) fn shutdown(&self) {
         let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
         if let SinkState::Active(active) = std::mem::replace(&mut *guard, SinkState::Closed) {
