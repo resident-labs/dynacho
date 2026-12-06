@@ -49,7 +49,7 @@ Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes 
 
 Open PR: [a shared sandbox runtime contract](https://github.com/OlaHulleberg/nacho/pull/75).
 
-Open issues: [two-column card grids don't collapse at phone widths](https://github.com/OlaHulleberg/nacho/issues/78) and [resuming an interrupted model step can duplicate pre-model input](https://github.com/OlaHulleberg/nacho/issues/79).
+Open issues: [two-column card grids don't collapse at phone widths](https://github.com/OlaHulleberg/nacho/issues/78), [resuming an interrupted model step can duplicate pre-model input](https://github.com/OlaHulleberg/nacho/issues/79) and [committing several files in one commit from `nacho.github`](https://github.com/OlaHulleberg/nacho/issues/98).
 
 Landed by Ola in his own shape from our PRs and proposals: the pre-model hook and steering a running turn (#5), sending a message while a turn runs (#18), plugin-contributed system prompt sections (#15, #8), cache token usage (#22, #6) and stripping earlier images for a model without vision (#23).
 
