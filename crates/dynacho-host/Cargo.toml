@@ -44,12 +44,13 @@ dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["n
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
-nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47", features = ["native"] }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971" }
+nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971", features = ["native"] }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

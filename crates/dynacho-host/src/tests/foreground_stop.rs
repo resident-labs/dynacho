@@ -165,6 +165,7 @@ impl PluginInstance for StopFixture {
                         service: SANDBOX.to_owned(),
                         tier: ComputeTier::Container,
                         generation: Some("gen-stop".to_owned()),
+                        workspace_id: Some("ws-stop".to_owned()),
                         capabilities: vec![
                             ComputeCapability::WorkspaceFiles,
                             ComputeCapability::Shell,
@@ -225,6 +226,7 @@ fn test_sandbox_provider() -> ComputeProvider {
             ComputeCapability::CodeExec,
             ComputeCapability::ExecStream,
         ],
+        container_capabilities: None,
         status_detail: None,
     }
 }

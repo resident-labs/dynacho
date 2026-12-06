@@ -870,6 +870,7 @@ impl MockHost {
                     service,
                     tier: s.sandbox_tier,
                     generation: Some("gen-1".to_owned()),
+                    workspace_id: Some("ws-1".to_owned()),
                     capabilities: vec![
                         ComputeCapability::WorkspaceFiles,
                         ComputeCapability::Shell,

@@ -30,12 +30,13 @@ use dyna_runtime_incus::RuntimeIncusNativePlugin;
 use dyna_skills::DynaSkillsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
-use nacho_contracts::runtime::{ListRuntimesRes, SetDefaultRuntimeReq, UnregisterRuntimeReq};
+use nacho_contracts::runtime::{ListRuntimesRes, SetDefaultRuntimeReq};
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use nacho_media_viewer::MediaViewerNativePlugin;
 use nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin;
+use nacho_runtime_registry::RuntimeRegistryNativePlugin;
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
 use serde_json::json;
@@ -43,8 +44,11 @@ use thiserror::Error;
 
 use crate::compute_adapters::{CloudflareBoxedTransport, CloudflareComputeExport};
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
-use crate::owner_bridge::{LOCAL_RUNTIME_PLUGIN_ID, OwnerBridgePlugin};
+use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
+
+const LOCAL_RUNTIME_PLUGIN_ID: &str = "nacho.runtime.local";
+const RUNTIME_REGISTRY_PLUGIN_ID: &str = "nacho.runtime.registry";
 
 const REPLACED_NACHO_PLUGINS: [&str; 19] = [
     "nacho.orchestration",
@@ -371,6 +375,7 @@ async fn mount_runtimes(
     kernel: &Kernel,
     mounted: &mut Vec<String>,
 ) -> Result<Arc<RuntimeCloudflareNativePlugin>, BootError> {
+    let local_id = install_local_only_runtime_registry(kernel).await?;
     let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
     register(
         kernel,
@@ -393,11 +398,13 @@ async fn mount_runtimes(
         mounted,
     )
     .await?;
-    migrate_turn_runtimes_to_local(kernel).await?;
+    if let Some(local_id) = local_id {
+        migrate_runtime_storage_to_local(kernel, &local_id).await?;
+    }
     Ok(cf)
 }
 
-async fn migrate_turn_runtimes_to_local(kernel: &Kernel) -> Result<(), BootError> {
+async fn install_local_only_runtime_registry(kernel: &Kernel) -> Result<Option<String>, BootError> {
     let listed: ListRuntimesRes = kernel
         .call_service("service.runtimes", "list", Payload::empty())
         .await?
@@ -407,21 +414,18 @@ async fn migrate_turn_runtimes_to_local(kernel: &Kernel) -> Result<(), BootError
         .iter()
         .find(|target| target.plugin_id == LOCAL_RUNTIME_PLUGIN_ID)
         .map(|target| target.id.clone());
-    for target in listed.runtimes {
-        if target.plugin_id != LOCAL_RUNTIME_PLUGIN_ID {
-            kernel
-                .call_service(
-                    "service.runtimes",
-                    "unregister",
-                    json_payload(&UnregisterRuntimeReq { id: target.id })?,
-                )
-                .await?;
-        }
+    if let Some(ref allowed_id) = local_id {
+        let registry =
+            RuntimeRegistryNativePlugin::new().with_allowed_runtime_ids([allowed_id.clone()]);
+        kernel
+            .reload_plugin(
+                RUNTIME_REGISTRY_PLUGIN_ID,
+                Arc::new(registry) as Arc<dyn PluginInstance>,
+                None,
+            )
+            .await?;
     }
-    let Some(local_id) = local_id else {
-        return Ok(());
-    };
-    migrate_runtime_storage_to_local(kernel, &local_id).await
+    Ok(local_id)
 }
 
 async fn migrate_runtime_storage_to_local(

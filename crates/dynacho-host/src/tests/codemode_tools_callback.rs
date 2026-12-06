@@ -56,6 +56,7 @@ impl PluginInstance for MockComputeProvider {
                         ComputeCapability::CodeExec,
                         ComputeCapability::ExecStream,
                     ],
+                    container_capabilities: None,
                     status_detail: None,
                 },
             };
@@ -86,6 +87,7 @@ impl PluginInstance for MockComputeProvider {
                         service: COMPUTE_SVC.to_owned(),
                         tier: ComputeTier::Container,
                         generation: Some("gen-1".to_owned()),
+                        workspace_id: Some("ws-1".to_owned()),
                         capabilities: vec![
                             ComputeCapability::WorkspaceFiles,
                             ComputeCapability::Shell,

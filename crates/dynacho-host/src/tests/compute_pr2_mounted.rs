@@ -70,6 +70,7 @@ impl PluginInstance for AdmissionComputeProvider {
                     priority: 100,
                     admission: ProviderAdmission::Open,
                     capabilities: self.capabilities.clone(),
+                    container_capabilities: None,
                     status_detail: None,
                 },
             };
@@ -100,6 +101,7 @@ impl PluginInstance for AdmissionComputeProvider {
                         service: self.service.to_owned(),
                         tier: ComputeTier::Container,
                         generation: Some("gen-adm".to_owned()),
+                        workspace_id: Some("ws-adm".to_owned()),
                         capabilities: self.capabilities.clone(),
                         detail: None,
                     })
@@ -220,6 +222,7 @@ impl MockCfExportHttp {
             });
             if let Some(gen_id) = self.ensure_generation.lock().unwrap().clone() {
                 resp["generation"] = json!(gen_id);
+                resp["workspace_id"] = json!("ws-cold");
             }
             return (200, resp);
         }
@@ -431,8 +434,15 @@ async fn configure_cf_compute_provider_at(
                 ComputeCapability::WorkspaceFiles,
                 ComputeCapability::Shell,
                 ComputeCapability::CodeExec,
+                ComputeCapability::CodeExecJs,
                 ComputeCapability::ExecStream,
             ],
+            container_capabilities: Some(vec![
+                ComputeCapability::WorkspaceFiles,
+                ComputeCapability::Shell,
+                ComputeCapability::CodeExec,
+                ComputeCapability::ExecStream,
+            ]),
             status_detail: None,
         },
     };
@@ -580,8 +590,8 @@ async fn strict_dispatch_refuses_runtime_mismatch_on_run_turn_and_resume() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&run_err, KernelError::Plugin { code, .. } if code == "runtime_assignment_mismatch"),
-        "expected runtime_assignment_mismatch on run_turn, got {run_err:?}"
+        matches!(&run_err, KernelError::Plugin { code, .. } if code == "runtime_not_allowed"),
+        "expected runtime_not_allowed on run_turn, got {run_err:?}"
     );
 
     let resume_req = ResumeReq {
@@ -595,8 +605,8 @@ async fn strict_dispatch_refuses_runtime_mismatch_on_run_turn_and_resume() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&resume_err, KernelError::Plugin { code, .. } if code == "runtime_assignment_mismatch"),
-        "expected runtime_assignment_mismatch on resume, got {resume_err:?}"
+        matches!(&resume_err, KernelError::Plugin { code, .. } if code == "runtime_not_allowed"),
+        "expected runtime_not_allowed on resume, got {resume_err:?}"
     );
     host.shutdown().await;
 }
@@ -695,6 +705,19 @@ async fn assert_legacy_room_migrated_and_starts_session(
     assert_eq!(rt.assigned_runtime_id.as_deref(), Some("local"));
 }
 
+async fn assert_only_local_runtime(host: &DynachoHost) {
+    let listed: ListRuntimesRes = host
+        .kernel
+        .call_service(services::RUNTIMES, "list", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let ids: BTreeSet<String> = listed.runtimes.into_iter().map(|rt| rt.id).collect();
+    assert_eq!(ids, BTreeSet::from(["local".to_owned()]));
+    assert_eq!(listed.default_runtime_id, "local");
+}
+
 #[tokio::test]
 async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_turn_runtime() {
     let dir = tempfile::tempdir().unwrap();
@@ -707,16 +730,7 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
     let (room_id, root_sid) = seed_legacy_runtimes_on_disk(&config).await;
 
     let host = DynachoHost::boot(&config).await.unwrap();
-    let listed: ListRuntimesRes = host
-        .kernel
-        .call_service(services::RUNTIMES, "list", Payload::empty())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let ids: BTreeSet<String> = listed.runtimes.into_iter().map(|rt| rt.id).collect();
-    assert_eq!(ids, BTreeSet::from(["local".to_owned()]));
-    assert_eq!(listed.default_runtime_id, "local");
+    assert_only_local_runtime(&host).await;
 
     for sid in ["s_legacy_podman", "s_legacy_cf"] {
         let rt: ThreadRuntimeRes = host
@@ -739,6 +753,17 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
 
     let http = Arc::new(MockCfExportHttp::default());
     configure_cf_compute_provider(&host, http).await;
+    host.kernel
+        .reload_plugin(
+            "nacho.runtime.cloudflare",
+            Arc::new(nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin::new())
+                as Arc<dyn PluginInstance>,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_only_local_runtime(&host).await;
+
     let _: Value = host
         .kernel
         .call_service("service.runtime.cloudflare", "refresh_deployments", Payload::empty())
@@ -746,16 +771,7 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
         .unwrap()
         .parse_json()
         .unwrap();
-    let after: ListRuntimesRes = host
-        .kernel
-        .call_service(services::RUNTIMES, "list", Payload::empty())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let after_ids: BTreeSet<String> = after.runtimes.into_iter().map(|rt| rt.id).collect();
-    assert_eq!(after_ids, BTreeSet::from(["local".to_owned()]));
-    assert_eq!(after.default_runtime_id, "local");
+    assert_only_local_runtime(&host).await;
     host.shutdown().await;
 }
 
