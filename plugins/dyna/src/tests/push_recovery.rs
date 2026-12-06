@@ -15,11 +15,12 @@ use super::*;
 use crate::attachments::ComputeExportTransfer;
 use crate::hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeHydrateTransfer, NS_PUSH_BINDING,
-    checkout_gate_key, on_compute_ready, push_binding_key,
+    checkout_gate_key, on_compute_ready, on_sessions_closed, push_binding_key,
 };
 use crate::ops::ExecuteApprovedReq;
 use crate::push::{
-    DEFAULT_PENDING_TTL_MS, NS_PUSH_INFLIGHT, NS_PUSH_PENDING, PUSH_OP_KIND, sweep_expired_pending,
+    DEFAULT_PENDING_TTL_MS, NS_PUSH_INFLIGHT, NS_PUSH_PENDING, PUSH_OP_KIND, check_inflight_locked,
+    sweep_expired_pending,
 };
 use crate::push_store::{
     InFlightState, NS_PUSH_PENDING_META, PendingPush, PushInFlight, delete_pending, put_pending,
@@ -379,4 +380,61 @@ async fn partial_delete_failure_retains_metadata_index_for_subsequent_sweep() {
     sweep_expired_pending(&host).await;
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 0);
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING_META), 0);
+}
+
+async fn run_closed_session_settle_case(adopted: bool) {
+    let (state, _transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    let key = push_binding_key(&sid, "acme/demo");
+    let inflight = if adopted {
+        sample_inflight(
+            "push_closed_adopt",
+            InFlightState::VerifiedReceipt {
+                commit_sha: SHA_PARENT_2.to_owned(),
+            },
+        )
+    } else {
+        sample_inflight("push_closed_clear", InFlightState::InFlight)
+    };
+    crate::store::put_kv(&host, NS_PUSH_INFLIGHT, &key, &inflight)
+        .await
+        .unwrap();
+
+    let meta = crate::store::get_meta(&host, &room_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tree = crate::store::get_tree_for_room(&host, &meta)
+        .await
+        .unwrap()
+        .unwrap();
+    tree.sessions.get_mut(&sid).unwrap().state = dyna_room::types::SessionState::Closed;
+    crate::store::put_tree(&host, &room_id, &tree)
+        .await
+        .unwrap();
+    on_sessions_closed(&state, &host, std::slice::from_ref(&sid)).await;
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_BINDING), 1);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
+
+    if !adopted {
+        host.queue_read_branch_ok(json!({
+            "exists": true,
+            "branch": "main",
+            "commit_sha": SHA_PARENT_1,
+            "tree_sha": SHA_TREE_0,
+            "parents": [],
+        }));
+    }
+    let settled = check_inflight_locked(&state, &host, &sid, "acme/demo", "main")
+        .await
+        .unwrap();
+    assert_eq!(settled.is_some(), adopted);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_BINDING), 0);
+}
+
+#[tokio::test]
+async fn closed_session_keeps_binding_until_inflight_settles_then_deletes_it() {
+    run_closed_session_settle_case(true).await;
+    run_closed_session_settle_case(false).await;
 }

@@ -336,6 +336,13 @@ async fn write_binding_if_open<H: Host + ?Sized>(
     store::put_kv(host, NS_PUSH_BINDING, key, binding).await
 }
 
+pub(crate) async fn session_is_closed<H: Host + ?Sized>(host: &H, session_id: &str) -> bool {
+    let Ok(Some(room_id)) = store::get_session_room(host, session_id).await else {
+        return false;
+    };
+    matches!(session_is_open(host, &room_id, session_id).await, Ok(false))
+}
+
 async fn session_is_open<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
@@ -540,7 +547,7 @@ async fn ensure_no_unresolved_push<H: Host + ?Sized>(
     let key = push_binding_key(session_id, repo);
     let inflight = store::get_kv::<_, crate::push_store::PushInFlight>(
         host,
-        crate::push_store::NS_PUSH_INFLIGHT,
+        NS_PUSH_INFLIGHT,
         &key,
     )
     .await?;

@@ -10,12 +10,12 @@ use sha2::{Digest, Sha256};
 
 use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
 use crate::host::{Host, HostError, call_json, decode};
+pub(crate) use crate::hydrate::NS_PUSH_INFLIGHT;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::store;
 
 pub(crate) const NS_PUSH_PENDING: &str = "dyna_rooms_push_pending";
 pub(crate) const NS_PUSH_PENDING_META: &str = "dyna_rooms_push_pending_meta";
-pub(crate) const NS_PUSH_INFLIGHT: &str = "dyna_rooms_push_inflight";
 pub(crate) const DEFAULT_PENDING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub(crate) struct ReadyBinding {

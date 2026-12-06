@@ -15,7 +15,7 @@ use crate::attachments::{
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::hydrate::{
     CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, checkout_gate_key, push_binding_key,
-    read_branch,
+    read_branch, session_is_closed,
 };
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops::{self, ExecuteApprovedReq};
@@ -193,7 +193,7 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
     outcome
 }
 
-async fn check_inflight_locked<H: Host + ?Sized>(
+pub(crate) async fn check_inflight_locked<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     session_id: &str,
@@ -278,6 +278,9 @@ async fn reconcile_in_flight_via_github<H: Host + ?Sized>(
         || (tip.exists && tip.commit_sha.as_deref() == Some(inflight.parent_sha.as_str()));
     if known_unlanded {
         store::del_kv(host, NS_PUSH_INFLIGHT, target.key).await?;
+        if session_is_closed(host, target.session_id).await {
+            let _ = store::del_kv(host, NS_PUSH_BINDING, target.key).await;
+        }
         return Ok(None);
     }
     let remote = tip.commit_sha.as_deref().unwrap_or("absent");
@@ -405,6 +408,9 @@ async fn finish_verified_publish<H: Host + ?Sized>(
         ));
     }
     let _ = store::del_kv(host, NS_PUSH_INFLIGHT, target.key).await;
+    if session_is_closed(host, target.session_id).await {
+        let _ = store::del_kv(host, NS_PUSH_BINDING, target.key).await;
+    }
     delete_pending(host, &inflight.pending_id).await;
     let gc_pin_warning = mark_published_best_effort(state, target.session_id, inflight).await;
     let note = (target.status == "reconciled_prior_push").then(|| {
