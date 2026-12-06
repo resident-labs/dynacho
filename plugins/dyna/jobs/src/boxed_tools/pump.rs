@@ -13,11 +13,13 @@ use super::{
 use crate::host::{Host, HostError};
 use crate::manifest::{POLL_LOCAL_MS, RESULT_TAIL};
 use crate::store::{
-    Job, JobKind, JobState, LaunchSpec, PersistedTerminal, StreamTail, get_job, prune_finished,
-    put_job, update,
+    Job, JobKind, JobState, LaunchSpec, PersistedTerminal, get_job, has_background_key,
+    prune_finished, put_job, update,
 };
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
+const PERSIST_RETRY_ATTEMPTS: usize = 3;
+const PERSIST_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 pub(super) struct OwnerArgs {
     pub(super) host: Arc<dyn Host>,
@@ -43,39 +45,57 @@ pub(super) async fn run_owner(mut args: OwnerArgs) {
         args.ttl_ms,
     )
     .await;
-    let record = build_persisted_terminal(&args.handle, terminal.clone());
-    if crate::poll::settle_stream_terminal(args.host.as_ref(), &args.job.id, &record)
-        .await
-        .is_err()
-    {
-        crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
+    let record = crate::poll::build_persisted_terminal(
+        Some(args.handle.tail_snapshot(RESULT_TAIL)),
+        terminal.clone(),
+    );
+    match persist_terminal_with_retry(args.host.as_ref(), &args.job.id, &record).await {
+        Ok(winning) => {
+            if crate::poll::project_stream_terminal(args.host.as_ref(), &args.job.id, &winning)
+                .await
+                .is_err()
+            {
+                crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
+            }
+            args.handle.finish(winning.terminal);
+        }
+        Err(err) => {
+            crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
+            let detached = has_background_key(args.host.as_ref(), &args.job.id)
+                .await
+                .unwrap_or(false);
+            if detached {
+                args.handle.finish(terminal);
+            } else {
+                args.handle.finish(StreamTerminal::Failed {
+                    message: format!(
+                        "failed to persist terminal outcome for job {}: {}",
+                        args.job.id, err.message
+                    ),
+                });
+            }
+        }
     }
-    args.handle.finish(terminal);
 }
 
-fn build_persisted_terminal(handle: &RunHandle, terminal: StreamTerminal) -> PersistedTerminal {
-    let remote_truncated = matches!(
-        terminal,
-        StreamTerminal::Exit {
-            output_truncated: true,
-            ..
+async fn persist_terminal_with_retry(
+    host: &dyn Host,
+    id: &str,
+    record: &PersistedTerminal,
+) -> Result<PersistedTerminal, HostError> {
+    let mut last_err = None;
+    for attempt in 0..PERSIST_RETRY_ATTEMPTS {
+        match crate::poll::persist_stream_terminal(host, id, record).await {
+            Ok(winning) => return Ok(winning),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < PERSIST_RETRY_ATTEMPTS {
+                    tokio::time::sleep(PERSIST_RETRY_DELAY).await;
+                }
+            }
         }
-    );
-    let (raw, abs_start, cut) = handle.tail_snapshot(RESULT_TAIL);
-    let tail = (!raw.is_empty() || remote_truncated).then(|| {
-        let mut lead = 0usize;
-        while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
-            lead += 1;
-        }
-        let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
-        let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
-        StreamTail {
-            text,
-            start_offset,
-            output_truncated: cut || remote_truncated,
-        }
-    });
-    PersistedTerminal { terminal, tail }
+    }
+    Err(last_err.unwrap_or_else(|| HostError::new("storage", "failed to persist terminal")))
 }
 
 #[allow(clippy::too_many_arguments)]

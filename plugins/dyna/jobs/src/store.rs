@@ -324,29 +324,47 @@ pub(crate) async fn begin_boxed_background(
     host: &dyn Host,
     id: &str,
 ) -> Result<Option<JobState>, HostError> {
-    let Some(job) = get_job(host, id).await? else {
-        return Ok(None);
+    let (job, wrote) = {
+        let _hold = host.gate().hold().await;
+        let Some(job) = get_job(host, id).await? else {
+            return Ok(None);
+        };
+        if !job.state.in_flight() || has_terminal(host, id).await? {
+            return Ok(None);
+        }
+        if has_background_key(host, id).await? {
+            (job, false)
+        } else {
+            write_background_key(host, id).await?;
+            (job, true)
+        }
     };
-    if !job.state.in_flight() || has_terminal(host, id).await? {
-        return Ok(None);
+    if wrote {
+        crate::activity::append(
+            host,
+            &job,
+            format!("Job {} moved to the background", job.id),
+        )
+        .await;
     }
-    if has_background_key(host, id).await? {
-        return Ok(Some(job.state));
+    Ok(Some(job.state))
+}
+
+pub(crate) async fn has_pending_background(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    for job in session_jobs(host, session_id).await? {
+        let pending = if job.kind == JobKind::BoxedScript {
+            has_background_key(host, &job.id).await? && !has_wake_key(host, &job.id).await?
+        } else {
+            job.wake_on_completion && !job.woken
+        };
+        if pending {
+            return Ok(true);
+        }
     }
-    host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
-        .await?;
-    crate::activity::append(
-        host,
-        &job,
-        format!("Job {} moved to the background", job.id),
-    )
-    .await;
-    let _hold = host.gate().hold().await;
-    let Some(current) = get_job(host, id).await? else {
-        return Ok(None);
-    };
-    write_background_key(host, id).await?;
-    Ok(Some(current.state))
+    Ok(false)
 }
 
 pub(crate) async fn write_terminal_once(
@@ -506,7 +524,12 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
         if excess == 0 {
             break;
         }
-        if job.wake_on_completion && !job.woken {
+        let awaiting_wake = if job.kind == JobKind::BoxedScript {
+            has_background_key(host, &job.id).await? && !has_wake_key(host, &job.id).await?
+        } else {
+            job.wake_on_completion && !job.woken
+        };
+        if awaiting_wake {
             continue;
         }
         delete_job(host, &job).await?;

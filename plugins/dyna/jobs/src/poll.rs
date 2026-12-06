@@ -197,7 +197,8 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
             JobCompletionStatus::Finished
         },
     });
-    let should_deliver = !is_cancelled
+    let should_deliver = fresh.kind == JobKind::BoxedScript
+        || !is_cancelled
         || host
             .job_wait(fresh.wait_event(JobWaitTransition::Cancelled))
             .await?;
@@ -279,9 +280,8 @@ pub(crate) async fn maybe_wake_stream(host: &dyn Host, id: &str) -> Result<(), H
     Ok(())
 }
 
-fn build_persisted_terminal(
-    host: &dyn Host,
-    job: &Job,
+pub(crate) fn build_persisted_terminal(
+    tail_snapshot: Option<(Vec<u8>, u64, bool)>,
     terminal: StreamTerminal,
 ) -> PersistedTerminal {
     let remote_truncated = matches!(
@@ -291,33 +291,35 @@ fn build_persisted_terminal(
             ..
         }
     );
-    let tail = host
-        .boxed_runs()
-        .tail_snapshot(&job.session_id, &job.id, RESULT_TAIL)
-        .and_then(|(raw, abs_start, cut)| {
-            (!raw.is_empty() || remote_truncated).then(|| {
-                let mut lead = 0usize;
-                while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
-                    lead += 1;
-                }
-                let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
-                let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
-                StreamTail {
-                    text,
-                    start_offset,
-                    output_truncated: cut || remote_truncated,
-                }
-            })
-        });
+    let tail = tail_snapshot.map(|(raw, abs_start, cut)| {
+        let mut lead = 0usize;
+        while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
+            lead += 1;
+        }
+        let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
+        let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
+        StreamTail {
+            text,
+            start_offset,
+            output_truncated: cut || remote_truncated,
+        }
+    });
     PersistedTerminal { terminal, tail }
 }
 
-pub(crate) async fn settle_stream_terminal(
+pub(crate) async fn persist_stream_terminal(
     host: &dyn Host,
     id: &str,
     record: &PersistedTerminal,
+) -> Result<PersistedTerminal, HostError> {
+    write_terminal_once(host, id, record).await
+}
+
+pub(crate) async fn project_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    winning: &PersistedTerminal,
 ) -> Result<(), HostError> {
-    let winning = write_terminal_once(host, id, record).await?;
     let Some(row) = get_job(host, id).await? else {
         return Ok(());
     };
@@ -337,6 +339,15 @@ pub(crate) async fn settle_stream_terminal(
         let _ = finish_if(host, id, outcome, |current| current.state.active()).await?;
     }
     maybe_wake_stream(host, id).await
+}
+
+pub(crate) async fn settle_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    record: &PersistedTerminal,
+) -> Result<(), HostError> {
+    let winning = persist_stream_terminal(host, id, record).await?;
+    project_stream_terminal(host, id, &winning).await
 }
 
 fn stream_end_fields<'a>(
@@ -447,7 +458,10 @@ async fn poll_boxed(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         return settle_stream_terminal(host, &job.id, &record).await;
     }
     if let Some(terminal) = host.boxed_runs().terminal(&job.session_id, &job.id) {
-        let record = build_persisted_terminal(host, job, terminal);
+        let snapshot = host
+            .boxed_runs()
+            .tail_snapshot(&job.session_id, &job.id, RESULT_TAIL);
+        let record = build_persisted_terminal(snapshot, terminal);
         return settle_stream_terminal(host, &job.id, &record).await;
     }
     if host.boxed_runs().is_active(&job.session_id, &job.id) {
@@ -592,21 +606,15 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
+        if job.kind == JobKind::BoxedScript {
+            schedule(host, &job.id, 0).await;
+            continue;
+        }
         if job.state.in_flight() {
-            if job.kind == JobKind::BoxedScript {
-                if read_terminal(host, &job.id).await?.is_none()
-                    && begin_boxed_background(host, &job.id).await.is_err()
-                {
-                    schedule(host, &job.id, POLL_LOCAL_MS).await;
-                    continue;
-                }
-            } else {
-                let _ = begin_background(host, &job.id).await;
-            }
+            let _ = begin_background(host, &job.id).await;
             if update(host, &job.id, |row| row.launch.take().map(|_| ()))
                 .await
                 .is_err()
-                && job.kind != JobKind::BoxedScript
             {
                 continue;
             }

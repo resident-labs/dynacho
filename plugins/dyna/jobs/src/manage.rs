@@ -8,8 +8,8 @@ use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
 use crate::store::{
-    Job, JobKind, JobState, delete_job, get_job, has_background_key, list_jobs, session_jobs,
-    update,
+    Job, JobKind, JobState, delete_job, get_job, has_background_key, list_jobs, put_job,
+    session_jobs, update,
 };
 use crate::text::{clip, format_duration, output_page, tail_lossy};
 
@@ -203,16 +203,7 @@ pub(crate) async fn request_stop(
     foreground_only: bool,
     cause: &str,
 ) -> Result<bool, HostError> {
-    let boxed_bg = has_background_key(host, id).await?;
-    request_stop_if(host, id, cause, |row| {
-        let is_bg = if row.kind == JobKind::BoxedScript {
-            boxed_bg
-        } else {
-            row.wake_on_completion
-        };
-        !foreground_only || !is_bg
-    })
-    .await
+    request_stop_gated(host, id, cause, |_row, is_bg| !foreground_only || !is_bg).await
 }
 
 pub(crate) async fn request_stop_if(
@@ -221,32 +212,44 @@ pub(crate) async fn request_stop_if(
     cause: &str,
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<bool, HostError> {
-    let boxed_bg = has_background_key(host, id).await?;
-    let updated = update(host, id, |row| {
-        if !applies(row) {
-            return None;
-        }
-        if row.state.in_flight() {
-            row.state = JobState::Stopping;
-            row.cause = Some(cause.to_owned());
-            return Some(row.clone());
-        }
+    request_stop_gated(host, id, cause, |row, _is_bg| applies(row)).await
+}
+
+async fn request_stop_gated(
+    host: &dyn Host,
+    id: &str,
+    cause: &str,
+    applies: impl FnOnce(&Job, bool) -> bool,
+) -> Result<bool, HostError> {
+    let updated = {
+        let _hold = host.gate().hold().await;
+        let Some(mut row) = get_job(host, id).await? else {
+            return Ok(false);
+        };
         let is_bg = if row.kind == JobKind::BoxedScript {
-            boxed_bg
+            has_background_key(host, id).await?
         } else {
             row.wake_on_completion
         };
-        if row.state == JobState::Stopping
+        if !applies(&row, is_bg) {
+            None
+        } else if row.state.in_flight() {
+            row.state = JobState::Stopping;
+            row.cause = Some(cause.to_owned());
+            put_job(host, &row).await?;
+            Some(row)
+        } else if row.state == JobState::Stopping
             && is_bg
             && row.cause.as_deref() != Some("cancelled")
             && cause == "cancelled"
         {
             row.cause = Some(cause.to_owned());
-            return Some(row.clone());
+            put_job(host, &row).await?;
+            Some(row)
+        } else {
+            None
         }
-        None
-    })
-    .await?;
+    };
     if let Some(job) = updated {
         crate::boxed_tools::revoke(host, &job);
         schedule(host, id, 0).await;
@@ -267,15 +270,7 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn cancel_foreground(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.state.in_flight() {
-            continue;
-        }
-        let is_bg = if job.kind == JobKind::BoxedScript {
-            has_background_key(host, &job.id).await?
-        } else {
-            job.wake_on_completion
-        };
-        if !is_bg {
+        if job.state.in_flight() {
             request_stop(host, &job.id, true, "cancelled").await?;
         }
     }

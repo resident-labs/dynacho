@@ -283,7 +283,7 @@ async fn transient_settlement_write_failure_retries_from_retained_terminal() {
         output_truncated: false,
     })
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(host.row(&id)["state"], "running");
     assert!(!host.timers().is_empty());
 
@@ -502,7 +502,8 @@ async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_ret
     )
     .await;
     trigger.await.unwrap();
-    assert!(res.ok && res.output == "quick-ok\n");
+    assert!(!res.ok);
+    assert!(res.output.contains("failed to persist terminal outcome"));
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
         .id
@@ -513,8 +514,7 @@ async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_ret
 
     host.fail_kv_put(None);
     crate::poll::poll(host.as_ref(), &id).await.unwrap();
-    assert_eq!(host.row(&id)["state"], "done");
-    assert_eq!(host.row(&id)["exit_code"], 0);
+    assert_eq!(host.row(&id)["state"], "failed");
     assert!(host.notices().is_empty());
 }
 
@@ -728,4 +728,96 @@ async fn reconcile_retries_adoption_before_settling_lost_on_transient_failure() 
             .unwrap()
             .contains("disconnected before exit was confirmed")
     );
+}
+
+#[tokio::test]
+async fn confirmed_empty_output_survives_restart_as_empty_not_unavailable() {
+    let (state, host) = rig();
+    let transport = MockStreamTransport::with_frames(vec![SandboxFrame::Exit {
+        code: 0,
+        output_truncated: false,
+    }]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return undefined;", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok && res.output.is_empty());
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    crate::host::Host::boxed_runs(host.as_ref()).purge("s1", &id);
+    let output = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(output.ok, "{}", output.output);
+    assert!(output.output.contains("no new output"));
+}
+
+fn seed_done_boxed_row(host: &crate::tests::mock_host::MockHost, id: &str, started_ms: i64) {
+    host.put_row(
+        id,
+        json!({
+            "id": id,
+            "session_id": "s1",
+            "command": "return 0;",
+            "description": "done",
+            "started_ms": started_ms,
+            "state": "done",
+            "exit_code": 0,
+            "dir": format!("/tmp/dyna-jobs/{id}"),
+            "background": false,
+            "woken": false,
+            "timeout_ms": null,
+            "cause": null,
+            "ended_ms": started_ms + 1_000,
+            "read_offset": 0,
+            "polls": 0,
+            "sandbox_service": "service.fake.box-a",
+            "kind": "boxed_script"
+        }),
+    );
+}
+
+#[tokio::test]
+async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wait() {
+    let (state, host) = rig();
+    seed_done_boxed_row(&host, "bg0", 980_000);
+    crate::store::write_background_key(host.as_ref(), "bg0")
+        .await
+        .unwrap();
+    let pending = crate::api::dispatch(
+        &state,
+        host.as_ref(),
+        (crate::manifest::SERVICE, "has_pending_background"),
+        json!({ "session_id": "s1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["pending"], true);
+
+    for i in 0..=crate::manifest::KEEP_FINISHED {
+        seed_done_boxed_row(&host, &format!("fin{i}"), 990_000 + i64::try_from(i).unwrap());
+    }
+    crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
+    assert!(crate::store::get_job(host.as_ref(), "bg0").await.unwrap().is_some());
+    assert!(crate::store::get_job(host.as_ref(), "fin0").await.unwrap().is_none());
+
+    crate::store::write_wake_key(host.as_ref(), "bg0").await.unwrap();
+    let after_wake = crate::api::dispatch(
+        &state,
+        host.as_ref(),
+        (crate::manifest::SERVICE, "has_pending_background"),
+        json!({ "session_id": "s1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_wake["pending"], false);
 }

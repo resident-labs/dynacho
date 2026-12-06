@@ -1,18 +1,24 @@
 use nacho_contracts::tools::CancelTurnReq;
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode};
 use crate::manage::{cancel_foreground, session_closed};
 use crate::manifest::{POLL_LOCAL_MS, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::poll::{poll, schedule};
 use crate::state::JobsState;
+use crate::store::has_pending_background;
 use crate::tools::invoke_tool;
 
 #[derive(Deserialize)]
 struct PollPayload {
     job_id: String,
+}
+
+#[derive(Deserialize)]
+struct PendingBackgroundReq {
+    session_id: String,
 }
 
 pub(crate) async fn dispatch(
@@ -23,6 +29,11 @@ pub(crate) async fn dispatch(
 ) -> Result<Value, HostError> {
     match target {
         (SERVICE, "invoke_tool") => invoke_tool(state, host, input).await,
+        (SERVICE, "has_pending_background") => {
+            let req: PendingBackgroundReq = decode(input)?;
+            let pending = has_pending_background(host, &req.session_id).await?;
+            Ok(json!({ "pending": pending }))
+        }
         (SERVICE, method) => Err(HostError::new(
             "unknown_method",
             format!("unknown method '{method}'"),
