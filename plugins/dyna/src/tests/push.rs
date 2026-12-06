@@ -22,21 +22,21 @@ use crate::ops::ExecuteApprovedReq;
 use crate::push::{CheckoutBinding, NS_PUSH_PENDING, PUSH_OP_KIND, bind_checkout};
 use crate::room_settings::{RegisterRepoReq, UnregisterRepoReq, register_repo, unregister_repo};
 
-const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
-const SHA_PARENT_2: &str = "2222222222222222222222222222222222222222";
+pub(super) const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
+pub(super) const SHA_PARENT_2: &str = "2222222222222222222222222222222222222222";
 const SHA_PARENT_3: &str = "3333333333333333333333333333333333333333";
-const SHA_TREE_0: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const SHA_TREE_1: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const SHA_TREE_2: &str = "cccccccccccccccccccccccccccccccccccccccc";
+pub(super) const SHA_TREE_0: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const SHA_TREE_1: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const SHA_TREE_2: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const SHA_HEAD_0: &str = "dddddddddddddddddddddddddddddddddddddddd";
-const SHA_HEAD_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const SHA_HEAD_2: &str = "ffffffffffffffffffffffffffffffffffffffff";
+pub(super) const SHA_HEAD_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(super) const SHA_HEAD_2: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
-struct FakePushTransfer {
-    identity: Mutex<WorkspaceIdentity>,
-    export_calls: Mutex<Vec<ExportWorkspaceChangesReq>>,
+pub(super) struct FakePushTransfer {
+    pub(super) identity: Mutex<WorkspaceIdentity>,
+    pub(super) export_calls: Mutex<Vec<ExportWorkspaceChangesReq>>,
     export_replies: Mutex<VecDeque<Result<ExportWorkspaceChangesRes, ComputeExportError>>>,
-    mark_calls: Mutex<Vec<MarkWorkspacePublishedReq>>,
+    pub(super) mark_calls: Mutex<Vec<MarkWorkspacePublishedReq>>,
     mark_replies: Mutex<VecDeque<Result<MarkWorkspacePublishedRes, ComputeExportError>>>,
     timeline: Mutex<Vec<String>>,
 }
@@ -58,7 +58,7 @@ impl Default for FakePushTransfer {
 }
 
 impl FakePushTransfer {
-    fn queue_export(&self, res: ExportWorkspaceChangesRes) {
+    pub(super) fn queue_export(&self, res: ExportWorkspaceChangesRes) {
         self.export_replies.lock().unwrap().push_back(Ok(res));
     }
 
@@ -127,13 +127,13 @@ enum ApprovalMode {
     Denied,
 }
 
-struct PushTestHost {
-    inner: FakeHost,
+pub(super) struct PushTestHost {
+    pub(super) inner: FakeHost,
     pin: Mutex<Option<ComputePin>>,
     compute_state: Mutex<ComputeState>,
     approval_mode: Mutex<ApprovalMode>,
-    approval_payloads: Mutex<Vec<Value>>,
-    github_calls: Mutex<Vec<Value>>,
+    pub(super) approval_payloads: Mutex<Vec<Value>>,
+    pub(super) github_calls: Mutex<Vec<Value>>,
     github_replies: Mutex<VecDeque<Result<Value, HostError>>>,
     timeline: Mutex<Vec<String>>,
     fs_local_calls: AtomicUsize,
@@ -142,7 +142,7 @@ struct PushTestHost {
 }
 
 impl PushTestHost {
-    fn new(state: Arc<RoomsState>) -> Self {
+    pub(super) fn new(state: Arc<RoomsState>) -> Self {
         Self {
             inner: FakeHost::default(),
             pin: Mutex::new(Some(ComputePin {
@@ -164,7 +164,7 @@ impl PushTestHost {
         }
     }
 
-    fn queue_commit_ok(&self, commit_sha: &str, tree_sha: &str, parent_sha: &str) {
+    pub(super) fn queue_commit_ok(&self, commit_sha: &str, tree_sha: &str, parent_sha: &str) {
         self.github_replies.lock().unwrap().push_back(Ok(json!({
             "commit_sha": commit_sha,
             "tree_sha": tree_sha,
@@ -172,7 +172,7 @@ impl PushTestHost {
         })));
     }
 
-    fn queue_commit_err(&self, code: &str, msg: &str) {
+    pub(super) fn queue_commit_err(&self, code: &str, msg: &str) {
         self.github_replies
             .lock()
             .unwrap()
@@ -296,7 +296,7 @@ impl Host for PushTestHost {
     }
 }
 
-fn state_and_host() -> (Arc<RoomsState>, Arc<FakePushTransfer>, PushTestHost) {
+pub(super) fn state_and_host() -> (Arc<RoomsState>, Arc<FakePushTransfer>, PushTestHost) {
     let transfer = Arc::new(FakePushTransfer::default());
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
@@ -306,7 +306,7 @@ fn state_and_host() -> (Arc<RoomsState>, Arc<FakePushTransfer>, PushTestHost) {
     (state, transfer, host)
 }
 
-async fn setup_bound_room(
+pub(super) async fn setup_bound_room(
     state: &RoomsState,
     host: &PushTestHost,
     repo: &str,
@@ -342,7 +342,7 @@ async fn setup_bound_room(
     (created.room.id, created.root_session.id)
 }
 
-fn file_entry(path: &str, mode: &str, bytes: &[u8]) -> ExportedChangeEntry {
+pub(super) fn file_entry(path: &str, mode: &str, bytes: &[u8]) -> ExportedChangeEntry {
     ExportedChangeEntry::File {
         path: path.to_owned(),
         mode: mode.to_owned(),
@@ -351,7 +351,7 @@ fn file_entry(path: &str, mode: &str, bytes: &[u8]) -> ExportedChangeEntry {
     }
 }
 
-fn make_export(
+pub(super) fn make_export(
     base_tree: &str,
     snapshot_tree: &str,
     head_sha: Option<&str>,
@@ -369,7 +369,7 @@ fn make_export(
     }
 }
 
-async fn invoke_push(
+pub(super) async fn invoke_push(
     state: &RoomsState,
     host: &PushTestHost,
     room_id: &str,
@@ -708,16 +708,18 @@ async fn fail_closed_when_repo_revoked_before_execute_approved() {
     assert_eq!(binding_rows[0].expected_base_tree_sha, SHA_TREE_0);
 }
 
-struct KernelStubServices {
-    kv: Mutex<BTreeMap<(String, String), Value>>,
+pub(super) struct KernelStubServices {
+    pub(super) kv: Mutex<BTreeMap<(String, String), Value>>,
+    logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
-    github_calls: Mutex<Vec<Value>>,
+    pub(super) github_calls: Mutex<Vec<Value>>,
 }
 
 impl Default for KernelStubServices {
     fn default() -> Self {
         Self {
             kv: Mutex::new(BTreeMap::new()),
+            logs: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             github_calls: Mutex::new(Vec::new()),
         }
@@ -757,6 +759,26 @@ impl KernelStubServices {
                     .collect();
                 serde_json::to_value(KvListRes { entries }).unwrap()
             }
+            "log_append" => {
+                let req: LogAppendReq = serde_json::from_value(val).unwrap();
+                let mut logs = self.logs.lock().unwrap();
+                let stream = logs.entry(req.stream).or_default();
+                let seq = stream.len() as u64 + 1;
+                stream.push(LogEntry { seq, data: req.data });
+                serde_json::to_value(LogAppendRes { seq }).unwrap()
+            }
+            "log_read" => {
+                let req: LogReadReq = serde_json::from_value(val).unwrap();
+                let logs = self.logs.lock().unwrap();
+                let entries = logs
+                    .get(&req.stream)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.seq > req.after_seq)
+                    .cloned()
+                    .collect();
+                serde_json::to_value(LogReadRes { entries }).unwrap()
+            }
             _ => Value::Null,
         }
     }
@@ -772,6 +794,19 @@ impl KernelStubServices {
                     parent_session_id: None,
                     forked_from_seq: None,
                     kind: nacho_contracts::session::SessionKind::Thread,
+                };
+                self.sessions.lock().unwrap().insert(req.id, meta.clone());
+                serde_json::to_value(meta).unwrap()
+            }
+            "create_child_session" => {
+                let req: nacho_contracts::session::CreateChildSessionReq =
+                    serde_json::from_value(val).unwrap();
+                let meta = nacho_contracts::session::SessionMeta {
+                    id: req.id.clone(),
+                    title: req.title,
+                    parent_session_id: Some(req.parent_session_id),
+                    forked_from_seq: None,
+                    kind: nacho_contracts::session::SessionKind::Subagent,
                 };
                 self.sessions.lock().unwrap().insert(req.id, meta.clone());
                 serde_json::to_value(meta).unwrap()

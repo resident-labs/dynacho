@@ -8,6 +8,7 @@ pub const PROVIDES: [&str; 3] = [SERVICE, SESSION_INBOX, SESSION_TREE];
 pub const REQUIRES: [&str; 2] = [services::STORAGE, services::SESSION];
 
 pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
+pub const TOPIC_OP_DECIDED: &str = "dyna.op.decided";
 pub const TOPIC_PROFILES_LOOKUP: &str = "dyna.profiles.lookup";
 #[allow(dead_code)]
 pub const TOPIC_WORKSPACE_PREPARE: &str = "dyna.workspace.prepare";
