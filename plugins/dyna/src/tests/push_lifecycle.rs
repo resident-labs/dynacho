@@ -22,7 +22,7 @@ use crate::push::{
 };
 use crate::push_store::NS_PUSH_PENDING_META;
 
-fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
+pub(super) fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
     kv.lock().unwrap().keys().filter(|(n, _)| n == ns).count()
 }
 
@@ -71,7 +71,8 @@ async fn lost_receipt_reconciles_by_adopting_landed_commit_via_read_branch() {
     .await;
     assert!(retry.ok, "{} {}", retry.summary, retry.output);
     let body: Value = serde_json::from_str(&retry.output).unwrap();
-    assert_eq!(body["status"], "pushed");
+    assert_eq!(body["status"], "reconciled_prior_push");
+    assert!(body["note"].as_str().unwrap().contains("earlier in-flight push"));
     assert_eq!(body["commit_sha"], SHA_PARENT_2);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
     assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
@@ -247,7 +248,8 @@ async fn verified_receipt_survives_binding_save_failure_and_reconciles_on_retry(
     .await;
     assert!(retry.ok, "{} {}", retry.summary, retry.output);
     let body: Value = serde_json::from_str(&retry.output).unwrap();
-    assert_eq!(body["status"], "pushed");
+    assert_eq!(body["status"], "reconciled_prior_push");
+    assert!(body["note"].as_str().unwrap().contains("earlier in-flight push"));
     assert_eq!(body["commit_sha"], SHA_PARENT_2);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
     assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
@@ -425,20 +427,23 @@ async fn setup_child_session(kernel: &Kernel) -> (String, String) {
     (created.room.id, child.session.id)
 }
 
-async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
-    let res: InvokeToolRes = h
-        .kernel
+async fn invoke_kernel_push_with(h: &ChildOpsHarness, repo: &str, message: Option<&str>) -> InvokeToolRes {
+    let mut args = json!({
+        "repo": repo,
+        "branch": "worker",
+        "create_branch": true,
+    });
+    if let Some(msg) = message {
+        args["message"] = json!(msg);
+    }
+    h.kernel
         .call_service(
             services::TOOLS,
             "invoke",
             Payload::json(&InvokeToolReq {
                 session_id: h.child_id.clone(),
                 tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
-                arguments: json!({
-                    "repo": "acme/demo",
-                    "branch": "worker",
-                    "create_branch": true
-                }),
+                arguments: args,
                 parent_call_id: None,
             })
             .unwrap(),
@@ -446,15 +451,19 @@ async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
         .await
         .unwrap()
         .parse_json()
-        .unwrap();
+        .unwrap()
+}
+
+async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
+    let res = invoke_kernel_push_with(h, "acme/demo", None).await;
     assert!(res.ok, "{} {}", res.summary, res.output);
     serde_json::from_str(&res.output).unwrap()
 }
 
 #[tokio::test]
-async fn real_ops_dedupes_identical_child_push_and_approves_frozen_bytes() {
+async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distinct_concurrent() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..2 {
+    for _ in 0..3 {
         h.transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,
@@ -464,10 +473,17 @@ async fn real_ops_dedupes_identical_child_push_and_approves_frozen_bytes() {
         ));
     }
     let first = invoke_kernel_push(&h).await;
-    let second = invoke_kernel_push(&h).await;
+    let second_res = invoke_kernel_push_with(&h, "Acme/Demo", None).await;
+    assert!(second_res.ok, "{} {}", second_res.summary, second_res.output);
+    let second: Value = serde_json::from_str(&second_res.output).unwrap();
     assert_eq!(first["status"], "pending_approval");
     assert_eq!(first["op_id"], second["op_id"]);
     let op_id = first["op_id"].as_str().unwrap().to_owned();
+
+    let distinct = invoke_kernel_push_with(&h, "acme/demo", Some("different message")).await;
+    assert!(!distinct.ok);
+    assert!(distinct.summary.contains("push_pending"));
+    assert!(distinct.output.contains(&op_id));
 
     let listed: OpListRes = h
         .kernel
@@ -499,7 +515,7 @@ async fn real_ops_dedupes_identical_child_push_and_approves_frozen_bytes() {
         .await
         .unwrap();
 
-    assert_eq!(h.transfer.export_calls.lock().unwrap().len(), 2);
+    assert_eq!(h.transfer.export_calls.lock().unwrap().len(), 3);
     assert_eq!(h.stubs.github_calls.lock().unwrap().len(), 1);
     let committed = h.stubs.github_calls.lock().unwrap()[0].clone();
     assert_eq!(

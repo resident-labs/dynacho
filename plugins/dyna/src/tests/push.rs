@@ -32,11 +32,11 @@ use crate::room_settings::{RegisterRepoReq, UnregisterRepoReq, register_repo, un
 
 pub(super) const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
 pub(super) const SHA_PARENT_2: &str = "2222222222222222222222222222222222222222";
-const SHA_PARENT_3: &str = "3333333333333333333333333333333333333333";
+pub(super) const SHA_PARENT_3: &str = "3333333333333333333333333333333333333333";
 pub(super) const SHA_TREE_0: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub(super) const SHA_TREE_1: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub(super) const SHA_TREE_2: &str = "cccccccccccccccccccccccccccccccccccccccc";
-const SHA_HEAD_0: &str = "dddddddddddddddddddddddddddddddddddddddd";
+pub(super) const SHA_HEAD_0: &str = "dddddddddddddddddddddddddddddddddddddddd";
 pub(super) const SHA_HEAD_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 pub(super) const SHA_HEAD_2: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
@@ -271,6 +271,10 @@ impl Host for PushTestHost {
 
     fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
         self.inner.emit(topic, data)
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.inner.now_ms()
     }
 
     fn emit_intercept<'a>(

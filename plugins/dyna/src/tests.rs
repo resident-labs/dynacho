@@ -45,6 +45,7 @@ mod pre_model_tests;
 mod profiles;
 mod push;
 mod push_lifecycle;
+mod push_recovery;
 mod runtime_route;
 mod seams;
 mod terminal_recovery;
