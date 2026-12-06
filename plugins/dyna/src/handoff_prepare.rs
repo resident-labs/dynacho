@@ -1,4 +1,6 @@
-use dyna_accounts_contracts::{AccountProvider, SessionBindingRes};
+use dyna_accounts_contracts::{
+    AccountProvider, CHECK_NARROW_READY, CheckNarrowReadyReq, SessionBindingRes,
+};
 use dyna_session_contracts::{
     ApiProfileBinding, CodemodeAdmission, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
     StageApiTurnRes, TOPIC_CODEMODE_ADMISSION,
@@ -44,6 +46,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     .await?;
     let acp_direct_tool =
         crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
+    check_acp_narrow_ready(host, &providers, &target.provider, acp_direct_tool.is_some()).await?;
     let native_direct_tool = select_native_direct_tool(
         host,
         session_id,
@@ -218,6 +221,24 @@ async fn prepare_handoff<H: Host + ?Sized>(
     .await?;
     request.prompt = inline.prompt;
     Ok(inline.prefix_bytes)
+}
+
+async fn check_acp_narrow_ready<H: Host + ?Sized>(
+    host: &H,
+    providers: &[AccountProvider],
+    provider_id: &str,
+    narrow: bool,
+) -> Result<(), HostError> {
+    if !narrow {
+        return Ok(());
+    }
+    let provider = handoff_admission::provider(providers, provider_id)?;
+    let req = CheckNarrowReadyReq {
+        provider_id: provider.id.clone(),
+    };
+    let _: serde_json::Value =
+        call_json(host, &provider.service, CHECK_NARROW_READY, &req).await?;
+    Ok(())
 }
 
 async fn select_native_direct_tool<H: Host + ?Sized>(

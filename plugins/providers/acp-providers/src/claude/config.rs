@@ -237,6 +237,11 @@ pub fn build_clean_env(
     env
 }
 
+pub fn apply_narrow_env(env: &mut Vec<(String, String)>) {
+    env.retain(|(key, _)| !key.eq_ignore_ascii_case("ENABLE_CLAUDEAI_MCP_SERVERS"));
+    env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".to_owned(), "false".to_owned()));
+}
+
 pub fn generate_uuid_v4() -> Result<String, HostError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)

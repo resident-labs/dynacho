@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, DeleteAccountCredentialsReq, LIST_MODELS, REGISTER_PROVIDER,
-    RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ReservedAccountId,
-    ResetAccountConversationReq, SESSION_BINDING, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING,
-    SIGNIN_START, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
-    SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq, validate_account_write_id,
+    ACCOUNT_DELETE_CREDENTIALS, CHECK_NARROW_READY, CheckNarrowReadyReq,
+    DeleteAccountCredentialsReq, LIST_MODELS, REGISTER_PROVIDER, RESET_ACCOUNT_CONVERSATION,
+    RegisterProviderReq, ReservedAccountId, ResetAccountConversationReq, SESSION_BINDING,
+    SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
+    SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
+    validate_account_write_id,
 };
 use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
@@ -91,6 +92,11 @@ pub async fn dispatch<H: Host + ?Sized>(
                 .reset_account_conversation(host, req, &state.mcp_registry)
                 .await?;
             Ok(Value::Null)
+        }
+        CHECK_NARROW_READY => {
+            let req: CheckNarrowReadyReq = decode(input)?;
+            turn::vendor_for(state, req.provider_id.trim())?.check_narrow_ready()?;
+            Ok(json!({ "ok": true }))
         }
         _ => dispatch_accounts(state, host, method, input).await,
     }

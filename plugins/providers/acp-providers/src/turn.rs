@@ -103,7 +103,7 @@ impl AgentCliState {
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
-        allowed_mcp_servers: Vec<String>,
+        mcp_policy: (Vec<String>, Option<&str>),
     ) -> Result<SessionClient, HostError> {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
@@ -113,7 +113,7 @@ impl AgentCliState {
             transport,
             spec,
             cwd,
-            allowed_mcp_servers,
+            mcp_policy,
         )
         .await
     }
@@ -569,12 +569,18 @@ async fn spawn_acp_session(
         system_prompt: launch.system_prompt,
         mcp_servers: &mcp_servers,
         resume_session_id: None,
+        direct_tool: launch.direct_tool,
     };
     let spec = vendor.prepare_launch(&ctx)?;
     let allowed = crate::mcp::allowed_mcp_server_names(&mcp_servers);
     let client = Arc::new(
         state
-            .spawn_client(VendorTransport::Acp, &spec, cwd, allowed)
+            .spawn_client(
+                VendorTransport::Acp,
+                &spec,
+                cwd,
+                (allowed, launch.direct_tool),
+            )
             .await?,
     );
     client.initialize().await?;
@@ -609,6 +615,7 @@ async fn open_or_resume_claude(
         system_prompt: launch.system_prompt,
         mcp_servers,
         resume_session_id: None,
+        direct_tool: launch.direct_tool,
     };
     if let Some(sid) = resume_id {
         let ctx = LaunchContext {
@@ -618,7 +625,12 @@ async fn open_or_resume_claude(
         let spec = vendor.prepare_launch(&ctx)?;
         let client = Arc::new(
             state
-                .spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed.clone())
+                .spawn_client(
+                    VendorTransport::ClaudeStream,
+                    &spec,
+                    cwd,
+                    (allowed.clone(), launch.direct_tool),
+                )
                 .await?,
         );
         client.initialize().await?;
@@ -629,7 +641,12 @@ async fn open_or_resume_claude(
         .unwrap_or_else(|| format!("claude_{}", launch.session_id));
     let client = Arc::new(
         state
-            .spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)
+            .spawn_client(
+                VendorTransport::ClaudeStream,
+                &spec,
+                cwd,
+                (allowed, launch.direct_tool),
+            )
             .await?,
     );
     client.initialize().await?;

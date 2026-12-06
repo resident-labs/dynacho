@@ -260,6 +260,7 @@ fn claude_config_prepares_flags_and_private_session_files() {
             system_prompt: "room rules here",
             mcp_servers: &mcp,
             resume_session_id: None,
+            direct_tool: None,
         })
         .unwrap();
 
@@ -450,41 +451,25 @@ async fn claude_resume_failure_keeps_the_handle_without_prompt_and_clear_removes
 async fn claude_can_use_tool_gate_and_unknown_control_reply() {
     let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
     let allow_sandbox = can_use_tool_decision(
-        &json!({
-            "subtype": "can_use_tool",
-            "tool_name": "mcp__sandbox__read_file",
-            "input": { "path": "a.rs" }
-        }),
+        &json!({ "subtype": "can_use_tool", "tool_name": "mcp__sandbox__read_file", "input": { "path": "a.rs" } }),
         &allowed,
+        None,
     );
     assert_eq!(allow_sandbox["behavior"], "allow");
     assert_eq!(allow_sandbox["updatedInput"]["path"], "a.rs");
 
     let allow_github = can_use_tool_decision(
-        &json!({
-            "subtype": "can_use_tool",
-            "tool_name": "mcp__github__list_issues",
-            "input": {}
-        }),
+        &json!({ "subtype": "can_use_tool", "tool_name": "mcp__github__list_issues", "input": {} }),
         &allowed,
+        None,
     );
     assert_eq!(allow_github["behavior"], "allow");
 
-    for denied in [
-        "Bash",
-        "Read",
-        "Edit",
-        "Agent",
-        "mcp__dyna__post",
-        "mcp__other__tool",
-    ] {
+    for denied in ["Bash", "Read", "Edit", "Agent", "mcp__dyna__post", "mcp__other__tool"] {
         let decision = can_use_tool_decision(
-            &json!({
-                "subtype": "can_use_tool",
-                "tool_name": denied,
-                "input": {}
-            }),
+            &json!({ "subtype": "can_use_tool", "tool_name": denied, "input": {} }),
             &allowed,
+            None,
         );
         assert_eq!(decision["behavior"], "deny", "expected deny for {denied}");
     }
@@ -726,9 +711,149 @@ async fn claude_ignores_allowed_rate_limit_and_keeps_unstreamed_text_after_think
 #[test]
 fn claude_code_uses_the_anthropic_svg_icon() {
     let vendor = crate::claude::ClaudeVendor::new(PathBuf::from("claude"));
-    let icon = vendor.provider().icon;
-    assert!(icon.starts_with("<svg "), "{icon}");
-    assert!(icon.contains(r#"viewBox="0 0 24 24""#), "{icon}");
-    assert!(icon.contains("currentColor"), "{icon}");
-    assert!(icon.contains("M14.2 4h2.5L22 20h-2.6L14.2 4Z"), "{icon}");
+    let provider = vendor.provider();
+    assert!(provider.icon.starts_with("<svg "), "{}", provider.icon);
+    assert!(provider.icon.contains(r#"viewBox="0 0 24 24""#), "{}", provider.icon);
+    assert!(provider.icon.contains("currentColor"), "{}", provider.icon);
+    assert!(provider.icon.contains("M14.2 4h2.5L22 20h-2.6L14.2 4Z"), "{}", provider.icon);
+    assert!(
+        provider
+            .capabilities
+            .contains(&dyna_accounts_contracts::ProviderCapability::Preferred)
+    );
+    assert!(
+        provider
+            .capabilities
+            .contains(&dyna_accounts_contracts::ProviderCapability::CliCodemodeOnly)
+    );
+    assert!(
+        !provider
+            .capabilities
+            .contains(&dyna_accounts_contracts::ProviderCapability::QuotaHandoff)
+    );
+}
+
+#[test]
+fn claude_narrow_env_overrides_inherited_claudeai_mcp_servers_while_ordinary_keeps_it() {
+    let dir = temp_data_dir("claude-narrow-env");
+    let acct_dir = dir.join("acct");
+    let base_env = vec![
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ("ENABLE_CLAUDEAI_MCP_SERVERS".to_owned(), "true".to_owned()),
+        ("enable_claudeai_mcp_servers".to_owned(), "1".to_owned()),
+    ];
+    let ordinary = build_clean_env(&base_env, &acct_dir, &dir.join("tmp"), false);
+    assert!(
+        ordinary
+            .iter()
+            .any(|(k, v)| k == "ENABLE_CLAUDEAI_MCP_SERVERS" && v == "true")
+    );
+    let mut narrow = ordinary;
+    crate::claude::config::apply_narrow_env(&mut narrow);
+    assert_eq!(
+        narrow
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("ENABLE_CLAUDEAI_MCP_SERVERS"))
+            .collect::<Vec<_>>(),
+        vec![&("ENABLE_CLAUDEAI_MCP_SERVERS".to_owned(), "false".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn claude_api_check_narrow_ready_fails_closed_on_managed_mcp_conflict() {
+    let dir = temp_data_dir("claude-narrow-ready");
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let check_flag = Arc::clone(&flag);
+    let vendor: Arc<dyn AcpVendor> = Arc::new(
+        ClaudeVendor::new(dir.join("claude"))
+            .with_managed_mcp_check(Arc::new(move || {
+                check_flag.load(std::sync::atomic::Ordering::SeqCst)
+            })),
+    );
+    let state = AgentCliState::new(
+        dir,
+        vec![vendor],
+        Arc::new(agent_cli_host::AgentCliHost::new()),
+    );
+    let host = FakeHost::new();
+
+    let ok = api::dispatch(
+        &state,
+        &host,
+        dyna_accounts_contracts::CHECK_NARROW_READY,
+        json!({ "provider_id": "claude-code" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok, json!({ "ok": true }));
+
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = api::dispatch(
+        &state,
+        &host,
+        dyna_accounts_contracts::CHECK_NARROW_READY,
+        json!({ "provider_id": "claude-code" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "claude_managed_mcp_conflict");
+}
+
+#[tokio::test]
+async fn claude_stream_handles_system_init_and_narrow_can_use_tool() {
+    let (client_read, mut server_write) = tokio::io::duplex(4096);
+    let (server_read, client_write) = tokio::io::duplex(4096);
+    let client = ClaudeStreamClient::from_stream(
+        client_read,
+        client_write,
+        "s_narrow_init".to_owned(),
+        None,
+        (vec!["sandbox".to_owned()], Some("code_exec".to_owned())),
+    );
+    let mut lines = BufReader::new(server_read).lines();
+
+    let init_frame = json!({
+        "type": "system",
+        "subtype": "init",
+        "claude_code_version": "2.1.42",
+        "tools": ["mcp__sandbox__code_exec"],
+        "mcp_servers": [{ "name": "sandbox", "token": "secret-not-logged" }]
+    });
+    server_write
+        .write_all(format!("{init_frame}\n").as_bytes())
+        .await
+        .unwrap();
+
+    for (req_id, tool_name, expected) in [
+        ("r_allow", "mcp__sandbox__code_exec", "allow"),
+        ("r_deny_other_sandbox", "mcp__sandbox__read_file", "deny"),
+        ("r_deny_builtin", "Bash", "deny"),
+    ] {
+        let req = json!({
+            "type": "control_request",
+            "request_id": req_id,
+            "request": { "subtype": "can_use_tool", "tool_name": tool_name, "input": {} }
+        });
+        server_write
+            .write_all(format!("{req}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["response"]["request_id"], req_id);
+        assert_eq!(reply["response"]["response"]["behavior"], expected, "{tool_name}: {reply}");
+    }
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let prompt_fut = client
+        .submit_prompt(crate::acp::PromptInput { text: "hi", images: &[] }, tx)
+        .await
+        .unwrap();
+    let sent: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(sent["type"], "user");
+    let done = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "ok" });
+    server_write
+        .write_all(format!("{done}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(prompt_fut.await.unwrap()["result"], "ok");
 }
