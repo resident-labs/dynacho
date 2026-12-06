@@ -16,7 +16,9 @@ pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
 pub(crate) const NS_UI_SELECTION: &str = "dyna_ops_ui_selection";
+pub(crate) const NS_UI_MODAL: &str = "dyna_ops";
 const ACTIVE_ROOM_KEY: &str = "active_room_id";
+const REQUESTS_MODAL_KEY: &str = "ui_requests_modal";
 const ROOM_PREFIX: &str = "room:";
 
 pub(crate) fn bucket_location(room_id: &str) -> (&'static str, String) {
@@ -270,4 +272,19 @@ pub(crate) async fn set_active_room<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let value = room_id.unwrap_or_default().to_owned();
     put_kv(host, NS_UI_SELECTION, ACTIVE_ROOM_KEY.to_owned(), &value).await
+}
+
+pub(crate) async fn get_requests_modal_open<H: Host + ?Sized>(
+    host: &H,
+) -> Result<bool, HostError> {
+    Ok(get_kv::<_, bool>(host, NS_UI_MODAL, REQUESTS_MODAL_KEY)
+        .await?
+        .unwrap_or(false))
+}
+
+pub(crate) async fn set_requests_modal_open<H: Host + ?Sized>(
+    host: &H,
+    open: bool,
+) -> Result<(), HostError> {
+    put_kv(host, NS_UI_MODAL, REQUESTS_MODAL_KEY.to_owned(), &open).await
 }

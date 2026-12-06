@@ -50,3 +50,34 @@ async fn closing_the_panel_closes_its_hold_modal() {
     assert!(!text.contains("dyna.rooms.hold-modal"));
     assert!(!text.contains("dyna.rooms.panel-scroll"));
 }
+
+#[tokio::test]
+async fn details_panel_appends_contributed_slot_nodes_below_holds() {
+    let host = FakeHost {
+        services: Some(Box::new(|service, method, input| {
+            if service == crate::ui::UI_SHELL
+                && method == "render_slot"
+                && input["slot"] == crate::panel::render::SLOT_DETAILS_PANEL
+            {
+                return Some(Ok(json!({
+                    "nodes": [
+                        nacho_contracts::ui::UiNode::Text {
+                            value: "Contributed requests section".to_owned(),
+                            tone: nacho_contracts::ui::UiTone::Default,
+                            bold: false,
+                        }
+                    ]
+                })));
+            }
+            None
+        })),
+        ..FakeHost::default()
+    };
+    let _ = lead_with_children(&host, 1).await;
+    let rendered = page(&host).await;
+    let scroll = find(&rendered, "id", "dyna.rooms.panel-scroll").unwrap();
+    let children = scroll["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    assert!(children[0].to_string().contains("Holds"));
+    assert!(children[1].to_string().contains("Contributed requests section"));
+}

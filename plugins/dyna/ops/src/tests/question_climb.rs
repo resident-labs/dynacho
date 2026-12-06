@@ -27,10 +27,18 @@ fn last_hold_label(host: &FakeHost) -> String {
     holds.last().unwrap()["label"].as_str().unwrap().to_owned()
 }
 
-fn status_text(host: &FakeHost) -> String {
+fn pending_count(host: &FakeHost) -> String {
     host.select_room(Some("r1"));
-    let pill = call(host, "render_ui", json!({"slot": "status_bar"})).unwrap();
-    pill.to_string()
+    let row = call(
+        host,
+        "render_ui",
+        json!({"slot": "dyna_rooms_details_panel"}),
+    )
+    .unwrap();
+    row["root"]["children"][1]["children"][0]["children"][2]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn waiting_on(host: &FakeHost, id: &str) -> String {
@@ -47,7 +55,7 @@ fn a_workers_question_waits_on_its_lead_and_not_on_root_or_the_owner() {
     assert!(last_hold_label(&host).starts_with("Waiting on lead: deploy now?"));
     assert!(notices_to(&host, Some("lead"))[0].contains("worker asks: deploy now?"));
     assert!(notices_to(&host, Some("root")).is_empty());
-    assert!(!status_text(&host).contains("Needs you"));
+    assert_eq!(pending_count(&host), "0");
 }
 
 #[test]
@@ -89,7 +97,7 @@ fn a_forward_moves_the_question_up_and_tells_the_asker_and_the_next_session() {
     );
     assert!(host.activity.lock().unwrap().is_empty());
     assert!(last_hold_label(&host).starts_with("Waiting on Boss:"));
-    assert!(!status_text(&host).contains("Needs you"));
+    assert_eq!(pending_count(&host), "0");
 }
 
 #[test]
@@ -106,7 +114,7 @@ fn only_what_root_forwards_reaches_the_owner_who_answers_but_cannot_forward() {
     let up = json!({"action": "decide", "id": id, "decision": "forward"});
     link(&host, "link_op", "root", up.clone()).unwrap();
     assert_eq!(waiting_on(&host, &id), "the owner");
-    assert!(status_text(&host).contains("Needs you: 1 pending (0 approvals, 1 question)"));
+    assert_eq!(pending_count(&host), "1");
     assert!(notices_to(&host, None)[0].contains("it waits for the owner"));
     assert_eq!(
         link(&host, "link_op", "root", up).unwrap_err().code,
@@ -170,7 +178,7 @@ fn a_roots_own_question_goes_straight_to_the_owner() {
     let host = FakeHost::default();
     let asked = ask(&host, "root", "which region?");
     assert_eq!(asked.waiting_on, "the owner");
-    assert!(status_text(&host).contains("Needs you: 1 pending (0 approvals, 1 question)"));
+    assert_eq!(pending_count(&host), "1");
 }
 
 #[test]
