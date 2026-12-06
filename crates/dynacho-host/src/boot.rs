@@ -161,6 +161,15 @@ impl DynachoHost {
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
         let core = mount_all_stages(&kernel, &opts, &mut mounted_ids).await?;
+        if safe_mode || !mounted_ids.iter().any(|id| id == dyna_ops::ID) {
+            let _ = kernel
+                .call_service(
+                    nacho_contracts::services::TOOLS,
+                    "unregister_plugin",
+                    Payload::json(&json!({ "plugin_id": "nacho.github" }))?,
+                )
+                .await;
+        }
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }

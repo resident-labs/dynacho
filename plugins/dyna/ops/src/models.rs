@@ -93,8 +93,6 @@ pub struct Operation {
     pub summary: String,
     #[serde(default)]
     pub execute_service: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub execute_method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<OpCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,8 +192,6 @@ pub struct OpSubmitReq {
     pub summary: String,
     #[serde(default)]
     pub execute_service: String,
-    #[serde(default)]
-    pub execute_method: String,
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]

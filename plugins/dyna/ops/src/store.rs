@@ -1,5 +1,7 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -16,6 +18,7 @@ pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
 pub(crate) const NS_UI_SELECTION: &str = "dyna_ops_ui_selection";
+pub(crate) const NS_GITHUB_OP_PAYLOADS: &str = "dyna_ops_github_payloads";
 const ACTIVE_ROOM_KEY: &str = "active_room_id";
 const ROOM_PREFIX: &str = "room:";
 
@@ -256,6 +259,39 @@ pub(crate) async fn list_authority<H: Host + ?Sized>(
         }
     }
     Ok(records)
+}
+
+pub(crate) fn github_op_payload_key(op_id: &str) -> String {
+    format!("gh_op:{op_id}")
+}
+
+pub(crate) async fn get_github_op_payload<H: Host + ?Sized, T: DeserializeOwned>(
+    host: &H,
+    op_id: &str,
+) -> Result<Option<T>, HostError> {
+    get_kv(host, NS_GITHUB_OP_PAYLOADS, &github_op_payload_key(op_id)).await
+}
+
+pub(crate) async fn put_github_op_payload<H: Host + ?Sized, T: Serialize>(
+    host: &H,
+    op_id: &str,
+    payload: &T,
+) -> Result<(), HostError> {
+    put_kv(
+        host,
+        NS_GITHUB_OP_PAYLOADS,
+        github_op_payload_key(op_id),
+        payload,
+    )
+    .await
+}
+
+pub(crate) async fn delete_github_op_payload<H: Host + ?Sized>(host: &H, op_id: &str) {
+    let req = KvDeleteReq {
+        namespace: NS_GITHUB_OP_PAYLOADS.to_owned(),
+        key: github_op_payload_key(op_id),
+    };
+    let _ = call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await;
 }
 
 pub(crate) async fn get_active_room<H: Host + ?Sized>(

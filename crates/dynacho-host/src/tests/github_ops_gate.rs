@@ -2,14 +2,15 @@ use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
+use nacho_contracts::tools::{
+    GetSessionToolModeReq, InvokeToolReq, InvokeToolRes, ListToolsRes, RegisterToolReq,
+    SessionToolModeRes, SetSessionToolModeReq, ToolMode,
+};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
-use sha2::{Digest, Sha256};
 
 use super::*;
 
 const FAKE_GITHUB_PLUGIN_ID: &str = "nacho.github";
-const BOXED_BEARER: &str = "github-gate-boxed-bearer";
 
 #[derive(Default)]
 struct FakeGithubPlugin {
@@ -39,6 +40,7 @@ impl PluginInstance for FakeGithubPlugin {
         Box::pin(async move {
             ctx.provide_service(services::GITHUB)?;
             for (name, description) in [
+                ("github_get_file", "Read a file from GitHub."),
                 ("github_create_pr", "Open a GitHub Pull Request."),
                 ("github_whoami", "Check GitHub authentication."),
             ] {
@@ -92,83 +94,92 @@ impl PluginInstance for FakeGithubPlugin {
 struct GateHarness {
     host: DynachoHost,
     github: Arc<FakeGithubPlugin>,
-    boxed_router: axum::Router,
-    room_id: String,
-    root_id: String,
-    child_id: String,
-    _data: tempfile::TempDir,
+    room_a_id: String,
+    root_a_id: String,
+    child_a_id: String,
 }
 
 async fn boot_gate_harness() -> GateHarness {
-    let data = tempfile::tempdir().unwrap();
-    let args = ServeArgs {
-        data_dir: Some(data.path().to_owned()),
-        no_tunnel: true,
-        ..ServeArgs::default()
-    };
-    let mut file = HostFileConfig::default();
-    file.host.git_bind = Some("127.0.0.1:0".to_owned());
-    file.plugins.agent_cli.boxed_mcp_base_url = Some("http://127.0.0.1:1".to_owned());
-    let config = ResolvedConfig::resolve(&args, file, None).unwrap();
-    let host = DynachoHost::boot(&config).await.unwrap();
-
-    let github = Arc::new(FakeGithubPlugin::default());
-    host.kernel
-        .reload_plugin(FAKE_GITHUB_PLUGIN_ID, Arc::clone(&github), None)
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
         .await
         .unwrap();
-    let (room_id, root_id, child_id) = setup_room_and_child(&host).await;
-    let boxed_router = host.boxed_mcp.clone().unwrap();
+    let github = Arc::new(FakeGithubPlugin::default());
+    host.kernel
+        .reload_plugin(FAKE_GITHUB_PLUGIN_ID, github.clone(), None)
+        .await
+        .unwrap();
 
-    GateHarness {
-        host,
-        github,
-        boxed_router,
-        room_id,
-        root_id,
-        child_id,
-        _data: data,
-    }
-}
-
-async fn setup_room_and_child(host: &DynachoHost) -> (String, String, String) {
     let _ = call_service(
-        host,
+        &host,
         dyna_profiles::SERVICE,
         "create",
         json!({
             "profile": {
-                "name": "codemode-smoke",
+                "name": "normal-smoke",
                 "provider": "openai",
-                "model": "mock",
-                "codemode_only": true
+                "model": "mock"
             }
         }),
     )
     .await;
-    let room = call_service(
-        host,
+    let room_a = call_service(
+        &host,
         "service.dyna_rooms",
         "create_room",
-        json!({ "name": "github-gate", "root_profile": "codemode-smoke" }),
+        json!({ "name": "room-a", "root_profile": "normal-smoke" }),
     )
     .await;
-    let room_id = room["room"]["id"].as_str().unwrap().to_owned();
-    let root_id = room["root_session"]["id"].as_str().unwrap().to_owned();
-    let child = call_service(
-        host,
+    let room_a_id = room_a["room"]["id"].as_str().unwrap().to_owned();
+    let root_a_id = room_a["root_session"]["id"].as_str().unwrap().to_owned();
+    let child_a = call_service(
+        &host,
         "service.dyna_rooms",
         "owner_start_session",
         json!({
-            "room_id": &room_id,
-            "name": "worker",
-            "parent": &root_id,
-            "profile": "codemode-smoke"
+            "room_id": &room_a_id,
+            "name": "worker-a",
+            "parent": &root_a_id,
+            "profile": "normal-smoke"
         }),
     )
     .await;
-    let child_id = child["session"]["id"].as_str().unwrap().to_owned();
-    (room_id, root_id, child_id)
+    let child_a_id = child_a["session"]["id"].as_str().unwrap().to_owned();
+    register_test_repos(&host, &room_a_id).await;
+
+    GateHarness {
+        host,
+        github,
+        room_a_id,
+        root_a_id,
+        child_a_id,
+    }
+}
+
+async fn register_test_repos(host: &DynachoHost, room_a_id: &str) {
+    for repo in ["acme/repo-a", "acme/repo-temp"] {
+        let _ = call_service(
+            host,
+            "service.dyna_rooms",
+            "register_repo",
+            json!({ "room_id": room_a_id, "repo": repo }),
+        )
+        .await;
+    }
+    let room_b = call_service(
+        host,
+        "service.dyna_rooms",
+        "create_room",
+        json!({ "name": "room-b", "root_profile": "normal-smoke" }),
+    )
+    .await;
+    let room_b_id = room_b["room"]["id"].as_str().unwrap();
+    let _ = call_service(
+        host,
+        "service.dyna_rooms",
+        "register_repo",
+        json!({ "room_id": room_b_id, "repo": "acme/repo-b" }),
+    )
+    .await;
 }
 
 async fn call_service(host: &DynachoHost, service: &str, method: &str, body: Value) -> Value {
@@ -199,222 +210,217 @@ async fn invoke_direct(
         .unwrap()
 }
 
-async fn issue_boxed_run(host: &DynachoHost, session_id: &str, run_id: &str) {
-    let digest = format!("{:x}", Sha256::digest(BOXED_BEARER.as_bytes()));
-    let _ = call_service(
-        host,
-        dyna_acp_providers::SERVICE,
-        "issue_boxed_run",
-        json!({
-            "session_id": session_id,
-            "run_id": run_id,
-            "ttl_ms": 60_000,
-            "bearer_sha256": digest,
-            "excluded_tools": ["code_exec", "run_command"]
-        }),
-    )
-    .await;
-}
-
-async fn call_boxed_mcp(
-    router: &axum::Router,
-    session_id: &str,
-    run_id: &str,
-    tool_name: &str,
-    arguments: Value,
-) -> (StatusCode, Value) {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": tool_name, "arguments": arguments }
-    });
-    let req = Request::builder()
-        .method("POST")
-        .uri(format!("/mcp/boxed/{session_id}/{run_id}"))
-        .header(header::AUTHORIZATION, format!("Bearer {BOXED_BEARER}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let resp = router.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let value: Value = serde_json::from_slice(&bytes).unwrap();
-    (status, value)
-}
-
 fn pr_args(repo: &str, title: &str) -> Value {
     json!({ "owner": "acme", "repo": repo, "title": title, "head": "feat" })
 }
 
 #[tokio::test]
-async fn mounted_host_gates_github_writes_on_direct_and_boxed_acp_paths() {
+async fn mounted_host_gates_github_reads_and_writes_by_room_and_authority() {
     let harness = boot_gate_harness().await;
-    issue_boxed_run(&harness.host, &harness.root_id, "run-root").await;
-    issue_boxed_run(&harness.host, &harness.child_id, "run-child").await;
 
-    let direct_child = invoke_direct(
+    let in_room_read = invoke_direct(
         &harness.host,
-        &harness.child_id,
-        "github_create_pr",
-        pr_args("repo-a", "direct-pr"),
+        &harness.child_a_id,
+        "github_get_file",
+        json!({ "owner": "acme", "repo": "repo-a", "path": "README.md" }),
     )
     .await;
-    assert!(!direct_child.ok);
-    assert_eq!(direct_child.summary, "approval required");
-    assert!(direct_child.output.contains("pending approval: op "));
-    assert!(harness.github.calls().is_empty());
-
-    let read_only = invoke_direct(&harness.host, &harness.child_id, "github_whoami", json!({})).await;
-    assert!(read_only.ok);
+    assert!(in_room_read.ok);
     assert_eq!(harness.github.calls().len(), 1);
 
-    let direct_root = invoke_direct(
+    for caller in [&harness.root_a_id, &harness.child_a_id] {
+        let out_read = invoke_direct(
+            &harness.host,
+            caller,
+            "github_get_file",
+            json!({ "owner": "acme", "repo": "repo-b", "path": "secret.txt" }),
+        )
+        .await;
+        assert!(!out_read.ok);
+        let body: Value = serde_json::from_str(&out_read.output).unwrap();
+        assert_eq!(body["state"], "denied");
+    }
+    assert_eq!(harness.github.calls().len(), 1);
+
+    let child_pending = invoke_direct(
         &harness.host,
-        &harness.root_id,
+        &harness.child_a_id,
+        "github_create_pr",
+        pr_args("repo-a", "child-pr"),
+    )
+    .await;
+    assert!(!child_pending.ok);
+    let receipt: Value = serde_json::from_str(&child_pending.output).unwrap();
+    assert_eq!(receipt["state"], "pending");
+    assert!(receipt["id"].as_str().unwrap().starts_with("op_"));
+    assert_eq!(harness.github.calls().len(), 1);
+
+    assert_root_grant_and_removed_repo(&harness).await;
+    harness.host.shutdown().await;
+}
+
+async fn assert_root_grant_and_removed_repo(harness: &GateHarness) {
+    let root_write = invoke_direct(
+        &harness.host,
+        &harness.root_a_id,
         "github_create_pr",
         pr_args("repo-a", "root-pr"),
     )
     .await;
-    assert!(direct_root.ok);
+    assert!(root_write.ok);
     assert_eq!(harness.github.calls().len(), 2);
 
-    assert_boxed_gate_and_standing_grant(&harness).await;
-    harness.host.shutdown().await;
-}
-
-async fn assert_boxed_gate_and_standing_grant(harness: &GateHarness) {
-    let (status, excluded) = call_boxed_mcp(
-        &harness.boxed_router,
-        &harness.child_id,
-        "run-child",
-        "code_exec",
-        json!({ "code": "return 1;", "description": "must stay excluded" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(excluded["error"]["data"]["code"], "tool_excluded");
-
-    let (status, boxed_child) = call_boxed_mcp(
-        &harness.boxed_router,
-        &harness.child_id,
-        "run-child",
-        "github_create_pr",
-        pr_args("repo-a", "boxed-pr"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let child_res: InvokeToolRes = serde_json::from_value(boxed_child["result"].clone()).unwrap();
-    assert!(!child_res.ok);
-    assert_eq!(child_res.summary, "approval required");
-    assert!(child_res.output.contains("pending approval: op "));
-    assert_eq!(harness.github.calls().len(), 2);
-
-    let (status, boxed_root) = call_boxed_mcp(
-        &harness.boxed_router,
-        &harness.root_id,
-        "run-root",
-        "github_create_pr",
-        pr_args("repo-a", "root-boxed-pr"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let root_res: InvokeToolRes = serde_json::from_value(boxed_root["result"].clone()).unwrap();
-    assert!(root_res.ok);
-    assert_eq!(harness.github.calls().len(), 3);
-
-    assert_standing_grant_allows_repo_a(harness).await;
-    assert_other_repo_remains_gated_until_approved(harness).await;
-}
-
-async fn assert_standing_grant_allows_repo_a(harness: &GateHarness) {
     let _ = call_service(
         &harness.host,
         dyna_ops::SERVICE,
         "link_op",
         json!({
-            "session_id": &harness.root_id,
-            "room_id": &harness.room_id,
+            "session_id": &harness.root_a_id,
+            "room_id": &harness.room_a_id,
             "payload": {
                 "action": "grant",
-                "session": &harness.child_id,
+                "session": &harness.child_a_id,
                 "kinds": ["github.github_create_pr.acme/repo-a"]
             }
         }),
     )
     .await;
-
-    let granted_direct = invoke_direct(
+    let granted = invoke_direct(
         &harness.host,
-        &harness.child_id,
+        &harness.child_a_id,
         "github_create_pr",
-        pr_args("repo-a", "granted-direct"),
+        pr_args("repo-a", "granted-pr"),
     )
     .await;
-    assert!(granted_direct.ok);
-    assert_eq!(harness.github.calls().len(), 4);
-
-    let (status, granted_boxed) = call_boxed_mcp(
-        &harness.boxed_router,
-        &harness.child_id,
-        "run-child",
-        "github_create_pr",
-        pr_args("repo-a", "granted-boxed"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let granted_res: InvokeToolRes =
-        serde_json::from_value(granted_boxed["result"].clone()).unwrap();
-    assert!(granted_res.ok);
-    assert_eq!(harness.github.calls().len(), 5);
+    assert!(granted.ok);
+    assert_eq!(harness.github.calls().len(), 3);
+    assert_removed_repo_denies_deferred_approval(harness).await;
 }
 
-async fn assert_other_repo_remains_gated_until_approved(harness: &GateHarness) {
-    let (status, boxed_other) = call_boxed_mcp(
-        &harness.boxed_router,
-        &harness.child_id,
-        "run-child",
-        "github_create_pr",
-        pr_args("repo-b", "other-repo-pr"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let other_res: InvokeToolRes = serde_json::from_value(boxed_other["result"].clone()).unwrap();
-    assert!(!other_res.ok);
-    assert!(other_res.output.contains("pending approval: op "));
-    assert_eq!(harness.github.calls().len(), 5);
-
-    let listed = call_service(
+async fn assert_removed_repo_denies_deferred_approval(harness: &GateHarness) {
+    let pending_temp = invoke_direct(
         &harness.host,
-        dyna_ops::SERVICE,
-        "op_list",
-        json!({ "room_id": &harness.room_id }),
+        &harness.child_a_id,
+        "github_create_pr",
+        pr_args("repo-temp", "temp-pr"),
     )
     .await;
-    let op_id = listed["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["kind"] == "github.github_create_pr.acme/repo-b")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let temp_receipt: Value = serde_json::from_str(&pending_temp.output).unwrap();
+    let temp_op_id = temp_receipt["id"].as_str().unwrap();
+
+    let _ = call_service(
+        &harness.host,
+        "service.dyna_rooms",
+        "unregister_repo",
+        json!({ "room_id": &harness.room_a_id, "repo": "acme/repo-temp" }),
+    )
+    .await;
     let decided = call_service(
         &harness.host,
         dyna_ops::SERVICE,
         "op_decide",
         json!({
-            "id": op_id,
+            "id": temp_op_id,
             "decision": "allow",
-            "actor_session": &harness.root_id
+            "actor_session": &harness.root_a_id
         }),
     )
     .await;
-    assert_eq!(decided["operation"]["state"], "done");
-    let calls = harness.github.calls();
-    assert_eq!(calls.len(), 6);
-    assert_eq!(calls[5].session_id, harness.child_id);
-    assert_eq!(calls[5].tool_name, "github_create_pr");
-    assert_eq!(calls[5].arguments["repo"], "repo-b");
+    assert_eq!(decided["operation"]["state"], "failed");
+    assert_eq!(decided["operation"]["result"]["cause"], "repo_not_in_room");
+    assert_eq!(harness.github.calls().len(), 3);
+}
+
+#[tokio::test]
+async fn mounted_host_refuses_direct_github_write_in_codemode_only_mode() {
+    let harness = boot_gate_harness().await;
+    let set_req = SetSessionToolModeReq {
+        session_id: harness.root_a_id.clone(),
+        mode: ToolMode::CodemodeOnly,
+    };
+    let _ = harness
+        .host
+        .kernel
+        .call_service(
+            services::TOOLS,
+            "set_session_tool_mode",
+            Payload::json(&set_req).unwrap(),
+        )
+        .await
+        .unwrap();
+    let get_req = GetSessionToolModeReq {
+        session_id: harness.root_a_id.clone(),
+    };
+    let mode_res: SessionToolModeRes = harness
+        .host
+        .kernel
+        .call_service(
+            services::TOOLS,
+            "get_session_tool_mode",
+            Payload::json(&get_req).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(mode_res.mode, ToolMode::CodemodeOnly);
+
+    let refused = invoke_direct(
+        &harness.host,
+        &harness.root_a_id,
+        "github_create_pr",
+        pr_args("repo-a", "blocked-direct"),
+    )
+    .await;
+    assert!(!refused.ok);
+    assert!(refused.output.contains("disabled"));
+    assert!(harness.github.calls().is_empty());
+    harness.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn unloading_dyna_ops_removes_github_tools_from_registry() {
+    let harness = boot_gate_harness().await;
+    let before: ListToolsRes = harness
+        .host
+        .kernel
+        .call_service(services::TOOLS, "list_defs", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        before
+            .tools
+            .iter()
+            .any(|tool| tool.name == "github_create_pr")
+    );
+
+    harness.host.kernel.unload(dyna_ops::ID).await.unwrap();
+
+    let after: ListToolsRes = harness
+        .host
+        .kernel
+        .call_service(services::TOOLS, "list_defs", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        after
+            .tools
+            .iter()
+            .all(|tool| !tool.name.starts_with("github_"))
+    );
+    let refused = invoke_direct(
+        &harness.host,
+        &harness.root_a_id,
+        "github_create_pr",
+        pr_args("repo-a", "after-unload"),
+    )
+    .await;
+    assert!(!refused.ok);
+    assert!(refused.output.contains("not registered"));
+    assert!(harness.github.calls().is_empty());
+    harness.host.shutdown().await;
 }

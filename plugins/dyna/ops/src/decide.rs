@@ -227,6 +227,7 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
             ran
         }
         Decision::Deny => {
+            crate::store::delete_github_op_payload(host, &decided.id).await;
             notify_op_outcome(host, &decided).await;
             decided
         }
