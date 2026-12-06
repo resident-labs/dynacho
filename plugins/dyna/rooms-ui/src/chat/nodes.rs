@@ -120,7 +120,33 @@ pub(crate) fn plain_activity_row(
     trailing: Option<UiNode>,
     animation: Option<AnimationSpec>,
 ) -> UiNode {
-    let cells = plain_activity_cells(icon, label);
+    activity_row(ACTIVITY_CHEVRON_WIDTH, icon, label, trailing, animation)
+}
+
+pub(crate) fn indented_activity_row(
+    indent_px: u16,
+    icon: &str,
+    label: UiNode,
+    trailing: Option<UiNode>,
+    animation: Option<AnimationSpec>,
+) -> UiNode {
+    activity_row(
+        ACTIVITY_CHEVRON_WIDTH.saturating_add(indent_px),
+        icon,
+        label,
+        trailing,
+        animation,
+    )
+}
+
+fn activity_row(
+    spacer_width: u16,
+    icon: &str,
+    label: UiNode,
+    trailing: Option<UiNode>,
+    animation: Option<AnimationSpec>,
+) -> UiNode {
+    let cells = plain_activity_cells(spacer_width, icon, label);
     let mut style = NodeStyle {
         axis: Axis::Horizontal,
         align: Some(Align::Start),
@@ -156,10 +182,10 @@ pub(crate) fn plain_activity_row(
     boxed(style, vec![left, right_box])
 }
 
-fn plain_activity_cells(icon: &str, label: UiNode) -> Vec<UiNode> {
+fn plain_activity_cells(spacer_width: u16, icon: &str, label: UiNode) -> Vec<UiNode> {
     let chevron_spacer = boxed(
         NodeStyle {
-            width: Some(ACTIVITY_CHEVRON_WIDTH),
+            width: Some(spacer_width),
             ..NodeStyle::default()
         },
         Vec::new(),

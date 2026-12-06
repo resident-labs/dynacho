@@ -24,7 +24,7 @@ use crate::chat::notice;
 
 pub(crate) use self::post::PostPlace;
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
-use self::work::{WorkEntry, WorkEvent};
+use self::work::{WorkContext, WorkEntry, WorkEvent};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct ToolResult {
@@ -91,6 +91,7 @@ pub(crate) fn build(
 
 struct TranscriptBuilder<'a> {
     results: BTreeMap<String, ToolResult>,
+    subcalls: BTreeMap<String, Vec<dyna_session_contracts::BoxedSubcallRecord>>,
     place: &'a PostPlace<'a>,
     seen_calls: std::collections::HashSet<String>,
     nodes: Vec<UiNode>,
@@ -101,8 +102,11 @@ struct TranscriptBuilder<'a> {
 
 impl<'a> TranscriptBuilder<'a> {
     fn new(events: &[SessionEvent], place: &'a PostPlace<'a>) -> Self {
+        let results = collect_results(events);
+        let subcalls = subcall::collect(events, &results);
         Self {
-            results: collect_results(events),
+            results,
+            subcalls,
             place,
             seen_calls: std::collections::HashSet::new(),
             nodes: Vec::new(),
@@ -114,9 +118,13 @@ impl<'a> TranscriptBuilder<'a> {
 
     fn flush_work(&mut self, keep_open: bool) {
         self.pending_has_tools = false;
+        let ctx = WorkContext {
+            results: &self.results,
+            subcalls: &self.subcalls,
+        };
         work::flush_run(
             &mut self.pending_work,
-            &self.results,
+            &ctx,
             self.place.session_id,
             keep_open,
             &mut self.turn_items,
@@ -157,16 +165,7 @@ impl<'a> TranscriptBuilder<'a> {
                     })));
                 }
             }
-            dyna_session_contracts::EVENT_BOXED_SUBCALL => {
-                if let Some((title, node)) = subcall::row(event) {
-                    self.pending_work.push(WorkEntry::Event(Box::new(WorkEvent {
-                        seq: event.seq,
-                        part: None,
-                        title,
-                        node,
-                    })));
-                }
-            }
+            dyna_session_contracts::EVENT_BOXED_SUBCALL => {}
             "context_message" => {
                 if let Some((title, node)) = context::context_message(self.place.session_id, event)
                 {
@@ -257,9 +256,9 @@ pub(crate) fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<U
     ));
 }
 
-pub(super) fn push_tool_rows(
+fn push_tool_rows(
     batch: Vec<&SessionEvent>,
-    results: &BTreeMap<String, ToolResult>,
+    ctx: &WorkContext<'_>,
     out: &mut Vec<UiNode>,
 ) {
     let mut idx = 0;
@@ -271,12 +270,16 @@ pub(super) fn push_tool_rows(
             }
             let slice = &batch[start..idx];
             if slice.len() > 1 {
-                out.push(file_rw_group(slice, results));
+                out.push(file_rw_group(slice, ctx.results));
             } else {
-                out.push(tool_call(slice[0], results));
+                out.push(tool_call(slice[0], ctx.results));
             }
         } else {
-            out.push(tool_call(batch[idx], results));
+            let event = batch[idx];
+            out.push(tool_call(event, ctx.results));
+            if let Some(records) = ctx.subcalls.get(event_call_id(event)) {
+                out.extend(records.iter().map(subcall::render_row));
+            }
             idx += 1;
         }
     }
