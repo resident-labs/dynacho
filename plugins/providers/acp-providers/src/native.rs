@@ -191,22 +191,13 @@ impl PluginInstance for DynaAgentCliNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let state = self
-                .mounted
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|m| Arc::clone(&m.state));
-            if let Some(state) = state {
-                state.mcp_registry.begin_unmount();
-                state.mcp_registry.wait_drained().await;
-            }
             let taken = self
                 .mounted
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(mounted) = taken {
+                mounted.state.mcp_registry.begin_unmount();
                 let host = ContextHost { ctx: mounted.ctx };
                 api::unregister_services(&mounted.state, &host).await;
             }

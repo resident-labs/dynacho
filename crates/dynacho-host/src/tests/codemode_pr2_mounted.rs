@@ -82,6 +82,7 @@ struct PolicyAndToolsPlugin {
     exclusions_by_session: ExclusionsMap,
     policy_override: PolicyReplyOverride,
     pause_gate: Mutex<Option<Arc<PauseGate>>>,
+    tool_pause_gate: Mutex<Option<Arc<PauseGate>>>,
     settles_tx: mpsc::UnboundedSender<Value>,
 }
 
@@ -181,6 +182,19 @@ impl PluginInstance for PolicyAndToolsPlugin {
         Box::pin(async move {
             assert_eq!(method, "invoke_tool");
             let req: InvokeToolReq = input.parse_json()?;
+            if req.tool_name == "allowed_tool" {
+                let gate = self.tool_pause_gate.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    let paused_tx = gate.paused_tx.lock().unwrap().take();
+                    if let Some(tx) = paused_tx {
+                        let _ = tx.send(());
+                    }
+                    let resume_rx = gate.resume_rx.lock().await.take();
+                    if let Some(rx) = resume_rx {
+                        let _ = rx.await;
+                    }
+                }
+            }
             Payload::json(&InvokeToolRes {
                 ok: true,
                 summary: format!("ran {}", req.tool_name),
@@ -338,6 +352,7 @@ async fn setup_pr2_host(dir: &Path) -> Pr2Fixture {
         exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
         policy_override: Arc::new(Mutex::new(None)),
         pause_gate: Mutex::new(None),
+        tool_pause_gate: Mutex::new(None),
         settles_tx,
     });
     for plugin in [
@@ -766,72 +781,165 @@ async fn acp_managed_ordinary_to_narrow_flip_refuses_in_flight_then_reopens_with
     fixture.host.shutdown().await;
 }
 
+async fn post_mcp_tool(url: &str, auth: &str, name: &str) -> Value {
+    post_mcp(
+        url,
+        auth,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": {} }
+        }),
+    )
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn acp_disable_and_remount_mid_run_denies_before_job_insertion() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = setup_pr2_host(dir.path()).await;
     let (room_id, sid) = create_acp_room(&fixture.host, "unmount-room", "acp-ordinary").await;
-    fixture
-        .policy
-        .exclusions_by_session
-        .lock()
-        .unwrap()
-        .insert(sid.clone(), vec!["exact_secret".to_owned()]);
+    set_policy(&fixture, &sid, &["exact_secret"]);
     let (_, url, auth) = run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "warm").await;
+
+    let (tool_gate, tool_paused_rx, tool_resume_tx) = PauseGate::new();
+    *fixture.policy.tool_pause_gate.lock().unwrap() = Some(tool_gate);
+    let (url_tool, auth_tool) = (url.clone(), auth.clone());
+    let held_tool = tokio::spawn(async move { post_mcp_tool(&url_tool, &auth_tool, "allowed_tool").await });
+    tokio::time::timeout(Duration::from_secs(5), tool_paused_rx).await.unwrap().unwrap();
 
     let (gate, paused_rx, resume_tx) = PauseGate::new();
     *fixture.policy.pause_gate.lock().unwrap() = Some(gate);
-
     let mcp_call = tokio::spawn(async move { post_mcp_code_exec(&url, &auth).await });
-    tokio::time::timeout(Duration::from_secs(5), paused_rx)
-        .await
-        .expect("timed out waiting for pause before policy lookup")
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), paused_rx).await.unwrap().unwrap();
 
-    let kernel = fixture.host.kernel.clone();
-    let unload_task = tokio::spawn(async move { kernel.unload(dyna_acp_providers::ID).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!unload_task.is_finished(), "unmount must wait for in-flight MCP drain");
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        fixture.host.kernel.unload(dyna_acp_providers::ID),
+    )
+    .await
+    .expect("unmount must not block on held unrelated tool")
+    .unwrap();
 
     resume_tx.send(()).unwrap();
-    let mcp_reply = tokio::time::timeout(Duration::from_secs(5), mcp_call)
-        .await
-        .expect("timed out waiting for MCP call during unmount")
-        .unwrap();
+    let mcp_reply = tokio::time::timeout(Duration::from_secs(5), mcp_call).await.unwrap().unwrap();
     assert_eq!(mcp_reply["result"]["isError"], true, "{mcp_reply}");
-    assert!(
-        mcp_reply["result"]["content"][0]["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("revoked") || t.contains("acp_policy_unavailable")),
-        "{mcp_reply}"
-    );
-    tokio::time::timeout(Duration::from_secs(5), unload_task)
-        .await
-        .expect("timed out waiting for unmount drain")
-        .unwrap()
-        .unwrap();
+    tool_resume_tx.send(()).unwrap();
+    let tool_reply = tokio::time::timeout(Duration::from_secs(5), held_tool).await.unwrap().unwrap();
+    assert_eq!(tool_reply["result"]["isError"], false, "{tool_reply}");
     assert_eq!(job_count(&fixture.host, &sid).await, 0);
 
     let while_unloaded = invoke_code_exec_direct(&fixture.host, &sid).await;
     assert_eq!(while_unloaded.summary, "error [acp_policy_unavailable]");
     assert_eq!(job_count(&fixture.host, &sid).await, 0);
 
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind_addr = listener.local_addr().unwrap();
+    drop(listener);
     let fresh_acp = dyna_acp_providers::DynaAgentCliNativePlugin::new(
         dir.path().to_path_buf(),
         Vec::new(),
         Arc::new(agent_cli_host::AgentCliHost::new()),
-        Err("disabled in remount test".to_owned()),
+        Ok(bind_addr),
     );
-    fixture
-        .host
-        .kernel
-        .register_plugin(Arc::new(fresh_acp), Payload::empty())
-        .await
-        .unwrap();
+    fixture.host.kernel.register_plugin(Arc::new(fresh_acp), Payload::empty()).await.unwrap();
+    let binding = call_svc(&fixture.host, dyna_acp_providers::SERVICE, "session_binding", json!({ "session_id": sid })).await;
+    assert!(binding.is_object(), "{binding}");
     let after_remount = invoke_code_exec_direct(&fixture.host, &sid).await;
     assert_eq!(after_remount.summary, "error [acp_policy_unavailable]");
     assert_eq!(job_count(&fixture.host, &sid).await, 0);
     fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unmanaged_acp_session_enforces_exclusions_and_denies_when_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = setup_pr2_host(dir.path()).await;
+    let sid = "ses_unmanaged_acp";
+    set_policy(&fixture, sid, &["exact_secret", "foo_*"]);
+    call_svc(
+        &fixture.host,
+        dyna_acp_providers::SERVICE,
+        "run_external_turn",
+        json!({
+            "session_id": sid,
+            "turn_id": 1,
+            "prompt": "unmanaged",
+            "images": [],
+            "system_prompt": null,
+            "model_config": { "provider": "antigravity", "model": "gemini-3-pro", "account_id": "agy-a" },
+        }),
+    )
+    .await;
+    let (url, auth) = latest_mcp_creds(dir.path(), sid);
+
+    let mut rx = fixture.transport.enqueue(probe_frames());
+    let reply = post_mcp_code_exec(&url, &auth).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let frames = collect_frames(&mut rx).await;
+    assert_tool_res_ok(&frames, "allowed", "ok:allowed_tool");
+    assert_tool_res_err(&frames, "exact", "tool_excluded");
+    assert_tool_res_err(&frames, "prefix", "tool_excluded");
+    assert_tool_res_err(&frames, "recursive", "tool_excluded");
+
+    let idle = invoke_code_exec_direct(&fixture.host, sid).await;
+    assert_eq!(idle.summary, "error [acp_policy_unavailable]");
+    let unknown = invoke_code_exec_direct(&fixture.host, "ses_never_registered").await;
+    assert_eq!(unknown.summary, "error [acp_policy_unavailable]");
+    fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_adapter_native_only_runs_js_code_exec_without_rooms_or_acp() {
+    let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(None, true)
+        .await
+        .unwrap();
+    let _ = kernel.unload("nacho.compute.local").await;
+    let transport = MultiRunTransport::new();
+    let (settles_tx, _) = mpsc::unbounded_channel();
+    let policy = Arc::new(PolicyAndToolsPlugin {
+        exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
+        policy_override: Arc::new(Mutex::new(None)),
+        pause_gate: Mutex::new(None),
+        tool_pause_gate: Mutex::new(None),
+        settles_tx,
+    });
+    for plugin in [
+        Arc::new(ConfigurableCompute::new()) as Arc<dyn PluginInstance>,
+        policy as Arc<dyn PluginInstance>,
+        Arc::new(dyna_session_adapter::SessionAdapterNativePlugin::new())
+            as Arc<dyn PluginInstance>,
+        Arc::new(DynaJobsNativePlugin::with_boxed_transport(
+            Arc::clone(&transport) as Arc<dyn BoxedStreamTransport>,
+        )) as Arc<dyn PluginInstance>,
+    ] {
+        kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
+    }
+
+    let mut rx = transport.enqueue(probe_frames());
+    let res: InvokeToolRes = kernel
+        .call_service(
+            services::TOOLS,
+            "invoke",
+            Payload::json(&InvokeToolReq {
+                session_id: "ses_stock_native".to_owned(),
+                tool_name: "code_exec".to_owned(),
+                arguments: json!({ "code": "return 1;", "description": "native", "language": "js" }),
+                parent_call_id: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(res.ok, "{res:?}");
+    let frames = collect_frames(&mut rx).await;
+    assert_tool_res_ok(&frames, "allowed", "ok:allowed_tool");
+    assert_tool_res_ok(&frames, "exact", "ok:exact_secret");
+    assert_tool_res_ok(&frames, "prefix", "ok:foo_alpha");
+    assert_tool_res_err(&frames, "recursive", "tool_excluded");
 }
 
 #[tokio::test(flavor = "multi_thread")]

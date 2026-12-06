@@ -347,17 +347,11 @@ async fn session_runtime_kind(
     let req = SessionRuntimeKindReq {
         session_id: session_id.to_owned(),
     };
-    match host
+    let val = host
         .call(SESSION_TREE, METHOD_SESSION_RUNTIME_KIND, encode(&req)?)
-        .await
-    {
-        Ok(val) => {
-            let res: SessionRuntimeKindRes = decode(val)?;
-            Ok(res.kind)
-        }
-        Err(err) if err.code == "service_not_found" => Ok(SessionRuntimeKind::Native),
-        Err(err) => Err(err),
-    }
+        .await?;
+    let res: SessionRuntimeKindRes = decode(val)?;
+    Ok(res.kind)
 }
 
 pub(crate) async fn tool_exclusions(

@@ -319,7 +319,8 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
     for plugin in [
         Arc::new(MockBoundaryCompute) as Arc<dyn PluginInstance>,
         Arc::new(DynaMachinesNativePlugin::new()) as Arc<dyn PluginInstance>,
-        Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(dyna_session_adapter::SessionAdapterNativePlugin::new())
+            as Arc<dyn PluginInstance>,
         Arc::new(dyna_ops::DynaOpsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(dyna_machine_tools::DynaMachineToolsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,

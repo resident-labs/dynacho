@@ -114,6 +114,7 @@ pub const METHOD_SESSION_RUNTIME_KIND: &str = "session_runtime_kind";
 pub enum SessionRuntimeKind {
     Native,
     Acp,
+    Unmanaged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

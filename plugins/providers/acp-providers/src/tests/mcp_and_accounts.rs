@@ -943,11 +943,11 @@ fn registry_protects_in_flight_policy_across_replacements_clear_and_mode_flip() 
     ));
 }
 
-#[tokio::test]
-async fn registry_begin_unmount_revokes_refuses_new_admissions_and_waits_for_drain() {
+#[test]
+fn registry_begin_unmount_revokes_and_refuses_new_admissions_immediately() {
     use dyna_session_contracts::BoxedToolExclusionsStatus;
 
-    let registry = Arc::new(McpRegistry::default());
+    let registry = McpRegistry::default();
     registry.insert("s_drain".to_owned(), make_mcp_auth());
     let (_, guard) = registry.enter_cli("s_drain", "secret123").unwrap();
 
@@ -966,18 +966,9 @@ async fn registry_begin_unmount_revokes_refuses_new_admissions_and_waits_for_dra
         BoxedToolExclusionsStatus::Denied { .. }
     ));
 
-    let waiter = {
-        let registry = Arc::clone(&registry);
-        tokio::spawn(async move {
-            registry.wait_drained().await;
-        })
-    };
-    tokio::task::yield_now().await;
-    assert!(!waiter.is_finished());
-
     drop(guard);
-    tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
-        .await
-        .expect("drain finishes once last guard drops")
-        .unwrap();
+    assert!(matches!(
+        registry.boxed_tool_exclusions("s_drain").status,
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
 }

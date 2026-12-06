@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use dyna_session_contracts::{
-    GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
-    SessionTreeNode,
+    GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES,
+    METHOD_SESSION_RUNTIME_KIND, SESSION_TREE, SessionRuntimeKind, SessionRuntimeKindReq,
+    SessionRuntimeKindRes, SessionTreeNode,
 };
 use nacho_contracts::services;
 use nacho_contracts::session::{ListSessionsRes, SessionMeta};
@@ -19,6 +20,12 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     match method {
         METHOD_GET_NODE => encode(&get_node(host, decode(input)?).await?),
         METHOD_LIST_NODES => encode(&list_nodes(host, decode_or_default(input)?).await?),
+        METHOD_SESSION_RUNTIME_KIND => {
+            let _: SessionRuntimeKindReq = decode(input)?;
+            encode(&SessionRuntimeKindRes {
+                kind: SessionRuntimeKind::Native,
+            })
+        }
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SESSION_TREE}.{method}"),

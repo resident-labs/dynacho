@@ -353,7 +353,7 @@ async fn boot_pr1_kernel(
         .unwrap();
     kernel
         .register_plugin(
-            Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()),
+            Arc::new(dyna_session_adapter::SessionAdapterNativePlugin::new()),
             Payload::empty(),
         )
         .await

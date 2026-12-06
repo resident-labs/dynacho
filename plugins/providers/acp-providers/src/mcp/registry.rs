@@ -4,7 +4,6 @@ use std::sync::{Arc, RwLock};
 
 use dyna_accounts_contracts::NativeSessionOwner;
 use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
-use tokio::sync::watch;
 
 use crate::host::HostError;
 use crate::tool_telemetry::ToolTelemetry;
@@ -39,21 +38,10 @@ impl SessionMcpAuth {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct McpRegistry {
     sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
     closing: AtomicBool,
-    total_in_flight: Arc<watch::Sender<usize>>,
-}
-
-impl Default for McpRegistry {
-    fn default() -> Self {
-        let (total_in_flight, _) = watch::channel(0usize);
-        Self {
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-            closing: AtomicBool::new(false),
-            total_in_flight: Arc::new(total_in_flight),
-        }
-    }
 }
 
 impl McpRegistry {
@@ -76,11 +64,6 @@ impl McpRegistry {
                 true
             }
         });
-    }
-
-    pub(crate) async fn wait_drained(&self) {
-        let mut rx = self.total_in_flight.subscribe();
-        let _ = rx.wait_for(|count| *count == 0).await;
     }
 
     pub(crate) fn revoke_or_remove(&self, session_id: &str) {
@@ -241,7 +224,7 @@ impl McpRegistry {
         }
         Some((
             auth.clone(),
-            InFlightGuard::enter(&self.sessions, &self.total_in_flight, sid, &auth.in_flight),
+            InFlightGuard::enter(&self.sessions, sid, &auth.in_flight),
         ))
     }
 
@@ -331,7 +314,6 @@ impl Drop for PendingMcp<'_> {
 
 pub(crate) struct InFlightGuard {
     sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
-    total_in_flight: Arc<watch::Sender<usize>>,
     session_id: String,
     in_flight: Arc<AtomicUsize>,
 }
@@ -339,15 +321,12 @@ pub(crate) struct InFlightGuard {
 impl InFlightGuard {
     fn enter(
         sessions: &Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
-        total_in_flight: &Arc<watch::Sender<usize>>,
         session_id: &str,
         counter: &Arc<AtomicUsize>,
     ) -> Self {
         counter.fetch_add(1, Ordering::SeqCst);
-        total_in_flight.send_modify(|count| *count += 1);
         Self {
             sessions: Arc::clone(sessions),
-            total_in_flight: Arc::clone(total_in_flight),
             session_id: session_id.to_owned(),
             in_flight: Arc::clone(counter),
         }
@@ -366,7 +345,5 @@ impl Drop for InFlightGuard {
                 sessions.remove(&self.session_id);
             }
         }
-        self.total_in_flight
-            .send_modify(|count| *count = count.saturating_sub(1));
     }
 }

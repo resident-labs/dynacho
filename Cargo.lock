@@ -1520,6 +1520,7 @@ dependencies = [
  "dyna-rooms-ui",
  "dyna-runtime-boat",
  "dyna-runtime-incus",
+ "dyna-session-adapter",
  "dyna-session-contracts",
  "dyna-skills",
  "dyna-subscriptions",

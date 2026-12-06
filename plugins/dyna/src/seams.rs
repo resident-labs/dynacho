@@ -298,7 +298,7 @@ async fn session_runtime_kind<H: Host + ?Sized>(
     }
     let Some(room_id) = store::get_session_room(host, &req.session_id).await? else {
         return Ok(SessionRuntimeKindRes {
-            kind: SessionRuntimeKind::Native,
+            kind: SessionRuntimeKind::Unmanaged,
         });
     };
     let room = ops::load_tree(host, &room_id).await?;
@@ -308,10 +308,22 @@ async fn session_runtime_kind<H: Host + ?Sized>(
         .map(|s| s.profile.trim())
         .filter(|name| !name.is_empty())
     else {
-        return Ok(SessionRuntimeKindRes {
-            kind: SessionRuntimeKind::Native,
-        });
+        return Err(HostError::new(
+            "acp_policy_unavailable",
+            format!(
+                "session '{}' has no profile to determine runtime kind",
+                req.session_id
+            ),
+        ));
     };
+    let kind = profile_runtime_kind(host, profile_name).await?;
+    Ok(SessionRuntimeKindRes { kind })
+}
+
+async fn profile_runtime_kind<H: Host + ?Sized>(
+    host: &H,
+    profile_name: &str,
+) -> Result<SessionRuntimeKind, HostError> {
     let val = host
         .emit_intercept(
             crate::profile::TOPIC_PROFILES_LOOKUP,
@@ -319,21 +331,26 @@ async fn session_runtime_kind<H: Host + ?Sized>(
         )
         .await?;
     if val.get("method").is_some() {
-        return Ok(SessionRuntimeKindRes {
-            kind: SessionRuntimeKind::Native,
-        });
+        return Err(HostError::new(
+            "acp_policy_unavailable",
+            format!("profile runtime lookup for '{profile_name}' was not handled"),
+        ));
     }
-    let has_runtime = val
-        .get("runtime_id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !id.trim().is_empty());
-    Ok(SessionRuntimeKindRes {
-        kind: if has_runtime {
-            SessionRuntimeKind::Acp
-        } else {
-            SessionRuntimeKind::Native
-        },
-    })
+    let runtime_field = val.get("runtime_id").ok_or_else(|| {
+        HostError::new(
+            "acp_policy_unavailable",
+            format!("profile runtime lookup for '{profile_name}' returned no runtime_id"),
+        )
+    })?;
+    match runtime_field {
+        Value::Null => Ok(SessionRuntimeKind::Native),
+        Value::String(id) if !id.trim().is_empty() => Ok(SessionRuntimeKind::Acp),
+        Value::String(_) => Ok(SessionRuntimeKind::Native),
+        _ => Err(HostError::new(
+            "acp_policy_unavailable",
+            format!("profile runtime lookup for '{profile_name}' returned invalid runtime_id"),
+        )),
+    }
 }
 
 async fn list_nodes<H: Host + ?Sized>(

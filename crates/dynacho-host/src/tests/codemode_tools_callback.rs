@@ -324,7 +324,8 @@ async fn setup_codemode_kernel() -> (
     for plugin in [
         Arc::new(MockComputeProvider) as Arc<dyn PluginInstance>,
         Arc::clone(&room_tool) as Arc<dyn PluginInstance>,
-        Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(dyna_session_adapter::SessionAdapterNativePlugin::new())
+            as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,
     ] {
         kernel
