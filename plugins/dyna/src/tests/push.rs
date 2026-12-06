@@ -4,9 +4,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_ops::DynaOpsNativePlugin;
+use dyna_session_contracts::{ComputeReady, TOPIC_COMPUTE_READY};
+use nacho_contracts::accounts::AccountCredentialRes;
 use nacho_contracts::compute::{
     ComputePin, ComputeState, ComputeStatus, ComputeTier, SessionComputeRes,
 };
+use nacho_contracts::github::{GithubAuthMode, GithubStatusRes};
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use nacho_tools_core::ToolsCoreNativePlugin;
@@ -18,8 +21,13 @@ use crate::attachments::{
     ExportedChangeEntry, MarkPublishedFuture, MarkWorkspacePublishedReq, MarkWorkspacePublishedRes,
     WorkspaceIdentity, WorkspaceIdentityFuture, WorkspaceIdentityReq,
 };
+use crate::hydrate::{
+    CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateStatus,
+    ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
+    NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, push_binding_key,
+};
 use crate::ops::ExecuteApprovedReq;
-use crate::push::{CheckoutBinding, NS_PUSH_PENDING, PUSH_OP_KIND, bind_checkout};
+use crate::push::{NS_PUSH_PENDING, PUSH_OP_KIND};
 use crate::room_settings::{RegisterRepoReq, UnregisterRepoReq, register_repo, unregister_repo};
 
 pub(super) const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
@@ -135,6 +143,8 @@ pub(super) struct PushTestHost {
     pub(super) approval_payloads: Mutex<Vec<Value>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
     github_replies: Mutex<VecDeque<Result<Value, HostError>>>,
+    pub(super) read_branch_calls: Mutex<Vec<Value>>,
+    read_branch_replies: Mutex<VecDeque<Result<Value, HostError>>>,
     timeline: Mutex<Vec<String>>,
     fs_local_calls: AtomicUsize,
     projects_calls: AtomicUsize,
@@ -157,6 +167,8 @@ impl PushTestHost {
             approval_payloads: Mutex::new(Vec::new()),
             github_calls: Mutex::new(Vec::new()),
             github_replies: Mutex::new(VecDeque::new()),
+            read_branch_calls: Mutex::new(Vec::new()),
+            read_branch_replies: Mutex::new(VecDeque::new()),
             timeline: Mutex::new(Vec::new()),
             fs_local_calls: AtomicUsize::new(0),
             projects_calls: AtomicUsize::new(0),
@@ -174,6 +186,17 @@ impl PushTestHost {
 
     pub(super) fn queue_commit_err(&self, code: &str, msg: &str) {
         self.github_replies
+            .lock()
+            .unwrap()
+            .push_back(Err(HostError::new(code, msg)));
+    }
+
+    pub(super) fn queue_read_branch_ok(&self, val: Value) {
+        self.read_branch_replies.lock().unwrap().push_back(Ok(val));
+    }
+
+    pub(super) fn queue_read_branch_err(&self, code: &str, msg: &str) {
+        self.read_branch_replies
             .lock()
             .unwrap()
             .push_back(Err(HostError::new(code, msg)));
@@ -232,6 +255,14 @@ impl Host for PushTestHost {
                         .unwrap()
                         .pop_front()
                         .ok_or_else(|| HostError::new("no_reply", "no queued github reply"))?
+                }
+                (services::GITHUB, "read_branch") => {
+                    self.read_branch_calls.lock().unwrap().push(input);
+                    self.read_branch_replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .ok_or_else(|| HostError::new("no_reply", "no queued read_branch reply"))?
                 }
                 _ => self.inner.call(service, method, input).await,
             }
@@ -324,21 +355,22 @@ pub(super) async fn setup_bound_room(
     )
     .await
     .unwrap();
-    bind_checkout(
-        host,
-        &created.root_session.id,
-        CheckoutBinding {
-            workspace_id: "ws-1".to_owned(),
-            repo_subpath: Some("repos/demo".to_owned()),
-            repo: repo.to_owned(),
-            branch: branch.to_owned(),
+    let key = push_binding_key(&created.root_session.id, repo);
+    let binding = CheckoutBinding {
+        session_id: created.root_session.id.clone(),
+        workspace_id: "ws-1".to_owned(),
+        repo_subpath: repo.to_owned(),
+        repo: repo.to_owned(),
+        branch: branch.to_owned(),
+        state: CheckoutBindingState::Ready {
             github_parent_sha: SHA_PARENT_1.to_owned(),
             expected_base_tree_sha: SHA_TREE_0.to_owned(),
             last_head_sha: Some(SHA_HEAD_0.to_owned()),
         },
-    )
-    .await
-    .unwrap();
+    };
+    crate::store::put_kv(host, NS_PUSH_BINDING, &key, &binding)
+        .await
+        .unwrap();
     (created.room.id, created.root_session.id)
 }
 
@@ -442,7 +474,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     let export2 = transfer.export_calls.lock().unwrap()[1].clone();
     assert_eq!(export2.base_tree_sha, SHA_TREE_1);
     assert_eq!(export2.base_commit_sha.as_deref(), Some(SHA_HEAD_1));
-    assert_eq!(export2.repo_subpath.as_deref(), Some("repos/demo"));
+    assert_eq!(export2.repo_subpath.as_deref(), Some("acme/demo"));
     assert_eq!(host.github_calls.lock().unwrap()[1]["parent_sha"], SHA_PARENT_2);
     assert_eq!(host.fs_local_calls.load(Ordering::SeqCst), 0);
     assert_eq!(host.projects_calls.load(Ordering::SeqCst), 0);
@@ -704,8 +736,57 @@ async fn fail_closed_when_repo_revoked_before_execute_approved() {
         .values()
         .filter_map(|v| serde_json::from_value::<CheckoutBinding>(v.clone()).ok())
         .collect();
-    assert_eq!(binding_rows[0].github_parent_sha, SHA_PARENT_1);
-    assert_eq!(binding_rows[0].expected_base_tree_sha, SHA_TREE_0);
+    assert_eq!(
+        binding_rows[0].state,
+        CheckoutBindingState::Ready {
+            github_parent_sha: SHA_PARENT_1.to_owned(),
+            expected_base_tree_sha: SHA_TREE_0.to_owned(),
+            last_head_sha: Some(SHA_HEAD_0.to_owned()),
+        }
+    );
+}
+
+#[derive(Default)]
+pub(super) struct FakeKernelHydrate;
+
+impl ComputeHydrateTransfer for FakeKernelHydrate {
+    fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a> {
+        Box::pin(async move {
+            Ok(HydrateComputeRepoRes {
+                status: ComputeHydrateStatus::Hydrated,
+                generation: req.expected_generation,
+                workspace_id: req.expected_workspace_id,
+                repo_subpath: req.repo_subpath,
+                branch: req.branch,
+                head_sha: SHA_HEAD_0.to_owned(),
+                tree_sha: req.expected_tree_sha,
+            })
+        })
+    }
+
+    fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a> {
+        Box::pin(async move {
+            Ok(ProbeComputeRepoRes {
+                generation: req.expected_generation,
+                workspace_id: req.expected_workspace_id,
+                state: ComputeCheckoutProbeState::Absent,
+            })
+        })
+    }
+}
+
+pub(super) async fn emit_compute_ready(kernel: &Kernel, session_id: &str) {
+    let ready = ComputeReady {
+        session_id: session_id.to_owned(),
+        provider_id: "cf-container".to_owned(),
+        service: "service.compute.cf".to_owned(),
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+    };
+    kernel
+        .emit(TOPIC_COMPUTE_READY, Payload::json(&ready).unwrap())
+        .await
+        .unwrap();
 }
 
 pub(super) struct KernelStubServices {
@@ -851,6 +932,51 @@ impl KernelStubServices {
             _ => Value::Null,
         }
     }
+    fn handle_github(&self, method: &str, val: Value) -> Value {
+        match method {
+            "status" => serde_json::to_value(GithubStatusRes {
+                connected: true,
+                account: Some("test-bot".to_owned()),
+                auth_mode: Some(GithubAuthMode::Token),
+                app_id: None,
+                installation_id: None,
+                api_base: "https://api.github.com".to_owned(),
+            })
+            .unwrap(),
+            "get_credential" => serde_json::to_value(AccountCredentialRes {
+                scheme: "Bearer".to_owned(),
+                token: "test-token".to_owned(),
+                allowed_hosts: vec!["api.github.com".to_owned()],
+                identity: Some("test-bot".to_owned()),
+            })
+            .unwrap(),
+            "read_branch" => match val.get("branch").and_then(Value::as_str) {
+                None | Some("main") => json!({
+                    "exists": true,
+                    "branch": "main",
+                    "commit_sha": SHA_PARENT_1,
+                    "tree_sha": SHA_TREE_0,
+                    "parents": [],
+                }),
+                Some(branch) => json!({
+                    "exists": false,
+                    "branch": branch,
+                    "commit_sha": Value::Null,
+                    "tree_sha": Value::Null,
+                    "parents": [],
+                }),
+            },
+            "commit_files" => {
+                self.github_calls.lock().unwrap().push(val.clone());
+                json!({
+                    "commit_sha": SHA_PARENT_2,
+                    "tree_sha": val["expected_tree_sha"],
+                    "parent_sha": val["parent_sha"],
+                })
+            }
+            _ => Value::Null,
+        }
+    }
 }
 
 impl PluginInstance for KernelStubServices {
@@ -911,14 +1037,7 @@ impl PluginInstance for KernelStubServices {
                     }],
                     "default_runtime_id": "local"
                 }),
-                (services::GITHUB, "commit_files") => {
-                    self.github_calls.lock().unwrap().push(val.clone());
-                    json!({
-                        "commit_sha": SHA_PARENT_2,
-                        "tree_sha": val["expected_tree_sha"],
-                        "parent_sha": val["parent_sha"],
-                    })
-                }
+                (services::GITHUB, _) => self.handle_github(method, val),
                 _ => Value::Null,
             };
             Payload::json(&out)
@@ -947,7 +1066,8 @@ async fn boot_push_kernel() -> (Kernel, Arc<KernelStubServices>, Arc<FakePushTra
     let transfer = Arc::new(FakePushTransfer::default());
     let rooms = Arc::new(
         crate::DynaRoomsNativePlugin::new()
-            .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>),
+            .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)
+            .with_compute_hydrate(Arc::new(FakeKernelHydrate)),
     );
     for plugin in [
         Arc::clone(&stubs) as Arc<dyn PluginInstance>,
@@ -975,21 +1095,7 @@ async fn boot_push_kernel() -> (Kernel, Arc<KernelStubServices>, Arc<FakePushTra
         )
         .await
         .unwrap();
-    rooms
-        .bind_checkout(
-            &created.root_session.id,
-            CheckoutBinding {
-                workspace_id: "ws-1".to_owned(),
-                repo_subpath: None,
-                repo: "acme/demo".to_owned(),
-                branch: "main".to_owned(),
-                github_parent_sha: SHA_PARENT_1.to_owned(),
-                expected_base_tree_sha: SHA_TREE_0.to_owned(),
-                last_head_sha: None,
-            },
-        )
-        .await
-        .unwrap();
+    emit_compute_ready(&kernel, &created.root_session.id).await;
     (kernel, stubs, transfer, created.root_session.id)
 }
 
@@ -1005,7 +1111,7 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
                 tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
                 arguments: json!({
                     "repo": "acme/demo",
-                    "branch": "main",
+                    "branch": "root",
                     "session_id": "forged-session"
                 }),
                 parent_call_id: None,
@@ -1033,7 +1139,7 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
             Payload::json(&InvokeToolReq {
                 session_id: root_id.clone(),
                 tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
-                arguments: json!({ "repo": "acme/demo", "branch": "main" }),
+                arguments: json!({ "repo": "acme/demo", "branch": "root", "create_branch": true }),
                 parent_call_id: None,
             })
             .unwrap(),

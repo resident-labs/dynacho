@@ -1,20 +1,24 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_ops::{DynaOpsNativePlugin, OpListRes};
+use dyna_session_contracts::ComputeReady;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{Kernel, Payload, PluginInstance};
 use nacho_tools_core::ToolsCoreNativePlugin;
 
 use super::push::{
-    FakePushTransfer, KernelStubServices, SHA_HEAD_1, SHA_HEAD_2, SHA_PARENT_1, SHA_PARENT_2,
-    SHA_TREE_0, SHA_TREE_1, SHA_TREE_2, file_entry, invoke_push, make_export, setup_bound_room,
-    state_and_host,
+    FakeKernelHydrate, FakePushTransfer, KernelStubServices, SHA_HEAD_1, SHA_HEAD_2, SHA_PARENT_1,
+    SHA_PARENT_2, SHA_TREE_0, SHA_TREE_1, SHA_TREE_2, emit_compute_ready, file_entry, invoke_push,
+    make_export, setup_bound_room, state_and_host,
 };
 use super::*;
 use crate::attachments::ComputeExportTransfer;
+use crate::hydrate::{
+    CheckoutBinding, CheckoutBindingState, ComputeHydrateTransfer, NS_PUSH_BINDING,
+    on_compute_ready, push_binding_key,
+};
 use crate::push::{
-    CheckoutBinding, DEFAULT_PENDING_TTL_MS, NS_PUSH_BINDING, NS_PUSH_INFLIGHT, NS_PUSH_PENDING,
-    sweep_expired_pending,
+    DEFAULT_PENDING_TTL_MS, NS_PUSH_INFLIGHT, NS_PUSH_PENDING, sweep_expired_pending,
 };
 use crate::push_store::NS_PUSH_PENDING_META;
 
@@ -23,7 +27,7 @@ fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
 }
 
 #[tokio::test]
-async fn ambiguous_error_withholds_duplicate_commit_and_releases_pending() {
+async fn lost_receipt_reconciles_by_adopting_landed_commit_via_read_branch() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
@@ -50,6 +54,13 @@ async fn ambiguous_error_withholds_duplicate_commit_and_releases_pending() {
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
     assert!(transfer.mark_calls.lock().unwrap().is_empty());
 
+    host.queue_read_branch_ok(json!({
+        "exists": true,
+        "branch": "main",
+        "commit_sha": SHA_PARENT_2,
+        "tree_sha": SHA_TREE_1,
+        "parents": [SHA_PARENT_1],
+    }));
     let retry = invoke_push(
         &state,
         &host,
@@ -58,9 +69,138 @@ async fn ambiguous_error_withholds_duplicate_commit_and_releases_pending() {
         json!({ "repo": "acme/demo", "branch": "main" }),
     )
     .await;
-    assert!(!retry.ok && retry.summary.contains("published_unreconciled"));
+    assert!(retry.ok, "{} {}", retry.summary, retry.output);
+    let body: Value = serde_json::from_str(&retry.output).unwrap();
+    assert_eq!(body["status"], "pushed");
+    assert_eq!(body["commit_sha"], SHA_PARENT_2);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
     assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
+    assert_eq!(host.read_branch_calls.lock().unwrap().len(), 1);
+    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+    let key = push_binding_key(&sid, "acme/demo");
+    let binding: CheckoutBinding =
+        crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
+    assert_eq!(
+        binding.state,
+        CheckoutBindingState::Ready {
+            github_parent_sha: SHA_PARENT_2.to_owned(),
+            expected_base_tree_sha: SHA_TREE_1.to_owned(),
+            last_head_sha: Some(SHA_HEAD_1.to_owned()),
+        }
+    );
+}
+
+#[tokio::test]
+async fn lost_receipt_clears_inflight_when_unlanded_and_fails_closed_when_unreadable() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: retry"],
+        vec![file_entry("a.txt", "100644", b"data")],
+    ));
+    host.queue_commit_err("http_timeout", "connection reset");
+    let first = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!first.ok && first.summary.contains("published_unreconciled"));
+
+    host.queue_read_branch_err("rate_limited", "github 429");
+    let unreadable = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!unreadable.ok && unreadable.summary.contains("published_unreconciled"));
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
+    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
+    assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
+
+    host.queue_read_branch_ok(json!({
+        "exists": true,
+        "branch": "main",
+        "commit_sha": SHA_PARENT_1,
+        "tree_sha": SHA_TREE_0,
+        "parents": [],
+    }));
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: retry"],
+        vec![file_entry("a.txt", "100644", b"data")],
+    ));
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let retried = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(retried.ok, "{} {}", retried.summary, retried.output);
+    assert_eq!(host.github_calls.lock().unwrap().len(), 2);
+    assert_eq!(transfer.export_calls.lock().unwrap().len(), 2);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+}
+
+#[tokio::test]
+async fn hydrating_binding_fails_closed_and_absent_restore_preserves_inflight() {
+    let transfer = Arc::new(FakePushTransfer::default());
+    let state = Arc::new(
+        RoomsState::new(RoomsConfig::default())
+            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
+    );
+    let host = super::push::PushTestHost::new(Arc::clone(&state));
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+
+    let key = push_binding_key(&sid, "acme/demo");
+    let hydrating = CheckoutBinding {
+        session_id: sid.clone(),
+        workspace_id: "ws-1".to_owned(),
+        repo_subpath: "acme/demo".to_owned(),
+        repo: "acme/demo".to_owned(),
+        branch: "main".to_owned(),
+        state: CheckoutBindingState::Hydrating {
+            planned_commit: SHA_PARENT_1.to_owned(),
+            planned_tree: SHA_TREE_0.to_owned(),
+        },
+    };
+    crate::store::put_kv(&host, NS_PUSH_BINDING, &key, &hydrating).await.unwrap();
+    let not_ready = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!not_ready.ok && not_ready.summary.contains("checkout_not_ready"));
+    assert!(transfer.export_calls.lock().unwrap().is_empty());
+
+    let ready_binding = CheckoutBinding {
+        state: CheckoutBindingState::Ready {
+            github_parent_sha: SHA_PARENT_1.to_owned(),
+            expected_base_tree_sha: SHA_TREE_0.to_owned(),
+            last_head_sha: None,
+        },
+        ..hydrating
+    };
+    crate::store::put_kv(&host, NS_PUSH_BINDING, &key, &ready_binding).await.unwrap();
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &[],
+        vec![file_entry("a.txt", "100644", b"x")],
+    ));
+    host.queue_commit_err("http_timeout", "lost");
+    let _ = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
+
+    let err = on_compute_ready(
+        &state,
+        &host,
+        &ComputeReady {
+            session_id: sid.clone(),
+            provider_id: "cf-container".to_owned(),
+            service: "service.compute.cf".to_owned(),
+            generation: "gen-2".to_owned(),
+            workspace_id: "ws-cold".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "published_unreconciled");
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
+    let kept: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
+    assert_eq!(kept.workspace_id, "ws-1");
 }
 
 #[tokio::test]
@@ -223,7 +363,8 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     let transfer = Arc::new(FakePushTransfer::default());
     let rooms = Arc::new(
         crate::DynaRoomsNativePlugin::new()
-            .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>),
+            .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)
+            .with_compute_hydrate(Arc::new(FakeKernelHydrate)),
     );
     for plugin in [
         Arc::clone(&stubs) as Arc<dyn PluginInstance>,
@@ -233,7 +374,7 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     ] {
         kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
     }
-    let (room_id, child_id) = setup_child_session(&kernel, &rooms).await;
+    let (room_id, child_id) = setup_child_session(&kernel).await;
     ChildOpsHarness {
         kernel,
         stubs,
@@ -243,10 +384,7 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     }
 }
 
-async fn setup_child_session(
-    kernel: &Kernel,
-    rooms: &crate::DynaRoomsNativePlugin,
-) -> (String, String) {
+async fn setup_child_session(kernel: &Kernel) -> (String, String) {
     let created: CreateRoomRes = kernel
         .call_service(
             SERVICE,
@@ -283,21 +421,7 @@ async fn setup_child_session(
         .unwrap()
         .parse_json()
         .unwrap();
-    rooms
-        .bind_checkout(
-            &child.session.id,
-            CheckoutBinding {
-                workspace_id: "ws-1".to_owned(),
-                repo_subpath: None,
-                repo: "acme/demo".to_owned(),
-                branch: "feat-child".to_owned(),
-                github_parent_sha: SHA_PARENT_1.to_owned(),
-                expected_base_tree_sha: SHA_TREE_0.to_owned(),
-                last_head_sha: None,
-            },
-        )
-        .await
-        .unwrap();
+    emit_compute_ready(kernel, &child.session.id).await;
     (created.room.id, child.session.id)
 }
 
@@ -310,7 +434,11 @@ async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
             Payload::json(&InvokeToolReq {
                 session_id: h.child_id.clone(),
                 tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
-                arguments: json!({ "repo": "acme/demo", "branch": "feat-child" }),
+                arguments: json!({
+                    "repo": "acme/demo",
+                    "branch": "worker",
+                    "create_branch": true
+                }),
                 parent_call_id: None,
             })
             .unwrap(),

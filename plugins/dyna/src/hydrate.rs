@@ -173,13 +173,15 @@ pub struct CheckoutBinding {
 }
 
 #[derive(Debug, Deserialize)]
-struct ReadBranchRes {
-    exists: bool,
-    branch: String,
+pub(crate) struct ReadBranchRes {
+    pub exists: bool,
+    pub branch: String,
     #[serde(default)]
-    commit_sha: Option<String>,
+    pub commit_sha: Option<String>,
     #[serde(default)]
-    tree_sha: Option<String>,
+    pub tree_sha: Option<String>,
+    #[serde(default)]
+    pub parents: Vec<String>,
 }
 
 struct PlannedRepo {
@@ -200,7 +202,7 @@ pub fn push_binding_key(session_id: &str, repo: &str) -> String {
     format!("{session_id}:{}", repo.to_ascii_lowercase())
 }
 
-fn hydrate_gate_key(session_id: &str, repo: &str) -> String {
+pub(crate) fn checkout_gate_key(session_id: &str, repo: &str) -> String {
     format!("hydrate:{session_id}:{}", repo.to_ascii_lowercase())
 }
 
@@ -369,7 +371,7 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
     room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let gate_key = hydrate_gate_key(&ready.session_id, repo);
+    let gate_key = checkout_gate_key(&ready.session_id, repo);
     let guard = state.gate(&gate_key).hold_owned().await;
     if !session_is_open(host, room_id, &ready.session_id).await? {
         drop(guard);
@@ -509,6 +511,7 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             .await
         }
         ComputeCheckoutProbeState::Absent => {
+            ensure_no_unresolved_push(host, &env.ready.session_id, &binding.repo).await?;
             require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
             first_hydrate(env, host, &binding.repo).await
         }
@@ -527,6 +530,27 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             format!("cannot adopt {}: {reason}", binding.repo_subpath),
         )),
     }
+}
+
+async fn ensure_no_unresolved_push<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    repo: &str,
+) -> Result<(), HostError> {
+    let key = push_binding_key(session_id, repo);
+    let inflight = store::get_kv::<_, crate::push_store::PushInFlight>(
+        host,
+        crate::push_store::NS_PUSH_INFLIGHT,
+        &key,
+    )
+    .await?;
+    if inflight.is_some() {
+        return Err(HostError::new(
+            "published_unreconciled",
+            format!("cannot re-hydrate {repo}: an unresolved push is still in flight"),
+        ));
+    }
+    Ok(())
 }
 
 async fn retry_hydrating<H: Host + ?Sized>(
@@ -843,7 +867,7 @@ async fn resolve_planned_repo<H: Host + ?Sized>(
     })
 }
 
-async fn read_branch<H: Host + ?Sized>(
+pub(crate) async fn read_branch<H: Host + ?Sized>(
     host: &H,
     owner: &str,
     repo: &str,

@@ -17,15 +17,17 @@ use crate::attachments::{
     ExportedChangeEntry, MarkWorkspacePublishedReq, WorkspaceIdentityReq, WorkspaceRelPath,
 };
 use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::hydrate::{
+    CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, checkout_gate_key, push_binding_key,
+    read_branch,
+};
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops::{self, ExecuteApprovedReq};
-pub use crate::push_store::CheckoutBinding;
 pub(crate) use crate::push_store::{
-    DEFAULT_PENDING_TTL_MS, InFlightState, NS_PUSH_BINDING, NS_PUSH_INFLIGHT, NS_PUSH_PENDING,
-    PendingPush, PushInFlight, bind_checkout, binding_key, cleanup_op_pending,
-    cleanup_session_pending, compute_pending_id, delete_pending, is_hex_sha, load_binding,
-    put_pending, sweep_expired_pending, update_pending_meta, validate_branch, validate_hex_sha,
-    validate_repo,
+    DEFAULT_PENDING_TTL_MS, InFlightState, NS_PUSH_INFLIGHT, NS_PUSH_PENDING, PendingPush,
+    PushInFlight, ReadyBinding, cleanup_op_pending, cleanup_session_pending, compute_pending_id,
+    delete_pending, is_hex_sha, load_ready_binding, put_pending, sweep_expired_pending,
+    update_pending_meta, validate_branch, validate_hex_sha, validate_repo,
 };
 use crate::store;
 
@@ -105,12 +107,14 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     validate_branch(&req.branch)?;
     require_room_repo(host, room_id, &req.repo).await?;
     let live = resolve_live_compute(state, host, session_id).await?;
-    let binding = load_binding(host, session_id, &live.workspace_id, &req.repo, &req.branch).await?;
-    let key = binding_key(session_id, &live.workspace_id, &req.repo, &req.branch)?;
-    if let Some(reconciled) = check_inflight_locked(state, host, session_id, &key, &binding).await? {
+    let ready = load_ready_binding(host, session_id, &live.workspace_id, &req.repo, &req.branch).await?;
+    let key = push_binding_key(session_id, &req.repo);
+    if let Some(reconciled) =
+        check_inflight_locked(state, host, session_id, &key, &ready.binding).await?
+    {
         return Ok(reconciled);
     }
-    let exported = export_changes(&live, session_id, &binding).await?;
+    let exported = export_changes(&live, session_id, &ready).await?;
     if exported.entries.is_empty() {
         return Ok(json!({
             "ok": true,
@@ -123,7 +127,7 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     let pending = freeze_pending_push(
         (host.now_ms(), room_id, session_id),
         &live,
-        &binding,
+        &ready,
         &req,
         exported,
     )?;
@@ -154,7 +158,7 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
             "approved push does not match the original room or session",
         ));
     }
-    let gate_key = push_gate_key(&pending.session_id, &pending.workspace_id);
+    let gate_key = checkout_gate_key(&pending.session_id, &pending.repo);
     let _hold = state.gate(&gate_key).hold_owned().await;
     let outcome = run_frozen_push(state, host, &pending).await;
     if outcome.is_err() {
@@ -170,14 +174,12 @@ async fn check_inflight_locked<H: Host + ?Sized>(
     key: &str,
     binding: &CheckoutBinding,
 ) -> Result<Option<Value>, HostError> {
-    let gate_key = push_gate_key(session_id, &binding.workspace_id);
+    let gate_key = checkout_gate_key(session_id, &binding.repo);
     let _hold = state.gate(&gate_key).hold_owned().await;
     let Some(inflight) = store::get_kv::<_, PushInFlight>(host, NS_PUSH_INFLIGHT, key).await? else {
         return Ok(None);
     };
-    reconcile_inflight(state, host, (session_id, key), binding.clone(), &inflight)
-        .await
-        .map(Some)
+    reconcile_inflight(state, host, (session_id, key), binding.clone(), inflight).await
 }
 
 async fn reconcile_inflight<H: Host + ?Sized>(
@@ -185,22 +187,82 @@ async fn reconcile_inflight<H: Host + ?Sized>(
     host: &H,
     target: (&str, &str),
     binding: CheckoutBinding,
-    inflight: &PushInFlight,
-) -> Result<Value, HostError> {
-    match &inflight.state {
-        InFlightState::InFlight => Err(HostError::new(
-            "published_unreconciled",
-            format!(
-                "a previous push to {}:{} (tree {}) has an unresolved GitHub write; refusing a duplicate publish",
-                inflight.repo,
-                inflight.branch,
-                &inflight.expected_tree_sha[..12]
-            ),
-        )),
+    inflight: PushInFlight,
+) -> Result<Option<Value>, HostError> {
+    match inflight.state.clone() {
+        InFlightState::InFlight => {
+            reconcile_in_flight_via_github(state, host, target, binding, inflight).await
+        }
         InFlightState::VerifiedReceipt { commit_sha } => {
-            finish_verified_publish(state, host, target, binding, (inflight, commit_sha)).await
+            finish_verified_publish(state, host, target, binding, (&inflight, &commit_sha))
+                .await
+                .map(Some)
         }
     }
+}
+
+async fn reconcile_in_flight_via_github<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    target: (&str, &str),
+    binding: CheckoutBinding,
+    mut inflight: PushInFlight,
+) -> Result<Option<Value>, HostError> {
+    let (_, key) = target;
+    let (owner, name) = split_repo(&inflight.repo)
+        .ok_or_else(|| HostError::new("invalid_argument", "repo must be owner/name"))?;
+    let tip = match read_branch(host, owner, name, Some(&inflight.branch)).await {
+        Ok(tip) => tip,
+        Err(err) => {
+            return Err(HostError::new(
+                "published_unreconciled",
+                format!(
+                    "could not verify prior push to {}:{} ({}): {}",
+                    inflight.repo, inflight.branch, err.code, err.message
+                ),
+            ));
+        }
+    };
+    let landed = tip.exists
+        && tip.tree_sha.as_deref() == Some(inflight.expected_tree_sha.as_str())
+        && tip.parents.len() == 1
+        && tip.parents[0] == inflight.parent_sha;
+    if !landed {
+        store::del_kv(host, NS_PUSH_INFLIGHT, key).await?;
+        return Ok(None);
+    }
+    let Some(commit_sha) = tip.commit_sha.filter(|sha| is_hex_sha(sha)) else {
+        return Err(HostError::new(
+            "published_unreconciled",
+            format!(
+                "read_branch for {}:{} matched tree and parent but returned invalid commit_sha",
+                inflight.repo, inflight.branch
+            ),
+        ));
+    };
+    persist_verified_receipt(host, key, &mut inflight, &commit_sha).await?;
+    finish_verified_publish(state, host, target, binding, (&inflight, &commit_sha))
+        .await
+        .map(Some)
+}
+
+async fn persist_verified_receipt<H: Host + ?Sized>(
+    host: &H,
+    key: &str,
+    inflight: &mut PushInFlight,
+    commit_sha: &str,
+) -> Result<(), HostError> {
+    inflight.state = InFlightState::VerifiedReceipt {
+        commit_sha: commit_sha.to_owned(),
+    };
+    store::put_kv(host, NS_PUSH_INFLIGHT, key, inflight)
+        .await
+        .map_err(|err| {
+            HostError::new(
+                "published_unreconciled",
+                format!("commit {commit_sha} was published but saving receipt failed: {}", err.message),
+            )
+        })
 }
 
 async fn run_frozen_push<H: Host + ?Sized>(
@@ -212,7 +274,7 @@ async fn run_frozen_push<H: Host + ?Sized>(
         return Err(HostError::new("approval_expired", "pending push approval expired"));
     }
     require_room_repo(host, &pending.room_id, &pending.repo).await?;
-    let binding = load_binding(
+    let ready = load_ready_binding(
         host,
         &pending.session_id,
         &pending.workspace_id,
@@ -220,17 +282,21 @@ async fn run_frozen_push<H: Host + ?Sized>(
         &pending.branch,
     )
     .await?;
-    let key = binding_key(
-        &pending.session_id,
-        &pending.workspace_id,
-        &pending.repo,
-        &pending.branch,
-    )?;
-    if let Some(existing) = store::get_kv::<_, PushInFlight>(host, NS_PUSH_INFLIGHT, &key).await? {
-        return reconcile_inflight(state, host, (&pending.session_id, &key), binding, &existing)
-            .await;
+    let key = push_binding_key(&pending.session_id, &pending.repo);
+    if let Some(existing) = store::get_kv::<_, PushInFlight>(host, NS_PUSH_INFLIGHT, &key).await?
+        && let Some(reconciled) = reconcile_inflight(
+            state,
+            host,
+            (&pending.session_id, &key),
+            ready.binding.clone(),
+            existing,
+        )
+        .await?
+    {
+        delete_pending(host, &pending.pending_id).await;
+        return Ok(reconciled);
     }
-    verify_binding_matches_pending(&binding, pending)?;
+    verify_binding_matches_pending(&ready, pending)?;
     let (files_committed, files_deleted) = count_entries(&pending.entries);
     let payload = build_commit_payload(pending)?;
     let mut inflight = build_inflight(pending, files_committed, files_deleted);
@@ -243,23 +309,12 @@ async fn run_frozen_push<H: Host + ?Sized>(
         }
         Err(err) => return Err(err),
     };
-    inflight.state = InFlightState::VerifiedReceipt {
-        commit_sha: receipt.commit_sha.clone(),
-    };
-    if let Err(err) = store::put_kv(host, NS_PUSH_INFLIGHT, &key, &inflight).await {
-        return Err(HostError::new(
-            "published_unreconciled",
-            format!(
-                "commit {} was published but saving receipt failed: {}",
-                receipt.commit_sha, err.message
-            ),
-        ));
-    }
+    persist_verified_receipt(host, &key, &mut inflight, &receipt.commit_sha).await?;
     finish_verified_publish(
         state,
         host,
         (&pending.session_id, &key),
-        binding,
+        ready.binding,
         (&inflight, &receipt.commit_sha),
     )
     .await
@@ -274,10 +329,24 @@ async fn finish_verified_publish<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let (session_id, key) = target;
     let (inflight, commit_sha) = verified;
-    binding.github_parent_sha = commit_sha.to_owned();
-    binding.expected_base_tree_sha = inflight.expected_tree_sha.clone();
-    if let Some(head_sha) = inflight.head_sha.as_ref() {
-        binding.last_head_sha = Some(head_sha.clone());
+    match &mut binding.state {
+        CheckoutBindingState::Ready {
+            github_parent_sha,
+            expected_base_tree_sha,
+            last_head_sha,
+        } => {
+            *github_parent_sha = commit_sha.to_owned();
+            *expected_base_tree_sha = inflight.expected_tree_sha.clone();
+            if let Some(head_sha) = inflight.head_sha.as_ref() {
+                *last_head_sha = Some(head_sha.clone());
+            }
+        }
+        CheckoutBindingState::Hydrating { .. } => {
+            return Err(HostError::new(
+                "checkout_not_ready",
+                "checkout binding is not ready",
+            ));
+        }
     }
     if let Err(err) = store::put_kv(host, NS_PUSH_BINDING, key, &binding).await {
         return Err(HostError::new(
@@ -402,15 +471,15 @@ async fn resolve_live_compute<'a, H: Host + ?Sized>(
 async fn export_changes(
     live: &LiveComputeSession<'_>,
     session_id: &str,
-    binding: &CheckoutBinding,
+    ready: &ReadyBinding,
 ) -> Result<ExportWorkspaceChangesRes, HostError> {
     let req = ExportWorkspaceChangesReq {
         session_id: session_id.to_owned(),
         provider_id: live.provider_id.clone(),
         service: live.service.clone(),
-        repo_subpath: binding.repo_subpath.clone(),
-        base_tree_sha: binding.expected_base_tree_sha.clone(),
-        base_commit_sha: binding.last_head_sha.clone(),
+        repo_subpath: Some(ready.binding.repo_subpath.clone()),
+        base_tree_sha: ready.expected_base_tree_sha.clone(),
+        base_commit_sha: ready.last_head_sha.clone(),
         expected_generation: live.generation.clone(),
         expected_workspace_id: live.workspace_id.clone(),
         max_entries: MAX_PUSH_ENTRIES,
@@ -424,7 +493,7 @@ async fn export_changes(
             "sandbox identity changed during changeset export",
         ));
     }
-    if res.base_tree_sha != binding.expected_base_tree_sha {
+    if res.base_tree_sha != ready.expected_base_tree_sha {
         return Err(HostError::new(
             "base_tree_mismatch",
             "exported changeset base tree did not match host checkout binding",
@@ -440,7 +509,7 @@ async fn export_changes(
 fn freeze_pending_push(
     meta: (i64, &str, &str),
     live: &LiveComputeSession<'_>,
-    binding: &CheckoutBinding,
+    ready: &ReadyBinding,
     req: &PushToolReq,
     exported: ExportWorkspaceChangesRes,
 ) -> Result<PendingPush, HostError> {
@@ -456,14 +525,14 @@ fn freeze_pending_push(
         service: live.service.clone(),
         workspace_id: live.workspace_id.clone(),
         generation: live.generation.clone(),
-        repo_subpath: binding.repo_subpath.clone(),
+        repo_subpath: Some(ready.binding.repo_subpath.clone()),
         repo: req.repo.clone(),
         branch: req.branch.clone(),
         create_branch: req.create_branch,
         message,
-        parent_sha: binding.github_parent_sha.clone(),
+        parent_sha: ready.github_parent_sha.clone(),
         expected_tree_sha: exported.snapshot_tree_sha,
-        base_tree_sha: binding.expected_base_tree_sha.clone(),
+        base_tree_sha: ready.expected_base_tree_sha.clone(),
         head_sha: exported.head_sha,
         expires_at_ms,
         entries: exported.entries,
@@ -701,13 +770,14 @@ async fn require_room_repo<H: Host + ?Sized>(
 }
 
 fn verify_binding_matches_pending(
-    binding: &CheckoutBinding,
+    ready: &ReadyBinding,
     pending: &PendingPush,
 ) -> Result<(), HostError> {
-    if binding.workspace_id != pending.workspace_id
-        || binding.expected_base_tree_sha != pending.base_tree_sha
-        || binding.github_parent_sha != pending.parent_sha
-        || binding.repo_subpath != pending.repo_subpath
+    if ready.binding.workspace_id != pending.workspace_id
+        || ready.binding.branch != pending.branch
+        || ready.expected_base_tree_sha != pending.base_tree_sha
+        || ready.github_parent_sha != pending.parent_sha
+        || pending.repo_subpath.as_deref() != Some(ready.binding.repo_subpath.as_str())
     {
         return Err(HostError::new(
             "stale_push",
@@ -831,10 +901,6 @@ fn resolve_commit_message(explicit: Option<&str>, subjects: &[String]) -> String
         return joined.join("\n\n");
     }
     "Update workspace files".to_owned()
-}
-
-fn push_gate_key(session_id: &str, workspace_id: &str) -> String {
-    format!("push:{session_id}:{workspace_id}")
 }
 
 fn is_pre_publish_error(code: &str) -> bool {

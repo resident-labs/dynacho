@@ -4,26 +4,20 @@ use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
+use crate::attachments::ExportedChangeEntry;
 use crate::host::{Host, HostError, call_json, decode};
+use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::store;
 
-pub(crate) const NS_PUSH_BINDING: &str = "dyna_rooms_push_binding";
 pub(crate) const NS_PUSH_PENDING: &str = "dyna_rooms_push_pending";
 pub(crate) const NS_PUSH_PENDING_META: &str = "dyna_rooms_push_pending_meta";
 pub(crate) const NS_PUSH_INFLIGHT: &str = "dyna_rooms_push_inflight";
 pub(crate) const DEFAULT_PENDING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckoutBinding {
-    pub workspace_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo_subpath: Option<String>,
-    pub repo: String,
-    pub branch: String,
+pub(crate) struct ReadyBinding {
+    pub binding: CheckoutBinding,
     pub github_parent_sha: String,
     pub expected_base_tree_sha: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_head_sha: Option<String>,
 }
 
@@ -137,63 +131,55 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn binding_key(
-    session_id: &str,
-    workspace_id: &str,
-    repo: &str,
-    branch: &str,
-) -> Result<String, HostError> {
-    serde_json::to_string(&(session_id, workspace_id, repo.to_ascii_lowercase(), branch))
-        .map_err(|err| HostError::new("encode_error", err.to_string()))
-}
-
-pub(crate) async fn bind_checkout<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    binding: CheckoutBinding,
-) -> Result<(), HostError> {
-    if session_id.trim().is_empty() || binding.workspace_id.trim().is_empty() {
-        return Err(HostError::new(
-            "invalid_argument",
-            "session_id and workspace_id are required",
-        ));
-    }
-    validate_repo(&binding.repo)?;
-    validate_branch(&binding.branch)?;
-    validate_hex_sha(&binding.github_parent_sha, "github_parent_sha")?;
-    validate_hex_sha(&binding.expected_base_tree_sha, "expected_base_tree_sha")?;
-    if let Some(head) = binding.last_head_sha.as_deref() {
-        validate_hex_sha(head, "last_head_sha")?;
-    }
-    if let Some(subpath) = binding.repo_subpath.as_deref() {
-        let _ = WorkspaceRelPath::parse(subpath)?;
-    }
-    let key = binding_key(session_id, &binding.workspace_id, &binding.repo, &binding.branch)?;
-    store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
-}
-
-pub(crate) async fn load_binding<H: Host + ?Sized>(
+pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     workspace_id: &str,
     repo: &str,
     branch: &str,
-) -> Result<CheckoutBinding, HostError> {
-    let key = binding_key(session_id, workspace_id, repo, branch)?;
+) -> Result<ReadyBinding, HostError> {
+    let key = push_binding_key(session_id, repo);
     let Some(binding) = store::get_kv::<_, CheckoutBinding>(host, NS_PUSH_BINDING, &key).await?
     else {
         return Err(HostError::new(
             "checkout_unbound",
-            format!("no host checkout binding for '{repo}' branch '{branch}' in this workspace"),
+            format!("no host checkout binding for '{repo}' in this session"),
         ));
     };
-    if binding.workspace_id != workspace_id {
+    let (github_parent_sha, expected_base_tree_sha, last_head_sha) = match &binding.state {
+        CheckoutBindingState::Ready {
+            github_parent_sha,
+            expected_base_tree_sha,
+            last_head_sha,
+        } => (
+            github_parent_sha.clone(),
+            expected_base_tree_sha.clone(),
+            last_head_sha.clone(),
+        ),
+        CheckoutBindingState::Hydrating { .. } => {
+            return Err(HostError::new(
+                "checkout_not_ready",
+                format!("checkout for '{repo}' is still hydrating"),
+            ));
+        }
+    };
+    if binding.session_id != session_id
+        || binding.workspace_id != workspace_id
+        || binding.branch != branch
+    {
         return Err(HostError::new(
             "checkout_unbound",
-            "host checkout binding workspace identity did not match live workspace",
+            format!(
+                "host checkout binding for '{repo}' did not match live workspace or branch '{branch}'"
+            ),
         ));
     }
-    Ok(binding)
+    Ok(ReadyBinding {
+        binding,
+        github_parent_sha,
+        expected_base_tree_sha,
+        last_head_sha,
+    })
 }
 
 pub(crate) async fn put_pending<H: Host + ?Sized>(
