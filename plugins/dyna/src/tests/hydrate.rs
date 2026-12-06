@@ -922,5 +922,42 @@ async fn compute_ready_skips_closed_session() {
         .await
         .unwrap();
     assert!(host.binding(&sid, "owner/repo").is_none());
+    assert!(!state.has_gate_with_prefix(&format!("hydrate:{sid}:")));
     assert_eq!(transfer.hydrate_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn close_during_first_probe_aborts_without_writing_binding_or_starting_transfer() {
+    let host = Arc::new(HydrateHost::default());
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, room_id, sid) =
+        setup_room_with_repos(&host, Arc::clone(&transfer), &["owner/repo"]).await;
+    let state = Arc::new(state);
+    host.set_branch("owner/repo", "main", COMMIT_A, TREE_A);
+
+    let host_close = Arc::clone(&host);
+    let room_close = room_id.clone();
+    let sid_close = sid.clone();
+    let state_close = Arc::clone(&state);
+    *transfer.on_probe.lock().unwrap() = Some(Box::new(move |_| {
+        let mut kv = host_close.inner.kv.lock().unwrap();
+        let entry = kv
+            .get_mut(&(store::NS_TREE.to_owned(), store::room_key(&room_close)))
+            .unwrap();
+        entry["sessions"][&sid_close]["state"] = json!("closed");
+        drop(kv);
+        state_close.drop_gates_with_prefix(&format!("hydrate:{sid_close}:"));
+    }));
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+
+    let err = on_compute_ready(&state, &*host, &ready_event(&sid, "gen-1", "ws-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "session_closed");
+    assert!(host.binding(&sid, "owner/repo").is_none());
+    assert!(transfer.hydrate_calls.lock().unwrap().is_empty());
 }

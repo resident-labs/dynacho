@@ -280,27 +280,51 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     closed: &[String],
-) {
+) -> Vec<String> {
+    let mut failed = Vec::new();
     for sid in closed {
-        let prefix = format!("{sid}:");
         let req = KvListReq {
             namespace: NS_PUSH_BINDING.to_owned(),
-            prefix,
+            prefix: format!("{sid}:"),
         };
-        if let Ok(list) =
-            call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await
-        {
-            for entry in list.entries {
-                let gate_key = format!("hydrate:{}", entry.key);
-                let _guard = state.gate(&gate_key).hold_owned().await;
-                let inflight = store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key).await;
-                if matches!(inflight, Ok(None)) {
-                    let _ = store::del_kv(host, NS_PUSH_BINDING, &entry.key).await;
+        let mut sid_failed = false;
+        match call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await {
+            Ok(list) => {
+                for entry in list.entries {
+                    match store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key).await {
+                        Ok(None) => {
+                            if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
+                                sid_failed = true;
+                            }
+                        }
+                        Ok(Some(_)) => {}
+                        Err(_) => {
+                            sid_failed = true;
+                        }
+                    }
                 }
+            }
+            Err(_) => {
+                sid_failed = true;
             }
         }
         state.drop_gates_with_prefix(&format!("hydrate:{sid}:"));
+        if sid_failed {
+            failed.push(sid.clone());
+        }
     }
+    failed
+}
+
+async fn write_binding_if_open<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    key: &str,
+    binding: &CheckoutBinding,
+) -> Result<(), HostError> {
+    require_session_open(host, room_id, session_id).await?;
+    store::put_kv(host, NS_PUSH_BINDING, key, binding).await
 }
 
 async fn session_is_open<H: Host + ?Sized>(
@@ -317,6 +341,20 @@ async fn session_is_open<H: Host + ?Sized>(
         .is_some_and(|sess| sess.state != SessionState::Closed))
 }
 
+async fn require_session_open<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    if session_is_open(host, room_id, session_id).await? {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "session_closed",
+        format!("session '{session_id}' is closed"),
+    ))
+}
+
 async fn hydrate_room_repo<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -324,13 +362,14 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
     room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let _guard = state
-        .gate(&hydrate_gate_key(&ready.session_id, repo))
-        .hold_owned()
-        .await;
+    let gate_key = hydrate_gate_key(&ready.session_id, repo);
+    let guard = state.gate(&gate_key).hold_owned().await;
     if !session_is_open(host, room_id, &ready.session_id).await? {
+        drop(guard);
+        state.drop_gate(&gate_key);
         return Ok(());
     }
+    let _guard = guard;
     if !room_authorizes_repo(host, room_id, repo).await? {
         return Ok(());
     }
@@ -449,7 +488,7 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             require_room_authorizes_repo(host, room_id, &binding.repo).await?;
             binding.workspace_id = ready.workspace_id.clone();
             let key = push_binding_key(&ready.session_id, &binding.repo);
-            store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
+            write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await
         }
         ComputeCheckoutProbeState::Absent => {
             require_room_authorizes_repo(host, room_id, &binding.repo).await?;
@@ -487,8 +526,14 @@ async fn retry_hydrating<H: Host + ?Sized>(
         CheckoutBindingState::Ready { .. } => return Ok(()),
     };
     let allow_already_present = if binding.workspace_id != ready.workspace_id {
-        reconcile_hydrating_workspace_change(transfer, host, ready, &mut binding, &planned_tree)
-            .await?
+        reconcile_hydrating_workspace_change(
+            transfer,
+            host,
+            ready,
+            &mut binding,
+            (room_id, &planned_tree),
+        )
+        .await?
     } else {
         true
     };
@@ -514,7 +559,7 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
     host: &H,
     ready: &ComputeReady,
     binding: &mut CheckoutBinding,
-    planned_tree: &str,
+    (room_id, planned_tree): (&str, &str),
 ) -> Result<bool, HostError> {
     let key = push_binding_key(&ready.session_id, &binding.repo);
     let probe = probe_checked(transfer, ready, &binding.repo_subpath, planned_tree).await?;
@@ -524,12 +569,12 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
             head_sha: Some(_),
         } => {
             binding.workspace_id = ready.workspace_id.clone();
-            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            write_binding_if_open(host, room_id, &ready.session_id, &key, binding).await?;
             Ok(true)
         }
         ComputeCheckoutProbeState::Absent => {
             binding.workspace_id = ready.workspace_id.clone();
-            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            write_binding_if_open(host, room_id, &ready.session_id, &key, binding).await?;
             Ok(false)
         }
         ComputeCheckoutProbeState::PlainCheckout {
@@ -597,7 +642,7 @@ async fn first_hydrate<H: Host + ?Sized>(
             planned_tree: plan.tree_sha.clone(),
         },
     };
-    store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await?;
+    write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await?;
     let exec = HydrateExecution {
         room_id,
         binding,
@@ -655,7 +700,7 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
         expected_base_tree_sha: plan.tree_sha,
         last_head_sha: Some(res.head_sha),
     };
-    store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
+    write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await
 }
 
 fn verify_hydrate_receipt(

@@ -322,24 +322,39 @@ async fn release_closed_sandboxes<H: Host + ?Sized>(
     room_id: &str,
     closed: &[SessionId],
 ) {
-    crate::hydrate::on_sessions_closed(state, host, closed).await;
+    let mut failed_bindings = crate::hydrate::on_sessions_closed(state, host, closed).await;
     let mut failed = Vec::new();
     for id in closed {
         if clear_bound_sandbox(host, id).await.is_err() {
             failed.push(id.as_str());
         }
     }
-    if !failed.is_empty() {
+    failed_bindings.sort();
+    failed_bindings.dedup();
+    let notice = match (failed.is_empty(), failed_bindings.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!(
+            "Closed these sessions, but could not release their sandboxes: {}",
+            failed.join(", ")
+        )),
+        (true, false) => Some(format!(
+            "Closed these sessions, but could not clean up their checkout bindings: {}",
+            failed_bindings.join(", ")
+        )),
+        (false, false) => Some(format!(
+            "Closed these sessions, but could not release their sandboxes ({}) or clean up their checkout bindings ({})",
+            failed.join(", "),
+            failed_bindings.join(", ")
+        )),
+    };
+    if let Some(text) = notice {
         let _ = post_notice(
             state,
             host,
             PostNoticeReq {
                 room_id: room_id.to_owned(),
                 target_session_id: None,
-                text: format!(
-                    "Closed these sessions, but could not release their sandboxes: {}",
-                    failed.join(", ")
-                ),
+                text,
                 notice_kind: None,
                 client_id: None,
                 immediate: false,

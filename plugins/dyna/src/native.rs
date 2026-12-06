@@ -263,14 +263,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_SESSION_CLOSED => {
                     if let Ok(value) = data.parse_json::<Value>() {
-                        if let Some(closed) = value["closed"].as_array() {
-                            let closed_ids: Vec<String> = closed
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect();
-                            crate::hydrate::on_sessions_closed(&state, &host, &closed_ids).await;
-                        }
                         let _ = account_switch::on_session_closed(&host, value).await;
                     }
                 }
