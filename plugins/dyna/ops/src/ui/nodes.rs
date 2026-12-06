@@ -1,4 +1,4 @@
-pub(super) use dyna_ui_nodes::{bold, boxed, grow, icon, row, text};
+pub(super) use dyna_ui_nodes::{bold, boxed, column, grow, icon, row, text};
 use nacho_contracts::ui::{Align, Axis, BorderSide, Justify, NodeStyle, TextSize, UiNode, UiTone};
 
 pub(super) fn mono(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {

@@ -95,13 +95,12 @@ fn modal_scroll(items: Vec<UiNode>) -> UiNode {
             height: (count > 2).then_some(480),
             padding_x: Some(12),
             padding_y: Some(10),
-            gap: Some(8),
             ..NodeStyle::default()
         },
         mode: ScrollMode::Standard,
         on_near_start: None,
         on_near_end: None,
-        children: body,
+        children: vec![nodes::column(8, body)],
     }
 }
 
