@@ -248,3 +248,30 @@ async fn late_handler_cannot_ack_a_row_another_owner_took_over() {
     engine.cancel_all();
     settle().await;
 }
+
+#[tokio::test]
+async fn on_subscription_event_deduplicates_by_event_id() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    let payload = json!({
+        "subscription_id": "sub_1",
+        "room_id": "room_1",
+        "key": "pr",
+        "event": { "event_id": "org/repo:pr.opened:7:s000000000001", "type": "pr.opened" },
+        "latest": false,
+        "deliver_owner": "dyna.workflows"
+    });
+
+    let first = call_api(&engine, &host, "on_subscription_event", payload.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["enqueued"], json!(true));
+    assert_eq!(queue_rows(&host).await.len(), 1);
+
+    let second = call_api(&engine, &host, "on_subscription_event", payload)
+        .await
+        .unwrap();
+    assert_eq!(second["enqueued"], json!(false));
+    assert_eq!(second["duplicate"], json!(true));
+    assert_eq!(queue_rows(&host).await.len(), 1);
+}

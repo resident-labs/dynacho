@@ -20,6 +20,7 @@ pub(crate) const NS_MERGES: &str = "dyna.workflows.merges";
 pub(crate) const NS_INDEX: &str = "dyna.workflows.index";
 pub(crate) const NS_SETTINGS: &str = "dyna.workflows.settings";
 pub(crate) const NS_SERVICE_QUEUE: &str = "dyna.workflows.service_queue";
+pub(crate) const NS_WORKFLOW_ACCEPTED: &str = "dyna.workflows.accepted";
 
 pub(crate) const MAX_ROOM_RUN_LIST: usize = 100;
 const RUN_PREFIX: &str = "run:";
@@ -493,4 +494,34 @@ async fn sweep_dead_worker_bindings<H: Host + ?Sized>(host: &H) -> Result<(), Ho
         }
     }
     Ok(())
+}
+
+pub(crate) fn sub_event_accepted_key(sub_id: &str, event_id: &str) -> String {
+    format!("acc:{sub_id}:{event_id}")
+}
+
+pub(crate) async fn is_sub_event_accepted<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    event_id: &str,
+) -> Result<bool, HostError> {
+    Ok(
+        get_kv::<_, bool>(host, NS_WORKFLOW_ACCEPTED, &sub_event_accepted_key(sub_id, event_id))
+            .await?
+            .unwrap_or(false),
+    )
+}
+
+pub(crate) async fn mark_sub_event_accepted<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    event_id: &str,
+) -> Result<(), HostError> {
+    put_kv(
+        host,
+        NS_WORKFLOW_ACCEPTED,
+        sub_event_accepted_key(sub_id, event_id),
+        &true,
+    )
+    .await
 }

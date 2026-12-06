@@ -48,6 +48,10 @@ impl Gate {
     pub(crate) fn set_github_poll_due_at(&self, due_at_ms: i64) {
         self.github_due_at.store(due_at_ms, Ordering::SeqCst);
     }
+
+    pub(crate) fn clear_github_due_at(&self) {
+        self.github_due_at.store(0, Ordering::SeqCst);
+    }
 }
 
 #[cfg(not(feature = "native"))]
@@ -71,6 +75,10 @@ impl Gate {
 
     pub(crate) fn set_github_poll_due_at(&self, due_at_ms: i64) {
         self.github_due_at.store(due_at_ms, Ordering::SeqCst);
+    }
+
+    pub(crate) fn clear_github_due_at(&self) {
+        self.github_due_at.store(0, Ordering::SeqCst);
     }
 }
 

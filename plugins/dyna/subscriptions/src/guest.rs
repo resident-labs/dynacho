@@ -70,6 +70,7 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
         let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
         let _ = ctx.subscribe(TOPIC_ROOM_REPOS_UPDATED)?;
         let host = WasmHost { ctx };
+        self.gate.clear_github_due_at();
         let _ = block_on(api::reconcile_storage(&host, &self.gate));
         block_on(crate::github_migrate::migrate_legacy_github_watches(
             &host,

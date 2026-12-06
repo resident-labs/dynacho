@@ -227,9 +227,6 @@ async fn seed_migrated_snapshots<H: Host + ?Sized>(
         return Ok(());
     }
     let allowed = load_authorized_room_repos(host).await?;
-    let Some(allowed) = allowed else {
-        return Ok(());
-    };
     let mut by_repo: BTreeMap<String, Vec<&LegacyWatch>> = BTreeMap::new();
     for w in watches {
         let canon = w.repo.to_ascii_lowercase();
@@ -238,9 +235,15 @@ async fn seed_migrated_snapshots<H: Host + ?Sized>(
         }
     }
     for (canon, group) in by_repo {
-        let mut snap = store::get_github_snap(host, &canon)
-            .await?
-            .unwrap_or_default();
+        let mut snap = match store::get_github_snap(host, &canon).await? {
+            Some(existing) => existing,
+            None => GithubRepoSnapshot {
+                seeded: false,
+                seq: 0,
+                prs: BTreeMap::new(),
+                issues: BTreeMap::new(),
+            },
+        };
         let changed = merge_watches_into_snap(&mut snap, &group);
         if changed {
             store::put_github_snap(host, &canon, &snap).await?;
@@ -257,18 +260,14 @@ async fn seed_migrated_snapshots<H: Host + ?Sized>(
 
 async fn load_authorized_room_repos<H: Host + ?Sized>(
     host: &H,
-) -> Result<Option<BTreeSet<(String, String)>>, HostError> {
+) -> Result<BTreeSet<(String, String)>, HostError> {
     let req = json!({ "room_id": "" });
-    match call_json::<_, _, RoomReposRes>(host, ROOMS_SERVICE, "list_repos", &req).await {
-        Ok(res) => Ok(Some(
-            res.repos
-                .into_iter()
-                .map(|r| (r.room_id, r.repo.to_ascii_lowercase()))
-                .collect(),
-        )),
-        Err(err) if err.code == "service_not_found" => Ok(None),
-        Err(err) => Err(err),
-    }
+    let res: RoomReposRes = call_json(host, ROOMS_SERVICE, "list_repos", &req).await?;
+    Ok(res
+        .repos
+        .into_iter()
+        .map(|r| (r.room_id, r.repo.to_ascii_lowercase()))
+        .collect())
 }
 
 fn merge_watches_into_snap(snap: &mut GithubRepoSnapshot, group: &[&LegacyWatch]) -> bool {

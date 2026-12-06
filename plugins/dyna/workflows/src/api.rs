@@ -795,6 +795,12 @@ async fn handle_sub_event(
             "on_subscription_event requires deliver_owner == 'dyna.workflows'",
         ));
     }
+    let event_id = sub_event_id(&req.event);
+    if let Some(id) = event_id
+        && store::is_sub_event_accepted(&*host, &req.subscription_id, id).await?
+    {
+        return Ok(json!({ "enqueued": false, "duplicate": true }));
+    }
     let now = host.now_ms();
     let key = if req.key.is_empty() {
         "default".to_owned()
@@ -816,8 +822,20 @@ async fn handle_sub_event(
         id
     })
     .await?;
+    if let Some(id) = event_id {
+        store::mark_sub_event_accepted(&*host, &req.subscription_id, id).await?;
+    }
     engine.pump_service_queue(host, &req.subscription_id).await;
     Ok(json!({ "enqueued": true, "row_id": row_id }))
+}
+
+fn sub_event_id(event: &Value) -> Option<&str> {
+    event
+        .get("event_id")
+        .or_else(|| event.get("dedupe_key"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 async fn handle_sub_lifecycle(

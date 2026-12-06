@@ -2,7 +2,9 @@ use super::*;
 use crate::github_migrate::migrate_legacy_github_watches;
 use crate::github_poll::{PollGithubRes, rearm_github_timer};
 use crate::manifest::{GITHUB_POLL_TIMER_ID, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED};
-use crate::store::{self, GITHUB_SNAP_PREFIX, NS_GITHUB_SNAP};
+use crate::store::{
+    self, GITHUB_SNAP_PREFIX, NS_GITHUB_DELIVERED, NS_GITHUB_SNAP,
+};
 
 fn seed_room_repo(host: &MockHost, room_id: &str, repo: &str, pr_events: bool) {
     host.room_repos
@@ -130,7 +132,7 @@ fn pr_events_delivers_to_root_deduped_and_wraps_external_title() {
 }
 
 #[test]
-fn consecutive_same_sha_edits_produce_distinct_transitions_and_deliver() {
+fn a_b_a_b_title_changes_at_same_sha_get_distinct_seq_ids_and_deliver() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
@@ -139,34 +141,29 @@ fn consecutive_same_sha_edits_produce_distinct_transitions_and_deliver() {
 
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
-        vec![pr_json(10, "Initial", "open", (false, false, "same_sha"))],
-    );
-    host.gh_issues.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![issue_json(20, "Bug v1", "open", &["bug"])],
+        vec![pr_json(10, "Title A", "open", (false, false, "same_sha"))],
     );
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 
-    host.gh_prs.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![pr_json(10, "Renamed", "open", (false, false, "same_sha"))],
-    );
-    host.gh_issues.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![issue_json(20, "Bug v2", "open", &["bug"])],
-    );
-    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 2);
-
-    host.gh_prs.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![pr_json(10, "Renamed", "open", (true, false, "same_sha"))],
-    );
-    host.gh_issues.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![issue_json(20, "Bug v3", "open", &["bug", "p0"])],
-    );
-    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 2);
-    assert_eq!(host.notices().len(), 4);
+    for title in ["Title B", "Title A", "Title B"] {
+        host.gh_prs.lock().unwrap().insert(
+            "org/repo".to_owned(),
+            vec![pr_json(10, title, "open", (false, false, "same_sha"))],
+        );
+        assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
+    }
+    let ids: Vec<String> = host
+        .deliveries
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d.dedupe_key.clone())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_ne!(ids[0], ids[2]);
+    assert!(ids[0].ends_with(":s000000000001"));
+    assert!(ids[1].ends_with(":s000000000002"));
+    assert!(ids[2].ends_with(":s000000000003"));
 }
 
 #[test]
@@ -217,30 +214,76 @@ fn partial_delivery_failure_isolates_recipients_without_replaying_side_effects()
 }
 
 #[test]
-fn closed_issue_past_page_one_resolves_via_bounded_pagination() {
+fn retry_after_crash_without_poller_marker_dedupes_digest_and_skips_new_subs() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    let digest_res: AddRes = decode(
+        call_with_gate(
+            &host,
+            &gate,
+            "add",
+            json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "every": "5m", "wake": "peer" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    watch_all_github_events(&host, &gate, "worker");
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(8, "Crash mid-delivery", "open", (false, false, "s8"))],
+    );
+    *host.fail_deliver_session.lock().unwrap() = Some("worker".to_owned());
+    assert_eq!(poll_with_gate(&host, &gate).errors, 1);
+    assert_eq!(digest_len(&host, &digest_res.subscription.id), 1);
+
+    host.kv
+        .lock()
+        .unwrap()
+        .retain(|(ns, _), _| ns != NS_GITHUB_DELIVERED);
+    call_with_gate(
+        &host,
+        &gate,
+        "add",
+        json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "lead" }),
+    )
+    .unwrap();
+
+    *host.fail_deliver_session.lock().unwrap() = None;
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    assert_eq!(digest_len(&host, &digest_res.subscription.id), 1);
+    let recipients: Vec<Option<String>> = host.notices().into_iter().map(|n| n.1).collect();
+    assert_eq!(recipients, vec![Some("worker".to_owned())]);
+}
+
+#[test]
+fn missing_tracked_issue_resolves_directly_via_read_issue() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
     seed_room_repo(&host, "r1", "org/repo", false);
     watch_all_github_events(&host, &gate, "worker");
-    *host.gh_page_size.lock().unwrap() = Some(1);
 
     host.gh_issues.lock().unwrap().insert(
         "org/repo".to_owned(),
         vec![issue_json(42, "Old issue", "open", &["bug"])],
     );
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+    host.gh_calls.lock().unwrap().clear();
 
     host.gh_issues.lock().unwrap().insert(
         "org/repo".to_owned(),
-        vec![
-            issue_json(100, "Newer closed", "closed", &[]),
-            issue_json(42, "Old issue", "closed", &["bug"]),
-        ],
+        vec![issue_json(42, "Old issue", "closed", &["bug"])],
     );
     let res = poll_with_gate(&host, &gate);
     assert_eq!((res.errors, res.events_emitted), (0, 1));
     assert!(host.notices().iter().any(|(_, _, t)| t.contains("issue.closed")));
+    let calls = host.gh_calls.lock().unwrap();
+    assert!(calls.iter().any(|(m, v)| m == "read_issue" && v["number"] == json!(42)));
+    assert!(!calls.iter().any(|(m, v)| m == "list_issues" && v["state"] == json!("closed")));
 }
 
 #[test]
@@ -326,43 +369,53 @@ fn shared_repo_fetches_once_and_wakes_machine_subscriber_with_empty_room_id() {
 }
 
 #[test]
-fn migration_fails_visibly_on_tree_error_and_seeds_open_pr_for_first_poll() {
+fn migration_propagates_errors_and_seeds_without_false_bursts() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
-    seed_room_repo(&host, "r1", "org/repo", false);
+    seed_room_repo(&host, "r1", "org/repo", true);
     host.kv.lock().unwrap().insert(
         ("dyna.github".to_owned(), "prs".to_owned()),
         json!({
-            "org/repo#5": {
-                "pr": { "repo": "org/repo", "number": 5, "state": "open" },
-                "session_id": "worker",
-                "room_id": "r1"
-            }
+            "org/repo#5": { "pr": { "repo": "org/repo", "number": 5, "state": "open" }, "session_id": "worker", "room_id": "r1" },
+            "org/repo#6": { "pr": { "repo": "org/repo", "number": 6, "state": "open" }, "session_id": "peer", "room_id": "r1" }
         }),
     );
 
     *host.tree_error.lock().unwrap() = Some("tree down".to_owned());
     assert!(block_on(migrate_legacy_github_watches(&host, &gate)).is_err());
-
     *host.tree_error.lock().unwrap() = None;
-    assert_eq!(block_on(migrate_legacy_github_watches(&host, &gate)).unwrap(), 1);
+
+    *host.repos_error.lock().unwrap() = Some("rooms down".to_owned());
+    assert!(block_on(migrate_legacy_github_watches(&host, &gate)).is_err());
+    *host.repos_error.lock().unwrap() = None;
+
+    assert_eq!(block_on(migrate_legacy_github_watches(&host, &gate)).unwrap(), 0);
+    assert_eq!(block_on(store::list_subs(&host)).unwrap().len(), 2);
     assert_eq!(block_on(migrate_legacy_github_watches(&host, &gate)).unwrap(), 0);
 
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
-        vec![pr_json(5, "Merged before first poll", "closed", (false, true, "s1"))],
+        vec![
+            pr_json(5, "Merged before first poll", "closed", (false, true, "s5")),
+            pr_json(6, "Still open migrated", "open", (false, false, "s6")),
+            pr_json(99, "Pre-existing sibling", "open", (false, false, "s99")),
+        ],
+    );
+    host.gh_issues.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![issue_json(88, "Pre-existing issue", "open", &[])],
     );
     let first = poll_with_gate(&host, &gate);
-    assert_eq!((first.seeded, first.events_emitted), (0, 1));
+    assert_eq!((first.seeded, first.errors), (0, 0));
     let notices = host.notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].1.as_deref(), Some("worker"));
-    assert!(notices[0].2.contains("pr.merged"));
+    assert!(notices.iter().all(|(_, _, t)| t.contains("pr.merged") && t.contains("#5")));
+    assert!(notices.iter().any(|(_, s, _)| s.as_deref() == Some("worker")));
+    assert!(!notices.iter().any(|(_, s, _)| s.as_deref() == Some("peer")));
 }
 
 #[test]
-fn timer_liveness_across_unrelated_changes_restart_and_repo_updates() {
+fn timer_liveness_across_unrelated_changes_unmount_remount_and_repo_updates() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
@@ -374,7 +427,7 @@ fn timer_liveness_across_unrelated_changes_restart_and_repo_updates() {
             .count()
     };
 
-    block_on(api::on_event(&host, &gate, TOPIC_ROOM_REPOS_UPDATED, json!({})) );
+    block_on(api::on_event(&host, &gate, TOPIC_ROOM_REPOS_UPDATED, json!({})));
     assert_eq!(gh_timers(), 1);
     assert!(host.timers().iter().any(|t| t.topic == TOPIC_GITHUB_POLL));
 
@@ -388,15 +441,15 @@ fn timer_liveness_across_unrelated_changes_restart_and_repo_updates() {
     .unwrap();
     assert_eq!(gh_timers(), 1);
 
-    let restarted_gate = Gate::default();
-    block_on(rearm_github_timer(&host, &restarted_gate));
+    gate.clear_github_due_at();
+    block_on(rearm_github_timer(&host, &gate));
     assert_eq!(gh_timers(), 2);
 
-    assert_eq!(poll_with_gate(&host, &restarted_gate).seeded, 1);
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
     host.room_repos.lock().unwrap().clear();
-    block_on(api::on_event(&host, &restarted_gate, TOPIC_ROOM_REPOS_UPDATED, json!({})));
+    block_on(api::on_event(&host, &gate, TOPIC_ROOM_REPOS_UPDATED, json!({})));
     assert!(block_on(store::list_keys(&host, NS_GITHUB_SNAP, GITHUB_SNAP_PREFIX)).unwrap().is_empty());
 
     seed_room_repo(&host, "r1", "org/repo", true);
-    assert_eq!(poll_with_gate(&host, &restarted_gate).seeded, 1);
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 }

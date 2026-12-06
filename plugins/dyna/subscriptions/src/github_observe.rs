@@ -6,20 +6,40 @@ use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::github_deliver::{PlannedDestination, plan_destinations_for_tx};
+use crate::github_poll::RepoWatch;
 use crate::host::{Host, HostError, call_json};
-use crate::models::EventFields;
+use crate::models::{EventFields, SubscriptionRecord};
 use crate::store;
 
 const MAX_OPEN_PAGES: u32 = 20;
-const MAX_CLOSED_ISSUE_PAGES: u32 = 5;
 const PER_PAGE: u32 = 100;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct GithubRepoSnapshot {
+    #[serde(default = "default_true")]
+    pub seeded: bool,
+    #[serde(default)]
+    pub seq: u64,
     #[serde(default)]
     pub prs: BTreeMap<u64, PrSnapshot>,
     #[serde(default)]
     pub issues: BTreeMap<u64, IssueSnapshot>,
+}
+
+impl Default for GithubRepoSnapshot {
+    fn default() -> Self {
+        Self {
+            seeded: true,
+            seq: 0,
+            prs: BTreeMap::new(),
+            issues: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +92,8 @@ pub(crate) struct ObservedTransition {
     pub summary: String,
     pub payload: Value,
     pub is_pr: bool,
+    #[serde(default)]
+    pub destinations: Vec<PlannedDestination>,
 }
 
 pub(crate) struct ObserveOutcome {
@@ -88,8 +110,10 @@ struct OpenFetch {
 pub(crate) async fn observe_repo<H: Host + ?Sized>(
     host: &H,
     canon: &str,
-    display_repo: &str,
+    watch: &RepoWatch,
+    subs: &[SubscriptionRecord],
 ) -> Result<ObserveOutcome, HostError> {
+    let display_repo = &watch.display_repo;
     let Some((owner, name)) = split_repo(display_repo) else {
         return Ok(ObserveOutcome { seeded: false });
     };
@@ -97,24 +121,35 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
     let prev = store::get_github_snap(host, canon).await?;
     let Some(prev) = prev else {
         let seed = GithubRepoSnapshot {
+            seeded: true,
+            seq: 0,
             prs: fetched.prs,
             issues: fetched.issues,
         };
         store::put_github_snap(host, canon, &seed).await?;
         return Ok(ObserveOutcome { seeded: true });
     };
-    let transitions = compute_transitions(
+    let mut seq = prev.seq;
+    let mut transitions = compute_transitions(
         host,
         (owner, name, display_repo),
-        &prev,
+        (&prev, &mut seq),
         (&mut fetched.prs, fetched.prs_truncated),
         (&mut fetched.issues, fetched.issues_truncated),
     )
     .await?;
+    let mut roots = BTreeMap::new();
+    for tx in &mut transitions {
+        tx.destinations = plan_destinations_for_tx(host, tx, watch, subs, &mut roots).await?;
+    }
     for tx in &transitions {
-        store::put_github_transition(host, tx).await?;
+        if !tx.destinations.is_empty() {
+            store::put_github_transition(host, tx).await?;
+        }
     }
     let next = GithubRepoSnapshot {
+        seeded: true,
+        seq,
         prs: fetched.prs,
         issues: fetched.issues,
     };
@@ -188,26 +223,36 @@ async fn fetch_open_issues<H: Host + ?Sized>(
 async fn compute_transitions<H: Host + ?Sized>(
     host: &H,
     repo_id: (&str, &str, &str),
-    prev: &GithubRepoSnapshot,
+    prev_state: (&GithubRepoSnapshot, &mut u64),
     prs_state: (&mut BTreeMap<u64, PrSnapshot>, bool),
     issues_state: (&mut BTreeMap<u64, IssueSnapshot>, bool),
 ) -> Result<Vec<ObservedTransition>, HostError> {
     let (owner, name, display_repo) = repo_id;
+    let (prev, seq) = prev_state;
     let (next_prs, prs_truncated) = prs_state;
     let (next_issues, issues_truncated) = issues_state;
-    let mut out = diff_open_prs(display_repo, &prev.prs, next_prs);
+    let mut out = Vec::new();
+    if prev.seeded {
+        out.extend(diff_open_prs(display_repo, &prev.prs, next_prs, seq));
+    }
     out.extend(
-        resolve_missing_prs(host, owner, name, display_repo, (&prev.prs, next_prs, prs_truncated))
-            .await?,
+        resolve_missing_prs(
+            host,
+            (owner, name, display_repo),
+            (&prev.prs, next_prs, prs_truncated),
+            seq,
+        )
+        .await?,
     );
-    out.extend(diff_open_issues(display_repo, &prev.issues, next_issues));
+    if prev.seeded {
+        out.extend(diff_open_issues(display_repo, &prev.issues, next_issues, seq));
+    }
     out.extend(
         resolve_missing_issues(
             host,
-            owner,
-            name,
-            display_repo,
+            (owner, name, display_repo),
             (&prev.issues, next_issues, issues_truncated),
+            seq,
         )
         .await?,
     );
@@ -218,12 +263,15 @@ fn diff_open_prs(
     repo: &str,
     prev: &BTreeMap<u64, PrSnapshot>,
     next: &BTreeMap<u64, PrSnapshot>,
+    seq: &mut u64,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
         match prev.get(num) {
-            None => events.push(pr_transition(repo, "pr.opened", cur)),
-            Some(old) if pr_updated(old, cur) => events.push(pr_transition(repo, "pr.updated", cur)),
+            None => events.push(pr_transition(repo, "pr.opened", cur, seq)),
+            Some(old) if pr_updated(old, cur) => {
+                events.push(pr_transition(repo, "pr.updated", cur, seq));
+            }
             Some(_) => {}
         }
     }
@@ -240,11 +288,11 @@ fn pr_updated(old: &PrSnapshot, cur: &PrSnapshot) -> bool {
 
 async fn resolve_missing_prs<H: Host + ?Sized>(
     host: &H,
-    owner: &str,
-    name: &str,
-    repo: &str,
+    repo_id: (&str, &str, &str),
     state: (&BTreeMap<u64, PrSnapshot>, &mut BTreeMap<u64, PrSnapshot>, bool),
+    seq: &mut u64,
 ) -> Result<Vec<ObservedTransition>, HostError> {
+    let (owner, name, repo) = repo_id;
     let (prev, next, truncated) = state;
     let missing: Vec<PrSnapshot> = prev
         .iter()
@@ -283,9 +331,9 @@ async fn resolve_missing_prs<H: Host + ?Sized>(
         if resolved.state == "open" {
             next.insert(resolved.number, resolved);
         } else if resolved.merged {
-            events.push(pr_transition(repo, "pr.merged", &resolved));
+            events.push(pr_transition(repo, "pr.merged", &resolved, seq));
         } else {
-            events.push(pr_transition(repo, "pr.closed", &resolved));
+            events.push(pr_transition(repo, "pr.closed", &resolved, seq));
         }
     }
     Ok(events)
@@ -295,13 +343,14 @@ fn diff_open_issues(
     repo: &str,
     prev: &BTreeMap<u64, IssueSnapshot>,
     next: &BTreeMap<u64, IssueSnapshot>,
+    seq: &mut u64,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
         match prev.get(num) {
-            None => events.push(issue_transition(repo, "issue.opened", cur)),
+            None => events.push(issue_transition(repo, "issue.opened", cur, seq)),
             Some(old) if old.title != cur.title || old.labels != cur.labels => {
-                events.push(issue_transition(repo, "issue.updated", cur));
+                events.push(issue_transition(repo, "issue.updated", cur, seq));
             }
             Some(_) => {}
         }
@@ -311,15 +360,15 @@ fn diff_open_issues(
 
 async fn resolve_missing_issues<H: Host + ?Sized>(
     host: &H,
-    owner: &str,
-    name: &str,
-    repo: &str,
+    repo_id: (&str, &str, &str),
     state: (
         &BTreeMap<u64, IssueSnapshot>,
         &mut BTreeMap<u64, IssueSnapshot>,
         bool,
     ),
+    seq: &mut u64,
 ) -> Result<Vec<ObservedTransition>, HostError> {
+    let (owner, name, repo) = repo_id;
     let (prev, next, truncated) = state;
     let missing: Vec<IssueSnapshot> = prev
         .iter()
@@ -335,44 +384,18 @@ async fn resolve_missing_issues<H: Host + ?Sized>(
         }
         return Ok(Vec::new());
     }
-    let closed = fetch_closed_issues_bounded(host, owner, name, &missing).await?;
     let mut events = Vec::new();
     for old in missing {
-        if let Some(found) = closed.get(&old.number)
-            && found.state == "closed"
-        {
-            events.push(issue_transition(repo, "issue.closed", found));
+        let req = json!({ "owner": owner, "repo": name, "number": old.number });
+        let raw: Value = call_json(host, services::GITHUB, "read_issue", &req).await?;
+        let resolved = parse_single_issue(&raw).unwrap_or(old.clone());
+        if resolved.state == "open" {
+            next.insert(resolved.number, resolved);
         } else {
-            next.insert(old.number, old);
+            events.push(issue_transition(repo, "issue.closed", &resolved, seq));
         }
     }
     Ok(events)
-}
-
-async fn fetch_closed_issues_bounded<H: Host + ?Sized>(
-    host: &H,
-    owner: &str,
-    name: &str,
-    missing: &[IssueSnapshot],
-) -> Result<BTreeMap<u64, IssueSnapshot>, HostError> {
-    let mut closed = BTreeMap::new();
-    for page in 1..=MAX_CLOSED_ISSUE_PAGES {
-        let req = json!({
-            "owner": owner,
-            "repo": name,
-            "state": "closed",
-            "per_page": PER_PAGE,
-            "page": page,
-        });
-        let raw: Value = call_json(host, services::GITHUB, "list_issues", &req).await?;
-        parse_issues_into(&raw, &mut closed);
-        let all_found = missing.iter().all(|m| closed.contains_key(&m.number));
-        let has_more = raw.get("has_more").and_then(Value::as_bool).unwrap_or(false);
-        if all_found || !has_more {
-            break;
-        }
-    }
-    Ok(closed)
 }
 
 fn parse_prs_into(raw: &Value, out: &mut BTreeMap<u64, PrSnapshot>) {
@@ -409,20 +432,23 @@ fn parse_issues_into(raw: &Value, out: &mut BTreeMap<u64, IssueSnapshot>) {
         return;
     };
     for item in items {
-        let Some(number) = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0) else {
-            continue;
-        };
-        let snap = IssueSnapshot {
-            number,
-            title: str_field(item, "title"),
-            state: str_field(item, "state").to_lowercase(),
-            html_url: parse_url(item),
-            author: parse_author(item),
-            labels: parse_labels(item),
-            updated_at: str_field(item, "updated_at"),
-        };
-        out.insert(number, snap);
+        if let Some(snap) = parse_single_issue(item) {
+            out.insert(snap.number, snap);
+        }
     }
+}
+
+fn parse_single_issue(item: &Value) -> Option<IssueSnapshot> {
+    let number = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0)?;
+    Some(IssueSnapshot {
+        number,
+        title: str_field(item, "title"),
+        state: str_field(item, "state").to_lowercase(),
+        html_url: parse_url(item),
+        author: parse_author(item),
+        labels: parse_labels(item),
+        updated_at: str_field(item, "updated_at"),
+    })
 }
 
 fn str_field(item: &Value, key: &str) -> String {
@@ -494,35 +520,15 @@ fn parse_labels(item: &Value) -> Vec<String> {
     labels
 }
 
-fn fnv1a_64(parts: &[&str]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for part in parts {
-        for &byte in part.as_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn pr_transition(repo: &str, event_type: &str, pr: &PrSnapshot) -> ObservedTransition {
+fn pr_transition(
+    repo: &str,
+    event_type: &str,
+    pr: &PrSnapshot,
+    seq: &mut u64,
+) -> ObservedTransition {
+    *seq = seq.saturating_add(1);
     let canon = repo.to_ascii_lowercase();
-    let labels = pr.labels.join(",");
-    let draft = if pr.draft { "1" } else { "0" };
-    let merged = if pr.merged { "1" } else { "0" };
-    let fp = fnv1a_64(&[
-        &pr.updated_at,
-        &pr.title,
-        &pr.state,
-        draft,
-        &pr.head,
-        &pr.head_sha,
-        merged,
-        &labels,
-    ]);
-    let id = format!("gh:{canon}:pr:{}:{event_type}:{fp:016x}", pr.number);
+    let id = format!("{canon}:{event_type}:{}:s{:012}", pr.number, *seq);
     let quoted = wrap_outside("github", &pr.author, &pr.title);
     ObservedTransition {
         id,
@@ -556,19 +562,19 @@ fn pr_transition(repo: &str, event_type: &str, pr: &PrSnapshot) -> ObservedTrans
             "labels": pr.labels,
         }),
         is_pr: true,
+        destinations: Vec::new(),
     }
 }
 
-fn issue_transition(repo: &str, event_type: &str, issue: &IssueSnapshot) -> ObservedTransition {
+fn issue_transition(
+    repo: &str,
+    event_type: &str,
+    issue: &IssueSnapshot,
+    seq: &mut u64,
+) -> ObservedTransition {
+    *seq = seq.saturating_add(1);
     let canon = repo.to_ascii_lowercase();
-    let labels = issue.labels.join(",");
-    let fp = fnv1a_64(&[
-        &issue.updated_at,
-        &issue.title,
-        &issue.state,
-        &labels,
-    ]);
-    let id = format!("gh:{canon}:issue:{}:{event_type}:{fp:016x}", issue.number);
+    let id = format!("{canon}:{event_type}:{}:s{:012}", issue.number, *seq);
     let quoted = wrap_outside("github", &issue.author, &issue.title);
     ObservedTransition {
         id,
@@ -597,5 +603,6 @@ fn issue_transition(repo: &str, event_type: &str, issue: &IssueSnapshot) -> Obse
             "labels": issue.labels,
         }),
         is_pr: false,
+        destinations: Vec::new(),
     }
 }

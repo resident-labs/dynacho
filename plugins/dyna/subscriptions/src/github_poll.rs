@@ -138,7 +138,7 @@ pub(crate) async fn poll_github<H: Host + ?Sized>(
     }
     let mut res = PollGithubRes::default();
     for (canon, watch) in &watched {
-        match observe_repo(host, canon, &watch.display_repo).await {
+        match observe_repo(host, canon, watch, &subs).await {
             Ok(outcome) => {
                 res.repos_polled += 1;
                 if outcome.seeded {
@@ -154,7 +154,7 @@ pub(crate) async fn poll_github<H: Host + ?Sized>(
             }
         }
     }
-    let delivered = deliver_pending_transitions(host, &watched, &subs).await;
+    let delivered = deliver_pending_transitions(host, &subs).await;
     res.events_emitted += delivered.delivered;
     res.errors += delivered.errors;
     schedule_next_cycle(host, gate).await;

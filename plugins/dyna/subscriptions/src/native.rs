@@ -104,6 +104,7 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOM_REPOS_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
+            self.gate.clear_github_due_at();
             let _ = api::reconcile_storage(&host, &self.gate).await;
             crate::github_migrate::migrate_legacy_github_watches(&host, &self.gate)
                 .await
@@ -116,6 +117,7 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            self.gate.clear_github_due_at();
             let prev = self.ctx.lock().unwrap_or_else(|err| err.into_inner()).take();
             if let Some(ctx) = prev {
                 let host = ContextHost { ctx };

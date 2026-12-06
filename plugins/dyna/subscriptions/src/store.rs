@@ -21,6 +21,7 @@ pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
 pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
 pub(crate) const NS_GITHUB_TRANSITIONS: &str = "dyna_subs_github_tx";
 pub(crate) const NS_GITHUB_DELIVERED: &str = "dyna_subs_github_del";
+pub(crate) const NS_DIGEST_ACCEPTED: &str = "dyna_subs_digest_acc";
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
@@ -333,4 +334,26 @@ pub(crate) async fn mark_github_delivered<H: Host + ?Sized>(
     dest_key: &str,
 ) -> Result<(), HostError> {
     put_kv(host, NS_GITHUB_DELIVERED, github_del_key(tx_id, dest_key), &true).await
+}
+
+pub(crate) fn digest_accepted_key(sub_id: &str, tx_id: &str) -> String {
+    format!("acc:{sub_id}:{tx_id}")
+}
+
+pub(crate) async fn is_digest_accepted<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+) -> Result<bool, HostError> {
+    Ok(get_kv::<_, bool>(host, NS_DIGEST_ACCEPTED, &digest_accepted_key(sub_id, tx_id))
+        .await?
+        .unwrap_or(false))
+}
+
+pub(crate) async fn mark_digest_accepted<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+) -> Result<(), HostError> {
+    put_kv(host, NS_DIGEST_ACCEPTED, digest_accepted_key(sub_id, tx_id), &true).await
 }

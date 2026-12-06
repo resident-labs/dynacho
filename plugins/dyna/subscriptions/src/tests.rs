@@ -138,6 +138,17 @@ impl MockHost {
                 .ok_or_else(|| HostError::new("not_found", "pr not found"))?;
             return Ok(found);
         }
+        if method == "read_issue" {
+            let number = input["number"].as_u64().unwrap_or(0);
+            let found = self
+                .gh_issues
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|list| list.iter().find(|i| i["number"].as_u64() == Some(number)).cloned())
+                .ok_or_else(|| HostError::new("not_found", "issue not found"))?;
+            return Ok(found);
+        }
         let state = input["state"].as_str().unwrap_or("open");
         let page = usize::try_from(input["page"].as_u64().unwrap_or(1)).unwrap_or(1).max(1);
         let forced_trunc = *self.gh_force_truncated.lock().unwrap();
@@ -255,7 +266,7 @@ impl Host for MockHost {
                 Ok(json!({ "ok": true }))
             }
             (crate::manifest::ROOMS_SERVICE, "list_repos") => self.mock_list_repos(input),
-            (services::GITHUB, "list_prs" | "list_issues" | "read_pr") => {
+            (services::GITHUB, "list_prs" | "list_issues" | "read_pr" | "read_issue") => {
                 self.mock_github(method, input)
             }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
