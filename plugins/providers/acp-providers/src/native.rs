@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use dyna_session_contracts::{BoxedToolExclusions, TOPIC_BOXED_TOOL_EXCLUSIONS};
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -150,6 +151,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
+            let _ = ctx.intercept(TOPIC_BOXED_TOOL_EXCLUSIONS, 0)?;
             let _ = ctx.subscribe(topics::AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
@@ -231,12 +233,17 @@ impl PluginInstance for DynaAgentCliNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != topics::AGENT_PRE_TURN {
-                return Ok(InterceptOutcome::Pass(data));
-            }
             let Ok((_, state)) = self.mounted_pair() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
+            if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
+                let query: BoxedToolExclusions = data.parse_json()?;
+                let reply = state.mcp_registry.boxed_tool_exclusions(&query.session_id);
+                return Ok(InterceptOutcome::Pass(Payload::json(&reply)?));
+            }
+            if topic != topics::AGENT_PRE_TURN {
+                return Ok(InterceptOutcome::Pass(data));
+            }
             let value = request_json(&data)?;
             match external_turn::on_pre_turn(&state, value) {
                 Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),

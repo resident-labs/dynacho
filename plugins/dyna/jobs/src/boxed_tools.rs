@@ -4,23 +4,19 @@ mod pump;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use dyna_session_contracts::{
+    BoxedToolExclusions, BoxedToolExclusionsStatus, TOPIC_BOXED_TOOL_EXCLUSIONS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS, TOPIC_BOXED_TOOL_EXCLUSIONS};
+use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS};
 use crate::store::{Job, JobKind, LaunchSpec};
 
 pub(crate) const EXCLUDED_TOOLS: [&str; 2] = [crate::code::CODE_EXEC, crate::manifest::RUN_COMMAND];
 const MAX_STREAM_OUTPUT_BYTES: usize = RESULT_TAIL * 32;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoxedToolExclusions {
-    pub session_id: String,
-    #[serde(default)]
-    pub excluded_tools: Vec<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -348,16 +344,26 @@ pub(crate) async fn tool_exclusions(
 ) -> Result<Vec<String>, HostError> {
     let query = BoxedToolExclusions {
         session_id: session_id.to_owned(),
-        excluded_tools: Vec::new(),
+        policy_exclusions: Vec::new(),
+        status: BoxedToolExclusionsStatus::NotApplicable,
     };
     let reply = host
         .emit(TOPIC_BOXED_TOOL_EXCLUSIONS, encode(&query)?)
         .await?;
-    if reply.is_null() {
-        return Ok(Vec::new());
-    }
     let response: BoxedToolExclusions = decode(reply)?;
-    Ok(response.excluded_tools)
+    if response.session_id != session_id {
+        return Err(HostError::new(
+            "boxed_tool_exclusions_mismatch",
+            "Boxed tool exclusions response did not match this session.",
+        ));
+    }
+    match response.status {
+        BoxedToolExclusionsStatus::NotApplicable => Ok(Vec::new()),
+        BoxedToolExclusionsStatus::Bound => Ok(response.policy_exclusions),
+        BoxedToolExclusionsStatus::Denied { reason } => {
+            Err(HostError::new("boxed_tool_exclusions_denied", reason))
+        }
+    }
 }
 
 pub(crate) fn revoke(host: &dyn Host, job: &Job) {

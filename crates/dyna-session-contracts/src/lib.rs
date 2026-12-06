@@ -14,6 +14,7 @@ pub const TOPIC_JOB_WAIT: &str = "dyna.jobs.wait";
 pub const TOPIC_CODEMODE_ADMISSION: &str = "dyna.tools.codemode_admission";
 pub const TOPIC_TOOL_DECLARATIONS: &str = "dyna.tools.declarations";
 pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
+pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
 pub const TOPIC_COMPUTE_READY: &str = "dyna.compute.ready";
 
@@ -79,6 +80,24 @@ pub struct BoxedToolCall {
     pub arguments: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denial: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BoxedToolExclusionsStatus {
+    #[default]
+    NotApplicable,
+    Bound,
+    Denied { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedToolExclusions {
+    pub session_id: String,
+    #[serde(default)]
+    pub policy_exclusions: Vec<String>,
+    #[serde(default)]
+    pub status: BoxedToolExclusionsStatus,
 }
 
 pub const METHOD_DELIVER: &str = "deliver";

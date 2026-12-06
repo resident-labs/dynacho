@@ -17,9 +17,9 @@ use tokio::sync::Notify;
 
 use crate::api;
 use crate::boxed_tools::{
-    BoxedRuns, BoxedStream, BoxedStreamOpen, BoxedStreamTransport, BoxedToolExclusions, HostFrame,
-    SandboxFrame,
+    BoxedRuns, BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostFrame, SandboxFrame,
 };
+use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
 use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::{SERVICE, TOPIC_BOXED_TOOL_EXCLUSIONS};
 use crate::state::JobsState;
@@ -1045,9 +1045,15 @@ impl Host for MockHost {
         let reply = if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
             let exclusions = self.state.lock().unwrap().boxed_tool_exclusions.clone();
             let session_id = payload["session_id"].as_str().unwrap_or("").to_owned();
+            let status = if exclusions.is_empty() {
+                BoxedToolExclusionsStatus::NotApplicable
+            } else {
+                BoxedToolExclusionsStatus::Bound
+            };
             encode(&BoxedToolExclusions {
                 session_id,
-                excluded_tools: exclusions,
+                policy_exclusions: exclusions,
+                status,
             })
         } else if topic == dyna_session_contracts::TOPIC_COMPUTE_READY {
             let mut s = self.state.lock().unwrap();

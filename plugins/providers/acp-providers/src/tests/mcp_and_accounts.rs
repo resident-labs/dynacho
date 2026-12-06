@@ -42,7 +42,8 @@ fn make_mcp_auth() -> SessionMcpAuth {
         bearer: Some("secret123".to_owned()),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
-        excluded_tools: Vec::new(),
+        policy_exclusions: Vec::new(),
+        discovered_extra_mcp_tools: Vec::new(),
         direct_tool: None,
         owner: Some(NativeSessionOwner {
             provider_id: "fake-agy".to_owned(),
@@ -157,7 +158,7 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth = make_mcp_auth();
-    auth.excluded_tools = excluded;
+    auth.policy_exclusions = excluded;
     registry.insert("s_dedup".to_owned(), auth);
 
     let url = format!("http://{}/mcp/s_dedup/sandbox", server.addr);
@@ -569,7 +570,7 @@ async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth = make_mcp_auth();
-    auth.excluded_tools = vec!["github_*".to_owned()];
+    auth.policy_exclusions = vec!["github_*".to_owned()];
     registry.insert("s_managed".to_owned(), auth);
 
     let url = format!("http://{}/mcp/s_managed/sandbox", server.addr);
@@ -613,7 +614,7 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
         crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth_a = make_mcp_auth();
     auth_a.bearer = Some("token_a".to_owned());
-    auth_a.excluded_tools = vec!["github_*".to_owned()];
+    auth_a.policy_exclusions = vec!["github_*".to_owned()];
     let mut auth_b = make_mcp_auth();
     auth_b.bearer = Some("token_b".to_owned());
     registry.insert("s_a".to_owned(), auth_a);
@@ -637,7 +638,7 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
     .await;
     assert!(excluded["error"]["message"].as_str().unwrap().contains("excluded"));
 
-    registry.remove("s_a");
+    registry.revoke_or_remove("s_a");
     let (revoked_status, _) =
         post_mcp(&url_a, "token_a", json!({"jsonrpc":"2.0","id":4,"method":"ping"})).await;
     assert_eq!(revoked_status, 401);
@@ -873,4 +874,67 @@ async fn signin_generates_numbered_default_labels_and_reuses_lowest_gap() {
         assert_eq!(host.accounts.lock().unwrap()[&id3].label, format!("{expected} 1"));
         assert_eq!(host.accounts.lock().unwrap()[&id2].label, format!("{expected} 2"));
     }
+}
+
+#[test]
+fn registry_protects_in_flight_policy_across_replacements_clear_and_mode_flip() {
+    use dyna_session_contracts::BoxedToolExclusionsStatus;
+
+    let registry = McpRegistry::default();
+    assert_eq!(
+        registry.boxed_tool_exclusions("native_s").status,
+        BoxedToolExclusionsStatus::NotApplicable
+    );
+
+    let mut auth = make_mcp_auth();
+    auth.policy_exclusions = vec!["secret_tool".to_owned(), "foo_*".to_owned()];
+    auth.discovered_extra_mcp_tools = vec!["extra_dedup".to_owned()];
+    registry.insert("s_acp".to_owned(), auth.clone());
+    assert!(matches!(
+        registry.boxed_tool_exclusions("s_acp").status,
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
+
+    let (_, guard) = registry.enter_cli("s_acp", "secret123").unwrap();
+    let bound = registry.boxed_tool_exclusions("s_acp");
+    assert_eq!(bound.status, BoxedToolExclusionsStatus::Bound);
+    assert_eq!(bound.policy_exclusions, vec!["secret_tool", "foo_*"]);
+
+    assert_eq!(
+        registry.begin_launch("s_acp", auth).err().unwrap().code,
+        "provider_in_flight"
+    );
+    let mut diff_replacement = make_mcp_auth();
+    diff_replacement.policy_exclusions = vec!["other".to_owned()];
+    assert_eq!(
+        registry
+            .begin_launch("s_acp", diff_replacement)
+            .err()
+            .unwrap()
+            .code,
+        "provider_in_flight"
+    );
+    let mut narrow_flip = make_mcp_auth();
+    narrow_flip.direct_tool = Some("code_exec".to_owned());
+    assert_eq!(
+        registry
+            .begin_launch("s_acp", narrow_flip)
+            .err()
+            .unwrap()
+            .code,
+        "provider_in_flight"
+    );
+
+    registry.revoke_or_remove("s_acp");
+    assert!(matches!(
+        registry.boxed_tool_exclusions("s_acp").status,
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
+    assert!(registry.enter_cli("s_acp", "secret123").is_none());
+
+    drop(guard);
+    assert_eq!(
+        registry.boxed_tool_exclusions("s_acp").status,
+        BoxedToolExclusionsStatus::NotApplicable
+    );
 }

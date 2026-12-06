@@ -31,10 +31,11 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         })
     });
     let payload = json!({ "session_id": session_id, "servers": local.as_slice() });
-    let (mut servers, excluded_tools) = if let Some(tool) = direct_tool {
+    let (mut servers, policy_exclusions, discovered_extra_mcp_tools) = if let Some(tool) = direct_tool
+    {
         let local = local.as_ref().ok_or_else(bridge_unavailable)?;
         let excluded = narrow_exclusions(host, (session_id, tool), payload, local).await?;
-        (vec![local.clone()], excluded)
+        (vec![local.clone()], excluded, Vec::new())
     } else {
         ordinary_servers(host, payload).await
     };
@@ -45,7 +46,8 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         bearer: Some(bearer),
         vendor: Arc::clone(vendor),
         in_flight: Arc::default(),
-        excluded_tools,
+        policy_exclusions,
+        discovered_extra_mcp_tools,
         direct_tool: direct_tool.map(str::to_owned),
         owner: None,
         telemetry: only_local.then(Arc::default),
@@ -90,7 +92,12 @@ async fn narrow_exclusions<H: Host + ?Sized>(
     {
         return Err(bridge_unavailable());
     }
-    let excluded = resolved.exclude_sandbox_tools;
+    let excluded: Vec<String> = resolved
+        .exclude_sandbox_tools
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
     if tool_is_excluded(tool, &excluded) {
         return Err(HostError::new(
             "tool_excluded",
@@ -115,7 +122,10 @@ fn bridge_unavailable() -> HostError {
     )
 }
 
-async fn ordinary_servers<H: Host + ?Sized>(host: &H, payload: Value) -> (Vec<Value>, Vec<String>) {
+async fn ordinary_servers<H: Host + ?Sized>(
+    host: &H,
+    payload: Value,
+) -> (Vec<Value>, Vec<String>, Vec<String>) {
     let resolved = host
         .emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone())
         .await
@@ -125,7 +135,7 @@ async fn ordinary_servers<H: Host + ?Sized>(host: &H, payload: Value) -> (Vec<Va
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut excluded: Vec<String> = resolved
+    let policy_exclusions: Vec<String> = resolved
         .get("exclude_sandbox_tools")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -136,6 +146,6 @@ async fn ordinary_servers<H: Host + ?Sized>(host: &H, payload: Value) -> (Vec<Va
                 .collect()
         })
         .unwrap_or_default();
-    excluded.extend(discover_extra_mcp_tools(&servers).await);
-    (servers, excluded)
+    let discovered_extra_mcp_tools = discover_extra_mcp_tools(&servers).await;
+    (servers, policy_exclusions, discovered_extra_mcp_tools)
 }

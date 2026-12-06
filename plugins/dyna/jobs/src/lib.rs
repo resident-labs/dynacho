@@ -40,9 +40,11 @@ mod tests;
 
 #[cfg(any(feature = "native", test))]
 pub use boxed_tools::{
-    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, BoxedToolExclusions, HostFrame,
-    SandboxFrame, StreamTerminal, ToolFrameError,
+    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostFrame, SandboxFrame, StreamTerminal,
+    ToolFrameError,
 };
+#[cfg(any(feature = "native", test))]
+pub use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
 #[cfg(any(feature = "native", test))]
 pub use host::{HostError, HostFuture};
 #[cfg(feature = "native")]

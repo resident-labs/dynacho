@@ -846,6 +846,7 @@ mod agent_cli_mount;
 mod allowed_tools;
 mod codemode_pr1_mounted;
 mod codemode_pr1_profiles;
+mod codemode_pr2_mounted;
 mod codemode_tools_callback;
 mod compute_pr2_mounted;
 mod connect_page;

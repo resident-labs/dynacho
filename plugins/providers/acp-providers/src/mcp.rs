@@ -192,7 +192,7 @@ fn trace_cli_tools_list(
 }
 
 fn verify_cli_call(auth: &SessionMcpAuth, name: &str) -> Result<(), HostError> {
-    if tool_is_excluded(name, &auth.excluded_tools) {
+    if auth.is_mcp_excluded(name) {
         return Err(HostError::new(
             "tool_excluded",
             format!("tool '{name}' is excluded for this session"),
@@ -293,7 +293,8 @@ async fn sandbox_tools_list<H: Host + ?Sized>(
     sid: &str,
     auth: &SessionMcpAuth,
 ) -> Result<Value, HostError> {
-    let tools = cli_tool_defs(host, sid, &auth.excluded_tools, auth.direct_tool.as_deref()).await?;
+    let exclusions = auth.mcp_exclusions();
+    let tools = cli_tool_defs(host, sid, &exclusions, auth.direct_tool.as_deref()).await?;
     Ok(json!({ "tools": tools.into_iter().map(mcp_tool_json).collect::<Vec<_>>() }))
 }
 
