@@ -56,16 +56,6 @@ impl MockStreamTransport {
         })
     }
 
-    pub(crate) fn hanging() -> Arc<Self> {
-        Arc::new(Self {
-            frames: Mutex::new(VecDeque::new()),
-            opened: Mutex::new(Vec::new()),
-            sent: Mutex::new(Vec::new()),
-            closed: Mutex::new(0),
-            hold_after_frames: true,
-        })
-    }
-
     pub(crate) fn opened(&self) -> Vec<(String, String, String)> {
         self.opened
             .lock()
@@ -206,10 +196,22 @@ struct MockState {
 }
 
 pub(crate) struct MockHost {
+    inner: Arc<MockHostInner>,
+}
+
+pub(crate) struct MockHostInner {
     state: Mutex<MockState>,
     gate: Gate,
     boxed_runs: BoxedRuns,
     paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
+}
+
+impl std::ops::Deref for MockHost {
+    type Target = MockHostInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 #[derive(Default)]
@@ -234,7 +236,8 @@ fn number_after(command: &str, marker: &str) -> i64 {
 impl MockHost {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(MockState {
+            inner: Arc::new(MockHostInner {
+                state: Mutex::new(MockState {
                 kv: BTreeMap::new(),
                 now_ms: 1_000_000,
                 files: BTreeMap::new(),
@@ -279,6 +282,7 @@ impl MockHost {
             gate: Gate::default(),
             boxed_runs: BoxedRuns::default(),
             paused_command: Mutex::new(None),
+        }),
         })
     }
 
@@ -769,6 +773,7 @@ impl MockHost {
 
     fn sandbox_exec(&self, service: &str, input: Value) -> Result<Value, HostError> {
         assert_eq!(input["tool_name"], "run_command");
+        assert_eq!(input["arguments"]["backend"], "container");
         let session_id = input["session_id"].as_str().unwrap().to_owned();
         {
             let mut s = self.state.lock().unwrap();
@@ -894,6 +899,18 @@ impl MockHost {
                 s.timers.push(json!({ "method": method, "input": input }));
                 Ok(json!({}))
             }
+            (services::TOOLS, "list_defs") => {
+                s.tool_calls.push((method.to_owned(), input));
+                Ok(json!({ "tools": [] }))
+            }
+            (services::TOOLS, "invoke") => {
+                s.tool_calls.push((method.to_owned(), input));
+                Ok(json!({
+                    "ok": true,
+                    "summary": "mock tool ok",
+                    "output": "mock-tool-output"
+                }))
+            }
             (services::TOOLS, _) => {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
@@ -916,6 +933,12 @@ impl MockHost {
 }
 
 impl Host for MockHost {
+    fn clone_host(&self) -> Arc<dyn Host> {
+        Arc::new(Self {
+            inner: Arc::clone(&self.inner),
+        })
+    }
+
     fn gate(&self) -> &Gate {
         &self.gate
     }

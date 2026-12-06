@@ -150,7 +150,11 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
     let req = InvokeToolReq {
         session_id: place.session_id.to_owned(),
         tool_name: RUN_COMMAND.to_owned(),
-        arguments: json!({ "cwd": place.cwd, "command": command }),
+        arguments: json!({
+            "cwd": place.cwd,
+            "command": command,
+            "backend": "container",
+        }),
     };
     let res: InvokeToolRes = call_json(host, place.service, "invoke_tool", &req).await?;
     let exit_code = res

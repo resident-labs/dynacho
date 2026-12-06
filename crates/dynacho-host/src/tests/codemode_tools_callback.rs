@@ -211,7 +211,10 @@ impl BoxedStreamTransport for MockTransport {
             SandboxFrame::Stdout {
                 chunk: "codemode-ok\n".to_owned(),
             },
-            SandboxFrame::Exit { code: 0 },
+            SandboxFrame::Exit {
+                code: 0,
+                output_truncated: false,
+            },
         ]);
         let stream: Box<dyn BoxedStream> = Box::new(MockStream {
             frames,

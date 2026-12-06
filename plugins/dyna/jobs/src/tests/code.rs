@@ -74,7 +74,10 @@ async fn boxed_stream_enforces_snapshotted_exclusions_and_blocks_recursive_tools
         SandboxFrame::Stdout {
             chunk: "checked\n".to_owned(),
         },
-        SandboxFrame::Exit { code: 0 },
+        SandboxFrame::Exit {
+            code: 0,
+            output_truncated: false,
+        },
     ]);
     host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
     let code = "return 'checked';";
@@ -110,7 +113,10 @@ async fn boxed_stream_enforces_snapshotted_exclusions_and_blocks_recursive_tools
 async fn isolate_tier_never_runs_boxed_tools() {
     let (state, host) = rig();
     host.set_isolate_only("cf-isolate");
-    let transport = MockStreamTransport::with_frames(vec![SandboxFrame::Exit { code: 0 }]);
+    let transport = MockStreamTransport::with_frames(vec![SandboxFrame::Exit {
+        code: 0,
+        output_truncated: false,
+    }]);
     host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
     let error = crate::code::invoke(&state, host.as_ref(), "s1", json!({ "code": "return 1" }))
         .await

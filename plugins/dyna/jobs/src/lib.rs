@@ -41,7 +41,7 @@ mod tests;
 #[cfg(any(feature = "native", test))]
 pub use boxed_tools::{
     BoxedStream, BoxedStreamOpen, BoxedStreamTransport, BoxedToolExclusions, HostFrame,
-    SandboxFrame, ToolFrameError,
+    SandboxFrame, StreamTerminal, ToolFrameError,
 };
 #[cfg(any(feature = "native", test))]
 pub use host::{HostError, HostFuture};

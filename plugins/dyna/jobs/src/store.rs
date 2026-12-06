@@ -108,6 +108,8 @@ pub(crate) struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -339,7 +341,9 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         )
         .await?;
     }
-    if let (Some(dir), Some(place)) = (&job.dir, job.place()) {
+    if job.kind == JobKind::BoxedScript {
+        host.boxed_runs().purge(&job.session_id, &job.id);
+    } else if let (Some(dir), Some(place)) = (&job.dir, job.place()) {
         shell::remove(host, place, dir).await;
     }
     Ok(())

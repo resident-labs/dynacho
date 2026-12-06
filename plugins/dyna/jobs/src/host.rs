@@ -35,7 +35,9 @@ impl Gate {
     }
 }
 
-pub(crate) trait Host: Sync {
+pub(crate) trait Host: Send + Sync {
+    fn clone_host(&self) -> Arc<dyn Host>;
+
     fn gate(&self) -> &Gate;
 
     fn call<'a>(

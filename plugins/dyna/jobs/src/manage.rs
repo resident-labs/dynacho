@@ -75,9 +75,14 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
             clip(&job.command, 100)
         );
     }
-    let raw = match (&job.dir, job.place()) {
-        (Some(dir), Some(place)) => shell::tail(host, place, dir, tail_bytes + 1).await,
-        _ => Vec::new(),
+    let raw = if job.kind == crate::store::JobKind::BoxedScript {
+        host.boxed_runs()
+            .tail_output(&job.session_id, &job.id, tail_bytes + 1)
+    } else {
+        match (&job.dir, job.place()) {
+            (Some(dir), Some(place)) => shell::tail(host, place, dir, tail_bytes + 1).await,
+            _ => Vec::new(),
+        }
     };
     let (tail, _) = tail_lossy(&raw, tail_bytes);
     let note = job.stop_note.map_or("", crate::store::StopNote::message);
@@ -112,9 +117,14 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
             "output for historical local jobs cannot be read from the host",
         ));
     }
-    let bytes = match (&job.dir, job.place()) {
-        (Some(dir), Some(place)) => shell::read_from(host, place, dir, job.read_offset).await?,
-        _ => Vec::new(),
+    let bytes = if job.kind == crate::store::JobKind::BoxedScript {
+        host.boxed_runs()
+            .read_output(&job.session_id, &job.id, job.read_offset)
+    } else {
+        match (&job.dir, job.place()) {
+            (Some(dir), Some(place)) => shell::read_from(host, place, dir, job.read_offset).await?,
+            _ => Vec::new(),
+        }
     };
     let (fresh, consumed, has_more) = output_page(&bytes, OUTPUT_PAGE_BYTES, job.state.active());
     let from = job.read_offset;

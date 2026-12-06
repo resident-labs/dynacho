@@ -5,6 +5,7 @@ use dyna_session_contracts::{
 use nacho_contracts::services;
 use serde_json::json;
 
+use crate::boxed_tools::StreamTerminal;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manage::{request_stop, request_stop_if};
 use crate::manifest::{
@@ -13,8 +14,8 @@ use crate::manifest::{
 use crate::run::{Launch, launch, launch_failed};
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
-    End, Job, JobState, StopNote, begin_background, delete_job, finish, finish_if, get_job,
-    list_jobs, update,
+    End, Job, JobKind, JobState, StopNote, begin_background, delete_job, finish, finish_if,
+    get_job, list_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -101,6 +102,30 @@ fn notice_head(job: &Job, lasted: &str) -> String {
     }
 }
 
+fn stream_notice_text(host: &dyn Host, job: &Job, lasted: &str) -> String {
+    let head = if job.state == JobState::Lost {
+        format!(
+            "job {} lost: {}. The sandbox stream disconnected before exit was confirmed; the remote script may still be running.",
+            job.id,
+            job.label()
+        )
+    } else {
+        notice_head(job, lasted)
+    };
+    let raw = host
+        .boxed_runs()
+        .tail_output(&job.session_id, &job.id, WAKE_TAIL + 1);
+    if raw.is_empty() {
+        return head;
+    }
+    let (tail, cut) = tail_lossy(&raw, WAKE_TAIL);
+    if cut {
+        format!("{head}\n{tail}\n[output truncated; use job output to read pages]")
+    } else {
+        format!("{head}\n{tail}")
+    }
+}
+
 async fn notice_text(host: &dyn Host, job: &Job) -> String {
     let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
     if job.is_legacy_local() {
@@ -113,6 +138,9 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
         }
         let head = notice_head(job, &lasted);
         return format!("{head}\nHistorical host output is unavailable.");
+    }
+    if job.kind == JobKind::BoxedScript {
+        return stream_notice_text(host, job, &lasted);
     }
     let head = notice_head(job, &lasted);
     let (Some(dir), Some(place)) = (&job.dir, job.place()) else {
@@ -202,6 +230,48 @@ async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
+pub(crate) async fn settle_stream_terminal(
+    host: &dyn Host,
+    id: &str,
+    terminal: &StreamTerminal,
+) -> Result<(), HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(());
+    };
+    if !row.state.active() {
+        return Ok(());
+    }
+    let (state, code, cause, error) = match terminal {
+        StreamTerminal::Exit { code: 0, .. } => (JobState::Done, Some(0), None, None),
+        StreamTerminal::Exit { code, .. } => (JobState::Failed, Some(*code), None, None),
+        StreamTerminal::Cancelled => (
+            JobState::Cancelled,
+            None,
+            row.cause.as_deref().or(Some("cancelled")),
+            None,
+        ),
+        StreamTerminal::Failed { message } => (
+            JobState::Failed,
+            None,
+            row.cause.as_deref(),
+            Some(message.as_str()),
+        ),
+        StreamTerminal::Disconnected => (JobState::Lost, None, row.cause.as_deref(), None),
+    };
+    let outcome = End {
+        state,
+        code,
+        cause,
+        stop_note: None,
+        ended_ms: None,
+        error,
+    };
+    match finish_if(host, id, outcome, |current| current.state.active()).await? {
+        Some(settled) => settle_terminal(host, &settled).await,
+        None => Ok(()),
+    }
+}
+
 async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
     match finish(host, &job.id, how).await? {
         Some(row) => settle_terminal(host, &row).await,
@@ -256,6 +326,7 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     }
     let mut job = job.clone();
     match launch(host, &mut job, spec, true).await {
+        Ok(Launch::Stream(_)) => Ok(()),
         Ok(Launch::Completed(_, completion)) => ended(host, &job, completion.info).await,
         Ok(Launch::Running(_) | Launch::Unconfirmed) => reschedule(host, &job).await,
         Ok(Launch::Cancelled) => Ok(()),
@@ -294,6 +365,12 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         )
         .await;
     };
+    if job.kind == JobKind::BoxedScript {
+        if host.boxed_runs().is_active(&job.session_id, &job.id) {
+            return Ok(());
+        }
+        return lost(host, job).await;
+    }
     let Some(place) = job.place() else {
         return lost(host, job).await;
     };
@@ -323,6 +400,13 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    if job.kind == JobKind::BoxedScript && job.dir.is_some() {
+        if host.boxed_runs().is_active(&job.session_id, &job.id) {
+            host.boxed_runs().revoke(&job.session_id, &job.id);
+            return Ok(());
+        }
+        return settle_stopping(host, job, true, None).await;
+    }
     let (lost, stop_note) = if let Some(dir) = &job.dir {
         let Some(place) = job.place() else {
             return settle_stopping(host, job, true, None).await;

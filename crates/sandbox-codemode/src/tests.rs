@@ -31,7 +31,7 @@ ipc.on('data', (chunk) => {
       ipc.end();
       continue;
     }
-    ipc.write(JSON.stringify({ type: 'tool_res', id: req.id, ...reply }) + '\n');
+    ipc.write(JSON.stringify({ id: req.id, ...reply }) + '\n');
   }
 });
 child.stdout.pipe(process.stdout);

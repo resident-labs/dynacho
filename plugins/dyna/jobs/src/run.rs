@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 
 use dyna_session_contracts::{
     InterruptPendingReq, InterruptPendingRes, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
@@ -7,7 +8,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::boxed_tools::StreamOutcome;
+use crate::boxed_tools::{RunHandle, StreamLaunch, StreamTerminal};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
@@ -106,7 +107,7 @@ pub(crate) async fn run_job(
     check_capacity(host, session_id).await?;
     let started_ms = host.now_ms();
     let launch_spec = LaunchSpec {
-        cwd: args.cwd,
+        cwd: args.cwd.clone(),
         script: spec.script,
         boxed_tool_exclusions: if spec.kind == JobKind::BoxedScript {
             Some(crate::boxed_tools::tool_exclusions(host, session_id).await?)
@@ -114,7 +115,40 @@ pub(crate) async fn run_job(
             None
         },
     };
-    let mut job = Job {
+    let mut job = new_job(state, session_id, started_ms, (args, spec.kind), &launch_spec);
+    insert_job(host, &job).await?;
+    let id = job.id.clone();
+    let target = WaitTarget {
+        id: &id,
+        session_id,
+        started_ms: job.started_ms,
+    };
+    let deadline = foreground_deadline(&job);
+    let work = launch(host, &mut job, &launch_spec, false);
+    let mut response = match wait_work(host, target, deadline, work).await {
+        Ok(Ok(Launch::Stream(handle))) => wait_foreground_stream(host, &job, &handle).await?,
+        Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
+        Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
+        Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
+        Ok(Ok(Launch::Cancelled)) => return Ok(cancelled_result()),
+        Ok(Ok(Launch::TimedOut)) => return timed_out(host, &job).await,
+        Ok(Err(error)) => return fail_launch(host, &job, error).await,
+        Err(reason) => return step_aside(host, &job, reason).await,
+    };
+    if job.dir.is_some() && job.sandbox_service.is_some() {
+        response.backend_used = Some("sandbox".to_owned());
+    }
+    Ok(response)
+}
+
+fn new_job(
+    state: &JobsState,
+    session_id: &str,
+    started_ms: i64,
+    (args, kind): (RunArgs, JobKind),
+    launch_spec: &LaunchSpec,
+) -> Job {
+    Job {
         id: state.next_id(started_ms),
         session_id: session_id.to_owned(),
         command: args.command,
@@ -132,36 +166,16 @@ pub(crate) async fn run_job(
         read_offset: 0,
         polls: 0,
         sandbox_service: None,
+        sandbox_generation: None,
         launch: Some(launch_spec.clone()),
         error: None,
         launch_ms: None,
-        kind: spec.kind,
-    };
-    insert_job(host, &job).await?;
-    let id = job.id.clone();
-    let target = WaitTarget {
-        id: &id,
-        session_id,
-        started_ms: job.started_ms,
-    };
-    let deadline = foreground_deadline(&job);
-    let work = launch(host, &mut job, &launch_spec, false);
-    let mut response = match wait_work(host, target, deadline, work).await {
-        Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
-        Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
-        Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
-        Ok(Ok(Launch::Cancelled)) => return Ok(cancelled_result()),
-        Ok(Ok(Launch::TimedOut)) => return timed_out(host, &job).await,
-        Ok(Err(error)) => return fail_launch(host, &job, error).await,
-        Err(reason) => return step_aside(host, &job, reason).await,
-    };
-    if job.dir.is_some() && job.sandbox_service.is_some() {
-        response.backend_used = Some("sandbox".to_owned());
+        kind,
     }
-    Ok(response)
 }
 
 pub(crate) enum Launch {
+    Stream(Arc<RunHandle>),
     Running(String),
     Completed(String, Completion),
     Unconfirmed,
@@ -202,11 +216,18 @@ pub(crate) async fn launch(
     stored?;
     let script = spec.script.as_deref().unwrap_or(&job.command);
     if let Some(exclusions) = boxed_exclusions {
-        return match crate::boxed_tools::run_stream(host, job, place, script, exclusions).await? {
-            StreamOutcome::Completed(completion) => Ok(Launch::Completed(dir, completion)),
-            StreamOutcome::Cancelled => Ok(Launch::Cancelled),
-            StreamOutcome::Unconfirmed => Ok(Launch::Unconfirmed),
-        };
+        let handle = crate::boxed_tools::start_run(
+            host,
+            job,
+            StreamLaunch {
+                service: place.service.to_owned(),
+                generation: job.sandbox_generation.clone(),
+                cwd: place.cwd.map(str::to_owned),
+                script: script.to_owned(),
+                exclusions: exclusions.to_vec(),
+            },
+        )?;
+        return Ok(Launch::Stream(handle));
     }
     submit_launch(host, job, place, dir, script).await
 }
@@ -242,16 +263,18 @@ async fn prepare_sandbox(
     resumed: bool,
 ) -> Result<bool, HostError> {
     let ready = crate::sandbox::ensure(host, &job.session_id, job.kind == JobKind::BoxedScript);
-    job.sandbox_service = if let (true, Some(limit)) = (resumed, job.timeout_ms) {
+    let ensured = if let (true, Some(limit)) = (resumed, job.timeout_ms) {
         let left = limit - (host.now_ms() - job.started_ms);
         let wait = std::time::Duration::from_millis(u64::try_from(left).unwrap_or(0));
         match tokio::time::timeout(wait, ready).await {
-            Ok(service) => Some(service?),
+            Ok(ensured) => ensured?,
             Err(_) => return Ok(false),
         }
     } else {
-        Some(ready.await?)
+        ready.await?
     };
+    job.sandbox_service = Some(ensured.service);
+    job.sandbox_generation = ensured.generation;
     Ok(true)
 }
 
@@ -285,6 +308,7 @@ async fn claim_launch(
     row.launch = None;
     row.launch_ms = Some(claimed_ms);
     row.sandbox_service.clone_from(&job.sandbox_service);
+    row.sandbox_generation.clone_from(&job.sandbox_generation);
     Ok(Claim::Won {
         claimed_ms,
         stored: put_job(host, &row).await,
@@ -425,6 +449,73 @@ async fn step_aside(
     }
 }
 
+async fn wait_foreground_stream(
+    host: &dyn Host,
+    job: &Job,
+    handle: &RunHandle,
+) -> Result<InvokeToolRes, HostError> {
+    let deadline = foreground_deadline(job);
+    let target = WaitTarget {
+        id: &job.id,
+        session_id: &job.session_id,
+        started_ms: job.started_ms,
+    };
+    match wait_work(host, target, deadline, handle.wait_terminal()).await {
+        Ok(terminal) => Ok(stream_result(job, &terminal, &handle.snapshot_output())),
+        Err(reason) => {
+            if let Some(terminal) = handle.terminal()
+                && matches!(reason, WaitEnd::Stopped)
+            {
+                return Ok(stream_result(job, &terminal, &handle.snapshot_output()));
+            }
+            step_aside(host, job, reason).await
+        }
+    }
+}
+
+fn stream_result(job: &Job, terminal: &StreamTerminal, raw: &[u8]) -> InvokeToolRes {
+    match terminal {
+        StreamTerminal::Exit {
+            code,
+            output_truncated,
+        } => {
+            let summary = match job.description.trim() {
+                "" => format!("Command exited with code {code}"),
+                text => text.to_owned(),
+            };
+            result(
+                *code == 0,
+                summary,
+                format_stream_output(raw, *output_truncated),
+                Some(*code),
+            )
+        }
+        StreamTerminal::Cancelled => cancelled_result(),
+        StreamTerminal::Failed { message } => result(
+            false,
+            "error [boxed_stream_failed]".to_owned(),
+            message.clone(),
+            None,
+        ),
+        StreamTerminal::Disconnected => result(
+            false,
+            "Sandbox stream disconnected".to_owned(),
+            "The sandbox stream disconnected before exit was confirmed; the remote script may still be running."
+                .to_owned(),
+            None,
+        ),
+    }
+}
+
+fn format_stream_output(raw: &[u8], remote_truncated: bool) -> String {
+    let (shown, cut) = tail_lossy(raw, RESULT_TAIL);
+    if cut || remote_truncated {
+        format!("[output cut to the last 8 KiB; use job output to read pages]\n{shown}")
+    } else {
+        shown
+    }
+}
+
 async fn wait_foreground(
     host: &dyn Host,
     job: &Job,
@@ -518,7 +609,7 @@ async fn background(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let moved = begin_background(host, &job.id).await;
-    if !matches!(moved, Ok(None)) {
+    if !matches!(moved, Ok(None)) && job.kind != JobKind::BoxedScript {
         schedule(
             host,
             &job.id,

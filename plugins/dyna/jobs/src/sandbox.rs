@@ -5,6 +5,11 @@ use nacho_contracts::services::COMPUTE;
 
 use crate::host::{Host, HostError, call_json};
 
+pub(crate) struct EnsuredSandbox {
+    pub(crate) service: String,
+    pub(crate) generation: Option<String>,
+}
+
 #[cfg(feature = "native")]
 pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
     let caps: SessionCapabilitiesRes = call_json(
@@ -19,11 +24,29 @@ pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, 
     Ok(caps.capabilities.contains(&ComputeCapability::Shell))
 }
 
+#[cfg(feature = "native")]
+pub(crate) async fn has_boxed_capabilities(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let caps: SessionCapabilitiesRes = call_json(
+        host,
+        COMPUTE,
+        "capabilities",
+        &SessionComputeReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await?;
+    Ok(caps.capabilities.contains(&ComputeCapability::Shell)
+        && caps.capabilities.contains(&ComputeCapability::CodeExec))
+}
+
 pub(crate) async fn ensure(
     host: &dyn Host,
     session_id: &str,
     require_box: bool,
-) -> Result<String, HostError> {
+) -> Result<EnsuredSandbox, HostError> {
     let required_capabilities = if require_box {
         vec![ComputeCapability::Shell, ComputeCapability::CodeExec]
     } else {
@@ -53,5 +76,8 @@ pub(crate) async fn ensure(
             "the compute provider did not return an execution service",
         ));
     }
-    Ok(service.to_owned())
+    Ok(EnsuredSandbox {
+        service: service.to_owned(),
+        generation: ensured.generation,
+    })
 }

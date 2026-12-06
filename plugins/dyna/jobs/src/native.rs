@@ -68,6 +68,7 @@ impl Default for DynaJobsNativePlugin {
     }
 }
 
+#[derive(Clone)]
 struct ContextHost {
     ctx: Context,
     gate: Arc<Gate>,
@@ -76,6 +77,10 @@ struct ContextHost {
 }
 
 impl Host for ContextHost {
+    fn clone_host(&self) -> Arc<dyn Host> {
+        Arc::new(self.clone())
+    }
+
     fn gate(&self) -> &Gate {
         &self.gate
     }
@@ -207,8 +212,15 @@ impl PluginInstance for DynaJobsNativePlugin {
             match topic {
                 TOPIC_CODEMODE_ADMISSION if crate::boxed_tools::available(&host) => {
                     let mut payload: CodemodeAdmission = data.parse_json()?;
-                    payload.direct_tool = Some(crate::code::CODE_EXEC.to_owned());
-                    Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
+                    if crate::sandbox::has_boxed_capabilities(&host, &payload.session_id)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        payload.direct_tool = Some(crate::code::CODE_EXEC.to_owned());
+                        Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
+                    } else {
+                        Ok(InterceptOutcome::Pass(data))
+                    }
                 }
                 TOPIC_TOOL_DECLARATIONS => {
                     let mut payload: ToolDeclarations = data.parse_json()?;

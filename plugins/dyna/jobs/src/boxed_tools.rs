@@ -1,27 +1,21 @@
+mod dispatch;
+
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_session_contracts::{
-    BoxedRequestStatus, BoxedToolCall, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
-};
-use nacho_contracts::compute::{ComputeCapability, ComputeInvokeReq};
-use nacho_contracts::llm::ToolDef;
-use nacho_contracts::services;
-use nacho_contracts::storage::{KvListReq, KvListRes};
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::Notify;
+use serde_json::Value;
+use tokio::sync::watch;
 
-use crate::host::{Host, HostError, HostFuture, call_json, decode, encode};
+use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS, TOPIC_BOXED_TOOL_EXCLUSIONS};
-use crate::shell::{Completion, ExitInfo, Place};
-use crate::store::{Job, JobKind};
+use crate::store::{Job, JobKind, JobState, update};
 
 pub(crate) const EXCLUDED_TOOLS: [&str; 2] = [crate::code::CODE_EXEC, crate::manifest::RUN_COMMAND];
-const TOOLS_EXT_NS: &str = "tools_ext";
-const MAX_STREAM_OUTPUT_BYTES: usize = RESULT_TAIL * 4;
+const MAX_STREAM_OUTPUT_BYTES: usize = RESULT_TAIL * 32;
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxedToolExclusions {
@@ -47,6 +41,11 @@ pub enum SandboxFrame {
     },
     Exit {
         code: i32,
+        #[serde(default)]
+        output_truncated: bool,
+    },
+    Failed {
+        message: String,
     },
 }
 
@@ -69,10 +68,19 @@ pub struct ToolFrameError {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamTerminal {
+    Exit { code: i32, output_truncated: bool },
+    Cancelled,
+    Failed { message: String },
+    Disconnected,
+}
+
 pub struct BoxedStreamOpen {
     pub session_id: String,
     pub run_id: String,
     pub service: String,
+    pub generation: Option<String>,
     pub cwd: Option<String>,
     pub script: String,
     pub ttl_ms: i64,
@@ -96,53 +104,171 @@ pub trait BoxedStreamTransport: Send + Sync {
 }
 
 #[derive(Default)]
-pub(crate) struct BoxedRuns(Mutex<HashMap<(String, String), Arc<Notify>>>);
+struct StreamOutput {
+    bytes: Vec<u8>,
+    dropped: usize,
+    truncated: bool,
+}
 
-impl BoxedRuns {
-    fn register(&self, session_id: &str, run_id: &str) -> Arc<Notify> {
-        let notify = Arc::new(Notify::new());
-        let mut runs = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        runs.insert(
-            (session_id.to_owned(), run_id.to_owned()),
-            Arc::clone(&notify),
-        );
-        notify
+impl StreamOutput {
+    fn append(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > MAX_STREAM_OUTPUT_BYTES {
+            let excess = self.bytes.len() - MAX_STREAM_OUTPUT_BYTES;
+            self.bytes.drain(..excess);
+            self.dropped = self.dropped.saturating_add(excess);
+            self.truncated = true;
+        }
     }
 
-    fn remove(&self, session_id: &str, run_id: &str) {
-        let mut runs = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        runs.remove(&(session_id.to_owned(), run_id.to_owned()));
+    fn read_from(&self, offset: usize) -> Vec<u8> {
+        let local = offset.saturating_sub(self.dropped);
+        self.bytes.get(local..).unwrap_or(&[]).to_vec()
+    }
+
+    fn tail(&self, max_bytes: usize) -> Vec<u8> {
+        let start = self.bytes.len().saturating_sub(max_bytes);
+        self.bytes[start..].to_vec()
+    }
+}
+
+pub(crate) struct RunHandle {
+    cancel_tx: watch::Sender<bool>,
+    done_tx: watch::Sender<Option<StreamTerminal>>,
+    active: AtomicBool,
+    output: Mutex<StreamOutput>,
+}
+
+impl RunHandle {
+    fn new() -> Self {
+        let (cancel_tx, _) = watch::channel(false);
+        let (done_tx, _) = watch::channel(None);
+        Self {
+            cancel_tx,
+            done_tx,
+            active: AtomicBool::new(true),
+            output: Mutex::new(StreamOutput::default()),
+        }
+    }
+
+    fn cancel(&self) {
+        let _ = self.cancel_tx.send(true);
+    }
+
+    fn finish(&self, terminal: StreamTerminal) {
+        self.active.store(false, Ordering::SeqCst);
+        let _ = self.done_tx.send(Some(terminal));
+    }
+
+    pub(crate) fn terminal(&self) -> Option<StreamTerminal> {
+        self.done_tx.borrow().clone()
+    }
+
+    pub(crate) async fn wait_terminal(&self) -> StreamTerminal {
+        let mut rx = self.done_tx.subscribe();
+        loop {
+            if let Some(terminal) = rx.borrow().clone() {
+                return terminal;
+            }
+            if rx.changed().await.is_err() {
+                return StreamTerminal::Disconnected;
+            }
+        }
+    }
+
+    pub(crate) fn snapshot_output(&self) -> Vec<u8> {
+        self.output
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .bytes
+            .clone()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BoxedRuns(Mutex<HashMap<(String, String), Arc<RunHandle>>>);
+
+impl BoxedRuns {
+    fn register(&self, session_id: &str, run_id: &str) -> Arc<RunHandle> {
+        let handle = Arc::new(RunHandle::new());
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert((session_id.to_owned(), run_id.to_owned()), Arc::clone(&handle));
+        handle
+    }
+
+    pub(crate) fn is_active(&self, session_id: &str, run_id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&(session_id.to_owned(), run_id.to_owned()))
+            .is_some_and(|handle| handle.active.load(Ordering::SeqCst))
     }
 
     pub(crate) fn revoke(&self, session_id: &str, run_id: &str) -> bool {
-        let removed = self
+        let handle = self
             .0
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .remove(&(session_id.to_owned(), run_id.to_owned()));
-        if let Some(notify) = removed {
-            notify.notify_waiters();
+            .get(&(session_id.to_owned(), run_id.to_owned()))
+            .cloned();
+        if let Some(handle) = handle {
+            handle.cancel();
             return true;
         }
         false
     }
 
     pub(crate) fn revoke_session(&self, session_id: &str) {
-        let mut notifies = Vec::new();
-        {
-            let mut runs = self.0.lock().unwrap_or_else(|err| err.into_inner());
-            runs.retain(|(sid, _), notify| {
-                if sid == session_id {
-                    notifies.push(Arc::clone(notify));
-                    false
-                } else {
-                    true
-                }
-            });
+        let handles: Vec<Arc<RunHandle>> = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .filter(|((sid, _), _)| sid == session_id)
+            .map(|(_, handle)| Arc::clone(handle))
+            .collect();
+        for handle in handles {
+            handle.cancel();
         }
-        for notify in notifies {
-            notify.notify_waiters();
-        }
+    }
+
+    pub(crate) fn read_output(&self, session_id: &str, run_id: &str, offset: usize) -> Vec<u8> {
+        let handle = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&(session_id.to_owned(), run_id.to_owned()))
+            .cloned();
+        handle.map_or_else(Vec::new, |h| {
+            h.output
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .read_from(offset)
+        })
+    }
+
+    pub(crate) fn tail_output(&self, session_id: &str, run_id: &str, max_bytes: usize) -> Vec<u8> {
+        let handle = self
+            .0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&(session_id.to_owned(), run_id.to_owned()))
+            .cloned();
+        handle.map_or_else(Vec::new, |h| {
+            h.output
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .tail(max_bytes)
+        })
+    }
+
+    pub(crate) fn purge(&self, session_id: &str, run_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&(session_id.to_owned(), run_id.to_owned()));
     }
 }
 
@@ -179,19 +305,19 @@ pub(crate) fn revoke_session(host: &dyn Host, session_id: &str) {
     host.boxed_runs().revoke_session(session_id);
 }
 
-pub(crate) enum StreamOutcome {
-    Completed(Completion),
-    Cancelled,
-    Unconfirmed,
+pub(crate) struct StreamLaunch {
+    pub(crate) service: String,
+    pub(crate) generation: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) script: String,
+    pub(crate) exclusions: Vec<String>,
 }
 
-pub(crate) async fn run_stream(
+pub(crate) fn start_run(
     host: &dyn Host,
     job: &Job,
-    place: Place<'_>,
-    script: &str,
-    exclusions: &[String],
-) -> Result<StreamOutcome, HostError> {
+    launch: StreamLaunch,
+) -> Result<Arc<RunHandle>, HostError> {
     let transport = host.boxed_transport().ok_or_else(|| {
         HostError::new(
             "boxed_tools_unavailable",
@@ -203,88 +329,227 @@ pub(crate) async fn run_stream(
         .unwrap_or(TIMEOUT_CAP_MS)
         .saturating_sub(host.now_ms().saturating_sub(job.started_ms))
         .clamp(1, TIMEOUT_CAP_MS);
-    let mut stream = transport
-        .open_stream(BoxedStreamOpen {
-            session_id: job.session_id.clone(),
-            run_id: job.id.clone(),
-            service: place.service.to_owned(),
-            cwd: place.cwd.map(str::to_owned),
-            script: script.to_owned(),
-            ttl_ms,
-        })
-        .await?;
-    let cancel = host.boxed_runs().register(&job.session_id, &job.id);
-    let all_exclusions: Vec<String> = EXCLUDED_TOOLS
+    let handle = host.boxed_runs().register(&job.session_id, &job.id);
+    let open = BoxedStreamOpen {
+        session_id: job.session_id.clone(),
+        run_id: job.id.clone(),
+        service: launch.service,
+        generation: launch.generation,
+        cwd: launch.cwd,
+        script: launch.script,
+        ttl_ms,
+    };
+    let exclusions: Vec<String> = EXCLUDED_TOOLS
         .into_iter()
         .map(str::to_owned)
-        .chain(exclusions.iter().cloned())
+        .chain(launch.exclusions)
         .collect();
-    let outcome = pump_stream(
-        host,
-        &mut *stream,
-        StreamContext {
-            session_id: &job.session_id,
-            exclusions: &all_exclusions,
-            cancel: &cancel,
-            ttl: Duration::from_millis(u64::try_from(ttl_ms).unwrap_or(u64::MAX)),
-        },
-    )
-    .await;
-    host.boxed_runs().remove(&job.session_id, &job.id);
-    stream.close().await;
-    outcome
+    let owner_host = host.clone_host();
+    let owner_handle = Arc::clone(&handle);
+    tokio::spawn(async move {
+        run_owner(owner_host, transport, owner_handle, open, exclusions).await;
+    });
+    Ok(handle)
 }
 
-struct StreamContext<'a> {
-    session_id: &'a str,
+async fn run_owner(
+    host: Arc<dyn Host>,
+    transport: Arc<dyn BoxedStreamTransport>,
+    handle: Arc<RunHandle>,
+    open: BoxedStreamOpen,
+    exclusions: Vec<String>,
+) {
+    let session_id = open.session_id.clone();
+    let run_id = open.run_id.clone();
+    let ttl = Duration::from_millis(u64::try_from(open.ttl_ms).unwrap_or(u64::MAX));
+    let mut cancel_rx = handle.cancel_tx.subscribe();
+    let terminal = if *cancel_rx.borrow() {
+        StreamTerminal::Cancelled
+    } else {
+        open_and_pump(
+            host.as_ref(),
+            transport.as_ref(),
+            &handle,
+            OpenRun {
+                open,
+                exclusions: &exclusions,
+                ttl,
+            },
+            &mut cancel_rx,
+        )
+        .await
+    };
+    let _ = crate::poll::settle_stream_terminal(host.as_ref(), &run_id, &terminal).await;
+    handle.finish(terminal);
+    let _ = session_id;
+}
+
+struct OpenRun<'a> {
+    open: BoxedStreamOpen,
     exclusions: &'a [String],
-    cancel: &'a Notify,
+    ttl: Duration,
+}
+
+async fn open_and_pump(
+    host: &dyn Host,
+    transport: &dyn BoxedStreamTransport,
+    handle: &RunHandle,
+    run: OpenRun<'_>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> StreamTerminal {
+    let session_id = run.open.session_id.clone();
+    let run_id = run.open.run_id.clone();
+    let opened = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel_rx) => return StreamTerminal::Cancelled,
+        res = transport.open_stream(run.open) => res,
+    };
+    let mut stream = match opened {
+        Ok(stream) => stream,
+        Err(err) => return StreamTerminal::Failed { message: err.message },
+    };
+    let _ = update(host, &run_id, |row| {
+        (row.state == JobState::Launching).then(|| row.state = JobState::Running)
+    })
+    .await;
+    let ctx = PumpContext {
+        session_id: &session_id,
+        run_id: &run_id,
+        exclusions: run.exclusions,
+        handle,
+        ttl: run.ttl,
+    };
+    let terminal = pump_stream(host, &mut *stream, &ctx, cancel_rx).await;
+    stream.close().await;
+    terminal
+}
+
+struct PumpContext<'a> {
+    session_id: &'a str,
+    run_id: &'a str,
+    exclusions: &'a [String],
+    handle: &'a RunHandle,
     ttl: Duration,
 }
 
 async fn pump_stream(
     host: &dyn Host,
     stream: &mut dyn BoxedStream,
-    ctx: StreamContext<'_>,
-) -> Result<StreamOutcome, HostError> {
+    ctx: &PumpContext<'_>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> StreamTerminal {
     let deadline = tokio::time::Instant::now() + ctx.ttl;
-    let mut output = Vec::new();
     loop {
-        let frame = tokio::select! {
+        if *cancel_rx.borrow() {
+            return drain_after_cancel(stream, ctx.handle).await;
+        }
+        let next = tokio::select! {
             biased;
-            () = ctx.cancel.notified() => {
-                let _ = stream.send_frame(HostFrame::Cancel).await;
-                return Ok(StreamOutcome::Cancelled);
-            }
+            () = wait_cancelled(cancel_rx) => return drain_after_cancel(stream, ctx.handle).await,
             () = tokio::time::sleep_until(deadline) => {
-                let _ = stream.send_frame(HostFrame::Cancel).await;
-                return Ok(StreamOutcome::Cancelled);
+                let _ = crate::manage::request_stop(host, ctx.run_id, false, "timeout").await;
+                return drain_after_cancel(stream, ctx.handle).await;
             }
-            next = stream.next_frame() => next?,
+            frame = stream.next_frame() => frame,
         };
-        match frame {
-            Some(SandboxFrame::Stdout { chunk }) | Some(SandboxFrame::Stderr { chunk }) => {
-                append_bounded(&mut output, chunk.as_bytes());
+        let frame = match next {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(_) => return StreamTerminal::Disconnected,
+        };
+        if let Some(terminal) = handle_frame(host, stream, ctx, cancel_rx, frame).await {
+            return terminal;
+        }
+    }
+}
+
+async fn handle_frame(
+    host: &dyn Host,
+    stream: &mut dyn BoxedStream,
+    ctx: &PumpContext<'_>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    frame: SandboxFrame,
+) -> Option<StreamTerminal> {
+    match frame {
+        SandboxFrame::Stdout { chunk } | SandboxFrame::Stderr { chunk } => {
+            ctx.handle
+                .output
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .append(chunk.as_bytes());
+            None
+        }
+        SandboxFrame::ToolReq { id, method, params } => {
+            if *cancel_rx.borrow() {
+                return Some(drain_after_cancel(stream, ctx.handle).await);
             }
-            Some(SandboxFrame::ToolReq { id, method, params }) => {
-                let res =
-                    dispatch_tool_request(host, ctx.session_id, ctx.exclusions, &method, params)
-                        .await;
-                let reply = tool_res_frame(id, res);
-                if stream.send_frame(reply).await.is_err() {
-                    return Ok(StreamOutcome::Unconfirmed);
-                }
+            let scope = dispatch::DispatchScope {
+                session_id: ctx.session_id,
+                run_id: ctx.run_id,
+                exclusions: ctx.exclusions,
+            };
+            let res = dispatch::dispatch_tool_request(host, &scope, &method, params).await;
+            let reply = tool_res_frame(id, res);
+            if stream.send_frame(reply).await.is_err() {
+                return Some(StreamTerminal::Disconnected);
             }
-            Some(SandboxFrame::Exit { code }) => {
-                return Ok(StreamOutcome::Completed(Completion {
-                    info: ExitInfo {
-                        code,
-                        ended_ms: Some(host.now_ms()),
-                    },
-                    output,
-                }));
+            None
+        }
+        SandboxFrame::Exit {
+            code,
+            output_truncated,
+        } => {
+            if output_truncated {
+                ctx.handle
+                    .output
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .truncated = true;
             }
-            None => return Ok(StreamOutcome::Unconfirmed),
+            Some(StreamTerminal::Exit {
+                code,
+                output_truncated,
+            })
+        }
+        SandboxFrame::Failed { message } => Some(StreamTerminal::Failed { message }),
+    }
+}
+
+async fn drain_after_cancel(stream: &mut dyn BoxedStream, handle: &RunHandle) -> StreamTerminal {
+    if stream.send_frame(HostFrame::Cancel).await.is_err() {
+        return StreamTerminal::Disconnected;
+    }
+    let deadline = tokio::time::Instant::now() + CANCEL_GRACE;
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(deadline) => return StreamTerminal::Disconnected,
+            frame = stream.next_frame() => frame,
+        };
+        match next {
+            Ok(Some(SandboxFrame::Stdout { chunk })) | Ok(Some(SandboxFrame::Stderr { chunk })) => {
+                handle
+                    .output
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .append(chunk.as_bytes());
+            }
+            Ok(Some(SandboxFrame::Exit { .. })) => return StreamTerminal::Cancelled,
+            Ok(Some(SandboxFrame::Failed { message })) => {
+                return StreamTerminal::Failed { message };
+            }
+            Ok(Some(SandboxFrame::ToolReq { .. })) => {}
+            Ok(None) | Err(_) => return StreamTerminal::Disconnected,
+        }
+    }
+}
+
+async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel_rx.borrow() {
+            return;
+        }
+        if cancel_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -305,218 +570,4 @@ fn tool_res_frame(id: String, res: Result<Value, HostError>) -> HostFrame {
             }),
         },
     }
-}
-
-fn append_bounded(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(bytes);
-    if buf.len() > MAX_STREAM_OUTPUT_BYTES {
-        let drop_len = buf.len() - MAX_STREAM_OUTPUT_BYTES;
-        buf.drain(..drop_len);
-    }
-}
-
-pub(crate) async fn dispatch_tool_request(
-    host: &dyn Host,
-    session_id: &str,
-    exclusions: &[String],
-    method: &str,
-    params: Value,
-) -> Result<Value, HostError> {
-    match method {
-        "tools/list" => list_boxed_tools(host, exclusions).await,
-        "tools/call" => call_boxed_tool(host, session_id, exclusions, params).await,
-        "requests/status" => request_status(host, session_id, params).await,
-        _ => Err(HostError::new(
-            "method_not_found",
-            format!("unknown boxed tools method {method}"),
-        )),
-    }
-}
-
-async fn list_boxed_tools(host: &dyn Host, exclusions: &[String]) -> Result<Value, HostError> {
-    let req = ListToolsReq { session_id: None };
-    let mut listed: ListToolsRes = call_json(host, services::TOOLS, "list_defs", &req).await?;
-    listed
-        .tools
-        .retain(|def| !tool_is_excluded(&def.name, exclusions));
-    let tools: Vec<Value> = listed
-        .tools
-        .into_iter()
-        .map(|def| {
-            json!({
-                "name": def.name,
-                "description": def.description,
-                "inputSchema": def.parameters,
-            })
-        })
-        .collect();
-    Ok(json!({ "tools": tools }))
-}
-
-async fn call_boxed_tool(
-    host: &dyn Host,
-    session_id: &str,
-    exclusions: &[String],
-    params: Value,
-) -> Result<Value, HostError> {
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_owned();
-    if name.is_empty() {
-        return Err(HostError::new("invalid_params", "tool name is required"));
-    }
-    if tool_is_excluded(&name, exclusions) {
-        return Err(HostError::new(
-            "tool_excluded",
-            format!("tool '{name}' is excluded for this session"),
-        ));
-    }
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let req = InvokeToolReq {
-        session_id: session_id.to_owned(),
-        tool_name: name,
-        arguments,
-    };
-    authorize_call(host, &req).await?;
-    let res = invoke_bypassing_tool_mode(host, &req).await?;
-    encode(&res)
-}
-
-async fn authorize_call(host: &dyn Host, req: &InvokeToolReq) -> Result<(), HostError> {
-    let call = BoxedToolCall {
-        session_id: req.session_id.clone(),
-        tool_name: req.tool_name.clone(),
-        arguments: req.arguments.clone(),
-        denial: None,
-    };
-    let reply = host.emit(TOPIC_BOXED_TOOL_CALL, encode(&call)?).await?;
-    if reply.is_null() {
-        return Ok(());
-    }
-    match decode::<BoxedToolCall>(reply)?.denial {
-        Some(denial) => Err(HostError::new("tool_excluded", denial)),
-        None => Ok(()),
-    }
-}
-
-#[derive(Deserialize)]
-struct StoredTool {
-    service: String,
-    def: ToolDef,
-}
-
-async fn invoke_bypassing_tool_mode(
-    host: &dyn Host,
-    req: &InvokeToolReq,
-) -> Result<InvokeToolRes, HostError> {
-    if let Some(service) = registered_tool_service(host, &req.tool_name).await? {
-        let value = host.call(&service, "invoke_tool", encode(req)?).await?;
-        return Ok(
-            serde_json::from_value::<InvokeToolRes>(value.clone()).unwrap_or_else(|_| {
-                InvokeToolRes {
-                    ok: true,
-                    summary: format!("{} completed", req.tool_name),
-                    output: value.to_string(),
-                    file_path: None,
-                    additions: 0,
-                    deletions: 0,
-                    backend_used: None,
-                    exit_code: None,
-                }
-            }),
-        );
-    }
-    if let Some(capability) = builtin_compute_capability(&req.tool_name) {
-        let invoke_req = ComputeInvokeReq {
-            request: req.clone(),
-            min_tier: None,
-            required_capabilities: vec![capability],
-        };
-        return call_json(host, services::COMPUTE, "invoke_tool", &invoke_req).await;
-    }
-    Err(HostError::new(
-        "unknown_tool",
-        format!("tool {} is not registered", req.tool_name),
-    ))
-}
-
-async fn registered_tool_service(
-    host: &dyn Host,
-    tool_name: &str,
-) -> Result<Option<String>, HostError> {
-    let req = KvListReq {
-        namespace: TOOLS_EXT_NS.to_owned(),
-        prefix: String::new(),
-    };
-    let listed: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
-    Ok(listed
-        .entries
-        .into_iter()
-        .filter_map(|entry| serde_json::from_value::<StoredTool>(entry.value).ok())
-        .find(|stored| stored.def.name == tool_name)
-        .map(|stored| stored.service))
-}
-
-fn builtin_compute_capability(name: &str) -> Option<ComputeCapability> {
-    match name {
-        "read_file" | "write_file" | "edit_file" | "list_files" | "search_files" => {
-            Some(ComputeCapability::WorkspaceFiles)
-        }
-        _ => None,
-    }
-}
-
-async fn request_status(
-    host: &dyn Host,
-    session_id: &str,
-    params: Value,
-) -> Result<Value, HostError> {
-    #[derive(Deserialize)]
-    struct Params {
-        id: String,
-    }
-
-    let Params { id } = decode(params)?;
-    let query = BoxedRequestStatus {
-        session_id: session_id.to_owned(),
-        id,
-        outcome: None,
-    };
-    let reply = host
-        .emit(TOPIC_BOXED_REQUEST_STATUS, encode(&query)?)
-        .await?;
-    let status: BoxedRequestStatus = decode(reply)?;
-    if status.session_id != query.session_id || status.id != query.id {
-        return Err(HostError::new(
-            "request_status_mismatch",
-            "Request status did not match this query.",
-        ));
-    }
-    let outcome = status.outcome.ok_or_else(|| {
-        HostError::new(
-            "request_status_unavailable",
-            "Request status is unavailable.",
-        )
-    })?;
-    encode(&outcome)
-}
-
-fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|pattern| {
-        let trimmed = pattern.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        if let Some(prefix) = trimmed.strip_suffix('*') {
-            name.starts_with(prefix)
-        } else {
-            name == trimmed
-        }
-    })
 }

@@ -45,13 +45,18 @@ function boxedTools(socket) {
         } catch {
           continue;
         }
-        if (msg?.type !== 'tool_res' || typeof msg.id !== 'string') continue;
+        if (typeof msg?.id !== 'string') continue;
+        if (msg.type !== undefined && msg.type !== 'tool_res') continue;
         const resolve = pending.get(msg.id);
         if (!resolve) continue;
         pending.delete(msg.id);
         if (pending.size === 0) socket.unref();
-        if (msg.error) {
-          resolve(failure(msg.error.code ?? msg.error.data?.code ?? 'boxed_tool_error', msg.error.message ?? 'Boxed tool error.'));
+        if (msg.error !== undefined && msg.error !== null) {
+          if (typeof msg.error === 'string') {
+            resolve(failure('boxed_tool_error', msg.error));
+          } else {
+            resolve(failure(msg.error.code ?? msg.error.data?.code ?? 'boxed_tool_error', msg.error.message ?? 'Boxed tool error.'));
+          }
         } else if (Object.hasOwn(msg, 'result') && msg.result !== undefined) {
           resolve(msg.result);
         } else {
