@@ -791,10 +791,13 @@ fn seed_done_boxed_row(host: &crate::tests::mock_host::MockHost, id: &str, start
 #[tokio::test]
 async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wait() {
     let (state, host) = rig();
-    seed_done_boxed_row(&host, "bg0", 980_000);
-    crate::store::write_background_key(host.as_ref(), "bg0")
-        .await
-        .unwrap();
+    seed_boxed_row(&host, "bg0", "awaiting wake");
+    assert!(
+        crate::store::begin_boxed_background(host.as_ref(), "bg0")
+            .await
+            .unwrap()
+            .is_some()
+    );
     host.put_row(
         "ws0",
         json!({
@@ -840,6 +843,7 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
         .unwrap();
     assert_eq!(after, json!({ "pending": false, "count": 0 }));
 
+    seed_done_boxed_row(&host, "bg0", 980_000);
     for i in 0..=crate::manifest::KEEP_FINISHED {
         seed_done_boxed_row(&host, &format!("fin{i}"), 990_000 + i64::try_from(i).unwrap());
     }

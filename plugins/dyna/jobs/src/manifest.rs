@@ -58,6 +58,14 @@ pub fn wake_key(id: &str) -> String {
     format!("wake/{id}")
 }
 
+pub fn pending_prefix(session_id: &str) -> String {
+    format!("pending/{session_id}/")
+}
+
+pub fn pending_key(session_id: &str, id: &str) -> String {
+    format!("pending/{session_id}/{id}")
+}
+
 pub fn timer_id(id: &str) -> String {
     format!("{ID}.{id}")
 }

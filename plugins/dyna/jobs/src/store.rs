@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use crate::boxed_tools::StreamTerminal;
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{
-    JOB_PREFIX, NAMESPACE, background_key, job_key, terminal_key, wake_key,
+    JOB_PREFIX, NAMESPACE, background_key, job_key, pending_key, pending_prefix, terminal_key,
+    wake_key,
 };
 use crate::shell::{self, Place};
 
@@ -332,12 +333,14 @@ pub(crate) async fn begin_boxed_background(
         if !job.state.in_flight() || has_terminal(host, id).await? {
             return Ok(None);
         }
-        if has_background_key(host, id).await? {
-            (job, false)
+        let wrote = if has_background_key(host, id).await? {
+            false
         } else {
             write_background_key(host, id).await?;
-            (job, true)
-        }
+            true
+        };
+        kv_put_key(host, &pending_key(&job.session_id, id), json!(true)).await?;
+        (job, wrote)
     };
     if wrote {
         crate::activity::append(
@@ -354,16 +357,24 @@ pub(crate) async fn pending_background_count(
     host: &dyn Host,
     session_id: &str,
 ) -> Result<usize, HostError> {
-    let mut count = 0usize;
-    for job in session_jobs(host, session_id).await? {
-        if job.kind == JobKind::BoxedScript
-            && has_background_key(host, &job.id).await?
-            && !has_terminal(host, &job.id).await?
-        {
-            count += 1;
-        }
-    }
-    Ok(count)
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_list",
+        &json!({ "namespace": NAMESPACE, "prefix": pending_prefix(session_id) }),
+    )
+    .await?;
+    Ok(res["entries"].as_array().map_or(0, Vec::len))
+}
+
+async fn delete_pending_key(host: &dyn Host, session_id: &str, id: &str) {
+    let _ = call_void(
+        host,
+        services::STORAGE,
+        "kv_delete",
+        &json!({ "namespace": NAMESPACE, "key": pending_key(session_id, id) }),
+    )
+    .await;
 }
 
 pub(crate) async fn write_terminal_once(
@@ -372,11 +383,16 @@ pub(crate) async fn write_terminal_once(
     record: &PersistedTerminal,
 ) -> Result<PersistedTerminal, HostError> {
     let _hold = host.gate().hold().await;
-    if let Some(existing) = read_terminal(host, id).await? {
-        return Ok(existing);
+    let winning = if let Some(existing) = read_terminal(host, id).await? {
+        existing
+    } else {
+        kv_put_key(host, &terminal_key(id), encode(record)?).await?;
+        record.clone()
+    };
+    if let Ok(Some(job)) = get_job(host, id).await {
+        delete_pending_key(host, &job.session_id, id).await;
     }
-    kv_put_key(host, &terminal_key(id), encode(record)?).await?;
-    Ok(record.clone())
+    Ok(winning)
 }
 
 pub(crate) async fn read_terminal(
@@ -495,6 +511,7 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
             terminal_key(&job.id),
             background_key(&job.id),
             wake_key(&job.id),
+            pending_key(&job.session_id, &job.id),
         ] {
             let _ = call_void(
                 host,
