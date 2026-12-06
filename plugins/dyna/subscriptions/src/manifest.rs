@@ -4,14 +4,25 @@ use nacho_contracts::services;
 pub const ID: &str = "dyna.subscriptions";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_subscriptions";
+pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 4] = [services::STORAGE, services::TIMER, SESSION_INBOX, SESSION_TREE];
+pub const REQUIRES: [&str; 6] = [
+    services::STORAGE,
+    services::TIMER,
+    SESSION_INBOX,
+    SESSION_TREE,
+    services::GITHUB,
+    ROOMS_SERVICE,
+];
 
 pub const TOPIC_TICK: &str = "dyna.subscriptions.tick";
+pub const TOPIC_GITHUB_POLL: &str = "dyna.subscriptions.github_poll";
 pub const TOPIC_FIRED: &str = "dyna.subscription.fired";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
 
 pub const TIMER_ID: &str = "dyna.subscriptions.next";
+pub const GITHUB_POLL_TIMER_ID: &str = "dyna.subscriptions.github_poll";
+pub const GITHUB_POLL_INTERVAL_MS: u64 = 60_000;
 pub const MIN_TIMER_DELAY_MS: u64 = 50;
 pub const MAX_TIMER_DELAY_MS: u64 = 86_400_000;
 pub const MIN_EVERY_MS: i64 = 60_000;

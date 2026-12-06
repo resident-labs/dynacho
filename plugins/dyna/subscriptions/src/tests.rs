@@ -38,6 +38,12 @@ struct MockHost {
     deliver_events: Mutex<Vec<(String, Value)>>,
     deliver_lifecycle: Mutex<Vec<(String, Value)>>,
     logs: Mutex<Vec<String>>,
+    rooms: Mutex<Vec<Value>>,
+    room_repos: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_prs: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_issues: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_error: Mutex<Option<String>>,
+    gh_calls: Mutex<Vec<(String, Value)>>,
 }
 
 impl MockHost {
@@ -103,6 +109,40 @@ impl MockHost {
 }
 
 impl MockHost {
+    fn mock_github(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        self.gh_calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), input.clone()));
+        if let Some(msg) = self.gh_error.lock().unwrap().clone() {
+            return Err(HostError::new("github_error", msg));
+        }
+        let key = format!(
+            "{}/{}",
+            input["owner"].as_str().unwrap_or_default(),
+            input["repo"].as_str().unwrap_or_default()
+        );
+        if method == "list_prs" {
+            let items = self
+                .gh_prs
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            Ok(json!({ "pull_requests": items }))
+        } else {
+            let items = self
+                .gh_issues
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            Ok(json!({ "issues": items }))
+        }
+    }
+
     fn list_nodes(&self, input: Value) -> Result<Value, HostError> {
         let req: ListNodesReq = decode(input)?;
         let nodes = self
@@ -166,6 +206,22 @@ impl Host for MockHost {
                     .push((svc.to_owned(), input));
                 Ok(json!({ "ok": true }))
             }
+            (crate::manifest::ROOMS_SERVICE, "list_rooms") => {
+                let rooms = self.rooms.lock().unwrap().clone();
+                Ok(json!({ "rooms": rooms }))
+            }
+            (crate::manifest::ROOMS_SERVICE, "list_repos") => {
+                let room_id = input["room_id"].as_str().unwrap_or_default();
+                let repos = self
+                    .room_repos
+                    .lock()
+                    .unwrap()
+                    .get(room_id)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(json!({ "repos": repos }))
+            }
+            (services::GITHUB, "list_prs" | "list_issues") => self.mock_github(method, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         };
         Box::pin(async move { res })
@@ -736,3 +792,5 @@ fn immediate_flag_set_only_for_hook_wakes() {
     let flags: Vec<bool> = host.deliveries.lock().unwrap().iter().map(|d| d.immediate).collect();
     assert_eq!(flags, vec![true, true, false, false]);
 }
+
+mod github_poll;

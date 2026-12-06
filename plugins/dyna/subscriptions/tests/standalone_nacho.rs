@@ -102,6 +102,10 @@ impl StockNachoMock {
                 "context_window": 128000,
                 "ready": true
             })),
+            (services::GITHUB, "list_prs") => Ok(json!({ "pull_requests": [] })),
+            (services::GITHUB, "list_issues") => Ok(json!({ "issues": [] })),
+            ("service.dyna_rooms", "list_rooms") => Ok(json!({ "rooms": [] })),
+            ("service.dyna_rooms", "list_repos") => Ok(json!({ "repos": [] })),
             _ => Err(KernelError::ServiceNotFound(format!("{service}.{method}"))),
         }
     }
@@ -118,6 +122,8 @@ impl PluginInstance for StockNachoMock {
                 services::SESSION.to_owned(),
                 services::RUNTIMES.to_owned(),
                 services::PROVIDERS.to_owned(),
+                services::GITHUB.to_owned(),
+                "service.dyna_rooms".to_owned(),
             ],
             requires: Vec::new(),
         }
@@ -135,6 +141,8 @@ impl PluginInstance for StockNachoMock {
                 services::SESSION,
                 services::RUNTIMES,
                 services::PROVIDERS,
+                services::GITHUB,
+                "service.dyna_rooms",
             ] {
                 let _ = ctx.provide_service(svc)?;
             }

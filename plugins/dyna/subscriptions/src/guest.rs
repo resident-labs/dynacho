@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_POLL, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -64,9 +64,12 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
+        let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
+        let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_storage(&host, &Gate));
         let _ = block_on(api::reconcile_due(&host, &Gate, host.now_ms()));
+        block_on(crate::github_poll::rearm_github_timer(&host));
         Ok(())
     }
 

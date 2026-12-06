@@ -1114,7 +1114,7 @@ impl PluginInstance for TestTimerPlugin {
         Manifest {
             id: "test.timer".to_owned(),
             version: "0.1.0".to_owned(),
-            provides: vec![services::TIMER.to_owned()],
+            provides: vec![services::TIMER.to_owned(), services::GITHUB.to_owned()],
             requires: Vec::new(),
         }
     }
@@ -1122,17 +1122,25 @@ impl PluginInstance for TestTimerPlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(services::TIMER)?;
+            let _ = ctx.provide_service(services::GITHUB)?;
             Ok(())
         })
     }
 
     fn invoke_service<'a>(
         &'a self,
-        _service: &'a str,
+        service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
+            if service == services::GITHUB {
+                return match method {
+                    "list_prs" => Payload::json(&json!({ "pull_requests": [] })),
+                    "list_issues" => Payload::json(&json!({ "issues": [] })),
+                    other => Err(KernelError::plugin("unknown_method", other)),
+                };
+            }
             match method {
                 "schedule" => {
                     let req: ScheduleTimerReq = input.parse_json()?;

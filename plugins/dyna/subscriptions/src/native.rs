@@ -7,7 +7,7 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::cancel_owner_timers;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_POLL, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 pub struct DynaSubscriptionsNativePlugin {
@@ -99,10 +99,13 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
+            let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
+            let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_storage(&host, &self.gate).await;
             let _ = api::reconcile_due(&host, &self.gate, host.now_ms()).await;
+            crate::github_poll::rearm_github_timer(&host).await;
             Ok(())
         })
     }

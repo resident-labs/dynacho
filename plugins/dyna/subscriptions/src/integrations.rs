@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::domain::TreeSnapshot;
 use crate::host::{Host, HostError, call_json, encode};
-use crate::manifest::{ID, TIMER_ID, TOPIC_FIRED, TOPIC_TICK};
+use crate::manifest::{
+    GITHUB_POLL_TIMER_ID, ID, TIMER_ID, TOPIC_FIRED, TOPIC_GITHUB_POLL, TOPIC_TICK,
+};
 use crate::models::SubscriptionRecord;
 
 pub(crate) async fn schedule_next_timer<H: Host + ?Sized>(host: &H, delay_ms: u64) {
@@ -31,6 +33,28 @@ pub(crate) async fn schedule_next_timer<H: Host + ?Sized>(host: &H, delay_ms: u6
 pub(crate) async fn cancel_next_timer<H: Host + ?Sized>(host: &H) {
     let req = CancelTimerReq {
         timer_id: TIMER_ID.to_owned(),
+    };
+    let _ = host
+        .call(services::TIMER, "cancel", encode(&req).unwrap_or(Value::Null))
+        .await;
+}
+
+pub(crate) async fn schedule_github_poll_timer<H: Host + ?Sized>(host: &H, delay_ms: u64) {
+    let req = ScheduleTimerReq {
+        timer_id: Some(GITHUB_POLL_TIMER_ID.to_owned()),
+        delay_ms,
+        topic: TOPIC_GITHUB_POLL.to_owned(),
+        payload: json!({}),
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = host
+        .call(services::TIMER, "schedule", encode(&req).unwrap_or(Value::Null))
+        .await;
+}
+
+pub(crate) async fn cancel_github_poll_timer<H: Host + ?Sized>(host: &H) {
+    let req = CancelTimerReq {
+        timer_id: GITHUB_POLL_TIMER_ID.to_owned(),
     };
     let _ = host
         .call(services::TIMER, "cancel", encode(&req).unwrap_or(Value::Null))

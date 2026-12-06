@@ -13,7 +13,7 @@ use crate::integrations::{
     call_deliver_event, call_deliver_lifecycle, cancel_next_timer, deliver_notice, emit_fired,
     load_tree, schedule_next_timer,
 };
-use crate::manifest::{SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK};
+use crate::manifest::{SERVICE, TOPIC_GITHUB_POLL, TOPIC_SESSION_CLOSED, TOPIC_TICK};
 use crate::models::{
     AddReq, AddRes, DeliverEventReq, DeliverEventRes, DigestBuffer, DigestEntry, EventFields,
     FeedDedupRecord, FireReq, FireRes, IngestFeedReq, IngestFeedRes, ListReq, ListRes, RemoveReq,
@@ -68,6 +68,7 @@ async fn dispatch_method<H: Host + ?Sized>(
         "remove" => encode(&handle_remove(host, gate, decode(input)?).await?),
         "ingest_feed" => encode(&handle_ingest_feed(host, gate, decode(input)?).await?),
         "deliver_event" => encode(&handle_deliver_event(host, gate, decode(input)?).await?),
+        "poll_github" => encode(&crate::github_poll::poll_github(host, gate).await?),
         "tick" => {
             let req: TickReq = if input.is_null() {
                 TickReq::default()
@@ -109,6 +110,7 @@ async fn handle_add<H: Host + ?Sized>(
     if record.every_ms > 0 {
         rearm_timer(host, now).await;
     }
+    crate::github_poll::rearm_github_timer(host).await;
     Ok(AddRes {
         subscription: record.to_info(0),
     })
@@ -226,6 +228,7 @@ async fn handle_update<H: Host + ?Sized>(
     if every_changed {
         rearm_timer(host, now).await;
     }
+    crate::github_poll::rearm_github_timer(host).await;
     if prev_sub.deliver_service != sub.deliver_service {
         call_deliver_lifecycle(host, &prev_sub, "remove").await;
     }
@@ -317,6 +320,7 @@ async fn handle_set_enabled<H: Host + ?Sized>(
         sub
     };
     rearm_timer(host, now).await;
+    crate::github_poll::rearm_github_timer(host).await;
     call_deliver_lifecycle(host, &sub, "set_enabled").await;
     let waiting = store::get_digest(host, &req.id).await?.entries.len();
     Ok(SetEnabledRes {
@@ -486,6 +490,7 @@ async fn handle_remove<H: Host + ?Sized>(
     delete_subscription(host, gate, &req.id).await?;
     call_deliver_lifecycle(host, &sub, "remove").await;
     rearm_timer(host, host.now_ms()).await;
+    crate::github_poll::rearm_github_timer(host).await;
     Ok(RemoveRes {
         id: req.id,
         removed: true,
@@ -578,7 +583,7 @@ async fn record_feed_dedup_and_rate<H: Host + ?Sized>(
     Ok(true)
 }
 
-async fn handle_deliver_event<H: Host + ?Sized>(
+pub(crate) async fn handle_deliver_event<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     req: DeliverEventReq,
@@ -900,6 +905,14 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
         TOPIC_TICK => {
             let _ = reconcile_due(host, gate, host.now_ms()).await;
         }
+        TOPIC_GITHUB_POLL => {
+            let _ = crate::github_poll::poll_github(host, gate).await;
+        }
+        nacho_contracts::topics::UI_UPDATED => {
+            if data.get("kind").and_then(Value::as_str) == Some("room_updated") {
+                crate::github_poll::rearm_github_timer(host).await;
+            }
+        }
         TOPIC_SESSION_CLOSED => {
             if let Ok(ev) = decode::<SessionClosedEvent>(data) {
                 handle_session_closed(host, gate, ev).await;
@@ -933,6 +946,7 @@ async fn handle_session_closed<H: Host + ?Sized>(host: &H, gate: &Gate, ev: Sess
     }
     if removed_any {
         rearm_timer(host, host.now_ms()).await;
+        crate::github_poll::rearm_github_timer(host).await;
     }
 }
 
