@@ -53,8 +53,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    if meta.method == "render_details" {
-        return encode(&ui::render_details(host, decode(input)?).await?);
+    if meta.method == "render_ui" {
+        return encode(&ui::render_ui(host, decode(input)?).await?);
     }
     if meta.method == "ui_action" {
         return encode(&ui::handle_action(host, gate, decode(input)?).await);

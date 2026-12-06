@@ -1,10 +1,13 @@
 use super::*;
 
-fn render_details(host: &FakeHost, room_id: &str) -> Result<nacho_contracts::ui::UiNode, HostError> {
+fn render_details(
+    host: &FakeHost,
+    room_id: &str,
+) -> Result<nacho_contracts::ui::UiSurface, HostError> {
     call(
         host,
-        "render_details",
-        json!({ "room_id": room_id, "session_id": "root" }),
+        "render_ui",
+        json!({ "slot": "room_details", "room_id": room_id, "session_id": "root" }),
     )
     .and_then(decode)
 }
@@ -36,7 +39,7 @@ fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
 }
 
 fn heading_items(tree: &Value) -> &Vec<Value> {
-    tree["children"][0]["children"][0]["children"]
+    tree["root"]["children"][0]["children"][0]["children"]
         .as_array()
         .unwrap()
 }
@@ -79,14 +82,16 @@ fn ask_root_question(host: &FakeHost, room_id: &str, text: &str) -> QuestionAskR
 }
 
 #[test]
-fn render_ui_slot_endpoint_is_removed() {
+fn render_ui_rejects_unknown_and_removed_slots() {
     let host = FakeHost::default();
-    assert_eq!(
-        call(&host, "render_ui", json!({ "slot": "status_bar" }))
-            .unwrap_err()
-            .code,
-        "unknown_method"
-    );
+    for slot in ["sidebar_top", "status_bar", "composer_top", "overlay"] {
+        assert_eq!(
+            call(&host, "render_ui", json!({ "slot": slot }))
+                .unwrap_err()
+                .code,
+            "unknown_slot"
+        );
+    }
 }
 
 #[test]

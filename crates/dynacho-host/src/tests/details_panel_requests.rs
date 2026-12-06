@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use dyna_rooms_ui::DynaRoomsUiNativePlugin;
 use nacho_contracts::services;
@@ -46,26 +45,6 @@ async fn set_selection(host: &DynachoHost, room_id: &str, session_id: &str) {
     .await;
 }
 
-async fn wait_for_ops_provider(host: &DynachoHost) {
-    for _ in 0..40 {
-        let got = call_json(
-            host,
-            services::STORAGE,
-            "kv_get",
-            json!({
-                "namespace": "dyna_rooms_ui_state",
-                "key": "details_provider:dyna.ops.requests-row"
-            }),
-        )
-        .await;
-        if !got["value"].is_null() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("dyna.ops did not register its details provider after dyna.rooms-ui mounted");
-}
-
 async fn create_room(host: &DynachoHost, name: &str) -> (String, String) {
     let res = call_json(
         host,
@@ -109,20 +88,9 @@ async fn render_session_page(host: &DynachoHost) -> Value {
     .await
 }
 
-#[tokio::test]
-async fn mounted_details_panel_scopes_ops_cards_to_selected_room_without_selection_events() {
-    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
-        .await
-        .unwrap();
-    let _ = host
-        .kernel
-        .register_plugin(Arc::new(DynaRoomsUiNativePlugin::new()), Payload::empty())
-        .await
-        .unwrap();
-    wait_for_ops_provider(&host).await;
-
+async fn setup_neon_profile(host: &DynachoHost) {
     let _ = call_json(
-        &host,
+        host,
         "service.dyna_profiles",
         "create",
         json!({
@@ -134,14 +102,11 @@ async fn mounted_details_panel_scopes_ops_cards_to_selected_room_without_selecti
         }),
     )
     .await;
+}
 
-    let (room_a, root_a) = create_room(&host, "room-a").await;
-    let (room_b, root_b) = create_room(&host, "room-b").await;
-    let op_a = submit_owner_op(&host, &room_a, &root_a, "op-in-room-a").await;
-    let op_b = submit_owner_op(&host, &room_b, &root_b, "op-in-room-b").await;
-
+async fn open_details_panel(host: &DynachoHost) {
     let _ = call_json(
-        &host,
+        host,
         "service.dyna_rooms_ui",
         "ui_action",
         json!({
@@ -153,6 +118,25 @@ async fn mounted_details_panel_scopes_ops_cards_to_selected_room_without_selecti
         }),
     )
     .await;
+}
+
+#[tokio::test]
+async fn mounted_details_panel_scopes_ops_cards_to_selected_room_without_selection_events() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let _ = host
+        .kernel
+        .register_plugin(Arc::new(DynaRoomsUiNativePlugin::new()), Payload::empty())
+        .await
+        .unwrap();
+    setup_neon_profile(&host).await;
+
+    let (room_a, root_a) = create_room(&host, "room-a").await;
+    let (room_b, root_b) = create_room(&host, "room-b").await;
+    let op_a = submit_owner_op(&host, &room_a, &root_a, "op-in-room-a").await;
+    let op_b = submit_owner_op(&host, &room_b, &root_b, "op-in-room-b").await;
+    open_details_panel(&host).await;
 
     set_selection(&host, &room_a, &root_a).await;
     let page_a = render_session_page(&host).await;
@@ -174,6 +158,45 @@ async fn mounted_details_panel_scopes_ops_cards_to_selected_room_without_selecti
     assert_eq!(
         find(&page_b, "id", &format!("dyna.ops.deny.{op_b}")).unwrap()["payload"]["id"],
         op_b
+    );
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mounting_and_reloading_rooms_ui_after_ops_preserves_requests_section() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    setup_neon_profile(&host).await;
+    let (room_id, root_id) = create_room(&host, "reload-room").await;
+    let op_id = submit_owner_op(&host, &room_id, &root_id, "op-survives-reload").await;
+
+    let _ = host
+        .kernel
+        .register_plugin(Arc::new(DynaRoomsUiNativePlugin::new()), Payload::empty())
+        .await
+        .unwrap();
+    open_details_panel(&host).await;
+    set_selection(&host, &room_id, &root_id).await;
+    assert!(
+        render_session_page(&host)
+            .await
+            .to_string()
+            .contains("op-survives-reload")
+    );
+
+    host.kernel.unload("dyna.rooms-ui").await.unwrap();
+    let _ = host
+        .kernel
+        .register_plugin(Arc::new(DynaRoomsUiNativePlugin::new()), Payload::empty())
+        .await
+        .unwrap();
+    let after_reload = render_session_page(&host).await;
+    assert!(after_reload.to_string().contains("op-survives-reload"));
+    assert_eq!(
+        find(&after_reload, "id", &format!("dyna.ops.approve.{op_id}")).unwrap()["payload"]["id"],
+        op_id
     );
 
     host.shutdown().await;

@@ -52,16 +52,38 @@ async fn closing_the_panel_closes_its_hold_modal() {
 }
 
 #[tokio::test]
-async fn details_panel_renders_registered_providers_with_room_and_session() {
+async fn details_panel_renders_room_details_slot_providers_with_room_and_session() {
     let host = FakeHost {
         services: Some(Box::new(|service, method, input| {
-            if service == "service.test_details" && method == "render_section" {
+            if service == crate::ui::UI_SHELL && method == "list_extensions" {
+                return Some(Ok(json!({
+                    "slot_providers": [
+                        {
+                            "id": "test.details",
+                            "plugin_id": "test.plugin",
+                            "service": "service.test_details",
+                            "slot": crate::panel::render::SLOT_ROOM_DETAILS,
+                            "priority": 10
+                        }
+                    ]
+                })));
+            }
+            if service == "service.test_details"
+                && method == "render_ui"
+                && input["slot"] == crate::panel::render::SLOT_ROOM_DETAILS
+            {
                 let room = input["room_id"].as_str().unwrap_or_default();
                 let session = input["session_id"].as_str().unwrap_or_default();
-                return Some(Ok(encode(&nacho_contracts::ui::UiNode::Text {
-                    value: format!("section:{room}:{session}"),
-                    tone: nacho_contracts::ui::UiTone::Default,
-                    bold: false,
+                return Some(Ok(encode(&nacho_contracts::ui::UiSurface {
+                    id: "test.details".to_owned(),
+                    plugin_id: "test.plugin".to_owned(),
+                    service: "service.test_details".to_owned(),
+                    priority: 10,
+                    root: nacho_contracts::ui::UiNode::Text {
+                        value: format!("section:{room}:{session}"),
+                        tone: nacho_contracts::ui::UiTone::Default,
+                        bold: false,
+                    },
                 })
                 .unwrap()));
             }
@@ -70,24 +92,6 @@ async fn details_panel_renders_registered_providers_with_room_and_session() {
         ..FakeHost::default()
     };
     let (room_id, lead_id) = lead_with_children(&host, 1).await;
-    let _ = crate::api::dispatch(
-        &host.ui_state,
-        &host,
-        CallMeta {
-            service: crate::manifest::SERVICE,
-            method: "register_details_provider",
-        },
-        json!({
-            "id": "test.details",
-            "plugin_id": "test.plugin",
-            "service": "service.test_details",
-            "method": "render_section",
-            "priority": 10
-        }),
-    )
-    .await
-    .unwrap();
-
     let rendered = page(&host).await;
     let scroll = find(&rendered, "id", "dyna.rooms.panel-scroll").unwrap();
     let children = scroll["children"].as_array().unwrap();
@@ -98,19 +102,4 @@ async fn details_panel_renders_registered_providers_with_room_and_session() {
             .to_string()
             .contains(&format!("section:{room_id}:{lead_id}"))
     );
-
-    let _ = crate::api::dispatch(
-        &host.ui_state,
-        &host,
-        CallMeta {
-            service: crate::manifest::SERVICE,
-            method: "unregister_details_provider",
-        },
-        json!({ "plugin_id": "test.plugin" }),
-    )
-    .await
-    .unwrap();
-    let after = page(&host).await;
-    let scroll_after = find(&after, "id", "dyna.rooms.panel-scroll").unwrap();
-    assert_eq!(scroll_after["children"].as_array().unwrap().len(), 1);
 }

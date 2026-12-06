@@ -65,7 +65,6 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
         let _ = call_void(host, UI_SHELL, "register_slot_provider", &provider).await;
     }
     ui_session::register(host).await;
-    let _ = host.emit(panel::providers::TOPIC_READY, json!({})).await;
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {

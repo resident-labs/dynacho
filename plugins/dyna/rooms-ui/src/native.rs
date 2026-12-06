@@ -87,8 +87,8 @@ impl PluginInstance for DynaRoomsUiNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
-            ui::register_providers(&ContextHost { ctx: ctx.clone() }).await;
-            *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
+            *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx.clone());
+            ui::register_providers(&ContextHost { ctx }).await;
             Ok(())
         })
     }

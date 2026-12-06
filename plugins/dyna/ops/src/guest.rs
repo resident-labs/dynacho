@@ -7,7 +7,7 @@ use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::schedule_tick;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
-    TOPIC_ROOMS_UI_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -73,7 +73,6 @@ impl NachoPlugin for DynaOpsPlugin {
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
-        let _ = ctx.subscribe(TOPIC_ROOMS_UI_READY)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
         let _ = block_on(api::recover_interrupted(&host, &Gate));
@@ -110,10 +109,6 @@ impl NachoPlugin for DynaOpsPlugin {
     fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
         let value = request_json(&data).unwrap_or(Value::Null);
         let host = WasmHost { ctx };
-        if topic == TOPIC_ROOMS_UI_READY {
-            block_on(ui::register_providers(&host));
-            return Ok(());
-        }
         block_on(api::on_event(&host, &Gate, topic, value));
         Ok(())
     }

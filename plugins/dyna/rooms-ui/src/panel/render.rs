@@ -1,8 +1,57 @@
 use dyna_room::api::SessionSummary;
-use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiSurface, UiTone};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::{holds, nodes, providers};
-use crate::host::Host;
+use super::{holds, nodes};
+use crate::host::{Host, call_json};
+use crate::ui::UI_SHELL;
+
+pub(crate) const SLOT_ROOM_DETAILS: &str = "room_details";
+
+#[derive(Deserialize)]
+struct ShellExtRes {
+    #[serde(default)]
+    slot_providers: Vec<SlotProviderEntry>,
+}
+
+#[derive(Deserialize)]
+struct SlotProviderEntry {
+    id: String,
+    service: String,
+    slot: String,
+    #[serde(default)]
+    priority: i32,
+}
+
+async fn detail_sections<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Vec<UiNode> {
+    let Ok(ext) = call_json::<_, _, ShellExtRes>(host, UI_SHELL, "list_extensions", &Value::Null).await
+    else {
+        return Vec::new();
+    };
+    let mut providers: Vec<SlotProviderEntry> = ext
+        .slot_providers
+        .into_iter()
+        .filter(|p| p.slot == SLOT_ROOM_DETAILS)
+        .collect();
+    providers.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+    let req = json!({
+        "slot": SLOT_ROOM_DETAILS,
+        "room_id": room_id,
+        "session_id": session_id,
+    });
+    let mut nodes = Vec::new();
+    for provider in providers {
+        if let Ok(surface) = call_json::<_, _, UiSurface>(host, &provider.service, "render_ui", &req).await {
+            nodes.push(surface.root);
+        }
+    }
+    nodes
+}
 
 pub(crate) async fn render<H: Host + ?Sized>(
     host: &H,
@@ -11,7 +60,7 @@ pub(crate) async fn render<H: Host + ?Sized>(
     sessions: &[SessionSummary],
 ) -> UiNode {
     let child_count = holds::children(sessions, session_id).len();
-    let contributed = providers::render_all(host, room_id, session_id).await;
+    let contributed = detail_sections(host, room_id, session_id).await;
     nodes::frame(vec![header(), body(child_count, contributed)])
 }
 

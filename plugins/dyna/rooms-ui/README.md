@@ -2,11 +2,18 @@
 
 Dyna's rooms screens (room feed, sessions sidebar, session page with transcript, DM composer, and Details panel), loaded as a hot-swappable WASM component.
 
-## Details panel hook
+## Details panel slot (`room_details`)
 
-Plugins can contribute sections below `Holds` in the session Details panel by registering a provider on `service.dyna_rooms_ui`:
+Plugins can contribute sections below `Holds` in the session Details panel by registering a normal slot provider with `service.ui.shell::register_slot_provider` for slot `"room_details"`:
 
-- `register_details_provider`: `{ id, plugin_id, service, method, priority? }` — persists the provider under `details_provider:<id>` in `service.storage` so it survives WASM hot-swaps.
-- `unregister_details_provider`: `{ plugin_id }` — removes all details providers owned by `plugin_id`.
+```json
+{
+  "id": "my.plugin.section",
+  "plugin_id": "my.plugin",
+  "service": "service.my_plugin",
+  "slot": "room_details",
+  "priority": 10
+}
+```
 
-On mount, `dyna.rooms-ui` emits `dyna.rooms_ui.ready` so native plugins mounted earlier can register lazily. On each Details panel render, `dyna.rooms-ui` calls each registered `(service, method)` in `(priority, id)` order with `{ "room_id": "...", "session_id": "..." }` and appends each returned `UiNode` below `Holds`, skipping unavailable or failing providers.
+On each Details panel render, `dyna.rooms-ui` queries `service.ui.shell::list_extensions`, filters `slot_providers` for `slot == "room_details"` sorted by `(priority, id)`, calls each provider's `render_ui` with `{ "slot": "room_details", "room_id": "...", "session_id": "..." }`, and appends each returned `UiSurface.root` below `Holds`.

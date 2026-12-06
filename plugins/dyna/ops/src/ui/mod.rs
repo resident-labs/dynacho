@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use dyna_room::types::Principal;
 use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use nacho_contracts::topics;
-use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode};
+use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode, UiSurface};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,20 +14,24 @@ use crate::api;
 use crate::authority::load_room_view;
 use crate::domain::is_expired;
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, ROOMS_UI_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::question_climb;
 use crate::store::{get_op_bucket, get_room_questions};
 
+const UI_SHELL: &str = "service.ui.shell";
+
 pub(super) const DETAILS_PROVIDER_ID: &str = "dyna.ops.requests-row";
+pub(super) const SLOT_ROOM_DETAILS: &str = "room_details";
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct RenderDetailsReq {
+pub(crate) struct RenderSlotReq {
+    slot: String,
     #[serde(default)]
     room_id: String,
     #[serde(default)]
     #[allow(dead_code)]
-    session_id: Option<String>,
+    session_id: String,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
@@ -35,21 +39,15 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
         "id": DETAILS_PROVIDER_ID,
         "plugin_id": ID,
         "service": SERVICE,
-        "method": "render_details",
+        "slot": SLOT_ROOM_DETAILS,
         "priority": 10,
     });
-    let _ = host
-        .call(ROOMS_UI_SERVICE, "register_details_provider", provider)
-        .await;
+    let _ = host.call(UI_SHELL, "register_slot_provider", provider).await;
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
     let _ = host
-        .call(
-            ROOMS_UI_SERVICE,
-            "unregister_details_provider",
-            json!({ "plugin_id": ID }),
-        )
+        .call(UI_SHELL, "unregister_plugin", json!({ "plugin_id": ID }))
         .await;
 }
 
@@ -59,11 +57,30 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
         .await;
 }
 
-pub(crate) async fn render_details<H: Host + ?Sized>(
+pub(crate) async fn render_ui<H: Host + ?Sized>(
     host: &H,
-    req: RenderDetailsReq,
-) -> Result<UiNode, HostError> {
-    panel::render(host, req.room_id.trim()).await
+    req: RenderSlotReq,
+) -> Result<UiSurface, HostError> {
+    match req.slot.as_str() {
+        SLOT_ROOM_DETAILS => Ok(surface(
+            DETAILS_PROVIDER_ID,
+            panel::render(host, req.room_id.trim()).await?,
+        )),
+        _ => Err(HostError::new(
+            "unknown_slot",
+            "unsupported UI slot for dyna.ops",
+        )),
+    }
+}
+
+fn surface(id: &str, root: UiNode) -> UiSurface {
+    UiSurface {
+        id: id.to_owned(),
+        plugin_id: ID.to_owned(),
+        service: SERVICE.to_owned(),
+        priority: 10,
+        root,
+    }
 }
 
 pub(super) type Pending = (Vec<Operation>, Vec<QuestionRecord>);
