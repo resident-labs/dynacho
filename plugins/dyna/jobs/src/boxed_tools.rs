@@ -375,12 +375,15 @@ pub(crate) fn spawn_run(
     job: &Job,
     spec: LaunchSpec,
 ) -> Result<Arc<RunHandle>, HostError> {
-    let transport = host.boxed_transport().ok_or_else(|| {
-        HostError::new(
-            "boxed_tools_unavailable",
-            "Boxed tools stream transport is not available.",
-        )
-    })?;
+    let transport = host
+        .boxed_transport()
+        .filter(|transport| transport.available())
+        .ok_or_else(|| {
+            HostError::new(
+                "boxed_tools_unavailable",
+                "Boxed tools stream transport is not available.",
+            )
+        })?;
     let ttl_ms = job
         .timeout_ms
         .unwrap_or(TIMEOUT_CAP_MS)

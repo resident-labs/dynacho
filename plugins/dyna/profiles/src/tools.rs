@@ -62,7 +62,7 @@ pub(crate) fn tool_def() -> ToolDef {
                         },
                         "max_concurrent": { "type": "integer", "minimum": 0, "description": "Caps concurrent sessions; 0 means unset" },
                         "context_budget": { "type": "integer", "minimum": 0, "description": "Caps the resolved context window in tokens; 0 means unset" },
-                        "codemode_only": { "type": "boolean", "description": "Default false. On native turns and supported CLI profiles with boxed tools available, expose only code_exec through Dyna. Keep the current value from get when editing another field." }
+                        "codemode_only": { "type": "boolean", "description": "Default false. Expose only code_exec through Dyna on native turns and supported CLI profiles; turns fail closed when no supported Linux session box is available. Keep the current value from get when editing another field." }
                     },
                     "required": ["name", "provider", "model"]
                 }

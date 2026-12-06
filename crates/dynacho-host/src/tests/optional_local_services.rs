@@ -90,6 +90,13 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
             .contains("compute_unavailable"),
         "unexpected jobs output: {job_res}"
     );
+    let js_res = call_jobs_tool(
+        &kernel,
+        "code_exec",
+        json!({ "code": "return 1;", "description": "js without transport", "language": "js" }),
+    )
+    .await;
+    assert_eq!((js_res["ok"].as_bool(), js_res["summary"].as_str()), (Some(false), Some("error [boxed_tools_unavailable]")));
     let status = call_jobs_tool(&kernel, "job", json!({ "action": "status" })).await;
     assert_eq!(status["ok"], true);
     let status_out = status["output"].as_str().unwrap_or_default();

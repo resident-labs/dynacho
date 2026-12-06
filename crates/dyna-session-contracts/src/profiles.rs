@@ -36,6 +36,8 @@ pub struct StageApiTurnReq {
     pub turn_id: String,
     pub binding: ApiProfileBinding,
     pub account_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_tool: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

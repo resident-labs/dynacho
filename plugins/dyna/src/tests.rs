@@ -121,6 +121,8 @@ struct FakeHost {
     list_session_calls: Mutex<usize>,
     timeline: Mutex<Vec<String>>,
     deliver_post_hook: Mutex<Option<DeliverPostHook>>,
+    codemode_admission_tool: Mutex<Option<String>>,
+    codemode_admission_calls: Mutex<Vec<Value>>,
 }
 
 #[derive(Default)]
@@ -974,6 +976,22 @@ impl Host for FakeHost {
 }
 
 impl FakeHost {
+    fn codemode_admission_intercept(&self, mut reply: Value) -> Value {
+        self.codemode_admission_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(reply.clone());
+        if let Some(tool) = self
+            .codemode_admission_tool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            reply["direct_tool"] = json!(tool);
+        }
+        reply
+    }
+
     fn intercept(&self, topic: &str, data: Value) -> Result<Value, HostError> {
         if topic == TOPIC_APPROVAL_CHECK {
             match &self.ops_submit {
@@ -1007,6 +1025,8 @@ impl FakeHost {
                 .unwrap_or("")
                 .to_owned();
             self.profiles_call(&method, data)
+        } else if topic == dyna_session_contracts::TOPIC_CODEMODE_ADMISSION {
+            Ok(self.codemode_admission_intercept(data))
         } else if topic == crate::manifest::TOPIC_WORKSPACE_PREPARE {
             self.workspace_prepares
                 .lock()

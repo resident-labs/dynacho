@@ -267,6 +267,12 @@ async fn dispatch<H: Host + ?Sized>(
     profile: &Profile,
     req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
+    if profile.codemode_only {
+        return Err(HostError::new(
+            "codemode_requires_staged_turn",
+            "Codemode-only profiles must run through a staged API turn.",
+        ));
+    }
     let target_service = completion_service(host, &profile.provider).await?;
     let config = ModelConfig {
         provider: profile.provider.clone(),
@@ -286,7 +292,9 @@ pub(crate) async fn forward_complete<H: Host + ?Sized>(
     mut req: CompleteReq,
     direct_tool: Option<&str>,
 ) -> Result<CompleteRes, HostError> {
-    let direct_tool = direct_tool.filter(|_| req.stream_session_id.is_some());
+    if let Some(tool) = direct_tool {
+        return forward_narrow_complete(host, target_service, req, tool).await;
+    }
     if let Some(session_id) = req.stream_session_id.as_ref()
         && !req.tools.is_empty()
     {
@@ -300,19 +308,59 @@ pub(crate) async fn forward_complete<H: Host + ?Sized>(
             .await?;
         req.tools = decode::<ToolDeclarations>(output)?.tools;
     }
-    if let Some(tool) = direct_tool {
-        req.tools.retain(|def| def.name == tool);
-        if req.tools.is_empty() {
+    call_json(host, target_service, "complete", &req).await
+}
+
+async fn forward_narrow_complete<H: Host + ?Sized>(
+    host: &H,
+    target_service: &str,
+    mut req: CompleteReq,
+    tool: &str,
+) -> Result<CompleteRes, HostError> {
+    let Some(session_id) = req.stream_session_id.as_ref() else {
+        if !req.tools.is_empty() {
             return Err(HostError::new(
-                "tool_unavailable",
-                "The admitted direct tool is no longer available.",
+                "tool_not_declared",
+                "A codemode-only completion without stream_session_id cannot declare tools.",
             ));
         }
+        let response: CompleteRes = call_json(host, target_service, "complete", &req).await?;
+        if !response.tool_calls.is_empty() {
+            return Err(HostError::new(
+                "tool_not_declared",
+                "The model requested a tool that was not declared for this turn.",
+            ));
+        }
+        return Ok(response);
+    };
+    let declarations = ToolDeclarations {
+        session_id: session_id.clone(),
+        tools: std::mem::take(&mut req.tools),
+        boxed_tool: None,
+    };
+    let output = host
+        .emit_intercept(TOPIC_TOOL_DECLARATIONS, encode(&declarations)?)
+        .await?;
+    let decoded: ToolDeclarations = decode(output)?;
+    if decoded.session_id != *session_id || decoded.boxed_tool.as_deref() != Some(tool) {
+        return Err(HostError::new(
+            "tool_unavailable",
+            "The admitted direct tool is not available as an enriched declaration for this session.",
+        ));
+    }
+    req.tools = decoded
+        .tools
+        .into_iter()
+        .filter(|def| def.name == tool)
+        .collect();
+    if req.tools.len() != 1 {
+        return Err(HostError::new(
+            "tool_unavailable",
+            "The admitted direct tool is not available as a single declaration.",
+        ));
     }
     let response: CompleteRes = call_json(host, target_service, "complete", &req).await?;
-    if let Some(tool) = direct_tool
-        && response.tool_calls.iter().any(|call| call.name != tool)
-    {
+    if response.tool_calls.iter().any(|call| call.name != tool) {
         return Err(HostError::new(
             "tool_not_declared",
             "The model requested a tool that was not declared for this turn.",

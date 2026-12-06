@@ -7,7 +7,7 @@ use dyna_accounts_contracts::{
 };
 use dyna_session_contracts::{
     GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
-    SessionTreeNode, TOPIC_CODEMODE_ADMISSION,
+    SessionTreeNode, TOPIC_CODEMODE_ADMISSION, TOPIC_TOOL_DECLARATIONS,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -40,6 +40,9 @@ struct FakeHost {
     storage_failure: Option<&'static str>,
     op_state: &'static str,
     codemode_tool: Option<&'static str>,
+    codemode_admission_session: Option<&'static str>,
+    tool_declarations_override: Mutex<Option<Value>>,
+    completion_tool_calls: Mutex<Vec<Value>>,
 }
 
 impl FakeHost {
@@ -71,6 +74,9 @@ impl FakeHost {
             storage_failure: None,
             op_state: "done",
             codemode_tool: None,
+            codemode_admission_session: None,
+            tool_declarations_override: Mutex::new(None),
+            completion_tool_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -160,9 +166,9 @@ impl FakeHost {
             })),
             (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (ACCOUNTS_SERVICE, LIST_MODELS) => self.list_models(input),
-            (TEST_POOL_SERVICE, "complete") => Ok(completion("from pool")),
+            (TEST_POOL_SERVICE, "complete") => Ok(self.completion("from pool")),
             (svc, "complete") if svc.starts_with("service.custom_") => {
-                Ok(completion(&format!("from {svc}")))
+                Ok(self.completion(&format!("from {svc}")))
             }
             (services::TOOLS, _) | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
@@ -273,13 +279,13 @@ impl FakeHost {
         };
         encode(&ListModelsRes { models })
     }
+    fn completion(&self, content: &str) -> Value {
+        let tool_calls = self.completion_tool_calls.lock().unwrap().clone();
+        json!({ "content": content, "tool_calls": tool_calls, "finish_reason": "stop" })
+    }
 }
 
 const SHELL: &str = "service.ui.shell";
-
-fn completion(content: &str) -> Value {
-    json!({ "content": content, "tool_calls": [], "finish_reason": "stop" })
-}
 
 impl Host for FakeHost {
     fn call<'a>(
@@ -306,11 +312,29 @@ impl Host for FakeHost {
             .unwrap()
             .push((topic.to_owned(), data.clone()));
         Box::pin(async move {
-            if topic == TOPIC_CODEMODE_ADMISSION
-                && let Some(tool) = self.codemode_tool
-            {
+            if topic == TOPIC_CODEMODE_ADMISSION {
                 let mut reply = data;
-                reply["direct_tool"] = json!(tool);
+                if let Some(session) = self.codemode_admission_session {
+                    reply["session_id"] = json!(session);
+                }
+                if let Some(tool) = self.codemode_tool {
+                    reply["direct_tool"] = json!(tool);
+                }
+                return Ok(reply);
+            }
+            if topic == TOPIC_TOOL_DECLARATIONS {
+                if let Some(override_reply) = self.tool_declarations_override.lock().unwrap().clone()
+                {
+                    return Ok(override_reply);
+                }
+                let mut reply = data;
+                if let Some(tool) = self.codemode_tool
+                    && reply["tools"]
+                        .as_array()
+                        .is_some_and(|tools| tools.iter().any(|t| t["name"] == tool))
+                {
+                    reply["boxed_tool"] = json!(tool);
+                }
                 return Ok(reply);
             }
             if topic != TOPIC_APPROVAL_CHECK || self.op_state.is_empty() {

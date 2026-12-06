@@ -220,8 +220,8 @@ fn thinking_field(editor: &Editor) -> UiNode {
     )
 }
 
-const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.";
-const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge; scripts call the other Dyna tools. Needs a Linux session box, otherwise the session keeps its normal tools.";
+const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a supported Linux session box; turns fail closed when none is available.";
+const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge; scripts call the other Dyna tools. Needs a supported Linux session box; turns fail closed when none is available.";
 
 fn codemode_only_field(editor: &Editor, support: CodemodeSupport) -> UiNode {
     let g = editor.generation;
