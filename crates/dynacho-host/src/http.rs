@@ -200,11 +200,7 @@ where
 }
 
 fn build_box_router(host: &DynachoHost) -> Router {
-    let git = crate::git_http::build_git_router(Arc::clone(&host.owner));
-    match &host.boxed_mcp {
-        Some(boxed_mcp) => git.merge(boxed_mcp.clone()),
-        None => git,
-    }
+    host.boxed_mcp.clone().unwrap_or_default()
 }
 
 async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {

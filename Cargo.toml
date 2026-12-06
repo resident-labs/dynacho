@@ -14,8 +14,6 @@ members = [
     "crates/sandbox-file-page",
     "plugins/dyna",
     "plugins/dyna/context",
-    "plugins/dyna/github",
-    "plugins/dyna/github/core",
     "plugins/dyna/goals",
     "plugins/dyna/jobs",
     "plugins/dyna/ops",
@@ -69,7 +67,6 @@ agent-cli-host = { path = "crates/agent-cli-host" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
-dyna-github-core = { path = "plugins/dyna/github/core" }
 dyna-handoff = { path = "crates/dyna-handoff" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-session-contracts = { path = "crates/dyna-session-contracts" }

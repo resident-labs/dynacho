@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::GITHUB_SERVICE;
+use crate::manifest::ROOMS_SERVICE;
 
 pub(crate) const REPO_PATTERN_PROBLEM: &str =
     "Use owner/name with letters, digits, dots, underscores or hyphens.";
@@ -46,9 +46,24 @@ struct UnregisterRepoReq<'a> {
     room_id: &'a str,
 }
 
+fn valid_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    valid_repo_part(owner) && valid_repo_part(name)
+}
+
+fn valid_repo_part(part: &str) -> bool {
+    if part.is_empty() || part == "." || part == ".." {
+        return false;
+    }
+    part.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub(crate) fn parse_repo(raw: &str) -> Result<String, &'static str> {
     let repo = raw.trim();
-    if !dyna_github_core::valid_repo(repo) {
+    if !valid_repo(repo) {
         return Err(REPO_PATTERN_PROBLEM);
     }
     Ok(repo.to_owned())
@@ -59,7 +74,7 @@ pub(crate) async fn list<H: Host + ?Sized>(
     room_id: &str,
 ) -> Result<Vec<RoomRepo>, HostError> {
     let req = ListReposReq { room_id };
-    let res: ListReposRes = call_json(host, GITHUB_SERVICE, "list_repos", &req).await?;
+    let res: ListReposRes = call_json(host, ROOMS_SERVICE, "list_repos", &req).await?;
     Ok(res.repos)
 }
 
@@ -74,7 +89,7 @@ pub(crate) async fn register<H: Host + ?Sized>(
         room_id,
         pr_events,
     };
-    call_json::<_, _, Value>(host, GITHUB_SERVICE, "register_repo", &req).await?;
+    call_json::<_, _, Value>(host, ROOMS_SERVICE, "register_repo", &req).await?;
     Ok(())
 }
 
@@ -89,7 +104,7 @@ pub(crate) async fn set_pr_events<H: Host + ?Sized>(
         room_id,
         pr_events,
     };
-    call_json::<_, _, Value>(host, GITHUB_SERVICE, "set_repo_pr_events", &req).await?;
+    call_json::<_, _, Value>(host, ROOMS_SERVICE, "set_repo_pr_events", &req).await?;
     Ok(())
 }
 
@@ -99,6 +114,6 @@ pub(crate) async fn unregister<H: Host + ?Sized>(
     repo: &str,
 ) -> Result<(), HostError> {
     let req = UnregisterRepoReq { repo, room_id };
-    call_json::<_, _, Value>(host, GITHUB_SERVICE, "unregister_repo", &req).await?;
+    call_json::<_, _, Value>(host, ROOMS_SERVICE, "unregister_repo", &req).await?;
     Ok(())
 }

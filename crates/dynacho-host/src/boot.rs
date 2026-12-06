@@ -9,7 +9,6 @@ use dyna_acp_providers::{DynaAgentCliNativePlugin, VendorBinaryOverrides, defaul
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
-use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
 use dyna_marketplace::DynaMarketplacePlugin;
@@ -63,7 +62,6 @@ const REPLACED_NACHO_PLUGINS: [&str; 18] = [
     "nacho.host.browser-auth",
     "nacho.compute.local",
 ];
-const STRIPPED_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 static EPHEMERAL_FILES_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -100,7 +98,6 @@ struct BootOpts<'a> {
     safe_mode: bool,
     plugins: &'a PluginsConfig,
     git_bind: Option<std::net::SocketAddr>,
-    git_base_url: Option<&'a str>,
 }
 
 impl DynachoHost {
@@ -112,7 +109,6 @@ impl DynachoHost {
             safe_mode: config.safe_mode,
             plugins: &config.plugins,
             git_bind: config.git_bind,
-            git_base_url: config.git_base_url.as_deref(),
         })
         .await
     }
@@ -127,7 +123,6 @@ impl DynachoHost {
             safe_mode,
             plugins,
             git_bind: None,
-            git_base_url: None,
         })
         .await
     }
@@ -143,7 +138,6 @@ impl DynachoHost {
             safe_mode: false,
             plugins,
             git_bind: None,
-            git_base_url: None,
         })
         .await
     }
@@ -155,21 +149,11 @@ impl DynachoHost {
             safe_mode,
             plugins,
             git_bind,
-            ..
         } = opts;
         let (kernel, rpc) =
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
         for plugin_id in REPLACED_NACHO_PLUGINS {
             kernel.unload(plugin_id).await?;
-        }
-        for plugin_id in STRIPPED_NACHO_TOOL_PLUGINS {
-            kernel
-                .call_service(
-                    "service.tools",
-                    "unregister_plugin",
-                    Payload::json(&json!({ "plugin_id": plugin_id }))?,
-                )
-                .await?;
         }
         let mut mounted_ids = Vec::new();
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
@@ -254,7 +238,7 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    mount_stage_4_coordination(kernel, plugins, opts.git_base_url, mounted_ids).await?;
+    mount_stage_4_coordination(kernel, plugins, mounted_ids).await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
     register(
@@ -535,7 +519,6 @@ async fn build_agent_cli(
 async fn mount_stage_4_coordination(
     kernel: &Kernel,
     plugins: &PluginsConfig,
-    git_base_url: Option<&str>,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
     register(
@@ -552,22 +535,7 @@ async fn mount_stage_4_coordination(
     for plugin in [
         Arc::new(DynaJobsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaOpsNativePlugin::new()),
-    ] {
-        register(kernel, plugin, Payload::empty(), mounted).await?;
-    }
-    let github_payload = match git_base_url {
-        Some(url) => json_payload(&json!({ "git_base_url": url }))?,
-        None => Payload::empty(),
-    };
-    register(
-        kernel,
-        Arc::new(DynaGithubNativePlugin::new()),
-        github_payload,
-        mounted,
-    )
-    .await?;
-    for plugin in [
-        Arc::new(DynaSubscriptionsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(DynaSubscriptionsNativePlugin::new()),
         Arc::new(DynaWorkflowsNativePlugin::new()),
         Arc::new(DynaGoalsNativePlugin::new()),
     ] {

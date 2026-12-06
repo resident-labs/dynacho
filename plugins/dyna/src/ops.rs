@@ -96,6 +96,7 @@ async fn write_room<H: Host + ?Sized>(
             .filter(|f| !f.is_empty())
             .map_or_else(|| Some(room_id.to_owned()), |f| Some(f.to_owned())),
         runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
+        repos: Vec::new(),
         paused: false,
         approval_required: req.approval_required,
         created_at_ms: now,

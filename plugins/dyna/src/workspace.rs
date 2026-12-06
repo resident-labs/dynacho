@@ -3,12 +3,13 @@ use sandbox_binding::{
     LookupError, METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes, bound_runtime_id,
     bound_service, registered_runtime_service,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::TOPIC_WORKSPACE_PREPARE;
+use crate::room_settings::valid_repo;
 use crate::store;
 
 pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
@@ -54,10 +55,12 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
         }
     }
     let session_name = session_name_in_room(host, room_id, session_id).await;
+    let repos = room_repos(host, room_id).await;
     let payload = json!({
         "session_id": session_id,
         "room_id": room_id,
         "session_name": session_name,
+        "repos": repos,
     });
     let _ = host
         .emit_intercept(TOPIC_WORKSPACE_PREPARE, payload)
@@ -66,6 +69,63 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     rt.value.prepared_box = Some(box_key);
     rt.save(host).await?;
     Ok(box_id.is_some())
+}
+
+pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
+    host: &H,
+    mut input: Value,
+) -> Result<Value, HostError> {
+    let Some(session_id) = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(input);
+    };
+    let Ok(Some(room_id)) = store::get_session_room(host, session_id).await else {
+        return Ok(input);
+    };
+    let repos = room_repos(host, &room_id).await;
+    if repos.is_empty() {
+        return Ok(input);
+    }
+    let Ok(Some(_)) = bound_service(
+        |svc, method, input| host.call(svc, method, input),
+        session_id,
+    )
+    .await
+    else {
+        return Ok(input);
+    };
+    let paths: Vec<String> = repos.iter().map(|r| format!("/workspace/{r}")).collect();
+    let content = format!(
+        "Room repositories (checked out under /workspace/<owner>/<repo>): {}",
+        paths.join(", ")
+    );
+    if let Some(sections) = input.get_mut("sections").and_then(Value::as_array_mut) {
+        sections.push(json!({
+            "id": "dyna.rooms.repos",
+            "title": "Room repositories",
+            "content": content,
+        }));
+    }
+    Ok(input)
+}
+
+async fn room_repos<H: Host + ?Sized>(host: &H, room_id: &str) -> Vec<String> {
+    store::get_meta(host, room_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|meta| {
+            meta.repos
+                .into_iter()
+                .filter(|r| valid_repo(&r.repo))
+                .map(|r| r.repo)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(

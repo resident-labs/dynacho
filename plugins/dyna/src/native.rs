@@ -140,6 +140,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, 0)?;
+            let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, 0)?;
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
             let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
@@ -278,39 +279,57 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
-            if topic == TOPIC_ACP_TOOL_ADMISSION {
-                let mut admission: AcpToolAdmission = data.parse_json()?;
-                admission.selection = crate::acp_admission::read(&state, &host, &admission)
-                    .await
-                    .map_err(kernel_error)?;
-                return Ok(InterceptOutcome::Halt(Payload::json(&admission)?));
-            }
-            if topic == TOPIC_JOB_WAIT {
-                let mut event: JobWait = data.parse_json()?;
-                event.waiting = crate::job_wait::on_wait(&state, &host, &event)
-                    .await
-                    .map_err(kernel_error)?;
-                return Ok(InterceptOutcome::Halt(Payload::json(&event)?));
-            }
-            if topic == topics::AGENT_PRE_TURN {
-                let mut payload: PreTurnPayload = data.parse_json()?;
-                if crate::closed_turn::is_closed_room_session(&host, &payload.session_id).await {
-                    payload.abort_reason = Some("session closed".to_owned());
-                    return Ok(InterceptOutcome::Halt(Payload::json(&payload)?));
-                }
-                return Ok(InterceptOutcome::Pass(data));
-            }
-            if topic != topics::AGENT_PRE_MODEL {
-                return Ok(InterceptOutcome::Pass(data));
-            }
-            let Ok(payload) = data.parse_json::<PreModelPayload>() else {
-                return Ok(InterceptOutcome::Pass(data));
-            };
-            match pre_model::on_pre_model_local(&state, &host, payload).await {
-                Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
-                Err(_) => Ok(InterceptOutcome::Pass(data)),
-            }
+            dispatch_mounted_intercept(&state, &host, topic, data).await
         })
+    }
+}
+
+async fn dispatch_mounted_intercept(
+    state: &RoomsState,
+    host: &ContextHost,
+    topic: &str,
+    data: Payload,
+) -> Result<InterceptOutcome, KernelError> {
+    if topic == TOPIC_ACP_TOOL_ADMISSION {
+        let mut admission: AcpToolAdmission = data.parse_json()?;
+        admission.selection = crate::acp_admission::read(state, host, &admission)
+            .await
+            .map_err(kernel_error)?;
+        return Ok(InterceptOutcome::Halt(Payload::json(&admission)?));
+    }
+    if topic == TOPIC_JOB_WAIT {
+        let mut event: JobWait = data.parse_json()?;
+        event.waiting = crate::job_wait::on_wait(state, host, &event)
+            .await
+            .map_err(kernel_error)?;
+        return Ok(InterceptOutcome::Halt(Payload::json(&event)?));
+    }
+    if topic == topics::AGENT_PRE_TURN {
+        let mut payload: PreTurnPayload = data.parse_json()?;
+        if crate::closed_turn::is_closed_room_session(host, &payload.session_id).await {
+            payload.abort_reason = Some("session closed".to_owned());
+            return Ok(InterceptOutcome::Halt(Payload::json(&payload)?));
+        }
+        return Ok(InterceptOutcome::Pass(data));
+    }
+    if topic == topics::AGENT_SYSTEM_PROMPT {
+        let Ok(value) = data.parse_json::<Value>() else {
+            return Ok(InterceptOutcome::Pass(data));
+        };
+        return match crate::workspace::on_system_prompt(host, value).await {
+            Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
+            Err(_) => Ok(InterceptOutcome::Pass(data)),
+        };
+    }
+    if topic != topics::AGENT_PRE_MODEL {
+        return Ok(InterceptOutcome::Pass(data));
+    }
+    let Ok(payload) = data.parse_json::<PreModelPayload>() else {
+        return Ok(InterceptOutcome::Pass(data));
+    };
+    match pre_model::on_pre_model_local(state, host, payload).await {
+        Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
+        Err(_) => Ok(InterceptOutcome::Pass(data)),
     }
 }
 

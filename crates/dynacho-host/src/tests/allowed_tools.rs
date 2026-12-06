@@ -23,9 +23,19 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "post",
     "session",
     "history",
-    "pr",
-    "issue",
-    "github",
+    "github_whoami",
+    "github_create_repo",
+    "github_create_branch",
+    "github_get_file",
+    "github_put_file",
+    "github_commit_files",
+    "github_create_pr",
+    "github_list_prs",
+    "github_read_pr",
+    "github_merge_pr",
+    "github_create_issue",
+    "github_list_issues",
+    "github_comment_issue",
     "op",
     "profile",
     "skill",
@@ -232,7 +242,7 @@ async fn room_session_exposes_exactly_the_dyna_tool_set() {
             .active_services
             .iter()
             .any(|service| service == services::GITHUB),
-        "Dyna's GitHub tools still need the stock GitHub service"
+        "upstream nacho.github service should be active"
     );
     assert_tools_allowed("local room session", &names);
     assert_eq!(

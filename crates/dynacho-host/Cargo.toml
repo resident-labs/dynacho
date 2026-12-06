@@ -23,8 +23,6 @@ dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
 dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native"] }
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
-dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
-dyna-github-core = { workspace = true }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
 dyna-marketplace = { path = "../../plugins/ui/marketplace", features = ["native"] }

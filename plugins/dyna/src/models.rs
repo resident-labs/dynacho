@@ -25,6 +25,13 @@ pub(crate) fn box_runtime<'a>(remote_runtime: Option<&'a str>, host_name: &str) 
     remote_runtime.map(str::trim).filter(|r| !r.is_empty())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoomRepo {
+    pub repo: String,
+    #[serde(default)]
+    pub pr_events: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RoomMeta {
     pub id: RoomId,
@@ -34,6 +41,8 @@ pub(crate) struct RoomMeta {
     pub folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RoomRepo>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]

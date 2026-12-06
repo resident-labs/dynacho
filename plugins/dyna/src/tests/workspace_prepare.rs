@@ -152,3 +152,51 @@ async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error(
         .unwrap();
     assert!(feed.iter().any(|ev| ev.post.text.contains("clone boom")));
 }
+
+#[tokio::test]
+async fn workspace_prepare_and_system_prompt_read_room_repos() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    owner_call(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
+    )
+    .await
+    .unwrap();
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 1").await;
+    assert_eq!(
+        host.workspace_prepares.lock().unwrap()[0]["repos"],
+        json!(["resident-labs/dynacho"])
+    );
+
+    let prompt = crate::workspace::on_system_prompt(
+        &host,
+        json!({ "session_id": root_id, "sections": [] }),
+    )
+    .await
+    .unwrap();
+    let sections = prompt["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["id"], "dyna.rooms.repos");
+    assert!(
+        sections[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("/workspace/resident-labs/dynacho")
+    );
+}

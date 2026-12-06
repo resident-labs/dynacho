@@ -1,12 +1,12 @@
 pub(crate) use dyna_room::api::SetPausedReq;
 use dyna_room::types::SessionState;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_ROOM_PAUSED;
-use crate::models::RoomMeta;
+use crate::models::{RoomMeta, RoomRepo};
 use crate::ops;
 use crate::redraw;
 use crate::store::{self, NS_META, room_key};
@@ -137,4 +137,192 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
     .await;
     redraw::emit_ui_updated(host, "session_runtime_changed").await;
     Ok(updated)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RegisterRepoReq {
+    pub room_id: String,
+    pub repo: String,
+    #[serde(default)]
+    pub pr_events: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SetRepoPrEventsReq {
+    pub room_id: String,
+    pub repo: String,
+    pub pr_events: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UnregisterRepoReq {
+    pub room_id: String,
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct ListReposReq {
+    #[serde(default)]
+    pub room_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoomRepoInfo {
+    pub repo: String,
+    pub room_id: String,
+    pub pr_events: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ListReposRes {
+    pub repos: Vec<RoomRepoInfo>,
+}
+
+pub(crate) fn valid_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    valid_repo_part(owner) && valid_repo_part(name)
+}
+
+fn valid_repo_part(part: &str) -> bool {
+    if part.is_empty() || part == "." || part == ".." {
+        return false;
+    }
+    part.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub(crate) async fn register_repo<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: RegisterRepoReq,
+) -> Result<RoomMeta, HostError> {
+    if !valid_repo(&req.repo) {
+        return Err(HostError::new("invalid", "repo must be owner/name"));
+    }
+    if req.room_id.trim().is_empty() {
+        return Err(HostError::new("invalid", "room_id is required"));
+    }
+    let (meta, changed) = {
+        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+        let mut meta = ops::get_room(host, &req.room_id).await?;
+        let changed = upsert_room_repo(&mut meta.repos, req.repo, req.pr_events);
+        if changed {
+            store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
+        }
+        (meta, changed)
+    };
+    if changed {
+        redraw::emit_ui_updated(host, "room_updated").await;
+    }
+    Ok(meta)
+}
+
+fn upsert_room_repo(repos: &mut Vec<RoomRepo>, repo: String, pr_events: Option<bool>) -> bool {
+    if let Some(existing) = repos.iter_mut().find(|r| r.repo.eq_ignore_ascii_case(&repo)) {
+        let Some(next) = pr_events else {
+            return false;
+        };
+        if existing.pr_events == next {
+            return false;
+        }
+        existing.pr_events = next;
+        return true;
+    }
+    repos.push(RoomRepo {
+        repo,
+        pr_events: pr_events.unwrap_or(false),
+    });
+    repos.sort_by(|a, b| a.repo.cmp(&b.repo));
+    true
+}
+
+pub(crate) async fn set_repo_pr_events<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SetRepoPrEventsReq,
+) -> Result<RoomMeta, HostError> {
+    if !valid_repo(&req.repo) {
+        return Err(HostError::new("invalid", "repo must be owner/name"));
+    }
+    if req.room_id.trim().is_empty() {
+        return Err(HostError::new("invalid", "room_id is required"));
+    }
+    let (meta, changed) = {
+        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+        let mut meta = ops::get_room(host, &req.room_id).await?;
+        let Some(existing) = meta
+            .repos
+            .iter_mut()
+            .find(|r| r.repo.eq_ignore_ascii_case(&req.repo))
+        else {
+            return Err(HostError::new("not_found", "repository is not registered"));
+        };
+        let changed = existing.pr_events != req.pr_events;
+        if changed {
+            existing.pr_events = req.pr_events;
+            store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
+        }
+        (meta, changed)
+    };
+    if changed {
+        redraw::emit_ui_updated(host, "room_updated").await;
+    }
+    Ok(meta)
+}
+
+pub(crate) async fn unregister_repo<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: UnregisterRepoReq,
+) -> Result<RoomMeta, HostError> {
+    if req.room_id.trim().is_empty() {
+        return Err(HostError::new("invalid", "room_id is required"));
+    }
+    let (meta, changed) = {
+        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+        let mut meta = ops::get_room(host, &req.room_id).await?;
+        let before = meta.repos.len();
+        meta.repos
+            .retain(|r| !r.repo.eq_ignore_ascii_case(&req.repo));
+        let changed = meta.repos.len() != before;
+        if changed {
+            store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
+        }
+        (meta, changed)
+    };
+    if changed {
+        redraw::emit_ui_updated(host, "room_updated").await;
+    }
+    Ok(meta)
+}
+
+pub(crate) async fn list_repos<H: Host + ?Sized>(
+    host: &H,
+    req: ListReposReq,
+) -> Result<ListReposRes, HostError> {
+    let mut repos = Vec::new();
+    let room_id = req.room_id.trim();
+    if room_id.is_empty() {
+        for id in store::get_room_ids(host).await? {
+            if let Some(meta) = store::get_meta(host, &id).await? {
+                extend_repo_info(&mut repos, &meta);
+            }
+        }
+    } else {
+        let meta = ops::get_room(host, room_id).await?;
+        extend_repo_info(&mut repos, &meta);
+    }
+    Ok(ListReposRes { repos })
+}
+
+fn extend_repo_info(out: &mut Vec<RoomRepoInfo>, meta: &RoomMeta) {
+    for entry in &meta.repos {
+        out.push(RoomRepoInfo {
+            repo: entry.repo.clone(),
+            room_id: meta.id.clone(),
+            pr_events: entry.pr_events,
+        });
+    }
 }

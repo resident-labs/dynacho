@@ -35,7 +35,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.rooms",
     "dyna.jobs",
     "dyna.ops",
-    "dyna.github",
     "dyna.subscriptions",
     "dyna.workflows",
     "dyna.goals",
@@ -307,8 +306,8 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(
-        !names.iter().any(|name| name.starts_with("github_")),
-        "stock nacho.github tools should be stripped: {names:?}"
+        names.iter().any(|name| name.starts_with("github_")),
+        "upstream nacho.github tools should be registered: {names:?}"
     );
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));

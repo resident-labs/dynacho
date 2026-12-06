@@ -24,8 +24,8 @@ fn dispatch_action(host: &FakeHost, action_id: &str, payload: Value) -> UiAction
     decode(block_on(api::dispatch(host, meta, action_req(action_id, payload))).unwrap()).unwrap()
 }
 
-fn github_calls(host: &FakeHost, method: &str) -> Vec<Value> {
-    let expected = format!("{}.{method}", crate::manifest::GITHUB_SERVICE);
+fn room_repo_calls(host: &FakeHost, method: &str) -> Vec<Value> {
+    let expected = format!("{ROOMS_SERVICE}.{method}");
     host.owner_calls
         .lock()
         .unwrap()
@@ -65,7 +65,7 @@ fn open_room_shows_empty_repositories_state_and_add_control() {
 }
 
 #[test]
-fn adding_and_toggling_repositories_calls_github_service() {
+fn adding_and_toggling_repositories_calls_rooms_service() {
     let host = FakeHost::default();
     open_room(&host, "r1");
     host.events.lock().unwrap().clear();
@@ -79,7 +79,7 @@ fn adding_and_toggling_repositories_calls_github_service() {
         }),
     );
     assert_eq!(
-        github_calls(&host, "register_repo"),
+        room_repo_calls(&host, "register_repo"),
         vec![json!({ "room_id": "r1", "repo": "resident-labs/dynacho" })]
     );
     assert!(host.events.lock().unwrap().is_empty());
@@ -102,7 +102,7 @@ fn adding_and_toggling_repositories_calls_github_service() {
         }),
     );
     assert_eq!(
-        github_calls(&host, "set_repo_pr_events"),
+        room_repo_calls(&host, "set_repo_pr_events"),
         vec![json!({
             "room_id": "r1",
             "repo": "resident-labs/dynacho",
@@ -130,7 +130,7 @@ fn removing_repository_clears_list_and_stale_toggle_fails() {
         json!({ "room_id": "r1", "repo": "resident-labs/dynacho" }),
     );
     assert_eq!(
-        github_calls(&host, "unregister_repo"),
+        room_repo_calls(&host, "unregister_repo"),
         vec![json!({ "room_id": "r1", "repo": "resident-labs/dynacho" })]
     );
     let tree = settings(&host);
@@ -160,7 +160,7 @@ fn add_requires_explicit_room_id_without_text_or_selection_fallback() {
         json!({ "text": "resident-labs/nacho", "value": "resident-labs/nacho" }),
     );
     assert!(!res.ok);
-    assert!(github_calls(&host, "register_repo").is_empty());
+    assert!(room_repo_calls(&host, "register_repo").is_empty());
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn invalid_repo_and_service_failures_render_danger_states() {
         json!({ "room_id": "r1", "fields": { "dyna.ui.settings.room-repo.r1.0": "bad-repo" } }),
     );
     assert!(!res.ok);
-    assert!(github_calls(&host, "register_repo").is_empty());
+    assert!(room_repo_calls(&host, "register_repo").is_empty());
     let tree = settings(&host);
     assert_eq!(
         find(&tree, "value", crate::repos::REPO_PATTERN_PROBLEM).unwrap()["tone"],

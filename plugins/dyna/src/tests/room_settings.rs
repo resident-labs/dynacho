@@ -216,3 +216,85 @@ async fn paused_room_or_session_does_not_claim_steers_at_pre_model() {
         .unwrap();
     assert!(step3.messages.iter().any(|m| m.visible && m.content.contains("hold on")));
 }
+
+#[tokio::test]
+async fn room_repos_roundtrip_and_validate_owner_name() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+
+    let bad = owner_call(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "room_id": room_id, "repo": "not-a-repo" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+
+    owner_call(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
+    )
+    .await
+    .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["repos"],
+        json!([{
+            "repo": "resident-labs/dynacho",
+            "room_id": room_id,
+            "pr_events": false,
+        }])
+    );
+
+    owner_call(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({
+            "room_id": room_id,
+            "repo": "resident-labs/dynacho",
+            "pr_events": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(listed["repos"][0]["pr_events"], true);
+
+    owner_call(
+        &state,
+        &host,
+        "unregister_repo",
+        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
+    )
+    .await
+    .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(listed["repos"], json!([]));
+
+    let missing = owner_call(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({
+            "room_id": room_id,
+            "repo": "resident-labs/dynacho",
+            "pr_events": false,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "not_found");
+}

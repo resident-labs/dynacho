@@ -46,8 +46,6 @@ pub struct HostSection {
     #[serde(default)]
     pub git_bind: Option<String>,
     #[serde(default)]
-    pub git_base_url: Option<String>,
-    #[serde(default)]
     pub data_dir: Option<PathBuf>,
     #[serde(default)]
     pub plugins_dir: Option<PathBuf>,
@@ -136,7 +134,6 @@ pub struct ResolvedConfig {
     pub bind_addr: SocketAddr,
     pub connect_port: Option<u16>,
     pub git_bind: Option<SocketAddr>,
-    pub git_base_url: Option<String>,
     pub data_dir: PathBuf,
     pub nacho_db_path: PathBuf,
     pub model_pool_db_path: PathBuf,
@@ -260,11 +257,6 @@ impl ResolvedConfig {
             .or(file.host.connect_port)
             .filter(|&port| port > 0);
         let git_bind = parse_optional_bind(file.host.git_bind.as_deref())?;
-        let git_base_url = file
-            .host
-            .git_base_url
-            .as_deref()
-            .and_then(non_empty_trimmed);
         let mut plugins = file.plugins;
         apply_connect_defaults(
             &mut plugins.connect,
@@ -277,7 +269,6 @@ impl ResolvedConfig {
             bind_addr,
             connect_port,
             git_bind,
-            git_base_url,
             data_dir,
             nacho_db_path,
             model_pool_db_path,
