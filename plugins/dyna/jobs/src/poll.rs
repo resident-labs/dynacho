@@ -457,16 +457,14 @@ async fn poll_boxed(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if let Some(record) = read_terminal(host, &job.id).await? {
         return settle_stream_terminal(host, &job.id, &record).await;
     }
-    if let Some(terminal) = host.boxed_runs().terminal(&job.session_id, &job.id) {
-        let snapshot = host
-            .boxed_runs()
-            .tail_snapshot(&job.session_id, &job.id, RESULT_TAIL);
-        let record = build_persisted_terminal(snapshot, terminal);
-        return settle_stream_terminal(host, &job.id, &record).await;
-    }
-    if host.boxed_runs().is_active(&job.session_id, &job.id) {
+    if let Some(handle) = host.boxed_runs().get(&job.session_id, &job.id) {
+        if let Some(terminal) = handle.terminal() {
+            let record =
+                build_persisted_terminal(Some(handle.tail_snapshot(RESULT_TAIL)), terminal);
+            return settle_stream_terminal(host, &job.id, &record).await;
+        }
         if job.state == JobState::Stopping {
-            host.boxed_runs().revoke(&job.session_id, &job.id);
+            handle.cancel();
         }
         return Ok(());
     }

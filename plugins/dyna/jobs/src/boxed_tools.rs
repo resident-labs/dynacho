@@ -2,7 +2,6 @@ mod dispatch;
 mod pump;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -179,7 +178,6 @@ pub(crate) struct RunHandle {
     _cancel_rx: watch::Receiver<bool>,
     done_tx: watch::Sender<Option<TerminalOutcome>>,
     _done_rx: watch::Receiver<Option<TerminalOutcome>>,
-    active: AtomicBool,
     output: Mutex<StreamOutput>,
 }
 
@@ -192,12 +190,11 @@ impl RunHandle {
             _cancel_rx: cancel_rx,
             done_tx,
             _done_rx: done_rx,
-            active: AtomicBool::new(true),
             output: Mutex::new(StreamOutput::default()),
         }
     }
 
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.cancel_tx.send_replace(true);
     }
 
@@ -220,7 +217,6 @@ impl RunHandle {
     }
 
     pub(crate) fn finish(&self, outcome: TerminalOutcome) {
-        self.active.store(false, Ordering::SeqCst);
         self.done_tx.send_replace(Some(outcome));
     }
 
@@ -268,21 +264,12 @@ impl BoxedRuns {
         handle
     }
 
-    fn get(&self, session_id: &str, run_id: &str) -> Option<Arc<RunHandle>> {
+    pub(crate) fn get(&self, session_id: &str, run_id: &str) -> Option<Arc<RunHandle>> {
         self.0
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .get(&(session_id.to_owned(), run_id.to_owned()))
             .cloned()
-    }
-
-    pub(crate) fn is_active(&self, session_id: &str, run_id: &str) -> bool {
-        self.get(session_id, run_id)
-            .is_some_and(|handle| handle.active.load(Ordering::SeqCst))
-    }
-
-    pub(crate) fn terminal(&self, session_id: &str, run_id: &str) -> Option<StreamTerminal> {
-        self.get(session_id, run_id)?.terminal()
     }
 
     pub(crate) fn revoke(&self, session_id: &str, run_id: &str) -> bool {
