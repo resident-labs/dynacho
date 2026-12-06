@@ -386,43 +386,25 @@ async fn boot_prunes_stale_dyna_github_tools_ext_rows() {
     let resolved = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
     let first = DynachoHost::boot(&resolved).await.unwrap();
     for tool_name in ["github", "issue", "pr"] {
-        first
-            .kernel
-            .call_service(
-                "service.storage",
-                "kv_put",
-                Payload::json(&json!({
-                    "namespace": "tools_ext",
-                    "key": format!("dyna.github::{tool_name}"),
-                    "value": {
-                        "plugin_id": "dyna.github",
-                        "service": "service.dyna_github",
-                        "def": {
-                            "name": tool_name,
-                            "description": "legacy github tool",
-                            "parameters": { "type": "object" }
-                        }
-                    }
-                }))
-                .unwrap(),
-            )
-            .await
-            .unwrap();
+        let req = Payload::json(&json!({
+            "namespace": "tools_ext",
+            "key": format!("dyna.github::{tool_name}"),
+            "value": {
+                "plugin_id": "dyna.github",
+                "service": "service.dyna_github",
+                "def": { "name": tool_name, "description": "legacy github tool", "parameters": { "type": "object" } }
+            }
+        }))
+        .unwrap();
+        first.kernel.call_service("service.storage", "kv_put", req).await.unwrap();
     }
     first.shutdown().await;
 
     let rebooted = DynachoHost::boot(&resolved).await.unwrap();
+    let kv_req = Payload::json(&json!({ "namespace": "tools_ext", "prefix": "dyna.github::" })).unwrap();
     let listed: Value = rebooted
         .kernel
-        .call_service(
-            "service.storage",
-            "kv_list",
-            Payload::json(&json!({
-                "namespace": "tools_ext",
-                "prefix": "dyna.github::"
-            }))
-            .unwrap(),
-        )
+        .call_service("service.storage", "kv_list", kv_req)
         .await
         .unwrap()
         .parse_json()
@@ -432,13 +414,14 @@ async fn boot_prunes_stale_dyna_github_tools_ext_rows() {
         "stale dyna.github tools_ext rows must be deleted at boot: {listed:?}"
     );
     for parent_call_id in [None, Some("call-1")] {
-        let list_req = ListToolsReq {
+        let list_req = Payload::json(&ListToolsReq {
             session_id: Some("s1".to_owned()),
             parent_call_id: parent_call_id.map(str::to_owned),
-        };
+        })
+        .unwrap();
         let defs: Value = rebooted
             .kernel
-            .call_service("service.tools", "list_defs", Payload::json(&list_req).unwrap())
+            .call_service("service.tools", "list_defs", list_req)
             .await
             .unwrap()
             .parse_json()
@@ -448,12 +431,9 @@ async fn boot_prunes_stale_dyna_github_tools_ext_rows() {
             .unwrap()
             .iter()
             .filter_map(|t| t["name"].as_str())
-            .filter(|name| matches!(*name, "github" | "issue" | "pr") || name.starts_with("github_"))
+            .filter(|n| matches!(*n, "github" | "issue" | "pr") || n.starts_with("github_"))
             .collect();
-        assert!(
-            bad.is_empty(),
-            "stale dyna.github tools must be absent (parent_call_id={parent_call_id:?}): {bad:?}"
-        );
+        assert!(bad.is_empty(), "stale dyna.github tools must be absent (parent_call_id={parent_call_id:?}): {bad:?}");
     }
     rebooted.shutdown().await;
 }
