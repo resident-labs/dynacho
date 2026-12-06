@@ -214,7 +214,7 @@ async fn post_background_handoff_subcalls_fold_in_quiet_run_and_persist_across_r
     else {
         unreachable!();
     };
-    assert_eq!(title, "3 events · hostexec · hostexec done (op_7)");
+    assert_eq!(title, "3 events · hostexec · done (op_7)");
     assert_eq!(icon.as_deref(), Some("info"));
     assert_eq!(*tone, UiTone::Muted);
     assert_eq!(children.len(), 3);
@@ -328,4 +328,28 @@ async fn malformed_boxed_subcall_payloads_are_skipped_and_room_feed_is_unaffecte
     let feed_raw = serde_json::to_string(&feed_val).unwrap();
     assert!(!feed_raw.contains("valid-subcall"));
     assert!(!feed_raw.contains("forged-"));
+}
+
+#[tokio::test]
+async fn subcall_summary_strips_tool_prefix_truncates_at_96_chars_and_uses_11px_mono_centered() {
+    let host = FakeHost::default();
+    let (_, sid) = setup_lead(&host).await;
+    let long_summary = format!("prefix {}", "a".repeat(120));
+    *host.session_events.lock().unwrap() = vec![
+        ok_subcall(1, &sid, "hostexec", "hostexec done (op_01M96HEALTH)", 34),
+        ok_subcall(2, &sid, "read_file", &long_summary, 9),
+    ];
+
+    let (surface, raw) = render_session(&host).await;
+    let mut texts = Vec::new();
+    collect_rich_texts(&surface.root, &mut texts);
+    assert!(texts.contains(&("hostexec", UiTone::Default, true)));
+    assert!(texts.contains(&("done (op_01M96HEALTH)", UiTone::Muted, false)));
+    assert!(!raw.contains("hostexec done (op_01M96HEALTH)"));
+
+    let expected_truncated = format!("prefix {}…", "a".repeat(88));
+    assert_eq!(expected_truncated.chars().count(), 96);
+    assert!(texts.contains(&(expected_truncated.as_str(), UiTone::Muted, false)));
+    assert!(raw.contains("\"size_px\":11"));
+    assert!(raw.contains("\"align\":\"center\""));
 }
