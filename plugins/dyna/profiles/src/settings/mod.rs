@@ -5,7 +5,7 @@ mod view;
 
 use std::sync::Mutex;
 
-use dyna_accounts_contracts::{AccountProvider, ModelOption, ProviderCapability};
+use dyna_accounts_contracts::{AccountProvider, ModelOption};
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 use serde_json::{Value, json};
@@ -95,7 +95,7 @@ impl UiState {
             model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
             codemode_only: profile.map_or(default_codemode_only, |p| p.codemode_only),
-            codemode_only_touched: profile.is_some(),
+            codemode_only_touched: false,
             generation,
             error: None,
             status: EditorStatus::Editing,
@@ -117,22 +117,19 @@ pub(super) fn codemode_support(
     let provider = providers
         .iter()
         .find(|provider| provider.id == provider_id)?;
+    if !route::supports_codemode_only(provider) {
+        return None;
+    }
     let has_runtime = provider
         .runtime_id
         .as_deref()
         .map(str::trim)
         .is_some_and(|id| !id.is_empty());
-    if !has_runtime && !provider.service.trim().is_empty() {
-        Some(CodemodeSupport::Native)
-    } else if has_runtime
-        && provider
-            .capabilities
-            .contains(&ProviderCapability::CliCodemodeOnly)
-    {
-        Some(CodemodeSupport::Cli)
+    Some(if has_runtime {
+        CodemodeSupport::Cli
     } else {
-        None
-    }
+        CodemodeSupport::Native
+    })
 }
 
 #[derive(Default)]

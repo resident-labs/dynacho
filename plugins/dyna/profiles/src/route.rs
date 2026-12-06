@@ -76,7 +76,7 @@ pub(crate) fn supports_codemode_only(provider: &AccountProvider) -> bool {
             .capabilities
             .contains(&ProviderCapability::CliCodemodeOnly)
     } else {
-        true
+        !provider.service.trim().is_empty()
     }
 }
 

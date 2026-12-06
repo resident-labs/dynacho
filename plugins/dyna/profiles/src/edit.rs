@@ -21,9 +21,16 @@ pub(crate) async fn decode_create_profile<H: Host + ?Sized>(
 pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result<Value, HostError> {
     match edit {
         Edit::Create { profile } => encode(&create(host, profile).await?),
-        Edit::Update { profile } => encode(&update(host, profile).await?),
+        Edit::Update { profile } => encode(&update(host, profile, true).await?),
         Edit::Remove { name } => encode(&remove(host, &name).await?),
     }
+}
+
+pub(crate) async fn update_without_codemode<H: Host + ?Sized>(
+    host: &H,
+    profile: Profile,
+) -> Result<Value, HostError> {
+    encode(&update(host, profile, false).await?)
 }
 
 async fn validate_profile<H: Host + ?Sized>(
@@ -45,14 +52,22 @@ async fn create<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
             ),
         ));
     }
-    store::put_profile(host, &profile).await?;
+    store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
+    store::put_profile_record(host, &profile).await?;
     Ok(ProfileRes { profile })
 }
 
-async fn update<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileRes, HostError> {
+async fn update<H: Host + ?Sized>(
+    host: &H,
+    profile: Profile,
+    write_codemode: bool,
+) -> Result<ProfileRes, HostError> {
     let profile = validate_profile(host, profile).await?;
     require(host, &profile.name).await?;
-    store::put_profile(host, &profile).await?;
+    if write_codemode {
+        store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
+    }
+    store::put_profile_record(host, &profile).await?;
     Ok(ProfileRes { profile })
 }
 

@@ -163,19 +163,23 @@ async fn pick_provider<H: Host + ?Sized>(
     state: &mut UiState,
     pick: PickProvider,
 ) -> Result<(), String> {
-    let providers = crate::route::list_account_providers(host)
-        .await
-        .unwrap_or_default();
-    let supported = super::codemode_support(Some(&pick.provider), &providers).is_some();
+    let default_codemode = match crate::route::list_account_providers(host).await {
+        Ok(providers) => providers
+            .iter()
+            .find(|p| p.id == pick.provider)
+            .map(crate::route::supports_codemode_only),
+        Err(_) => None,
+    };
     edit_current(state, pick.generation, |editor| {
         if editor.provider.as_deref() != Some(pick.provider.as_str()) {
             editor.model.clear();
         }
         editor.provider = Some(pick.provider);
-        if !supported {
-            editor.codemode_only = false;
-        } else if editor.existing.is_none() && !editor.codemode_only_touched {
-            editor.codemode_only = true;
+        if editor.existing.is_none()
+            && !editor.codemode_only_touched
+            && let Some(supported) = default_codemode
+        {
+            editor.codemode_only = supported;
         }
     })
 }
@@ -244,21 +248,25 @@ async fn save<H: Host + ?Sized>(
         }
     };
     let creating = editor.existing.is_none();
-    let edit = if creating {
-        Edit::Create { profile }
+    let touched = editor.codemode_only_touched;
+    let saved = if creating {
+        apply_edit(host, Edit::Create { profile }).await
     } else {
         let kept = store::get_profile(host, &profile.name)
             .await
             .map_err(|error| error.message)?;
-        Edit::Update {
-            profile: Profile {
-                max_concurrent: kept.as_ref().and_then(|p| p.max_concurrent),
-                context_budget: kept.as_ref().and_then(|p| p.context_budget),
-                ..profile
-            },
+        let merged = Profile {
+            max_concurrent: kept.as_ref().and_then(|p| p.max_concurrent),
+            context_budget: kept.as_ref().and_then(|p| p.context_budget),
+            ..profile
+        };
+        if touched {
+            apply_edit(host, Edit::Update { profile: merged }).await
+        } else {
+            crate::edit::update_without_codemode(host, merged).await
         }
     };
-    let name = match apply_edit(host, edit).await {
+    let name = match saved {
         Ok(value) => saved_name(&value),
         Err(error) => {
             let error = refusal(&error);

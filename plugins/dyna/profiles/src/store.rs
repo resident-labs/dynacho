@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
@@ -11,11 +13,16 @@ use crate::manifest::NAMESPACE;
 use crate::models::Profile;
 use crate::staged::StagedApiTurn;
 
-const PROFILE_PREFIX: &str = "profile:";
+pub(crate) const PROFILE_PREFIX: &str = "profile:";
+const CODEMODE_PREFIX: &str = "profile_codemode:";
 const STAGED_TURN_PREFIX: &str = "staged_api_turn:";
 
 fn profile_key(name: &str) -> String {
     format!("{PROFILE_PREFIX}{name}")
+}
+
+fn codemode_key(name: &str) -> String {
+    format!("{CODEMODE_PREFIX}{name}")
 }
 
 async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
@@ -68,14 +75,54 @@ pub(crate) async fn put_staged_turn<H: Host + ?Sized>(
     put_kv(host, format!("{STAGED_TURN_PREFIX}{session_id}"), turn).await
 }
 
+pub(crate) async fn has_profile_record<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<bool, HostError> {
+    let req = KvGetReq {
+        namespace: NAMESPACE.to_owned(),
+        key: profile_key(name),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    Ok(res.value.is_some())
+}
+
+pub(crate) async fn get_codemode_only<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<Option<bool>, HostError> {
+    get_kv(host, codemode_key(name)).await
+}
+
+pub(crate) async fn put_codemode_only<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+    codemode_only: bool,
+) -> Result<(), HostError> {
+    put_kv(host, codemode_key(name), &codemode_only).await
+}
+
+pub(crate) async fn delete_codemode_only<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<(), HostError> {
+    delete_kv(host, codemode_key(name)).await
+}
+
 pub(crate) async fn get_profile<H: Host + ?Sized>(
     host: &H,
     name: &str,
 ) -> Result<Option<Profile>, HostError> {
-    get_kv(host, profile_key(name)).await
+    let Some(mut profile): Option<Profile> = get_kv(host, profile_key(name)).await? else {
+        return Ok(None);
+    };
+    if let Some(codemode_only) = get_codemode_only(host, &profile.name).await? {
+        profile.codemode_only = codemode_only;
+    }
+    Ok(Some(profile))
 }
 
-pub(crate) async fn put_profile<H: Host + ?Sized>(
+pub(crate) async fn put_profile_record<H: Host + ?Sized>(
     host: &H,
     profile: &Profile,
 ) -> Result<(), HostError> {
@@ -86,7 +133,8 @@ pub(crate) async fn delete_profile<H: Host + ?Sized>(
     host: &H,
     name: &str,
 ) -> Result<(), HostError> {
-    delete_kv(host, profile_key(name)).await
+    delete_kv(host, profile_key(name)).await?;
+    delete_codemode_only(host, name).await
 }
 
 async fn list_kv<H: Host + ?Sized>(host: &H, prefix: &str) -> Result<Vec<KvEntry>, HostError> {
@@ -98,11 +146,40 @@ async fn list_kv<H: Host + ?Sized>(host: &H, prefix: &str) -> Result<Vec<KvEntry
     Ok(res.entries)
 }
 
+pub(crate) async fn list_profile_entries<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<KvEntry>, HostError> {
+    let mut entries = list_kv(host, PROFILE_PREFIX).await?;
+    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(entries)
+}
+
+pub(crate) async fn list_codemode_flags<H: Host + ?Sized>(
+    host: &H,
+) -> Result<HashMap<String, bool>, HostError> {
+    let mut flags = HashMap::new();
+    for entry in list_kv(host, CODEMODE_PREFIX).await? {
+        if let Some(name) = entry.key.strip_prefix(CODEMODE_PREFIX)
+            && let Ok(flag) = decode::<bool>(entry.value)
+        {
+            flags.insert(name.to_owned(), flag);
+        }
+    }
+    Ok(flags)
+}
+
 pub(crate) async fn list_profiles<H: Host + ?Sized>(host: &H) -> Result<Vec<Profile>, HostError> {
+    let flags = list_codemode_flags(host).await?;
     let mut profiles: Vec<Profile> = list_kv(host, PROFILE_PREFIX)
         .await?
         .into_iter()
-        .filter_map(|entry| decode(entry.value).ok())
+        .filter_map(|entry| decode::<Profile>(entry.value).ok())
+        .map(|mut profile| {
+            if let Some(&flag) = flags.get(&profile.name) {
+                profile.codemode_only = flag;
+            }
+            profile
+        })
         .collect();
     profiles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(profiles)

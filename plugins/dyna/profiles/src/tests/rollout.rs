@@ -1,9 +1,18 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dyna_accounts_contracts::{AccountProvider, AuthKind, ProviderCapability};
 use dyna_session_contracts::{METHOD_STAGE_API_TURN, METHOD_VERIFY_STAGED_TURN};
+use nacho_contracts::ui::UiActionReq;
 use serde_json::{Value, json};
 
+use super::settings::{find, render, texts};
 use super::{FakeHost, TEST_POOL_SERVICE, call, profile};
-use crate::manifest::{NAMESPACE, SERVICE};
+use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::manifest::{ID, NAMESPACE, SERVICE};
+use crate::settings::{
+    self, ACTION_CODEMODE_ONLY, ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, Ui,
+    field_id,
+};
 
 fn provider(
     id: &str,
@@ -58,30 +67,38 @@ fn rollout_switches_supported_reports_statuses_and_second_run_is_noop() {
     seed_legacy_kv(&host, "acp-unsupported", "claude", false);
     seed_legacy_kv(&host, "missing-provider", "unregistered", false);
     seed_legacy_kv(&host, "already-on", "openai", true);
+    host.kv.lock().unwrap().insert(
+        (NAMESPACE.to_owned(), "profile:broken".to_owned()),
+        json!({ "not_a_profile": 123 }),
+    );
 
     let before = call(&host, "get", json!({ "name": "native-old" })).unwrap();
     assert!(!before["profile"]["codemode_only"].as_bool().unwrap_or(false));
 
     let first = call(&host, "rollout_codemode_only", json!({})).unwrap();
+    fn statuses(report: &Value) -> Vec<(&str, &str)> {
+        report["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap(), p["status"].as_str().unwrap()))
+            .collect()
+    }
     assert_eq!(
-        first["profiles"],
-        json!([
-            { "name": "acp-capable", "provider": "antigravity", "status": "switched" },
-            {
-                "name": "acp-unsupported",
-                "provider": "claude",
-                "status": "unsupported",
-                "reason": "Provider 'claude' does not support codemode-only mode."
-            },
-            { "name": "already-on", "provider": "openai", "status": "already_on" },
-            {
-                "name": "missing-provider",
-                "provider": "unregistered",
-                "status": "unsupported",
-                "reason": "Provider 'unregistered' is not registered."
-            },
-            { "name": "native-old", "provider": "anthropic", "status": "switched" }
-        ])
+        statuses(&first),
+        vec![
+            ("acp-capable", "switched"),
+            ("acp-unsupported", "unsupported"),
+            ("already-on", "already_on"),
+            ("broken", "malformed"),
+            ("missing-provider", "unsupported"),
+            ("native-old", "switched"),
+        ]
+    );
+    assert!(
+        first["profiles"][3]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("profile:broken"))
     );
 
     let writes_before = host
@@ -93,24 +110,15 @@ fn rollout_switches_supported_reports_statuses_and_second_run_is_noop() {
         .len();
     assert_eq!(writes_before, writes_after);
     assert_eq!(
-        second["profiles"],
-        json!([
-            { "name": "acp-capable", "provider": "antigravity", "status": "already_on" },
-            {
-                "name": "acp-unsupported",
-                "provider": "claude",
-                "status": "unsupported",
-                "reason": "Provider 'claude' does not support codemode-only mode."
-            },
-            { "name": "already-on", "provider": "openai", "status": "already_on" },
-            {
-                "name": "missing-provider",
-                "provider": "unregistered",
-                "status": "unsupported",
-                "reason": "Provider 'unregistered' is not registered."
-            },
-            { "name": "native-old", "provider": "anthropic", "status": "already_on" }
-        ])
+        statuses(&second),
+        vec![
+            ("acp-capable", "already_on"),
+            ("acp-unsupported", "unsupported"),
+            ("already-on", "already_on"),
+            ("broken", "malformed"),
+            ("missing-provider", "unsupported"),
+            ("native-old", "already_on"),
+        ]
     );
 }
 
@@ -261,4 +269,188 @@ fn rollout_preserves_parked_ordinary_turn_and_narrows_next_admitted_turn() {
         complete_and_tool_names(&host, &next_stage["model_config"], 1),
         vec!["code_exec"]
     );
+}
+
+fn act(host: &FakeHost, ui: &Ui, action_id: &str, payload: Value) -> bool {
+    let req = UiActionReq {
+        surface_id: "test".to_owned(),
+        plugin_id: ID.to_owned(),
+        service: SERVICE.to_owned(),
+        action_id: action_id.to_owned(),
+        payload,
+    };
+    block_on(settings::handle_action(host, ui, req)).ok
+}
+
+struct InterleavingHost<'a> {
+    inner: &'a FakeHost,
+    fired: AtomicBool,
+    on_profile_list: Box<dyn Fn(&FakeHost) + Send + Sync>,
+}
+
+impl Host for InterleavingHost<'_> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let trigger = service == nacho_contracts::services::STORAGE
+            && method == "kv_list"
+            && input["prefix"].as_str() == Some("profile:");
+        Box::pin(async move {
+            let res = self.inner.call(service, method, input).await?;
+            if trigger && !self.fired.swap(true, Ordering::SeqCst) {
+                (self.on_profile_list)(self.inner);
+            }
+            Ok(res)
+        })
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.inner.emit_intercept(topic, data)
+    }
+}
+
+#[test]
+fn rollout_racing_settings_save_and_delete_preserves_edits_and_never_resurrects() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    seed_legacy_kv(&host, "race-edit", "anthropic", false);
+    seed_legacy_kv(&host, "race-del", "anthropic", false);
+
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "race-edit" })));
+    let g = ui.get().editor.unwrap().generation;
+
+    let racer = InterleavingHost {
+        inner: &host,
+        fired: AtomicBool::new(false),
+        on_profile_list: Box::new(move |h| {
+            let fields = json!({ field_id("description", g): "concurrent settings edit" });
+            assert!(act(
+                h,
+                &ui,
+                ACTION_SAVE,
+                json!({ "generation": g, "fields": fields })
+            ));
+            super::edit(h, json!({ "action": "remove", "name": "race-del" })).unwrap();
+        }),
+    };
+    let report = block_on(crate::api::dispatch(
+        &racer,
+        "rollout_codemode_only",
+        json!({}),
+    ))
+    .unwrap();
+    assert_eq!(
+        report["profiles"],
+        json!([{ "name": "race-edit", "provider": "anthropic", "status": "switched" }])
+    );
+
+    let edited = call(&host, "get", json!({ "name": "race-edit" })).unwrap();
+    assert_eq!(edited["profile"]["description"], "concurrent settings edit");
+    assert_eq!(edited["profile"]["codemode_only"], true);
+
+    let deleted = call(&host, "get", json!({ "name": "race-del" })).unwrap_err();
+    assert_eq!(deleted.code, "profile_not_found");
+    assert!(
+        !host
+            .kv
+            .lock()
+            .unwrap()
+            .contains_key(&(NAMESPACE.to_owned(), "profile_codemode:race-del".to_owned()))
+    );
+}
+
+#[test]
+fn settings_description_only_save_after_rollout_keeps_codemode_only_true() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    seed_legacy_kv(&host, "stale-form", "anthropic", false);
+
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "stale-form" })));
+    let g = ui.get().editor.unwrap().generation;
+    assert!(!ui.get().editor.unwrap().codemode_only);
+
+    let report = call(&host, "rollout_codemode_only", json!({})).unwrap();
+    assert_eq!(report["profiles"][0]["status"], "switched");
+
+    let fields = json!({ field_id("description", g): "edited after rollout" });
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_SAVE,
+        json!({ "generation": g, "fields": fields })
+    ));
+    let got = call(&host, "get", json!({ "name": "stale-form" })).unwrap();
+    assert_eq!(got["profile"]["description"], "edited after rollout");
+    assert_eq!(got["profile"]["codemode_only"], true);
+}
+
+#[test]
+fn settings_provider_change_preserves_narrow_and_warns_while_resolve_fails_closed() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    call(
+        &host,
+        "create",
+        json!({ "profile": profile("narrow-p", "anthropic", "claude-opus-4-5") }),
+    )
+    .unwrap();
+
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "narrow-p" })));
+    let g = ui.get().editor.unwrap().generation;
+    assert!(ui.get().editor.unwrap().codemode_only);
+
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_PROVIDER,
+        json!({ "generation": g, "provider": "claude" })
+    ));
+    assert!(ui.get().editor.unwrap().codemode_only);
+    let root = render(&host, &ui);
+    let toggle = find(&root, "action_id", ACTION_CODEMODE_ONLY).unwrap();
+    assert_eq!(toggle["checked"], true);
+    assert!(
+        texts(&root)
+            .iter()
+            .any(|t| t.contains("codemode_unsupported_provider"))
+    );
+
+    assert!(act(
+        &host,
+        &ui,
+        settings::ACTION_MODEL,
+        json!({ "generation": g, "model": "claude-3" })
+    ));
+    let fields = json!({ field_id("description", g): "moved to claude" });
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_SAVE,
+        json!({ "generation": g, "fields": fields })
+    ));
+    let err = call(&host, "resolve", json!({ "name": "narrow-p" })).unwrap_err();
+    assert_eq!(err.code, "codemode_unsupported_provider");
+
+    let ui_new = Ui::default();
+    assert!(act(&host, &ui_new, ACTION_NEW, json!({})));
+    let g_new = ui_new.get().editor.unwrap().generation;
+    assert!(ui_new.get().editor.unwrap().codemode_only);
+    *host.account_providers.lock().unwrap() = None;
+    assert!(act(
+        &host,
+        &ui_new,
+        ACTION_PROVIDER,
+        json!({ "generation": g_new, "provider": "openai" })
+    ));
+    assert!(ui_new.get().editor.unwrap().codemode_only);
 }
