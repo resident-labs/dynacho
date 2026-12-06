@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use dyna_machines_contracts::{
     EnrollMachineReq, EnrollMachineRes, GetMachineReq, GetMachineRes, ListMachinesRes,
@@ -24,9 +25,12 @@ use crate::settings::{
     ACTION_ENROLL_OPEN, ACTION_ENROLL_SUBMIT, ACTION_PROBE, ACTION_REMOVE, ACTION_REMOVE_ASK,
     ACTION_SET_STATE, SLOT_SETTINGS, field_id,
 };
-use crate::ssh::{ROLE_EXEC, SshBinaries, SshTransport, build_probe_args, profile_trust_hash};
-use crate::validate::validate_enrollment;
+use crate::ssh::{SshBinaries, build_probe_args};
+use crate::validate::{host_key_fingerprint, validate_enrollment};
 use crate::{DynaMachinesNativePlugin, SERVICE};
+
+const SAMPLE_KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001";
+const SAMPLE_KEY_B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobBravoForMachinesTest0002";
 
 #[derive(Default)]
 struct MemoryStorage {
@@ -98,8 +102,7 @@ fn sample_ssh() -> SshProfile {
         port: 22,
         user: "dyna".to_owned(),
         identity_file: "/etc/dynacho/keys/id_ed25519".to_owned(),
-        known_hosts_file: "/etc/dynacho/known_hosts".to_owned(),
-        host_key_fingerprint: "SHA256:expectedFingerprint123".to_owned(),
+        host_key: SAMPLE_KEY_A.to_owned(),
     }
 }
 
@@ -119,18 +122,43 @@ fn write_script(dir: &Path, name: &str, body: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-async fn mount_test_kernel(dir: &Path, binaries: SshBinaries) -> Kernel {
-    let kernel = Kernel::new();
+async fn mount_test_kernel(binaries: SshBinaries) -> Arc<Kernel> {
+    let kernel = Arc::new(Kernel::new());
     kernel
         .register_plugin(Arc::new(MemoryStorage::default()), Payload::empty())
         .await
         .unwrap();
-    let plugin = DynaMachinesNativePlugin::with_ssh_binaries(dir.join("sock"), binaries);
+    let plugin = DynaMachinesNativePlugin::with_ssh_binaries(binaries);
     kernel
         .register_plugin(Arc::new(plugin), Payload::empty())
         .await
         .unwrap();
     kernel
+}
+
+async fn call_machines<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+    kernel: &Kernel,
+    method: &str,
+    req: &Req,
+) -> Res {
+    kernel
+        .call_service(MACHINES_SERVICE, method, Payload::json(req).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+async fn set_machine_state(kernel: &Kernel, id: &str, state: MachineState) {
+    let _: Value = call_machines(
+        kernel,
+        METHOD_SET_STATE,
+        &SetMachineStateReq {
+            enrollment_id: id.to_owned(),
+            state,
+        },
+    )
+    .await;
 }
 
 #[test]
@@ -176,12 +204,15 @@ fn enrollment_validation_enforces_all_field_rules() {
     let mut valid = sample_enroll_req();
     valid.slug = "  ovh-rise_5  ".to_owned();
     valid.label = "  OVH Rise 5  ".to_owned();
+    valid.exec_ssh.host_key = format!("  {SAMPLE_KEY_A} root@host  ");
     let parsed = validate_enrollment(valid).unwrap();
     assert_eq!(parsed.slug, "ovh-rise_5");
     assert_eq!(parsed.label, "OVH Rise 5");
     assert_eq!(parsed.state, MachineState::Active);
+    assert_eq!(parsed.exec_ssh.host_key, SAMPLE_KEY_A);
+    assert!(host_key_fingerprint(&parsed.exec_ssh.host_key).starts_with("SHA256:"));
 
-    let bad_cases: [fn(&mut EnrollMachineReq); 13] = [
+    let bad_cases: [fn(&mut EnrollMachineReq); 14] = [
         |r| r.slug = String::new(),
         |r| r.slug = "Upper".to_owned(),
         |r| r.slug = "bad slug".to_owned(),
@@ -191,10 +222,11 @@ fn enrollment_validation_enforces_all_field_rules() {
         |r| r.exec_ssh.port = 0,
         |r| r.exec_ssh.user = "-root".to_owned(),
         |r| r.exec_ssh.identity_file = "relative/key".to_owned(),
-        |r| r.exec_ssh.known_hosts_file = "known_hosts".to_owned(),
-        |r| r.exec_ssh.host_key_fingerprint = "MD5:abc".to_owned(),
-        |r| r.exec_ssh.host_key_fingerprint = "SHA256:".to_owned(),
-        |r| r.exec_ssh.host_key_fingerprint = "SHA256:bad space".to_owned(),
+        |r| r.exec_ssh.host_key = String::new(),
+        |r| r.exec_ssh.host_key = "ssh-ed25519".to_owned(),
+        |r| r.exec_ssh.host_key = "BADTYPE AAAA".to_owned(),
+        |r| r.exec_ssh.host_key = "ssh-ed25519 not-valid-base64!!!".to_owned(),
+        |r| r.exec_ssh.host_key = format!("{SAMPLE_KEY_A}\nextra line"),
     ];
     for mutate in bad_cases {
         let mut req = sample_enroll_req();
@@ -206,22 +238,18 @@ fn enrollment_validation_enforces_all_field_rules() {
 #[test]
 fn ssh_probe_args_pin_all_security_options() {
     let profile = sample_ssh();
-    let transport = SshTransport::new(PathBuf::from("/tmp/dm-test"), SshBinaries::default());
-    let path = transport.control_path("mch_1", ROLE_EXEC, &profile);
-    assert!(path.to_string_lossy().len() < 80, "path too long: {path:?}");
-
-    let args = build_probe_args(&profile, &path);
+    let pinned_path = PathBuf::from("/tmp/dm-kh-test");
+    let args = build_probe_args(&profile, &pinned_path);
     for required in [
         "BatchMode=yes".to_owned(),
         "ConnectTimeout=10".to_owned(),
         "StrictHostKeyChecking=yes".to_owned(),
-        format!("UserKnownHostsFile={}", profile.known_hosts_file),
+        format!("UserKnownHostsFile={}", pinned_path.display()),
+        "GlobalKnownHostsFile=/dev/null".to_owned(),
+        "VerifyHostKeyDNS=no".to_owned(),
         "IdentitiesOnly=yes".to_owned(),
         "ForwardAgent=no".to_owned(),
         "ClearAllForwardings=yes".to_owned(),
-        "ControlMaster=auto".to_owned(),
-        "ControlPersist=60s".to_owned(),
-        format!("ControlPath={}", path.display()),
     ] {
         assert!(args.contains(&required), "missing arg {required}");
     }
@@ -233,69 +261,63 @@ fn ssh_probe_args_pin_all_security_options() {
     ] {
         assert!(args.windows(2).any(|w| w == pair), "missing pair {pair:?}");
     }
-    for forbidden in ["-R", "-L", "-D", "-A"] {
+    for forbidden in ["-R", "-L", "-D", "-A", "ControlMaster=auto", "ControlPersist=60s"] {
         assert!(!args.contains(&forbidden.to_owned()), "forbidden flag {forbidden}");
     }
 }
 
-#[test]
-fn profile_trust_hash_changes_on_identity_or_fingerprint_updates() {
-    let profile = sample_ssh();
-    let base = profile_trust_hash("mch_1", ROLE_EXEC, &profile);
-    assert_ne!(base, profile_trust_hash("mch_2", ROLE_EXEC, &profile));
-    assert_ne!(base, profile_trust_hash("mch_1", "other", &profile));
-    let mut changed = profile.clone();
-    changed.port = 2222;
-    assert_ne!(base, profile_trust_hash("mch_1", ROLE_EXEC, &changed));
-    let mut changed_fp = profile;
-    changed_fp.host_key_fingerprint = "SHA256:different".to_owned();
-    assert_ne!(base, profile_trust_hash("mch_1", ROLE_EXEC, &changed_fp));
-}
-
-async fn call_machines<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
-    kernel: &Kernel,
-    method: &str,
-    req: &Req,
-) -> Res {
-    kernel
-        .call_service(MACHINES_SERVICE, method, Payload::json(req).unwrap())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap()
-}
-
-fn write_matching_keygen(dir: &Path) -> String {
-    write_script(
-        dir,
-        "fake-keygen",
-        "#!/bin/sh\nif [ \"$1\" = \"-F\" ]; then\n  echo \"# Host 100.64.0.10 found\"\n  echo \"100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\"\n  exit 0\nfi\nif [ \"$1\" = \"-l\" ]; then\n  cat >/dev/null\n  echo \"256 SHA256:expectedFingerprint123 100.64.0.10 (ED25519)\"\n  exit 0\nfi\nexit 1\n",
-    )
-}
-
-async fn set_machine_state(kernel: &Kernel, id: &str, state: MachineState) {
-    let _: Value = call_machines(
-        kernel,
-        METHOD_SET_STATE,
-        &SetMachineStateReq { enrollment_id: id.to_owned(), state },
-    )
-    .await;
-}
-
 #[tokio::test]
-async fn enroll_probe_lifecycle_and_master_retirement_with_fake_ssh() {
+async fn probe_writes_only_enrolled_host_key_to_private_known_hosts_file() {
     let dir = tempfile::tempdir().unwrap();
-    let ssh_log = dir.path().join("ssh.log");
-    let fake_keygen = write_matching_keygen(dir.path());
+    let captured_args = dir.path().join("args.txt");
+    let captured_kh = dir.path().join("kh.txt");
     let fake_ssh = write_script(
         dir.path(),
         "fake-ssh",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncase \"$*\" in\n  *\"-O exit\"*) exit 0 ;;\nesac\nprintf 'os=Linux\\narch=x86_64\\ncpu=8\\nmem_kb_total=16384000\\nmem_kb_free=8192000\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    UserKnownHostsFile=*) cp \"${{arg#UserKnownHostsFile=}}\" \"{}\" ;;\n  esac\ndone\nprintf 'os=Linux\\narch=x86_64\\ncpu=4\\nmem_kb_total=8192000\\n'\n",
+            captured_args.display(),
+            captured_kh.display()
+        ),
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+
+    let mut req = sample_enroll_req();
+    req.exec_ssh.port = 2222;
+    req.exec_ssh.host_key = SAMPLE_KEY_A.to_owned();
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &req).await;
+    let probed: ProbeMachineRes = call_machines(
+        &kernel,
+        METHOD_PROBE,
+        &ProbeMachineReq {
+            enrollment_id: enrolled.record.enrollment_id,
+        },
+    )
+    .await;
+    assert!(probed.probe.reachable);
+
+    let args_text = fs::read_to_string(&captured_args).unwrap();
+    assert!(args_text.contains("GlobalKnownHostsFile=/dev/null"));
+    assert!(args_text.contains("StrictHostKeyChecking=yes"));
+    assert!(args_text.contains("VerifyHostKeyDNS=no"));
+    let kh_text = fs::read_to_string(&captured_kh).unwrap();
+    assert_eq!(kh_text, format!("[100.64.0.10]:2222 {SAMPLE_KEY_A}\n"));
+    assert!(!kh_text.contains(SAMPLE_KEY_B));
+}
+
+#[tokio::test]
+async fn enroll_probe_and_state_lifecycle_with_fake_ssh() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh_log = dir.path().join("ssh.log");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nprintf 'os=Linux\\narch=x86_64\\ncpu=8\\nmem_kb_total=16384000\\nmem_kb_free=8192000\\n'\n",
             ssh_log.display()
         ),
     );
-    let kernel = mount_test_kernel(dir.path(), SshBinaries { ssh: fake_ssh, ssh_keygen: fake_keygen }).await;
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
 
     let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
     assert!(enrolled.record.enrollment_id.starts_with("mch_"));
@@ -310,14 +332,17 @@ async fn enroll_probe_lifecycle_and_master_retirement_with_fake_ssh() {
     assert!(probed.probe.reachable && probed.probe.os == "linux" && probed.probe.cpu_count == Some(8));
 
     set_machine_state(&kernel, &id, MachineState::Draining).await;
-    let draining_probe: ProbeMachineRes =
-        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id.clone() }).await;
-    assert!(draining_probe.probe.reachable);
+    let draining_err = kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_PROBE,
+            Payload::json(&ProbeMachineReq { enrollment_id: id.clone() }).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(draining_err, KernelError::Plugin { ref code, .. } if code == "machine_draining"));
 
     set_machine_state(&kernel, &id, MachineState::Disabled).await;
-    let log_after_disable = fs::read_to_string(&ssh_log).unwrap();
-    assert!(log_after_disable.contains("-O exit"), "disabling must retire ControlMaster: {log_after_disable}");
-
     let disabled_err = kernel
         .call_service(
             MACHINES_SERVICE,
@@ -345,43 +370,52 @@ async fn enroll_probe_lifecycle_and_master_retirement_with_fake_ssh() {
 }
 
 #[tokio::test]
-async fn probe_rejects_mismatched_host_key_without_dialing_ssh() {
+async fn unmount_cancels_inflight_paused_probe_without_writing_result() {
     let dir = tempfile::tempdir().unwrap();
-    let ssh_log = dir.path().join("ssh.log");
-    let fake_keygen = write_script(
-        dir.path(),
-        "fake-keygen",
-        "#!/bin/sh\nif [ \"$1\" = \"-F\" ]; then\n  echo \"100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\"\n  exit 0\nfi\nif [ \"$1\" = \"-l\" ]; then\n  cat >/dev/null\n  echo \"256 SHA256:wrongFingerprint999 100.64.0.10 (ED25519)\"\n  exit 0\nfi\nexit 1\n",
-    );
+    let started = dir.path().join("started");
     let fake_ssh = write_script(
         dir.path(),
-        "fake-ssh",
-        &format!("#!/bin/sh\necho dialed >> \"{}\"\nexit 0\n", ssh_log.display()),
+        "fake-ssh-pause",
+        &format!(
+            "#!/bin/sh\necho started > \"{}\"\nsleep 30\nprintf 'os=Linux\\narch=x86_64\\ncpu=4\\n'\n",
+            started.display()
+        ),
     );
-    let kernel = mount_test_kernel(
-        dir.path(),
-        SshBinaries {
-            ssh: fake_ssh,
-            ssh_keygen: fake_keygen,
-        },
-    )
-    .await;
-    let enrolled: EnrollMachineRes = kernel
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+
+    let probe_kernel = Arc::clone(&kernel);
+    let probe_id = id.clone();
+    let probe_task = tokio::spawn(async move {
+        probe_kernel
+            .call_service(
+                MACHINES_SERVICE,
+                METHOD_PROBE,
+                Payload::json(&ProbeMachineReq { enrollment_id: probe_id }).unwrap(),
+            )
+            .await
+    });
+
+    for _ in 0..100 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists(), "fake ssh did not start");
+
+    kernel.unload(crate::ID).await.unwrap();
+    let probe_res = probe_task.await.unwrap();
+    assert!(probe_res.is_err(), "unmounted probe must fail");
+
+    let kv: KvGetRes = kernel
         .call_service(
-            MACHINES_SERVICE,
-            METHOD_ENROLL,
-            Payload::json(&sample_enroll_req()).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let probed: ProbeMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_PROBE,
-            Payload::json(&ProbeMachineReq {
-                enrollment_id: enrolled.record.enrollment_id,
+            "service.storage",
+            "kv_get",
+            Payload::json(&KvGetReq {
+                namespace: crate::manifest::STORAGE_NAMESPACE.to_owned(),
+                key: format!("probe:{id}"),
             })
             .unwrap(),
         )
@@ -389,32 +423,119 @@ async fn probe_rejects_mismatched_host_key_without_dialing_ssh() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert!(!probed.probe.reachable);
-    assert!(
-        probed
-            .probe
-            .detail
-            .as_deref()
-            .unwrap_or("")
-            .contains("fingerprint mismatch")
+    assert!(kv.value.is_none(), "cancelled probe must not write probe result");
+}
+
+fn spawn_probe_call(
+    kernel: &Arc<Kernel>,
+    enrollment_id: &str,
+) -> tokio::task::JoinHandle<Result<Payload, KernelError>> {
+    let kernel = Arc::clone(kernel);
+    let id = enrollment_id.to_owned();
+    tokio::spawn(async move {
+        kernel
+            .call_service(
+                MACHINES_SERVICE,
+                METHOD_PROBE,
+                Payload::json(&ProbeMachineReq { enrollment_id: id }).unwrap(),
+            )
+            .await
+    })
+}
+
+async fn wait_for_file(path: &Path) {
+    for _ in 0..100 {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(path.exists(), "timed out waiting for {}", path.display());
+}
+
+#[tokio::test]
+async fn per_enrollment_gate_serializes_disable_and_queued_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let release = dir.path().join("release");
+    let dials = dir.path().join("dials");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-gate",
+        &format!(
+            "#!/bin/sh\necho dial >> \"{}\"\necho started > \"{}\"\nwhile [ ! -f \"{}\" ]; do sleep 0.02; done\nprintf 'os=Linux\\narch=x86_64\\ncpu=4\\n'\n",
+            dials.display(),
+            started.display(),
+            release.display()
+        ),
     );
-    assert!(!ssh_log.exists(), "ssh must not be invoked on fingerprint mismatch");
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+
+    let first_probe = spawn_probe_call(&kernel, &id);
+    wait_for_file(&started).await;
+
+    let k2 = Arc::clone(&kernel);
+    let id2 = id.clone();
+    let disable_task = tokio::spawn(async move {
+        k2.call_service(
+            MACHINES_SERVICE,
+            METHOD_SET_STATE,
+            Payload::json(&SetMachineStateReq {
+                enrollment_id: id2,
+                state: MachineState::Disabled,
+            })
+            .unwrap(),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let queued_probe = spawn_probe_call(&kernel, &id);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    fs::write(&release, "go").unwrap();
+
+    assert!(first_probe.await.unwrap().is_ok());
+    assert!(disable_task.await.unwrap().is_ok());
+    let queued_err = queued_probe.await.unwrap().unwrap_err();
+    assert!(matches!(queued_err, KernelError::Plugin { ref code, .. } if code == "machine_disabled"));
+    assert_eq!(fs::read_to_string(&dials).unwrap().lines().count(), 1);
+}
+
+#[tokio::test]
+async fn set_state_after_remove_never_resurrects_enrollment() {
+    let kernel = mount_test_kernel(SshBinaries::default()).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+    let _: Value =
+        call_machines(&kernel, METHOD_REMOVE, &RemoveMachineReq { enrollment_id: id.clone() }).await;
+    let post_remove = kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_SET_STATE,
+            Payload::json(&SetMachineStateReq {
+                enrollment_id: id.clone(),
+                state: MachineState::Active,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(post_remove, KernelError::Plugin { ref code, .. } if code == "not_found"));
+    let fetched: GetMachineRes =
+        call_machines(&kernel, METHOD_GET, &GetMachineReq { enrollment_id: id }).await;
+    assert!(fetched.machine.is_none());
 }
 
 #[tokio::test]
 async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
     let dir = tempfile::tempdir().unwrap();
-    let fake_keygen = write_matching_keygen(dir.path());
     let fake_ssh = write_script(
         dir.path(),
         "fake-ssh",
         "#!/bin/sh\nprintf 'os=Darwin\\narch=arm64\\ncpu=12\\nmem_bytes=17179869184\\n'\n",
     );
-    let kernel = mount_test_kernel(
-        dir.path(),
-        SshBinaries { ssh: fake_ssh, ssh_keygen: fake_keygen },
-    )
-    .await;
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
 
     let empty = render_settings(&kernel).await;
     assert!(serde_json::to_string(&empty).unwrap().contains("No machines enrolled"));
@@ -439,7 +560,7 @@ async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
     assert!(after_probe.contains("macos · aarch64 · 12 CPU · 16 GB RAM"));
 
     assert!(
-        send_ui_action(&kernel, ACTION_SET_STATE, json!({ "enrollment_id": id, "state": "disabled" }))
+        send_ui_action(&kernel, ACTION_SET_STATE, json!({ "enrollment_id": id, "state": "draining" }))
             .await
             .ok
     );
@@ -447,8 +568,44 @@ async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
 
     assert!(send_ui_action(&kernel, ACTION_REMOVE_ASK, json!({ "enrollment_id": id })).await.ok);
     assert!(serde_json::to_string(&render_settings(&kernel).await).unwrap().contains(&format!("machine-keep-{id}")));
-    assert!(send_ui_action(&kernel, ACTION_REMOVE, json!({})).await.ok);
+    assert!(send_ui_action(&kernel, ACTION_REMOVE, json!({ "enrollment_id": id })).await.ok);
     assert!(serde_json::to_string(&render_settings(&kernel).await).unwrap().contains("No machines enrolled"));
+}
+
+#[tokio::test]
+async fn out_of_order_remove_confirmations_reject_stale_and_delete_only_active_target() {
+    let kernel = mount_test_kernel(SshBinaries::default()).await;
+    let a: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let mut req_b = sample_enroll_req();
+    req_b.slug = "mac-studio".to_owned();
+    req_b.label = "Mac Studio".to_owned();
+    let b: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &req_b).await;
+    let id_a = a.record.enrollment_id;
+    let id_b = b.record.enrollment_id;
+
+    assert!(send_ui_action(&kernel, ACTION_REMOVE_ASK, json!({ "enrollment_id": id_a })).await.ok);
+    assert!(send_ui_action(&kernel, ACTION_REMOVE_ASK, json!({ "enrollment_id": id_b })).await.ok);
+
+    let stale = send_ui_action(&kernel, ACTION_REMOVE, json!({ "enrollment_id": id_a })).await;
+    assert!(!stale.ok, "stale confirm for A must be rejected");
+    let listed: ListMachinesRes = kernel
+        .call_service(SERVICE, METHOD_LIST, Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(listed.machines.len(), 2, "neither A nor B may be deleted on stale confirm");
+
+    let confirm_b = send_ui_action(&kernel, ACTION_REMOVE, json!({ "enrollment_id": id_b })).await;
+    assert!(confirm_b.ok, "{confirm_b:?}");
+    let after: ListMachinesRes = kernel
+        .call_service(SERVICE, METHOD_LIST, Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(after.machines.len(), 1);
+    assert_eq!(after.machines[0].record.enrollment_id, id_a);
 }
 
 fn sample_enroll_ui_fields(generation: u64) -> Value {
@@ -460,8 +617,7 @@ fn sample_enroll_ui_fields(generation: u64) -> Value {
             field_id(generation, "port"): "22",
             field_id(generation, "user"): "aria",
             field_id(generation, "identity_file"): "/etc/dynacho/id_ed25519",
-            field_id(generation, "known_hosts_file"): "/etc/dynacho/known_hosts",
-            field_id(generation, "host_key_fingerprint"): "SHA256:expectedFingerprint123"
+            field_id(generation, "host_key"): SAMPLE_KEY_A
         }
     })
 }

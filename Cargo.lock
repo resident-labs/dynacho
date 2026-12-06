@@ -1147,6 +1147,7 @@ dependencies = [
 name = "dyna-machines"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dyna-machines-contracts",
  "dyna-ui-nodes",
  "getrandom 0.3.4",

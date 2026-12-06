@@ -1,5 +1,8 @@
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use dyna_machines_contracts::{EnrollMachineReq, MachineState, SshProfile};
 use nacho_kernel::KernelError;
+use sha2::{Digest, Sha256};
 
 pub(crate) struct ValidatedEnrollment {
     pub slug: String,
@@ -79,15 +82,13 @@ fn validate_ssh_profile(profile: SshProfile) -> Result<SshProfile, KernelError> 
         return Err(invalid("port must be between 1 and 65535"));
     }
     let identity_file = validate_abs_path("identity_file", &profile.identity_file)?;
-    let known_hosts_file = validate_abs_path("known_hosts_file", &profile.known_hosts_file)?;
-    let host_key_fingerprint = validate_fingerprint(&profile.host_key_fingerprint)?;
+    let host_key = validate_host_key(&profile.host_key)?;
     Ok(SshProfile {
         destination,
         port: profile.port,
         user,
         identity_file,
-        known_hosts_file,
-        host_key_fingerprint,
+        host_key,
     })
 }
 
@@ -116,17 +117,42 @@ fn validate_abs_path(field: &str, raw: &str) -> Result<String, KernelError> {
     Ok(value.to_owned())
 }
 
-fn validate_fingerprint(raw: &str) -> Result<String, KernelError> {
-    let value = raw.trim();
-    if !value.starts_with("SHA256:") || value.len() <= "SHA256:".len() {
-        return Err(invalid("host_key_fingerprint must start with 'SHA256:'"));
+fn validate_host_key(raw: &str) -> Result<String, KernelError> {
+    if raw.chars().any(|c| c == '\n' || c == '\r' || c.is_control()) {
+        return Err(invalid("host_key must not contain newlines or control characters"));
     }
-    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(invalid(
-            "host_key_fingerprint must not contain whitespace or control characters",
-        ));
+    let mut parts = raw.trim().split_ascii_whitespace();
+    let Some(key_type) = parts.next() else {
+        return Err(invalid("host_key is required"));
+    };
+    let Some(key_blob) = parts.next() else {
+        return Err(invalid("host_key must include key type and base64 key blob"));
+    };
+    let valid_type = key_type.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && key_type
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@' | b'.'));
+    if !valid_type {
+        return Err(invalid("host_key has an invalid key type"));
     }
-    Ok(value.to_owned())
+    let decoded = STANDARD
+        .decode(key_blob)
+        .map_err(|_| invalid("host_key blob must be valid base64"))?;
+    if decoded.is_empty() {
+        return Err(invalid("host_key blob must not be empty"));
+    }
+    Ok(format!("{key_type} {key_blob}"))
+}
+
+pub(crate) fn host_key_fingerprint(host_key: &str) -> String {
+    let Some(blob) = host_key.split_ascii_whitespace().nth(1) else {
+        return "SHA256:unknown".to_owned();
+    };
+    let Ok(decoded) = STANDARD.decode(blob) else {
+        return "SHA256:unknown".to_owned();
+    };
+    let digest = Sha256::digest(decoded);
+    format!("SHA256:{}", STANDARD_NO_PAD.encode(digest))
 }
 
 fn invalid(message: &str) -> KernelError {

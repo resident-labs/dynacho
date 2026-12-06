@@ -72,7 +72,7 @@ async fn apply(
             ui.update(|s| s.removing_id = None);
             Ok(None)
         }
-        ACTION_REMOVE => remove_confirmed(plugin, ui).await,
+        ACTION_REMOVE => remove_confirmed(plugin, ui, payload).await,
         ACTION_ENROLL_OPEN => enroll_toggle(ui),
         ACTION_ENROLL_CANCEL => {
             ui.update(|s| s.enrolling = false);
@@ -129,13 +129,23 @@ fn remove_ask(ui: &SettingsUi, payload: Value) -> Result<Option<String>, String>
 async fn remove_confirmed(
     plugin: &DynaMachinesNativePlugin,
     ui: &SettingsUi,
+    payload: Value,
 ) -> Result<Option<String>, String> {
-    let Some(enrollment_id) = ui.get().removing_id else {
-        return Ok(None);
-    };
-    ui.update(|s| s.removing_id = None);
+    let req: MachineIdPayload = parse(payload)?;
+    let mut matched = false;
+    ui.update(|s| {
+        if s.removing_id.as_deref() == Some(req.enrollment_id.as_str()) {
+            s.removing_id = None;
+            matched = true;
+        }
+    });
+    if !matched {
+        return Err("Remove confirmation is stale; select Remove again.".to_owned());
+    }
     plugin
-        .remove(RemoveMachineReq { enrollment_id })
+        .remove(RemoveMachineReq {
+            enrollment_id: req.enrollment_id,
+        })
         .await
         .map_err(|err| err.to_string())?;
     Ok(Some("Machine removed.".to_owned()))
@@ -175,10 +185,7 @@ async fn enroll_submit(
             port,
             user: read_field(&req.fields, generation, "user").unwrap_or_default(),
             identity_file: read_field(&req.fields, generation, "identity_file").unwrap_or_default(),
-            known_hosts_file: read_field(&req.fields, generation, "known_hosts_file")
-                .unwrap_or_default(),
-            host_key_fingerprint: read_field(&req.fields, generation, "host_key_fingerprint")
-                .unwrap_or_default(),
+            host_key: read_field(&req.fields, generation, "host_key").unwrap_or_default(),
         },
     };
     let res = plugin

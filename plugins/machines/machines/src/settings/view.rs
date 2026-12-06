@@ -8,6 +8,7 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use crate::manifest::{ID, SERVICE};
+use crate::validate::host_key_fingerprint;
 
 use super::{
     ACTION_ENROLL_OPEN, ACTION_PROBE, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP,
@@ -91,12 +92,13 @@ fn machine_row(view: &MachineView, state: &UiState) -> UiNode {
             nodes::badge(badge_label, badge_tone),
         ],
     );
+    let fingerprint = host_key_fingerprint(&rec.exec_ssh.host_key);
     let peer = format!(
         "{}@{}:{} · {}",
         rec.exec_ssh.user,
         rec.exec_ssh.destination,
         rec.exec_ssh.port,
-        short_fingerprint(&rec.exec_ssh.host_key_fingerprint),
+        short_fingerprint(&fingerprint),
     );
     let (probe_text, probe_tone) = probe_summary(view.probe.as_ref());
     let info = nodes::boxed(
@@ -147,12 +149,12 @@ fn machine_controls(view: &MachineView, state: &UiState) -> UiNode {
                 .icon("trash")
                 .label("Remove")
                 .variant(ButtonVariant::Danger)
-                .payload(json!({}))
+                .payload(json!({ "enrollment_id": id }))
                 .build(),
         ]);
     }
     let mut items = Vec::new();
-    if view.record.state != MachineState::Disabled {
+    if view.record.state == MachineState::Active {
         items.push(
             Action::new(ID, &format!("machine-probe-{id}"), SERVICE, ACTION_PROBE)
                 .icon("refresh-cw")
@@ -189,8 +191,8 @@ fn controls_box(items: Vec<UiNode>) -> UiNode {
 fn state_dropdown(enrollment_id: &str, current: MachineState) -> UiNode {
     let options = [
         (MachineState::Active, "Active", "Accepts new work and probes"),
-        (MachineState::Draining, "Draining", "Existing work only; probes allowed"),
-        (MachineState::Disabled, "Disabled", "Retires SSH masters; refuses dials"),
+        (MachineState::Draining, "Draining", "Existing work only; refuses probes"),
+        (MachineState::Disabled, "Disabled", "Refuses new work and probes"),
     ];
     let items = options
         .into_iter()

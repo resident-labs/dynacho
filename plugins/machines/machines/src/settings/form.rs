@@ -16,7 +16,7 @@ struct FieldSpec {
     icon: &'static str,
 }
 
-const FIELDS: [FieldSpec; 8] = [
+const FIELDS: [FieldSpec; 7] = [
     FieldSpec {
         key: "slug",
         label: "Slug",
@@ -60,17 +60,10 @@ const FIELDS: [FieldSpec; 8] = [
         icon: "key-round",
     },
     FieldSpec {
-        key: "known_hosts_file",
-        label: "Known hosts file",
-        hint: Some("Absolute path to the pinned known_hosts file"),
-        placeholder: "/etc/dynacho/known_hosts",
-        icon: "shield",
-    },
-    FieldSpec {
-        key: "host_key_fingerprint",
-        label: "Host key fingerprint",
-        hint: Some("Pinned SHA256 fingerprint verified before dialing"),
-        placeholder: "SHA256:...",
+        key: "host_key",
+        label: "Host key",
+        hint: Some("Pinned OpenSSH public host key"),
+        placeholder: "ssh-ed25519 AAAA...",
         icon: "lock",
     },
 ];

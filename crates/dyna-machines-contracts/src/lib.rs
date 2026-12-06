@@ -21,8 +21,7 @@ pub struct SshProfile {
     pub port: u16,
     pub user: String,
     pub identity_file: String,
-    pub known_hosts_file: String,
-    pub host_key_fingerprint: String,
+    pub host_key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

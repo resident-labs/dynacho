@@ -62,8 +62,7 @@ fn sample_enroll_body() -> Value {
             "port": 22,
             "user": "dyna",
             "identity_file": "/etc/dynacho/keys/id_ed25519",
-            "known_hosts_file": "/etc/dynacho/known_hosts",
-            "host_key_fingerprint": "SHA256:boundaryTestFingerprint"
+            "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001"
         }
     })
 }
@@ -78,8 +77,8 @@ fn sample_enroll_req() -> EnrollMachineReq {
             port: 22,
             user: "dyna".to_owned(),
             identity_file: "/etc/dynacho/keys/id_ed25519".to_owned(),
-            known_hosts_file: "/etc/dynacho/known_hosts".to_owned(),
-            host_key_fingerprint: "SHA256:boundaryTestFingerprint".to_owned(),
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001"
+                .to_owned(),
         },
     }
 }
@@ -280,7 +279,6 @@ impl BoxedStreamTransport for MockBoundaryTransport {
 
 #[tokio::test]
 async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
-    let dir = tempfile::tempdir().unwrap();
     let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(None, true)
         .await
         .unwrap();
@@ -291,7 +289,7 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
     });
     for plugin in [
         Arc::new(MockBoundaryCompute) as Arc<dyn PluginInstance>,
-        Arc::new(DynaMachinesNativePlugin::new(dir.path().join("sock"))) as Arc<dyn PluginInstance>,
+        Arc::new(DynaMachinesNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,
     ] {
@@ -539,39 +537,72 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
         );
     }
 
-    let (enroll_status, enrolled) = send_owner_post(
-        &router,
-        "top-secret",
-        MACHINES_SERVICE,
-        "enroll",
-        sample_enroll_body(),
-    )
-    .await;
+    let (enroll_status, enrolled) =
+        send_owner_post(&router, "top-secret", MACHINES_SERVICE, "enroll", sample_enroll_body())
+            .await;
     assert_eq!(enroll_status, StatusCode::OK, "{enrolled}");
     let enrollment_id = enrolled["record"]["enrollment_id"].as_str().unwrap().to_owned();
 
-    let (list_status, listed) = send_owner_post(
-        &router,
-        "top-secret",
-        MACHINES_SERVICE,
-        "list",
-        json!({}),
-    )
-    .await;
+    let (list_status, listed) =
+        send_owner_post(&router, "top-secret", MACHINES_SERVICE, "list", json!({})).await;
     assert_eq!(list_status, StatusCode::OK, "{listed}");
     assert_eq!(listed["machines"].as_array().unwrap().len(), 1);
 
-    let (probe_status, probed) = send_owner_post(
+    let (state_status, updated) = send_owner_post(
         &router,
         "top-secret",
         MACHINES_SERVICE,
-        "probe",
+        "set_state",
+        json!({ "enrollment_id": enrollment_id, "state": "disabled" }),
+    )
+    .await;
+    assert_eq!(state_status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["state"], "disabled");
+
+    let (rm_status, _) = send_owner_post(
+        &router,
+        "top-secret",
+        MACHINES_SERVICE,
+        "remove",
         json!({ "enrollment_id": enrollment_id }),
     )
     .await;
-    assert_eq!(probe_status, StatusCode::OK, "{probed}");
-    assert!(probed.get("probe").is_some());
+    assert_eq!(rm_status, StatusCode::OK);
 
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn main_host_router_rejects_unauthenticated_machines_ui_action() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let router = build_router(&host, Some("top-secret".to_owned()));
+    let unauth_ui = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/action")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "surface_id": "dyna.machines.settings",
+                        "plugin_id": dyna_machines::ID,
+                        "service": MACHINES_SERVICE,
+                        "action_id": "machines.probe",
+                        "payload": { "enrollment_id": "mch_unauth" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unauth_ui.status(),
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated /ui/action targeting service.machines must return 401"
+    );
     host.shutdown().await;
 }
 
@@ -585,7 +616,7 @@ fn write_sentinel_ssh(dir: &std::path::Path) -> (std::path::PathBuf, SshBinaries
     .unwrap();
     fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o700)).unwrap();
     let path = fake_bin.to_string_lossy().into_owned();
-    (sentinel, SshBinaries { ssh: path.clone(), ssh_keygen: path })
+    (sentinel, SshBinaries { ssh: path })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -630,7 +661,7 @@ async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
         .kernel
         .reload_plugin(
             dyna_machines::ID,
-            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(dir.path().join("sock2"), binaries)),
+            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(binaries)),
             None,
         )
         .await

@@ -1,5 +1,6 @@
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_machines_contracts::{
@@ -12,6 +13,7 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::json;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 use crate::settings::{self, SettingsUi};
@@ -23,27 +25,51 @@ pub struct DynaMachinesNativePlugin {
     ctx: Mutex<Option<Context>>,
     transport: SshTransport,
     ui: SettingsUi,
+    gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    unmounted: AtomicBool,
+    unmount_tx: watch::Sender<bool>,
+}
+
+impl Default for DynaMachinesNativePlugin {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DynaMachinesNativePlugin {
-    pub fn new(socket_dir: PathBuf) -> Self {
-        Self::with_ssh_binaries(socket_dir, SshBinaries::default())
+    pub fn new() -> Self {
+        Self::with_ssh_binaries(SshBinaries::default())
     }
 
-    pub fn with_ssh_binaries(socket_dir: PathBuf, binaries: SshBinaries) -> Self {
+    pub fn with_ssh_binaries(binaries: SshBinaries) -> Self {
+        let (unmount_tx, _) = watch::channel(false);
         Self {
             ctx: Mutex::new(None),
-            transport: SshTransport::new(socket_dir, binaries),
+            transport: SshTransport::new(binaries),
             ui: SettingsUi::default(),
+            gates: Mutex::new(HashMap::new()),
+            unmounted: AtomicBool::new(false),
+            unmount_tx,
         }
     }
 
     fn context(&self) -> Result<Context, KernelError> {
+        if self.unmounted.load(Ordering::SeqCst) {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is not mounted"));
+        }
         self.ctx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.machines is not mounted"))
+    }
+
+    fn gate(&self, enrollment_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut map = self.gates.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(enrollment_id.to_owned())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
     }
 
     pub(crate) async fn enroll(&self, req: EnrollMachineReq) -> Result<EnrollMachineRes, KernelError> {
@@ -85,42 +111,56 @@ impl DynaMachinesNativePlugin {
         &self,
         req: SetMachineStateReq,
     ) -> Result<MachineRecord, KernelError> {
-        let ctx = self.context()?;
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
+        let gate = self.gate(&enrollment_id);
+        let _guard = gate.lock().await;
+        let ctx = self.context()?;
         let Some(mut record) = store::get_machine(&ctx, &enrollment_id).await? else {
             return Err(KernelError::plugin("not_found", "machine not found"));
         };
         record.state = req.state;
         store::put_machine(&ctx, &record).await?;
-        if req.state == MachineState::Disabled {
-            self.transport.retire_machine(&enrollment_id).await;
-        }
         emit_updated(&ctx, "state_changed", &enrollment_id).await;
         Ok(record)
     }
 
     pub(crate) async fn remove(&self, req: RemoveMachineReq) -> Result<(), KernelError> {
-        let ctx = self.context()?;
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
-        self.transport.retire_machine(&enrollment_id).await;
+        let gate = self.gate(&enrollment_id);
+        let _guard = gate.lock().await;
+        let ctx = self.context()?;
         store::delete_machine(&ctx, &enrollment_id).await?;
         emit_updated(&ctx, "removed", &enrollment_id).await;
         Ok(())
     }
 
     pub(crate) async fn probe(&self, req: ProbeMachineReq) -> Result<ProbeMachineRes, KernelError> {
-        let ctx = self.context()?;
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
+        let gate = self.gate(&enrollment_id);
+        let _guard = gate.lock().await;
+        let ctx = self.context()?;
         let Some(record) = store::get_machine(&ctx, &enrollment_id).await? else {
             return Err(KernelError::plugin("not_found", "machine not found"));
         };
-        if record.state == MachineState::Disabled {
-            return Err(KernelError::plugin(
-                "machine_disabled",
-                "machine is disabled",
-            ));
+        match record.state {
+            MachineState::Active => {}
+            MachineState::Draining => {
+                return Err(KernelError::plugin("machine_draining", "machine is draining"));
+            }
+            MachineState::Disabled => {
+                return Err(KernelError::plugin("machine_disabled", "machine is disabled"));
+            }
         }
-        let probe = self.transport.probe_machine(&record, now_unix_ms()).await;
+        let Some(probe) = self
+            .transport
+            .probe_machine(&record, now_unix_ms(), self.unmount_tx.subscribe())
+            .await
+        else {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        };
+        if self.unmounted.load(Ordering::SeqCst) {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        }
         store::put_probe(&ctx, &enrollment_id, &probe).await?;
         emit_updated(&ctx, "probed", &enrollment_id).await;
         Ok(ProbeMachineRes { probe })
@@ -183,6 +223,8 @@ impl PluginInstance for DynaMachinesNativePlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE)?;
+            self.unmounted.store(false, Ordering::SeqCst);
+            let _ = self.unmount_tx.send(false);
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
             settings::register(&ctx).await;
             Ok(())
@@ -191,7 +233,18 @@ impl PluginInstance for DynaMachinesNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            self.transport.retire_all().await;
+            self.unmounted.store(true, Ordering::SeqCst);
+            let _ = self.unmount_tx.send(true);
+            let gates: Vec<Arc<AsyncMutex<()>>> = self
+                .gates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            for gate in gates {
+                let _ = gate.lock().await;
+            }
             let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(ctx) = ctx {
                 settings::unregister(&ctx).await;
