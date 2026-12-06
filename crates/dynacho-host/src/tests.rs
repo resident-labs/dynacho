@@ -847,6 +847,7 @@ mod compute_pr2_mounted;
 mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
+mod hydrate_archive;
 mod launcher_routes;
 mod marketplace;
 mod office_preview;

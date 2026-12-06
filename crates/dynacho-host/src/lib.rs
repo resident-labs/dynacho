@@ -7,6 +7,7 @@ mod connect_browser;
 pub mod connect_http;
 mod connect_page;
 mod connect_ws;
+mod github_archive;
 pub mod http;
 pub mod owner_bridge;
 mod wasm_plugins;

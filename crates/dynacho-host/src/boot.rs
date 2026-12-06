@@ -41,7 +41,9 @@ use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::compute_adapters::{CloudflareBoxedTransport, CloudflareComputeExport};
+use crate::compute_adapters::{
+    CloudflareBoxedTransport, CloudflareComputeExport, CloudflareComputeHydrate,
+};
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
@@ -708,7 +710,10 @@ async fn mount_stage_4_coordination(
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
     let export_adapter = Arc::new(CloudflareComputeExport::new(Arc::clone(&cf_runtime)));
-    let rooms = DynaRoomsNativePlugin::new().with_compute_export(export_adapter);
+    let hydrate_adapter = Arc::new(CloudflareComputeHydrate::new(Arc::clone(&cf_runtime)));
+    let rooms = DynaRoomsNativePlugin::new()
+        .with_compute_export(export_adapter)
+        .with_compute_hydrate(hydrate_adapter);
     register(
         kernel,
         Arc::new(rooms),

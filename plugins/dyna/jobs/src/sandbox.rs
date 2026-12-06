@@ -1,9 +1,10 @@
+use dyna_session_contracts::{ComputeReady, TOPIC_COMPUTE_READY};
 #[cfg(feature = "native")]
 use nacho_contracts::compute::{SessionCapabilitiesRes, SessionComputeReq};
 use nacho_contracts::compute::{ComputeCapability, ComputeEnsureReq, ComputeEnsureRes, ComputeTier};
 use nacho_contracts::services::COMPUTE;
 
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError, call_json, encode};
 
 pub(crate) struct EnsuredSandbox {
     pub(crate) service: String,
@@ -67,8 +68,51 @@ pub(crate) async fn ensure(
             "the compute provider did not return an execution service",
         ));
     }
+    if ensured.tier >= ComputeTier::Container {
+        emit_compute_ready(host, session_id, service, &ensured).await?;
+    }
     Ok(EnsuredSandbox {
         service: service.to_owned(),
         generation: ensured.generation,
     })
+}
+
+async fn emit_compute_ready(
+    host: &dyn Host,
+    session_id: &str,
+    service: &str,
+    ensured: &ComputeEnsureRes,
+) -> Result<(), HostError> {
+    let provider_id = ensured.provider_id.trim();
+    let generation = ensured
+        .generation
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let workspace_id = ensured
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let (Some(generation), Some(workspace_id)) = (generation, workspace_id) else {
+        return Err(HostError::new(
+            "compute_unavailable",
+            "the compute provider did not return a live container identity",
+        ));
+    };
+    if provider_id.is_empty() {
+        return Err(HostError::new(
+            "compute_unavailable",
+            "the compute provider did not return a provider id",
+        ));
+    }
+    let ready = ComputeReady {
+        session_id: session_id.to_owned(),
+        provider_id: provider_id.to_owned(),
+        service: service.to_owned(),
+        generation: generation.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+    };
+    host.emit(TOPIC_COMPUTE_READY, encode(&ready)?).await?;
+    Ok(())
 }

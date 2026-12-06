@@ -8,15 +8,20 @@ use dyna_jobs::{
     HostFuture as JobsHostFuture, SandboxFrame,
 };
 use dyna_rooms::{
-    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
-    ExportWorkspaceFileRes,
+    ComputeCheckoutProbeState, ComputeExportError, ComputeExportTransfer, ComputeHydrateError,
+    ComputeHydrateStatus, ComputeHydrateTransfer, ExportFuture, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
+    ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
 };
 use nacho_kernel::{KernelError, PluginInstance};
 use nacho_runtime_cloudflare::{
-    ExportFileReq, RuntimeCloudflareNativePlugin, SandboxExecStream, SandboxStreamEvent,
-    StreamExecOpenReq, StreamExecStart, StreamTerminal as CfStreamTerminal,
+    CheckoutProbeState, ExportFileReq, HydrateRepoReq, HydrateRepoStatus, ProbeRepoReq,
+    RuntimeCloudflareNativePlugin, SandboxExecStream, SandboxStreamEvent, StreamExecOpenReq,
+    StreamExecStart, StreamTerminal as CfStreamTerminal,
 };
 use serde_json::{Value, json};
+
+use crate::github_archive::{TarballFetchReq, open_tarball_stream};
 
 pub(crate) struct CloudflareBoxedTransport {
     plugin: Arc<RuntimeCloudflareNativePlugin>,
@@ -263,6 +268,119 @@ impl ComputeExportTransfer for CloudflareComputeExport {
     }
 }
 
+pub(crate) struct CloudflareComputeHydrate {
+    plugin: Arc<RuntimeCloudflareNativePlugin>,
+    services: Vec<String>,
+}
+
+impl CloudflareComputeHydrate {
+    pub(crate) fn new(plugin: Arc<RuntimeCloudflareNativePlugin>) -> Self {
+        let services = plugin.describe().provides;
+        Self { plugin, services }
+    }
+
+    fn owns_service(&self, service: &str) -> bool {
+        self.services.iter().any(|provided| provided == service)
+    }
+}
+
+impl ComputeHydrateTransfer for CloudflareComputeHydrate {
+    fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeHydrateError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace repository hydration",
+                        req.service
+                    ),
+                ));
+            }
+            let fetch_req = TarballFetchReq {
+                api_base: &req.github_api_base,
+                owner: &req.owner,
+                repo: &req.repo,
+                commit_sha: &req.base_commit,
+                auth_scheme: &req.github_auth_scheme,
+                token: &req.github_token,
+            };
+            let stream = open_tarball_stream(&fetch_req).await?;
+            let cf_req = HydrateRepoReq {
+                session_id: req.session_id,
+                repo_subpath: req.repo_subpath,
+                branch: req.branch,
+                base_commit: req.base_commit,
+                expected_tree_sha: req.expected_tree_sha,
+                expected_generation: req.expected_generation,
+                expected_workspace_id: req.expected_workspace_id,
+                git_user_name: req.git_user_name,
+                git_user_email: req.git_user_email,
+            };
+            let res = self
+                .plugin
+                .hydrate_workspace_repo(&cf_req, stream)
+                .await
+                .map_err(kernel_to_hydrate_err)?;
+            Ok(HydrateComputeRepoRes {
+                status: match res.status {
+                    HydrateRepoStatus::Hydrated => ComputeHydrateStatus::Hydrated,
+                    HydrateRepoStatus::AlreadyPresent => ComputeHydrateStatus::AlreadyPresent,
+                },
+                generation: res.generation,
+                workspace_id: res.workspace_id,
+                repo_subpath: res.repo_subpath,
+                branch: res.branch,
+                head_sha: res.head_sha,
+                tree_sha: res.tree_sha,
+            })
+        })
+    }
+
+    fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeHydrateError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace repository probing",
+                        req.service
+                    ),
+                ));
+            }
+            let cf_req = ProbeRepoReq {
+                session_id: req.session_id,
+                repo_subpath: req.repo_subpath,
+                expected_base_tree_sha: req.expected_base_tree_sha,
+                expected_generation: req.expected_generation,
+                expected_workspace_id: req.expected_workspace_id,
+            };
+            let res = self
+                .plugin
+                .probe_workspace_repo(&cf_req)
+                .await
+                .map_err(kernel_to_hydrate_err)?;
+            let state = match res.state {
+                CheckoutProbeState::Absent => ComputeCheckoutProbeState::Absent,
+                CheckoutProbeState::PlainCheckout {
+                    head_sha,
+                    has_expected_tree,
+                } => ComputeCheckoutProbeState::PlainCheckout {
+                    head_sha,
+                    has_expected_tree,
+                },
+                CheckoutProbeState::Unsupported { reason } => {
+                    ComputeCheckoutProbeState::Unsupported { reason }
+                }
+            };
+            Ok(ProbeComputeRepoRes {
+                generation: res.generation,
+                workspace_id: res.workspace_id,
+                state,
+            })
+        })
+    }
+}
+
 fn node_exec_command(script: &str) -> String {
     let encoded = STANDARD.encode(script);
     format!(
@@ -308,5 +426,12 @@ fn kernel_to_export_err(error: KernelError) -> ComputeExportError {
     match error {
         KernelError::Plugin { code, message } => ComputeExportError::new(code, message),
         other => ComputeExportError::new("kernel", other.to_string()),
+    }
+}
+
+fn kernel_to_hydrate_err(error: KernelError) -> ComputeHydrateError {
+    match error {
+        KernelError::Plugin { code, message } => ComputeHydrateError::new(code, message),
+        other => ComputeHydrateError::new("kernel", other.to_string()),
     }
 }

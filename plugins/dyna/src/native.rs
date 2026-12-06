@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
 use dyna_session_contracts::{
-    AcpToolAdmission, BoxedToolCall, JobWait, TOPIC_ACP_TOOL_ADMISSION, TOPIC_BOXED_TOOL_CALL,
-    TOPIC_JOB_WAIT,
+    AcpToolAdmission, BoxedToolCall, ComputeReady, JobWait, TOPIC_ACP_TOOL_ADMISSION,
+    TOPIC_BOXED_TOOL_CALL, TOPIC_COMPUTE_READY, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::agent::{PreModelPayload, PreTurnPayload};
 use nacho_contracts::topics;
@@ -17,6 +17,7 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::attachments::ComputeExportTransfer;
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
+use crate::hydrate::ComputeHydrateTransfer;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED,
     VERSION,
@@ -34,6 +35,7 @@ struct MountedState {
 pub struct DynaRoomsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     compute_export: Option<Arc<dyn ComputeExportTransfer>>,
+    compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
 }
 
 impl DynaRoomsNativePlugin {
@@ -41,11 +43,17 @@ impl DynaRoomsNativePlugin {
         Self {
             mounted: Mutex::new(None),
             compute_export: None,
+            compute_hydrate: None,
         }
     }
 
     pub fn with_compute_export(mut self, transfer: Arc<dyn ComputeExportTransfer>) -> Self {
         self.compute_export = Some(transfer);
+        self
+    }
+
+    pub fn with_compute_hydrate(mut self, transfer: Arc<dyn ComputeHydrateTransfer>) -> Self {
+        self.compute_hydrate = Some(transfer);
         self
     }
 
@@ -152,13 +160,16 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
             let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
+            let _ = ctx.intercept(TOPIC_COMPUTE_READY, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
             let state = Arc::new(
-                RoomsState::new(cfg).with_compute_export(self.compute_export.clone()),
+                RoomsState::new(cfg)
+                    .with_compute_export(self.compute_export.clone())
+                    .with_compute_hydrate(self.compute_hydrate.clone()),
             );
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -316,6 +327,13 @@ async fn dispatch_mounted_intercept(
             .await
             .map_err(kernel_error)?;
         return Ok(InterceptOutcome::Halt(Payload::json(&event)?));
+    }
+    if topic == TOPIC_COMPUTE_READY {
+        let ready: ComputeReady = data.parse_json()?;
+        crate::hydrate::on_compute_ready(state, host, &ready)
+            .await
+            .map_err(kernel_error)?;
+        return Ok(InterceptOutcome::Pass(data));
     }
     if topic == topics::AGENT_PRE_TURN {
         let mut payload: PreTurnPayload = data.parse_json()?;

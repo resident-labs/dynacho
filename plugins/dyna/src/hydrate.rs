@@ -1,0 +1,763 @@
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use dyna_room::repo::split_repo;
+use dyna_session_contracts::ComputeReady;
+use nacho_contracts::accounts::{AccountCredentialReq, AccountCredentialRes};
+use nacho_contracts::github::GithubStatusRes;
+use nacho_contracts::services;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::api::RoomsState;
+use crate::host::{Host, HostError, call_json};
+use crate::store;
+
+pub const NS_PUSH_BINDING: &str = "dyna_rooms_push_binding";
+const MAX_BRANCH_BYTES: usize = 255;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeHydrateError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ComputeHydrateError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<ComputeHydrateError> for HostError {
+    fn from(err: ComputeHydrateError) -> Self {
+        Self::new(err.code, err.message)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct HydrateComputeRepoReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    pub owner: String,
+    pub repo: String,
+    pub repo_subpath: String,
+    pub branch: String,
+    pub base_commit: String,
+    pub expected_tree_sha: String,
+    pub expected_generation: String,
+    pub expected_workspace_id: String,
+    pub github_api_base: String,
+    pub github_auth_scheme: String,
+    pub github_token: String,
+    pub git_user_name: Option<String>,
+    pub git_user_email: Option<String>,
+}
+
+impl fmt::Debug for HydrateComputeRepoReq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HydrateComputeRepoReq")
+            .field("session_id", &self.session_id)
+            .field("provider_id", &self.provider_id)
+            .field("service", &self.service)
+            .field("owner", &self.owner)
+            .field("repo", &self.repo)
+            .field("repo_subpath", &self.repo_subpath)
+            .field("branch", &self.branch)
+            .field("base_commit", &self.base_commit)
+            .field("expected_tree_sha", &self.expected_tree_sha)
+            .field("expected_generation", &self.expected_generation)
+            .field("expected_workspace_id", &self.expected_workspace_id)
+            .field("github_api_base", &self.github_api_base)
+            .field("github_auth_scheme", &self.github_auth_scheme)
+            .field("github_token", &"[REDACTED]")
+            .field("git_user_name", &self.git_user_name)
+            .field("git_user_email", &self.git_user_email)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeHydrateStatus {
+    Hydrated,
+    AlreadyPresent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HydrateComputeRepoRes {
+    pub status: ComputeHydrateStatus,
+    pub generation: String,
+    pub workspace_id: String,
+    pub repo_subpath: String,
+    pub branch: String,
+    pub head_sha: String,
+    pub tree_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeComputeRepoReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    pub repo_subpath: String,
+    pub expected_base_tree_sha: String,
+    pub expected_generation: String,
+    pub expected_workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComputeCheckoutProbeState {
+    Absent,
+    PlainCheckout {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head_sha: Option<String>,
+        has_expected_tree: bool,
+    },
+    Unsupported {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeComputeRepoRes {
+    pub generation: String,
+    pub workspace_id: String,
+    pub state: ComputeCheckoutProbeState,
+}
+
+pub type HydrateFuture<'a> = Pin<
+    Box<dyn Future<Output = Result<HydrateComputeRepoRes, ComputeHydrateError>> + Send + 'a>,
+>;
+
+pub type ProbeFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ProbeComputeRepoRes, ComputeHydrateError>> + Send + 'a>>;
+
+pub trait ComputeHydrateTransfer: Send + Sync {
+    fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a>;
+    fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CheckoutBindingState {
+    Hydrating {
+        planned_commit: String,
+        planned_tree: String,
+    },
+    Ready {
+        github_parent_sha: String,
+        expected_base_tree_sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_head_sha: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutBinding {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub repo_subpath: String,
+    pub repo: String,
+    pub branch: String,
+    #[serde(flatten)]
+    pub state: CheckoutBindingState,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadBranchRes {
+    exists: bool,
+    branch: String,
+    #[serde(default)]
+    commit_sha: Option<String>,
+    #[serde(default)]
+    tree_sha: Option<String>,
+}
+
+struct PlannedRepo {
+    owner: String,
+    name: String,
+    branch: String,
+    commit_sha: String,
+    tree_sha: String,
+}
+
+struct GithubArchiveAuth {
+    api_base: String,
+    scheme: String,
+    token: String,
+}
+
+pub fn push_binding_key(session_id: &str, repo: &str) -> String {
+    format!("{session_id}:{}", repo.to_ascii_lowercase())
+}
+
+fn hydrate_gate_key(session_id: &str, repo: &str) -> String {
+    format!("hydrate:{session_id}:{}", repo.to_ascii_lowercase())
+}
+
+pub(crate) fn is_valid_git_branch(raw: &str) -> bool {
+    let invalid_char = |ch: char| {
+        ch.is_control()
+            || matches!(
+                ch,
+                ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '\x7f'
+            )
+    };
+    !raw.is_empty()
+        && raw.len() <= MAX_BRANCH_BYTES
+        && raw.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        && raw.trim() == raw
+        && raw != "HEAD"
+        && raw != "@"
+        && !raw.starts_with('/')
+        && !raw.ends_with('/')
+        && !raw.starts_with('.')
+        && !raw.ends_with('.')
+        && !raw.contains("..")
+        && !raw.contains("//")
+        && !raw.contains("@{")
+        && !raw.chars().any(invalid_char)
+        && !raw
+            .split('/')
+            .any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"))
+}
+
+pub(crate) fn derive_target_branch(
+    session_name: &str,
+    session_id: &str,
+    default_branch: &str,
+) -> String {
+    let candidate = session_name.trim();
+    if is_valid_git_branch(candidate) && candidate != default_branch {
+        return candidate.to_owned();
+    }
+    let fallback = format!("dyna/{session_id}");
+    if fallback != default_branch && is_valid_git_branch(&fallback) {
+        return fallback;
+    }
+    format!("dyna/{session_id}-work")
+}
+
+struct RoomSessionTarget<'a> {
+    room_id: &'a str,
+    session_name: &'a str,
+}
+
+struct HydrateExecution {
+    binding: CheckoutBinding,
+    plan: PlannedRepo,
+    allow_already_present: bool,
+}
+
+pub(crate) async fn on_compute_ready<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    ready: &ComputeReady,
+) -> Result<(), HostError> {
+    let Some(room_id) = store::get_session_room(host, &ready.session_id).await? else {
+        return Ok(());
+    };
+    let Some(meta) = store::get_meta(host, &room_id).await? else {
+        return Ok(());
+    };
+    if meta.repos.is_empty() {
+        return Ok(());
+    }
+    let tree = store::get_tree_for_room(host, &meta)
+        .await?
+        .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
+    let session = tree
+        .sessions
+        .get(&ready.session_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    let mut repos: Vec<String> = meta.repos.into_iter().map(|entry| entry.repo).collect();
+    repos.sort_by_key(|repo| repo.to_ascii_lowercase());
+    let target = RoomSessionTarget {
+        room_id: &room_id,
+        session_name: &session.name,
+    };
+    for repo in repos {
+        hydrate_room_repo(state, host, ready, &target, &repo).await?;
+    }
+    Ok(())
+}
+
+async fn hydrate_room_repo<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    ready: &ComputeReady,
+    target: &RoomSessionTarget<'_>,
+    repo: &str,
+) -> Result<(), HostError> {
+    let _guard = state
+        .gate(&hydrate_gate_key(&ready.session_id, repo))
+        .hold_owned()
+        .await;
+    if !room_authorizes_repo(host, target.room_id, repo).await? {
+        return Ok(());
+    }
+    let key = push_binding_key(&ready.session_id, repo);
+    let existing: Option<CheckoutBinding> = store::get_kv(host, NS_PUSH_BINDING, &key).await?;
+    let transfer = state.compute_hydrate.as_deref().ok_or_else(|| {
+        HostError::new(
+            "compute_unavailable",
+            "workspace repository hydration is not configured on this host",
+        )
+    })?;
+    match existing {
+        Some(CheckoutBinding {
+            workspace_id,
+            state: CheckoutBindingState::Ready { .. },
+            ..
+        }) if workspace_id == ready.workspace_id => Ok(()),
+        Some(binding) if matches!(binding.state, CheckoutBindingState::Ready { .. }) => {
+            reconcile_ready_restore(transfer, host, ready, binding, target.session_name).await
+        }
+        Some(binding) => retry_hydrating(transfer, host, ready, binding).await,
+        None => first_hydrate(transfer, host, ready, target.session_name, repo).await,
+    }
+}
+
+async fn room_authorizes_repo<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    repo: &str,
+) -> Result<bool, HostError> {
+    let Some(meta) = store::get_meta(host, room_id).await? else {
+        return Ok(false);
+    };
+    Ok(meta
+        .repos
+        .iter()
+        .any(|entry| entry.repo.eq_ignore_ascii_case(repo)))
+}
+
+async fn reconcile_ready_restore<H: Host + ?Sized>(
+    transfer: &dyn ComputeHydrateTransfer,
+    host: &H,
+    ready: &ComputeReady,
+    mut binding: CheckoutBinding,
+    session_name: &str,
+) -> Result<(), HostError> {
+    let expected_base_tree_sha = match &binding.state {
+        CheckoutBindingState::Ready {
+            expected_base_tree_sha,
+            ..
+        } => expected_base_tree_sha.clone(),
+        CheckoutBindingState::Hydrating { .. } => {
+            return Err(HostError::new(
+                "invalid_binding_state",
+                "expected ready checkout binding",
+            ));
+        }
+    };
+    let probe = probe_checked(
+        transfer,
+        ready,
+        &binding.repo_subpath,
+        &expected_base_tree_sha,
+    )
+    .await?;
+    match probe.state {
+        ComputeCheckoutProbeState::PlainCheckout {
+            has_expected_tree: true,
+            ..
+        } => {
+            binding.workspace_id = ready.workspace_id.clone();
+            let key = push_binding_key(&ready.session_id, &binding.repo);
+            store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
+        }
+        ComputeCheckoutProbeState::Absent => {
+            first_hydrate(transfer, host, ready, session_name, &binding.repo).await
+        }
+        ComputeCheckoutProbeState::PlainCheckout {
+            has_expected_tree: false,
+            ..
+        } => Err(HostError::new(
+            "checkout_conflict",
+            format!(
+                "existing checkout at {} does not contain expected base tree",
+                binding.repo_subpath
+            ),
+        )),
+        ComputeCheckoutProbeState::Unsupported { reason } => Err(HostError::new(
+            "checkout_conflict",
+            format!("cannot adopt {}: {reason}", binding.repo_subpath),
+        )),
+    }
+}
+
+async fn retry_hydrating<H: Host + ?Sized>(
+    transfer: &dyn ComputeHydrateTransfer,
+    host: &H,
+    ready: &ComputeReady,
+    mut binding: CheckoutBinding,
+) -> Result<(), HostError> {
+    let (planned_commit, planned_tree) = match &binding.state {
+        CheckoutBindingState::Hydrating {
+            planned_commit,
+            planned_tree,
+        } => (planned_commit.clone(), planned_tree.clone()),
+        CheckoutBindingState::Ready { .. } => return Ok(()),
+    };
+    if binding.workspace_id != ready.workspace_id
+        && reconcile_hydrating_workspace_change(
+            transfer,
+            host,
+            ready,
+            &mut binding,
+            (&planned_commit, &planned_tree),
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    let (owner, name) = parse_repo_owner_name(&binding.repo)?;
+    let plan = PlannedRepo {
+        owner,
+        name,
+        branch: binding.branch.clone(),
+        commit_sha: planned_commit,
+        tree_sha: planned_tree,
+    };
+    let exec = HydrateExecution {
+        binding,
+        plan,
+        allow_already_present: true,
+    };
+    execute_hydrate_and_finalize(transfer, host, ready, exec).await
+}
+
+async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
+    transfer: &dyn ComputeHydrateTransfer,
+    host: &H,
+    ready: &ComputeReady,
+    binding: &mut CheckoutBinding,
+    planned: (&str, &str),
+) -> Result<bool, HostError> {
+    let (planned_commit, planned_tree) = planned;
+    let key = push_binding_key(&ready.session_id, &binding.repo);
+    let probe = probe_checked(transfer, ready, &binding.repo_subpath, planned_tree).await?;
+    match probe.state {
+        ComputeCheckoutProbeState::PlainCheckout {
+            has_expected_tree: true,
+            head_sha,
+        } => {
+            binding.workspace_id = ready.workspace_id.clone();
+            binding.state = CheckoutBindingState::Ready {
+                github_parent_sha: planned_commit.to_owned(),
+                expected_base_tree_sha: planned_tree.to_owned(),
+                last_head_sha: head_sha,
+            };
+            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            Ok(true)
+        }
+        ComputeCheckoutProbeState::Absent => {
+            binding.workspace_id = ready.workspace_id.clone();
+            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
+            Ok(false)
+        }
+        ComputeCheckoutProbeState::PlainCheckout {
+            has_expected_tree: false,
+            ..
+        } => Err(HostError::new(
+            "checkout_conflict",
+            format!(
+                "existing checkout at {} does not match planned base tree",
+                binding.repo_subpath
+            ),
+        )),
+        ComputeCheckoutProbeState::Unsupported { reason } => Err(HostError::new(
+            "checkout_conflict",
+            format!("cannot hydrate {}: {reason}", binding.repo_subpath),
+        )),
+    }
+}
+
+async fn first_hydrate<H: Host + ?Sized>(
+    transfer: &dyn ComputeHydrateTransfer,
+    host: &H,
+    ready: &ComputeReady,
+    session_name: &str,
+    repo: &str,
+) -> Result<(), HostError> {
+    let plan = resolve_planned_repo(host, ready, session_name, repo).await?;
+    let probe = probe_checked(transfer, ready, repo, &plan.tree_sha).await?;
+    match probe.state {
+        ComputeCheckoutProbeState::Absent => {}
+        ComputeCheckoutProbeState::PlainCheckout { .. } => {
+            return Err(HostError::new(
+                "checkout_conflict",
+                format!("unrecognized checkout already exists at {repo}"),
+            ));
+        }
+        ComputeCheckoutProbeState::Unsupported { reason } => {
+            return Err(HostError::new(
+                "checkout_conflict",
+                format!("cannot hydrate {repo}: {reason}"),
+            ));
+        }
+    }
+    let binding = CheckoutBinding {
+        session_id: ready.session_id.clone(),
+        workspace_id: ready.workspace_id.clone(),
+        repo_subpath: repo.to_owned(),
+        repo: repo.to_owned(),
+        branch: plan.branch.clone(),
+        state: CheckoutBindingState::Hydrating {
+            planned_commit: plan.commit_sha.clone(),
+            planned_tree: plan.tree_sha.clone(),
+        },
+    };
+    let key = push_binding_key(&ready.session_id, repo);
+    store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await?;
+    let exec = HydrateExecution {
+        binding,
+        plan,
+        allow_already_present: false,
+    };
+    execute_hydrate_and_finalize(transfer, host, ready, exec).await
+}
+
+async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
+    transfer: &dyn ComputeHydrateTransfer,
+    host: &H,
+    ready: &ComputeReady,
+    exec: HydrateExecution,
+) -> Result<(), HostError> {
+    let HydrateExecution {
+        mut binding,
+        plan,
+        allow_already_present,
+    } = exec;
+    let auth = fetch_github_archive_auth(host).await?;
+    let req = HydrateComputeRepoReq {
+        session_id: ready.session_id.clone(),
+        provider_id: ready.provider_id.clone(),
+        service: ready.service.clone(),
+        owner: plan.owner,
+        repo: plan.name,
+        repo_subpath: binding.repo_subpath.clone(),
+        branch: plan.branch,
+        base_commit: plan.commit_sha.clone(),
+        expected_tree_sha: plan.tree_sha.clone(),
+        expected_generation: ready.generation.clone(),
+        expected_workspace_id: ready.workspace_id.clone(),
+        github_api_base: auth.api_base,
+        github_auth_scheme: auth.scheme,
+        github_token: auth.token,
+        git_user_name: None,
+        git_user_email: None,
+    };
+    let res = transfer.hydrate_repo(req).await?;
+    verify_hydrate_receipt(
+        &res,
+        ready,
+        &binding.repo_subpath,
+        &plan.tree_sha,
+        allow_already_present,
+    )?;
+    binding.state = CheckoutBindingState::Ready {
+        github_parent_sha: plan.commit_sha,
+        expected_base_tree_sha: plan.tree_sha,
+        last_head_sha: Some(res.head_sha),
+    };
+    let key = push_binding_key(&ready.session_id, &binding.repo);
+    store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
+}
+
+fn verify_hydrate_receipt(
+    res: &HydrateComputeRepoRes,
+    ready: &ComputeReady,
+    repo_subpath: &str,
+    planned_tree: &str,
+    allow_already_present: bool,
+) -> Result<(), HostError> {
+    if res.generation != ready.generation {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "hydrate response generation did not match live container generation",
+        ));
+    }
+    if res.workspace_id != ready.workspace_id {
+        return Err(HostError::new(
+            "workspace_mismatch",
+            "hydrate response workspace_id did not match live workspace_id",
+        ));
+    }
+    if res.repo_subpath != repo_subpath {
+        return Err(HostError::new(
+            "hydrate_mismatch",
+            "hydrate response repo_subpath did not match requested subpath",
+        ));
+    }
+    match res.status {
+        ComputeHydrateStatus::Hydrated => {
+            if res.tree_sha != planned_tree {
+                return Err(HostError::new(
+                    "tree_mismatch",
+                    "hydrate response tree_sha did not match planned GitHub tree",
+                ));
+            }
+        }
+        ComputeHydrateStatus::AlreadyPresent if !allow_already_present => {
+            return Err(HostError::new(
+                "checkout_conflict",
+                "unexpected pre-existing checkout during fresh hydration",
+            ));
+        }
+        ComputeHydrateStatus::AlreadyPresent => {}
+    }
+    Ok(())
+}
+
+async fn probe_checked(
+    transfer: &dyn ComputeHydrateTransfer,
+    ready: &ComputeReady,
+    repo_subpath: &str,
+    expected_base_tree_sha: &str,
+) -> Result<ProbeComputeRepoRes, HostError> {
+    let res = transfer
+        .probe_repo(ProbeComputeRepoReq {
+            session_id: ready.session_id.clone(),
+            provider_id: ready.provider_id.clone(),
+            service: ready.service.clone(),
+            repo_subpath: repo_subpath.to_owned(),
+            expected_base_tree_sha: expected_base_tree_sha.to_owned(),
+            expected_generation: ready.generation.clone(),
+            expected_workspace_id: ready.workspace_id.clone(),
+        })
+        .await?;
+    if res.generation != ready.generation {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "probe response generation did not match live container generation",
+        ));
+    }
+    if res.workspace_id != ready.workspace_id {
+        return Err(HostError::new(
+            "workspace_mismatch",
+            "probe response workspace_id did not match live workspace_id",
+        ));
+    }
+    Ok(res)
+}
+
+async fn resolve_planned_repo<H: Host + ?Sized>(
+    host: &H,
+    ready: &ComputeReady,
+    session_name: &str,
+    repo: &str,
+) -> Result<PlannedRepo, HostError> {
+    let (owner, name) = parse_repo_owner_name(repo)?;
+    let default_tip = read_branch(host, &owner, &name, None).await?;
+    if !default_tip.exists {
+        return Err(HostError::new(
+            "missing_default_branch",
+            format!("default branch {} does not exist in {repo}", default_tip.branch),
+        ));
+    }
+    let target_branch = derive_target_branch(session_name, &ready.session_id, &default_tip.branch);
+    let target_tip = read_branch(host, &owner, &name, Some(&target_branch)).await?;
+    let chosen = if target_tip.exists {
+        target_tip
+    } else {
+        default_tip
+    };
+    let (Some(commit_sha), Some(tree_sha)) = (chosen.commit_sha, chosen.tree_sha) else {
+        return Err(HostError::new(
+            "missing_branch_tip",
+            format!("branch {} in {repo} did not return commit and tree SHAs", chosen.branch),
+        ));
+    };
+    Ok(PlannedRepo {
+        owner,
+        name,
+        branch: target_branch,
+        commit_sha,
+        tree_sha,
+    })
+}
+
+async fn read_branch<H: Host + ?Sized>(
+    host: &H,
+    owner: &str,
+    repo: &str,
+    branch: Option<&str>,
+) -> Result<ReadBranchRes, HostError> {
+    let req = match branch {
+        Some(branch) => json!({ "owner": owner, "repo": repo, "branch": branch }),
+        None => json!({ "owner": owner, "repo": repo }),
+    };
+    call_json(host, services::GITHUB, "read_branch", &req).await
+}
+
+async fn fetch_github_archive_auth<H: Host + ?Sized>(
+    host: &H,
+) -> Result<GithubArchiveAuth, HostError> {
+    let status: GithubStatusRes = call_json(host, services::GITHUB, "status", &json!({})).await?;
+    if !status.connected {
+        return Err(HostError::new(
+            "github_unconfigured",
+            "GitHub is not connected",
+        ));
+    }
+    let api_base = status.api_base.trim().trim_end_matches('/').to_owned();
+    let api_host = extract_url_host(&api_base).ok_or_else(|| {
+        HostError::new("invalid_github_api_base", "GitHub api_base has no valid host")
+    })?;
+    let cred: AccountCredentialRes = call_json(
+        host,
+        services::GITHUB,
+        "get_credential",
+        &AccountCredentialReq {
+            host: api_host,
+            scopes: Vec::new(),
+        },
+    )
+    .await?;
+    let token = cred.token.trim().to_owned();
+    if token.is_empty() {
+        return Err(HostError::new(
+            "github_unconfigured",
+            "GitHub credential token is empty",
+        ));
+    }
+    let scheme = if cred.scheme.trim().is_empty() {
+        "Bearer".to_owned()
+    } else {
+        cred.scheme.trim().to_owned()
+    };
+    Ok(GithubArchiveAuth {
+        api_base,
+        scheme,
+        token,
+    })
+}
+
+fn parse_repo_owner_name(repo: &str) -> Result<(String, String), HostError> {
+    let (owner, name) = split_repo(repo)
+        .ok_or_else(|| HostError::new("invalid_repo", format!("invalid repository `{repo}`")))?;
+    Ok((owner.to_owned(), name.to_owned()))
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let without_scheme = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))?;
+    let authority = without_scheme.split('/').next()?;
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() { None } else { Some(host) }
+}
