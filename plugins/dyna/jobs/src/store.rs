@@ -1,4 +1,5 @@
 use nacho_contracts::services;
+use nacho_contracts::storage::KvListRes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -320,16 +321,6 @@ async fn kv_put_key(host: &dyn Host, key: &str, value: Value) -> Result<(), Host
     .await
 }
 
-#[derive(Deserialize)]
-struct KvListEntry {
-    key: String,
-}
-
-#[derive(Deserialize)]
-struct KvListRes {
-    entries: Vec<KvListEntry>,
-}
-
 pub(crate) async fn begin_boxed_background(
     host: &dyn Host,
     id: &str,
@@ -510,6 +501,15 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         if !matches!(get_job(host, &job.id).await?, Some(current) if !current.state.active()) {
             return Ok(());
         }
+        if job.kind == JobKind::BoxedScript {
+            call_void(
+                host,
+                services::STORAGE,
+                "kv_delete",
+                &json!({ "namespace": NAMESPACE, "key": background_key(&job.session_id, &job.id) }),
+            )
+            .await?;
+        }
         call_void(
             host,
             services::STORAGE,
@@ -520,11 +520,7 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
     }
     if job.kind == JobKind::BoxedScript {
         host.boxed_runs().purge(&job.session_id, &job.id);
-        for key in [
-            terminal_key(&job.id),
-            background_key(&job.session_id, &job.id),
-            wake_key(&job.id),
-        ] {
+        for key in [terminal_key(&job.id), wake_key(&job.id)] {
             let _ = call_void(
                 host,
                 services::STORAGE,
