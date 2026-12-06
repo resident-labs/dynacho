@@ -282,43 +282,8 @@ impl FakeHost {
             .unwrap_or_else(|| json!({ "plugins": [], "bundles": [] })))
     }
 
-    fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+    fn handle_machines(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
-            ("service.dyna_profiles", "list") => {
-                Ok(json!({ "profiles": self.profile_list()? }))
-            }
-            (ROOMS_SERVICE, "create_room") => {
-                let room = json!({ "id": "r9", "name": input["name"], "paused": false });
-                self.record(service, method, input)?;
-                let mut rooms = self.room_list();
-                rooms.as_array_mut().unwrap().push(room.clone());
-                *self.rooms.lock().unwrap_or_else(|e| e.into_inner()) = Some(rooms);
-                Ok(json!({ "room": room, "root_session": { "id": "s9" } }))
-            }
-            (services::UI, "register_keybindings") => {
-                self.record(service, method, input)?;
-                Ok(Value::Null)
-            }
-            (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_put") => self.kv_put(input),
-            (services::KERNEL_CONTROL, "status") => self.kernel_status_call(),
-            (dyna_marketplace::SERVICE, "refresh") => self.marketplace_refresh_call(&input),
-            (services::RUNTIMES, "list") => {
-                let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(runtimes
-                    .clone()
-                    .unwrap_or_else(|| json!({ "runtimes": [], "default_runtime_id": "local" })))
-            }
-            (services::RUNTIMES, "set_default") => {
-                self.record(service, method, input)?;
-                Ok(json!({ "ok": true }))
-            }
-            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
-            (ROOMS_SERVICE, "get_room") => self.room(&input["room_id"]),
-            (ROOMS_SERVICE, "list_repos") => self.repo_list(input),
-            (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
-            (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
-            (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
             ("service.machines", "list") => {
                 if let Some(message) = self
                     .failing
@@ -364,6 +329,53 @@ impl FakeHost {
                     entry.retain(|id| id != &enrollment_id);
                 }
                 Ok(json!({ "ok": true }))
+            }
+            _ => Err(HostError::new(
+                "service_not_found",
+                format!("{service}.{method}"),
+            )),
+        }
+    }
+
+    fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            ("service.dyna_profiles", "list") => {
+                Ok(json!({ "profiles": self.profile_list()? }))
+            }
+            (ROOMS_SERVICE, "create_room") => {
+                let room = json!({ "id": "r9", "name": input["name"], "paused": false });
+                self.record(service, method, input)?;
+                let mut rooms = self.room_list();
+                rooms.as_array_mut().unwrap().push(room.clone());
+                *self.rooms.lock().unwrap_or_else(|e| e.into_inner()) = Some(rooms);
+                Ok(json!({ "room": room, "root_session": { "id": "s9" } }))
+            }
+            (services::UI, "register_keybindings") => {
+                self.record(service, method, input)?;
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_get") => self.kv_get(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::KERNEL_CONTROL, "status") => self.kernel_status_call(),
+            (dyna_marketplace::SERVICE, "refresh") => self.marketplace_refresh_call(&input),
+            (services::RUNTIMES, "list") => {
+                let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(runtimes
+                    .clone()
+                    .unwrap_or_else(|| json!({ "runtimes": [], "default_runtime_id": "local" })))
+            }
+            (services::RUNTIMES, "set_default") => {
+                self.record(service, method, input)?;
+                Ok(json!({ "ok": true }))
+            }
+            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
+            (ROOMS_SERVICE, "get_room") => self.room(&input["room_id"]),
+            (ROOMS_SERVICE, "list_repos") => self.repo_list(input),
+            (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
+            (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
+            (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
+            ("service.machines" | "service.dyna_machine_tools", m) => {
+                self.handle_machines(service, m, input)
             }
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },

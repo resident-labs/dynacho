@@ -750,8 +750,32 @@ async fn invoke_hostexec(
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_output() {
+struct HostexecFixture {
+    _dir: tempfile::TempDir,
+    dial_log: std::path::PathBuf,
+    host: DynachoHost,
+    router: axum::Router,
+    room_id: String,
+    root_id: String,
+    child_id: String,
+    sibling_id: String,
+    machine_id: String,
+}
+
+async fn start_child_session(router: &axum::Router, room_id: &str, root_id: &str, name: &str) -> String {
+    let (status, resp) = send_owner_post(
+        router,
+        "top-secret",
+        "service.dyna_rooms",
+        "owner_start_session",
+        json!({ "room_id": room_id, "name": name, "parent": root_id, "profile": "smoke" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    resp["session"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn setup_hostexec_fixture() -> HostexecFixture {
     let dir = tempfile::tempdir().unwrap();
     let dial_log = dir.path().join("hostexec-dials.log");
     let fake_ssh = dir.path().join("fake-ssh-hostexec");
@@ -792,28 +816,8 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
     assert_eq!(room_status, StatusCode::OK, "{created_room}");
     let room_id = created_room["room"]["id"].as_str().unwrap().to_owned();
     let root_id = created_room["root_session"]["id"].as_str().unwrap().to_owned();
-
-    let (c_status, child_resp) = send_owner_post(
-        &router,
-        "top-secret",
-        "service.dyna_rooms",
-        "owner_start_session",
-        json!({ "room_id": room_id, "name": "worker", "parent": root_id, "profile": "smoke" }),
-    )
-    .await;
-    assert_eq!(c_status, StatusCode::OK, "{child_resp}");
-    let child_id = child_resp["session"]["id"].as_str().unwrap().to_owned();
-
-    let (s_status, sib_resp) = send_owner_post(
-        &router,
-        "top-secret",
-        "service.dyna_rooms",
-        "owner_start_session",
-        json!({ "room_id": room_id, "name": "sibling", "parent": root_id, "profile": "smoke" }),
-    )
-    .await;
-    assert_eq!(s_status, StatusCode::OK, "{sib_resp}");
-    let sibling_id = sib_resp["session"]["id"].as_str().unwrap().to_owned();
+    let child_id = start_child_session(&router, &room_id, &root_id, "worker").await;
+    let sibling_id = start_child_session(&router, &room_id, &root_id, "sibling").await;
 
     let enrolled: EnrollMachineRes = host
         .kernel
@@ -822,66 +826,27 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
         .unwrap()
         .parse_json()
         .unwrap();
-    let machine_id = enrolled.record.enrollment_id;
+    HostexecFixture {
+        _dir: dir,
+        dial_log,
+        host,
+        router,
+        room_id,
+        root_id,
+        child_id,
+        sibling_id,
+        machine_id: enrolled.record.enrollment_id,
+    }
+}
 
-    let refused = invoke_hostexec(
-        &host,
-        &root_id,
-        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" }),
-    )
-    .await;
-    assert!(!refused.ok, "ineligible room must refuse hostexec even for root");
-    assert!(!dial_log.exists(), "ineligible run must never dial ssh");
-
-    let (elig_status, elig_body) = send_owner_post(
-        &router,
-        "top-secret",
-        dyna_machine_tools::SERVICE,
-        "set_room_eligibility",
-        json!({ "room_id": room_id, "enrollment_id": machine_id, "eligible": true }),
-    )
-    .await;
-    assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
-
-    let pending = invoke_hostexec(
-        &host,
-        &child_id,
-        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a", "cwd": "/srv/app" }),
-    )
-    .await;
-    assert!(!pending.ok, "child run must wait for approval: {pending:?}");
-    let pending_json: Value = serde_json::from_str(&pending.output).unwrap();
-    assert_eq!(pending_json["state"], "pending");
-    let op_id = pending_json["op_id"].as_str().unwrap().to_owned();
-    assert!(!dial_log.exists(), "pending op must not dial ssh before approval");
-
-    let decided: Value = host
-        .kernel
-        .call_service(
-            "service.dyna_ops",
-            "op_decide",
-            Payload::json(&json!({
-                "id": op_id,
-                "decision": "allow",
-                "reason": "approved for test",
-                "actor_session": root_id,
-                "grant": false
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(decided["operation"]["state"], "done", "{decided}");
-    assert_eq!(fs::read_to_string(&dial_log).unwrap().lines().count(), 1);
-
-    let stored_op: Value = host
+async fn assert_safe_receipt_and_scoped_read(fx: &HostexecFixture, op_id: &str) {
+    let stored_op: Value = fx
+        .host
         .kernel
         .call_service(
             "service.dyna_ops",
             "op_get",
-            Payload::json(&json!({ "id": op_id, "room_id": room_id })).unwrap(),
+            Payload::json(&json!({ "id": op_id, "room_id": fx.room_id })).unwrap(),
         )
         .await
         .unwrap()
@@ -897,16 +862,16 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
     assert!(!stored_text.contains("TOP_SECRET_STDERR_99"), "stderr leaked into dyna.ops: {stored_text}");
 
     let sibling_read = invoke_hostexec(
-        &host,
-        &sibling_id,
+        &fx.host,
+        &fx.sibling_id,
         json!({ "action": "read_output", "op_id": op_id }),
     )
     .await;
     assert!(!sibling_read.ok, "other session must not read requester output");
 
     let child_read = invoke_hostexec(
-        &host,
-        &child_id,
+        &fx.host,
+        &fx.child_id,
         json!({ "action": "read_output", "op_id": op_id }),
     )
     .await;
@@ -914,6 +879,65 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
     let out: Value = serde_json::from_str(&child_read.output).unwrap();
     assert_eq!(out["stdout"], "TOP_SECRET_STDOUT_42\n");
     assert_eq!(out["stderr"], "TOP_SECRET_STDERR_99\n");
+}
 
-    host.shutdown().await;
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_output() {
+    let fx = setup_hostexec_fixture().await;
+
+    let refused = invoke_hostexec(
+        &fx.host,
+        &fx.root_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" }),
+    )
+    .await;
+    assert!(!refused.ok, "ineligible room must refuse hostexec even for root");
+    assert!(!fx.dial_log.exists(), "ineligible run must never dial ssh");
+
+    let (elig_status, elig_body) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
+
+    let pending = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a", "cwd": "/srv/app" }),
+    )
+    .await;
+    assert!(!pending.ok, "child run must wait for approval: {pending:?}");
+    let pending_json: Value = serde_json::from_str(&pending.output).unwrap();
+    assert_eq!(pending_json["state"], "pending");
+    let op_id = pending_json["op_id"].as_str().unwrap().to_owned();
+    assert!(!fx.dial_log.exists(), "pending op must not dial ssh before approval");
+
+    let decided: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "approved for test",
+                "actor_session": fx.root_id,
+                "grant": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(decided["operation"]["state"], "done", "{decided}");
+    assert_eq!(fs::read_to_string(&fx.dial_log).unwrap().lines().count(), 1);
+
+    assert_safe_receipt_and_scoped_read(&fx, &op_id).await;
+    fx.host.shutdown().await;
 }

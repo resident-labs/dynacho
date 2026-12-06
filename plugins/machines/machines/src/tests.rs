@@ -888,6 +888,32 @@ fn posix_cwd_quoting_escapes_single_quotes_and_metacharacters() {
     );
 }
 
+fn exec_req(
+    id: &str,
+    peer: &dyna_machines_contracts::ExpectedPeer,
+    command: &str,
+) -> ExecShellReq {
+    ExecShellReq {
+        enrollment_id: id.to_owned(),
+        expected_peer: peer.clone(),
+        command: command.to_owned(),
+        cwd: None,
+        timeout_ms: None,
+        max_output_bytes: None,
+    }
+}
+
+async fn exec_shell_err(kernel: &Kernel, req: &ExecShellReq) -> String {
+    let err = kernel
+        .call_service(MACHINES_SERVICE, METHOD_EXEC_SHELL, Payload::json(req).unwrap())
+        .await
+        .unwrap_err();
+    match err {
+        KernelError::Plugin { code, .. } => code,
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
 #[tokio::test]
 async fn exec_shell_refuses_peer_mismatch_and_non_active_states() {
     let dir = tempfile::tempdir().unwrap();
@@ -912,62 +938,20 @@ async fn exec_shell_refuses_peer_mismatch_and_non_active_states() {
     wrong_user.user = "other".to_owned();
 
     for peer in [wrong_host_key, wrong_dest, wrong_port, wrong_user] {
-        let err = kernel
-            .call_service(
-                MACHINES_SERVICE,
-                METHOD_EXEC_SHELL,
-                Payload::json(&ExecShellReq {
-                    enrollment_id: id.clone(),
-                    expected_peer: peer,
-                    command: "echo hi".to_owned(),
-                    cwd: None,
-                    timeout_ms: None,
-                    max_output_bytes: None,
-                })
-                .unwrap(),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, KernelError::Plugin { ref code, .. } if code == "peer_mismatch"));
+        assert_eq!(exec_shell_err(&kernel, &exec_req(&id, &peer, "echo hi")).await, "peer_mismatch");
     }
 
     set_machine_state(&kernel, &id, MachineState::Draining).await;
-    let draining = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_EXEC_SHELL,
-            Payload::json(&ExecShellReq {
-                enrollment_id: id.clone(),
-                expected_peer: good_peer.clone(),
-                command: "echo hi".to_owned(),
-                cwd: None,
-                timeout_ms: None,
-                max_output_bytes: None,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(draining, KernelError::Plugin { ref code, .. } if code == "machine_draining"));
+    assert_eq!(
+        exec_shell_err(&kernel, &exec_req(&id, &good_peer, "echo hi")).await,
+        "machine_draining"
+    );
 
     set_machine_state(&kernel, &id, MachineState::Disabled).await;
-    let disabled = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_EXEC_SHELL,
-            Payload::json(&ExecShellReq {
-                enrollment_id: id,
-                expected_peer: good_peer,
-                command: "echo hi".to_owned(),
-                cwd: None,
-                timeout_ms: None,
-                max_output_bytes: None,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(disabled, KernelError::Plugin { ref code, .. } if code == "machine_disabled"));
+    assert_eq!(
+        exec_shell_err(&kernel, &exec_req(&id, &good_peer, "echo hi")).await,
+        "machine_disabled"
+    );
     assert!(!dial_log.exists(), "refused exec_shell must never dial ssh");
 }
 
@@ -988,98 +972,28 @@ async fn exec_shell_maps_exit_codes_timeout_and_output_truncation() {
     let id = enrolled.record.enrollment_id;
     let peer = peer_from_profile(&enrolled.record.exec_ssh);
 
-    let ok_res: ExecShellRes = call_machines(
-        &kernel,
-        METHOD_EXEC_SHELL,
-        &ExecShellReq {
-            enrollment_id: id.clone(),
-            expected_peer: peer.clone(),
-            command: "EXIT_OK".to_owned(),
-            cwd: Some("/srv/my'dir".to_owned()),
-            timeout_ms: None,
-            max_output_bytes: None,
-        },
-    )
-    .await;
-    assert!(ok_res.ok);
-    assert_eq!(ok_res.status, ExecStatus::Done);
-    assert_eq!(ok_res.exit_code, Some(0));
-    assert_eq!(ok_res.stdout, "hello\n");
-    assert_eq!(ok_res.stderr, "warn\n");
-    assert!(!ok_res.truncated);
-    assert_eq!(
-        fs::read_to_string(&captured_cmd).unwrap(),
-        "cd '/srv/my'\\''dir' && EXIT_OK"
-    );
+    let mut ok_req = exec_req(&id, &peer, "EXIT_OK");
+    ok_req.cwd = Some("/srv/my'dir".to_owned());
+    let ok_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &ok_req).await;
+    assert!(ok_res.ok && ok_res.status == ExecStatus::Done && ok_res.exit_code == Some(0));
+    assert_eq!((ok_res.stdout.as_str(), ok_res.stderr.as_str(), ok_res.truncated), ("hello\n", "warn\n", false));
+    assert_eq!(fs::read_to_string(&captured_cmd).unwrap(), "cd '/srv/my'\\''dir' && EXIT_OK");
 
-    let fail_res: ExecShellRes = call_machines(
-        &kernel,
-        METHOD_EXEC_SHELL,
-        &ExecShellReq {
-            enrollment_id: id.clone(),
-            expected_peer: peer.clone(),
-            command: "EXIT_FAIL".to_owned(),
-            cwd: None,
-            timeout_ms: None,
-            max_output_bytes: None,
-        },
-    )
-    .await;
-    assert!(!fail_res.ok);
-    assert_eq!(fail_res.status, ExecStatus::Failed);
-    assert_eq!(fail_res.exit_code, Some(7));
+    let fail_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &exec_req(&id, &peer, "EXIT_FAIL")).await;
+    assert!(!fail_res.ok && fail_res.status == ExecStatus::Failed && fail_res.exit_code == Some(7));
     assert_eq!(fail_res.stderr, "boom\n");
 
-    let ssh_drop: ExecShellRes = call_machines(
-        &kernel,
-        METHOD_EXEC_SHELL,
-        &ExecShellReq {
-            enrollment_id: id.clone(),
-            expected_peer: peer.clone(),
-            command: "EXIT_255".to_owned(),
-            cwd: None,
-            timeout_ms: None,
-            max_output_bytes: None,
-        },
-    )
-    .await;
-    assert!(!ssh_drop.ok);
-    assert_eq!(ssh_drop.status, ExecStatus::UnknownInterrupted);
-    assert_eq!(ssh_drop.exit_code, None);
+    let ssh_drop: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &exec_req(&id, &peer, "EXIT_255")).await;
+    assert!(!ssh_drop.ok && ssh_drop.status == ExecStatus::UnknownInterrupted && ssh_drop.exit_code.is_none());
 
-    let timed_out: ExecShellRes = call_machines(
-        &kernel,
-        METHOD_EXEC_SHELL,
-        &ExecShellReq {
-            enrollment_id: id.clone(),
-            expected_peer: peer.clone(),
-            command: "SLEEP_LONG".to_owned(),
-            cwd: None,
-            timeout_ms: Some(1_000),
-            max_output_bytes: None,
-        },
-    )
-    .await;
-    assert!(!timed_out.ok);
-    assert_eq!(timed_out.status, ExecStatus::UnknownInterrupted);
-    assert_eq!(timed_out.exit_code, None);
+    let mut timeout_req = exec_req(&id, &peer, "SLEEP_LONG");
+    timeout_req.timeout_ms = Some(1_000);
+    let timed_out: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &timeout_req).await;
+    assert!(!timed_out.ok && timed_out.status == ExecStatus::UnknownInterrupted && timed_out.exit_code.is_none());
 
-    let capped: ExecShellRes = call_machines(
-        &kernel,
-        METHOD_EXEC_SHELL,
-        &ExecShellReq {
-            enrollment_id: id,
-            expected_peer: peer,
-            command: "BIG_OUT".to_owned(),
-            cwd: None,
-            timeout_ms: None,
-            max_output_bytes: Some(16),
-        },
-    )
-    .await;
-    assert!(capped.ok);
-    assert_eq!(capped.status, ExecStatus::Done);
-    assert!(capped.truncated);
-    assert_eq!(capped.stdout.len(), 16);
+    let mut cap_req = exec_req(&id, &peer, "BIG_OUT");
+    cap_req.max_output_bytes = Some(16);
+    let capped: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &cap_req).await;
+    assert!(capped.ok && capped.status == ExecStatus::Done && capped.truncated);
     assert_eq!(capped.stdout, "0123456789abcdef");
 }
