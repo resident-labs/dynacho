@@ -194,6 +194,7 @@ async fn run_in(
                 session_id: session_id.to_owned(),
                 tool_name: RUN_COMMAND.to_owned(),
                 arguments: json!({ "cwd": cwd, "command": command }),
+                parent_call_id: None,
             };
             let res: InvokeToolRes = call_json(host, service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?;
             let exit_code = res.exit_code.ok_or_else(|| HostError::new("sandbox_exec", res.summary))?;

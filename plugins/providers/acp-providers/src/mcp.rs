@@ -363,6 +363,7 @@ async fn tool_defs<H: Host + ?Sized>(
 ) -> Result<Vec<ToolDef>, HostError> {
     let req = ListToolsReq {
         session_id: Some(sid.to_owned()),
+        parent_call_id: None,
     };
     let mut listed: ListToolsRes = call_json(host, TOOLS_SERVICE, "list_defs", &req).await?;
     listed
@@ -431,6 +432,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         session_id: sid.to_owned(),
         tool_name: name,
         arguments,
+        parent_call_id: None,
     };
     if cli.is_none() {
         boxed_mcp::authorize_call(host, &req).await?;

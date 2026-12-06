@@ -399,6 +399,7 @@ fn shared_repo_fetches_once_and_wakes_machine_subscriber_with_empty_room_id() {
             parent_id: None,
             ancestors: Vec::new(),
             children: Vec::new(),
+            ..SessionTreeNode::default()
         },
     ]);
     seed_room_repo(&host, "r1", "org/shared", false);

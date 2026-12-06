@@ -68,6 +68,14 @@ impl SubscriptionRecord {
         self.status == SubStatus::Enabled
     }
 
+    pub(crate) fn digest_route_changed(&self, other: &Self) -> bool {
+        self.on != other.on
+            || self.where_clauses != other.where_clauses
+            || self.wake != other.wake
+            || self.deliver_service != other.deliver_service
+            || self.deliver_owner != other.deliver_owner
+    }
+
     pub(crate) fn to_info(&self, waiting: usize) -> SubscriptionInfo {
         SubscriptionInfo {
             id: self.id.clone(),

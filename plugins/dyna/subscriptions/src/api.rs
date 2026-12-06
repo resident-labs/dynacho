@@ -224,29 +224,24 @@ async fn handle_update<H: Host + ?Sized>(
             };
         }
         sub.updated_at_ms = now;
-        let digest_stale = prev_sub.on != sub.on
-            || prev_sub.where_clauses != sub.where_clauses
-            || prev_sub.wake != sub.wake
-            || prev_sub.deliver_service != sub.deliver_service
-            || prev_sub.deliver_owner != sub.deliver_owner;
-        if digest_stale {
+        if prev_sub.digest_route_changed(&sub) {
             store::put_digest(host, &req.id, &DigestBuffer::default()).await?;
         }
         store::put_sub(host, &sub).await?;
         (prev_sub, sub, every_changed)
     };
-    if every_changed {
-        rearm_timer(host, now).await;
-    }
-    crate::github_poll::rearm_github_timer(host, gate).await;
-    if prev_sub.deliver_service != sub.deliver_service {
-        call_deliver_lifecycle(host, &prev_sub, "remove").await;
-    }
-    call_deliver_lifecycle(host, &sub, "update").await;
+    sync_updated_subscription(host, gate, &prev_sub, &sub, (every_changed, now)).await;
     let waiting = crate::github_deliver::count_live_digest_entries(host, &sub).await?;
-    Ok(UpdateRes {
-        subscription: sub.to_info(waiting),
-    })
+    Ok(UpdateRes { subscription: sub.to_info(waiting) })
+}
+
+async fn sync_updated_subscription<H: Host + ?Sized>(
+    host: &H, gate: &Gate, prev_sub: &SubscriptionRecord, sub: &SubscriptionRecord, (every_changed, now): (bool, i64),
+) {
+    if every_changed { rearm_timer(host, now).await; }
+    crate::github_poll::rearm_github_timer(host, gate).await;
+    if prev_sub.deliver_service != sub.deliver_service { call_deliver_lifecycle(host, prev_sub, "remove").await; }
+    call_deliver_lifecycle(host, sub, "update").await;
 }
 
 fn apply_update_fields(

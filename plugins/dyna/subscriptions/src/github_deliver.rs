@@ -62,7 +62,7 @@ async fn deliver_one_best_effort<H: Host + ?Sized>(
                 && sub.room_id == *room_id
                 && sub_matches_tx(sub, tx)
             {
-                deliver_to_sub(host, sub, room_id, tx, (&mut notified_sessions, out), now).await;
+                deliver_to_sub(host, (sub, room_id), tx, (&mut notified_sessions, out), now).await;
             }
         }
         if tx.is_pr && pr_events {
@@ -72,7 +72,7 @@ async fn deliver_one_best_effort<H: Host + ?Sized>(
     if watch.machine {
         for sub in subs {
             if sub.scope == SubscriptionScope::Machine && sub_matches_tx(sub, tx) {
-                deliver_to_sub(host, sub, "", tx, (&mut notified_sessions, out), now).await;
+                deliver_to_sub(host, (sub, ""), tx, (&mut notified_sessions, out), now).await;
             }
         }
     }
@@ -80,12 +80,12 @@ async fn deliver_one_best_effort<H: Host + ?Sized>(
 
 async fn deliver_to_sub<H: Host + ?Sized>(
     host: &H,
-    sub: &SubscriptionRecord,
-    room_id: &str,
+    target: (&SubscriptionRecord, &str),
     tx: &ObservedTransition,
     state: (&mut BTreeSet<String>, &mut DeliverOutcome),
     now: i64,
 ) {
+    let (sub, room_id) = target;
     let (notified_sessions, out) = state;
     if sub.every_ms > 0 {
         match append_github_digest(host, sub, tx, now).await {

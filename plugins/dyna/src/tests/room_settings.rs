@@ -223,79 +223,40 @@ async fn room_repos_roundtrip_and_validate_owner_name() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = created.room.id.as_str();
+    let repo = "resident-labs/dynacho";
 
-    let bad = owner_call(
-        &state,
-        &host,
-        "register_repo",
-        json!({ "room_id": room_id, "repo": "not-a-repo" }),
-    )
-    .await
-    .unwrap_err();
+    let bad = owner_call(&state, &host, "register_repo", json!({ "room_id": room_id, "repo": "not-a-repo" }))
+        .await
+        .unwrap_err();
     assert_eq!(bad.code, "invalid");
 
-    owner_call(
-        &state,
-        &host,
-        "register_repo",
-        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
-    )
-    .await
-    .unwrap();
+    owner_call(&state, &host, "register_repo", json!({ "room_id": room_id, "repo": repo }))
+        .await
+        .unwrap();
     let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
         .await
         .unwrap();
-    assert_eq!(
-        listed["repos"],
-        json!([{
-            "repo": "resident-labs/dynacho",
-            "room_id": room_id,
-            "pr_events": false,
-        }])
-    );
+    assert_eq!(listed["repos"], json!([{ "repo": repo, "room_id": room_id, "pr_events": false }]));
 
-    owner_call(
-        &state,
-        &host,
-        "set_repo_pr_events",
-        json!({
-            "room_id": room_id,
-            "repo": "resident-labs/dynacho",
-            "pr_events": true,
-        }),
-    )
-    .await
-    .unwrap();
+    owner_call(&state, &host, "set_repo_pr_events", json!({ "room_id": room_id, "repo": repo, "pr_events": true }))
+        .await
+        .unwrap();
     let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
         .await
         .unwrap();
     assert_eq!(listed["repos"][0]["pr_events"], true);
 
-    owner_call(
-        &state,
-        &host,
-        "unregister_repo",
-        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
-    )
-    .await
-    .unwrap();
+    owner_call(&state, &host, "unregister_repo", json!({ "room_id": room_id, "repo": repo }))
+        .await
+        .unwrap();
     let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
         .await
         .unwrap();
     assert_eq!(listed["repos"], json!([]));
 
-    let missing = owner_call(
-        &state,
-        &host,
-        "set_repo_pr_events",
-        json!({
-            "room_id": room_id,
-            "repo": "resident-labs/dynacho",
-            "pr_events": false,
-        }),
-    )
-    .await
-    .unwrap_err();
+    let missing = owner_call(&state, &host, "set_repo_pr_events", json!({ "room_id": room_id, "repo": repo, "pr_events": false }))
+        .await
+        .unwrap_err();
     assert_eq!(missing.code, "not_found");
 }
 
@@ -339,7 +300,7 @@ async fn migrate_legacy_repos_copies_existing_rooms_and_is_idempotent() {
         }),
     );
 
-    let first = room_settings::migrate_legacy_repos(&state, &host)
+    let first = crate::room_settings::migrate_legacy_repos(&state, &host)
         .await
         .unwrap();
     assert_eq!(first, 1);
@@ -355,7 +316,7 @@ async fn migrate_legacy_repos_copies_existing_rooms_and_is_idempotent() {
         ])
     );
 
-    let second = room_settings::migrate_legacy_repos(&state, &host)
+    let second = crate::room_settings::migrate_legacy_repos(&state, &host)
         .await
         .unwrap();
     assert_eq!(second, 0);
@@ -368,13 +329,13 @@ async fn migrate_legacy_repos_is_noop_when_absent() {
     let _ = setup_room(&state, &host).await;
 
     assert_eq!(
-        room_settings::migrate_legacy_repos(&state, &host)
+        crate::room_settings::migrate_legacy_repos(&state, &host)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        room_settings::migrate_legacy_repos(&state, &host)
+        crate::room_settings::migrate_legacy_repos(&state, &host)
             .await
             .unwrap(),
         0

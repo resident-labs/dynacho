@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::repo::valid_repo;
@@ -275,39 +276,34 @@ fn merge_watches_into_snap(snap: &mut GithubRepoSnapshot, group: &[&LegacyWatch]
     let mut changed = false;
     for w in group {
         if w.is_pr {
-            if !snap.prs.contains_key(&w.number) {
-                snap.prs.insert(
-                    w.number,
-                    PrSnapshot {
-                        number: w.number,
-                        title: w.title.clone(),
-                        state: "open".to_owned(),
-                        draft: w.draft,
-                        merged: false,
-                        html_url: w.url.clone(),
-                        head: w.head.clone(),
-                        head_sha: String::new(),
-                        base: String::new(),
-                        author: w.author.clone(),
-                        labels: w.labels.clone(),
-                        updated_at: String::new(),
-                    },
-                );
-                changed = true;
-            }
-        } else if !snap.issues.contains_key(&w.number) {
-            snap.issues.insert(
-                w.number,
-                IssueSnapshot {
+            if let Entry::Vacant(entry) = snap.prs.entry(w.number) {
+                entry.insert(PrSnapshot {
                     number: w.number,
                     title: w.title.clone(),
                     state: "open".to_owned(),
+                    draft: w.draft,
+                    merged: false,
                     html_url: w.url.clone(),
+                    head: w.head.clone(),
+                    head_sha: String::new(),
+                    merge_commit_sha: String::new(),
+                    base: String::new(),
                     author: w.author.clone(),
                     labels: w.labels.clone(),
                     updated_at: String::new(),
-                },
-            );
+                });
+                changed = true;
+            }
+        } else if let Entry::Vacant(entry) = snap.issues.entry(w.number) {
+            entry.insert(IssueSnapshot {
+                number: w.number,
+                title: w.title.clone(),
+                state: "open".to_owned(),
+                html_url: w.url.clone(),
+                author: w.author.clone(),
+                labels: w.labels.clone(),
+                updated_at: String::new(),
+            });
             changed = true;
         }
     }

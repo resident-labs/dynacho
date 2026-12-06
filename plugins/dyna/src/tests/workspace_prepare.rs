@@ -185,6 +185,7 @@ async fn workspace_prepare_and_system_prompt_read_room_repos() {
     );
     let rt = load_session(&state, &host, room_id, root_id).await.unwrap();
     assert!(rt.value.prepared_box.is_none());
+    drop(rt);
 
     post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
