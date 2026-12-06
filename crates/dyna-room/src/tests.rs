@@ -519,7 +519,7 @@ fn batch_deadline_ms_and_serde_defaults() {
 }
 
 #[test]
-fn post_tool_spec_omits_paths_and_shared_mount_advice() {
+fn post_tool_spec_hides_paths_until_host_transfer_and_session_omits_local_host() {
     let post = crate::tools::tool_specs()
         .into_iter()
         .find(|spec| spec.name == "post")
@@ -538,4 +538,9 @@ fn post_tool_spec_omits_paths_and_shared_mount_advice() {
     ] {
         assert!(props.contains_key(expected), "{expected}");
     }
+    let session = crate::tools::tool_specs()
+        .into_iter()
+        .find(|spec| spec.name == "session")
+        .unwrap();
+    assert!(!session.description.contains("host: local"));
 }

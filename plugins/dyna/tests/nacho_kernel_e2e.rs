@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "nacho_kernel_e2e/registry_authority.rs"]
+mod registry_authority;
 #[path = "nacho_kernel_e2e/reply_delivery.rs"]
 mod reply_delivery;
 #[path = "support/midturn_delivery.rs"]
@@ -1587,6 +1589,8 @@ async fn mount_restartable_rooms_kernel(
     let _ = kernel.register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty()).await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(MockComputePlugin), Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(support::MockRuntimesPlugin::default()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(MockProfilesPlugin), Payload::empty()).await?;
@@ -1892,6 +1896,12 @@ async fn mount_close_on_prepare_kernel(
         .await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(support::MockRuntimesPlugin::default()), Payload::empty())
+        .await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
         .await?;

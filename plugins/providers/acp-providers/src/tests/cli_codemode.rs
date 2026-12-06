@@ -6,7 +6,6 @@ use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use super::mcp_and_accounts::post_mcp;
 use super::*;
 use crate::api::dispatch;
-use crate::boxed_mcp::TOOL_EXCLUSIONS;
 
 const SID: &str = "ses_cli_modes";
 const PROVIDER: &str = "capable-cli";
@@ -49,6 +48,17 @@ pub(super) fn admission_response(host: &FakeHost, mut read: Value) -> Result<Val
             .extend(response?.as_object().unwrap().clone());
     }
     Ok(read)
+}
+
+pub(super) fn codemode_admission_response(
+    host: &FakeHost,
+    mut probe: Value,
+) -> Result<Value, HostError> {
+    if let Some(response) = host.codemode_admission_reply.lock().unwrap().clone() {
+        return response;
+    }
+    probe["direct_tool"] = json!("code_exec");
+    Ok(probe)
 }
 
 fn selection(host: &FakeHost, direct_tool: Option<&str>) {
@@ -187,7 +197,7 @@ async fn only_capable_composed_dispatches_require_rooms() {
     assert_eq!(state.supervisor.get(SID).unwrap().account_id, "account-a");
     assert_eq!(log.params_for("session/prompt").len(), 3);
     assert!(
-        host.calls_to(RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE)
+        host.calls_to(nacho_contracts::services::COMPUTE, "ensure")
             .is_empty()
     );
 }
@@ -195,7 +205,6 @@ async fn only_capable_composed_dispatches_require_rooms() {
 async fn start_bridge(state: &mut AgentCliState, host: &Arc<FakeHost>) -> TestSandboxServer {
     let server = spawn_sandbox_test_server(Arc::clone(host), Arc::clone(&state.mcp_registry)).await;
     state.mcp_addr = Some(server.addr);
-    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
     host.tool_defs.lock().unwrap().push(
         json!({"name":"code_exec", "description":"Run code", "parameters":{"type":"object"}}),
     );
@@ -277,12 +286,27 @@ async fn admitted_narrow_cli_has_only_the_enriched_tool_and_does_not_probe_extra
     )
     .await;
     assert_eq!(call["result"]["isError"], false);
-    assert_eq!(
-        dispatch(&state, &*host, TOOL_EXCLUSIONS, json!({"session_id": SID}))
-            .await
-            .unwrap(),
-        json!(["excluded*"])
-    );
+}
+
+#[tokio::test]
+async fn narrow_admission_requires_declared_stream_bridge_for_session() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, Some("code_exec"));
+    for reply in [
+        Err(HostError::new("service_not_found", "no bridge")),
+        Ok(json!({ "session_id": SID, "direct_tool": null })),
+        Ok(json!({ "session_id": "other-session", "direct_tool": "code_exec" })),
+        Ok(json!({ "session_id": SID, "direct_tool": "other_tool" })),
+    ] {
+        *host.codemode_admission_reply.lock().unwrap() = Some(reply);
+        assert_eq!(
+            run(&state, &host, 1).await.unwrap_err().code,
+            "boxed_tools_need_box"
+        );
+    }
 }
 
 #[tokio::test]

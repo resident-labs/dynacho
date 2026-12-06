@@ -177,9 +177,18 @@ pub(crate) struct DeliverPostReq {
     pub handler_owner: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeliverPostOutcome {
+    Delivered,
+    Declined,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DeliverPostRes {
     pub delivered: bool,
+    pub outcome: DeliverPostOutcome,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -755,21 +764,33 @@ async fn handle_deliver_post(
         ));
     }
     let Some(run_id) = store::get_run_by_session(host, &req.session_id).await? else {
-        return Ok(DeliverPostRes { delivered: false });
+        return Ok(DeliverPostRes {
+            delivered: false,
+            outcome: DeliverPostOutcome::Declined,
+        });
     };
     let Some(run_v) = store::get_run(host, &run_id).await? else {
-        return Ok(DeliverPostRes { delivered: false });
+        return Ok(DeliverPostRes {
+            delivered: false,
+            outcome: DeliverPostOutcome::Declined,
+        });
     };
     if run_v.state != WorkflowState::Running {
-        return Ok(DeliverPostRes { delivered: false });
+        return Ok(DeliverPostRes {
+            delivered: false,
+            outcome: DeliverPostOutcome::Declined,
+        });
     }
     let steps = store::list_run_steps(host, &run_id).await?;
+    let mut attempted = false;
     let mut delivered = false;
     for step in steps {
         if step.kind == StepKind::Agent
             && step.state == StepState::Running
             && !step.worker_session_id.is_empty()
-            && integrations::steer_session(
+        {
+            attempted = true;
+            if integrations::steer_session(
                 host,
                 &run_v.room_id,
                 &step.worker_session_id,
@@ -777,11 +798,19 @@ async fn handle_deliver_post(
             )
             .await
             .is_ok()
-        {
-            delivered = true;
+            {
+                delivered = true;
+            }
         }
     }
-    Ok(DeliverPostRes { delivered })
+    let outcome = if delivered {
+        DeliverPostOutcome::Delivered
+    } else if attempted {
+        DeliverPostOutcome::Unavailable
+    } else {
+        DeliverPostOutcome::Declined
+    };
+    Ok(DeliverPostRes { delivered, outcome })
 }
 
 async fn handle_sub_event(

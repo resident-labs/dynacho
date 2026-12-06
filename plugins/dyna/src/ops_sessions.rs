@@ -78,18 +78,11 @@ pub(crate) async fn start_session_inner<H: Host + ?Sized>(
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
-    let (res, room_runtime, should_wake) =
+    let (res, should_wake) =
         commit_start(state, host, &caller.principal, &req, start_ids).await?;
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
-    runtime_route::bind_session_runtime(
-        host,
-        &res.session,
-        room_runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
     if should_wake {
         host.spawn_wake(req.room_id, res.session.id.clone());
     }
@@ -129,13 +122,21 @@ async fn commit_start<H: Host + ?Sized>(
     caller: &Principal,
     req: &StartSessionReq,
     ids: StartIds<'_>,
-) -> Result<(StartSessionRes, Option<String>, bool), HostError> {
+) -> Result<(StartSessionRes, bool), HostError> {
     let (session_id, brief_event_id, handler) = ids;
     let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
     let meta = load_meta(host, &req.room_id).await?;
     let mut tree = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
+    let sess_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
+    runtime_route::bind_session_runtime(
+        host,
+        session_id,
+        sess_runtime.as_deref(),
+        meta.runtime.as_deref(),
+    )
+    .await?;
     let now = host.now_ms();
     let record = build_session_record(session_id, parent_id.clone(), req, handler, now);
     tree.sessions.insert(session_id.to_owned(), record.clone());
@@ -163,7 +164,7 @@ async fn commit_start<H: Host + ?Sized>(
     put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
     put_tree(host, &req.room_id, &tree).await?;
-    Ok((StartSessionRes { session: record, depth }, meta.runtime, should_wake))
+    Ok((StartSessionRes { session: record, depth }, should_wake))
 }
 
 fn resolve_parent(

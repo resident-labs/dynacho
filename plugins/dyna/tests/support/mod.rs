@@ -439,6 +439,136 @@ impl PluginInstance for TestOwnerPlugin {
     }
 }
 
+#[derive(Default)]
+pub struct MockComputePlugin;
+
+impl PluginInstance for MockComputePlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.compute".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::COMPUTE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::COMPUTE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let value: Value = input.parse_json().unwrap_or(Value::Null);
+            let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+            match method {
+                "ensure" => Payload::json(&json!({
+                    "session_id": sid,
+                    "provider_id": "mock-compute",
+                    "service": "service.compute.mock",
+                    "tier": "container",
+                    "generation": "gen-1",
+                    "capabilities": ["workspace_files", "shell", "code_exec"],
+                })),
+                "set_session_compute" | "clear" => Payload::json(&Value::Null),
+                "status" => Payload::json(&json!({
+                    "session_id": sid,
+                    "runtime_id": "mock-compute",
+                    "state": "awake",
+                })),
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct MockRuntimesPlugin {
+    ctx: Mutex<Option<Context>>,
+}
+
+impl MockRuntimesPlugin {
+    fn ctx(&self) -> Result<Context, KernelError> {
+        self.ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| KernelError::plugin("not_mounted", "runtimes not mounted"))
+    }
+}
+
+impl PluginInstance for MockRuntimesPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.runtimes".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::RUNTIMES.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::RUNTIMES)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            match method {
+                "list" => Payload::json(&json!({
+                    "default_runtime_id": "local",
+                    "runtimes": [{
+                        "id": "local",
+                        "plugin_id": "nacho.runtime.local",
+                        "service": "service.runtime.local",
+                        "label": "Local",
+                        "icon": "laptop",
+                        "description": "test",
+                        "readiness": "ready"
+                    }],
+                })),
+                "get_thread_runtime" => {
+                    let value: Value = input.parse_json().unwrap_or(Value::Null);
+                    let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let req = KvGetReq { namespace: "test_runtimes".to_owned(), key: sid.clone() };
+                    let res = self.ctx()?.call_service(services::STORAGE, "kv_get", Payload::json(&req)?).await?;
+                    let assigned = res.parse_json::<KvGetRes>()?.value.and_then(|v| v.as_str().map(str::to_owned));
+                    let rt = assigned.clone().unwrap_or_else(|| "local".to_owned());
+                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt, "assigned_runtime_id": assigned }))
+                }
+                "set_thread_runtime" => {
+                    let value: Value = input.parse_json().unwrap_or(Value::Null);
+                    let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let rt = value["runtime_id"].as_str().unwrap_or("local").to_owned();
+                    let req = KvPutReq { namespace: "test_runtimes".to_owned(), key: sid, value: Value::String(rt) };
+                    let _ = self.ctx()?.call_service(services::STORAGE, "kv_put", Payload::json(&req)?).await?;
+                    Payload::json(&Value::Null)
+                }
+                "unpin_compute" => Payload::json(&Value::Null),
+                "run_turn" | "resume" | "steer" | "cancel_turn" | "turn_status" => {
+                    self.ctx()?.call_service(services::LOOP, method, input).await
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
 pub async fn mount_base_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -452,6 +582,12 @@ pub async fn mount_base_kernel(
         .await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockRuntimesPlugin::default()), Payload::empty())
+        .await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
         .await?;

@@ -1,10 +1,11 @@
 use dyna_accounts_contracts::ProviderCapability;
-use dyna_session_contracts::{AcpToolAdmission, AcpToolSelection, TOPIC_ACP_TOOL_ADMISSION};
+use dyna_session_contracts::{
+    AcpToolAdmission, AcpToolSelection, CodemodeAdmission, TOPIC_ACP_TOOL_ADMISSION,
+    TOPIC_CODEMODE_ADMISSION,
+};
 use nacho_contracts::agent::ExternalTurnReq;
-use sandbox_binding::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
 
-use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::RUNTIMES_SERVICE;
+use crate::host::{Host, HostError, decode, encode};
 use crate::turn::{AgentCliState, vendor_for};
 
 pub(crate) enum TurnAdmission<'a> {
@@ -59,8 +60,8 @@ pub(crate) async fn resolve<'a, H: Host + ?Sized>(
                     "The admitted CLI turn has no account.",
                 )
             })?;
-            if direct_tool.is_some() {
-                require_box(host, &req.session_id).await?;
+            if let Some(tool) = direct_tool.as_deref() {
+                verify_stream_admission(host, &req.session_id, tool).await?;
             }
             Ok(TurnAdmission::Managed {
                 account_id,
@@ -74,26 +75,29 @@ pub(crate) async fn resolve<'a, H: Host + ?Sized>(
     }
 }
 
-async fn require_box<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<(), HostError> {
-    let sandbox: SandboxEnsureRes = call_json(
-        host,
-        RUNTIMES_SERVICE,
-        METHOD_SANDBOX_ENSURE,
-        &SandboxEnsureReq {
-            session_id: session_id.to_owned(),
-        },
-    )
-    .await?;
-    if !sandbox.ready
-        || sandbox
-            .instance_id
-            .as_deref()
-            .is_none_or(|id| id.trim().is_empty())
-    {
-        return Err(HostError::new(
-            "boxed_tools_need_box",
-            "The selected CLI tools require a ready Linux session box, not host fallback or an isolate.",
-        ));
+async fn verify_stream_admission<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    expected_tool: &str,
+) -> Result<(), HostError> {
+    let probe = CodemodeAdmission {
+        session_id: session_id.to_owned(),
+        direct_tool: None,
+    };
+    let response: CodemodeAdmission = decode(
+        host.emit(TOPIC_CODEMODE_ADMISSION, encode(&probe)?)
+            .await
+            .map_err(|_| boxed_tools_need_box())?,
+    )?;
+    if response.session_id != session_id || response.direct_tool.as_deref() != Some(expected_tool) {
+        return Err(boxed_tools_need_box());
     }
     Ok(())
+}
+
+fn boxed_tools_need_box() -> HostError {
+    HostError::new(
+        "boxed_tools_need_box",
+        "The admitted CLI tool has no active callback stream bridge for this session.",
+    )
 }

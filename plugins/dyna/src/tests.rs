@@ -33,17 +33,18 @@ use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod acp_admission;
+mod activity;
+mod attachments;
 mod handoff_boundary;
 mod handoff_log;
 mod input_provenance;
-mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
-mod activity;
-mod acp_admission;
-mod runtime_route;
 mod profiles;
+mod runtime_route;
 mod seams;
+mod terminal_recovery;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
@@ -54,7 +55,11 @@ struct FakeHost {
     fail_put: Mutex<Option<String>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+    fail_next_log_append: Mutex<bool>,
+    log_read_calls: Mutex<usize>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
+    pending_background_jobs: Mutex<BTreeMap<String, Value>>,
+    pending_background_calls: Mutex<Vec<String>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
     resume_reqs: Mutex<Vec<ResumeReq>>,
@@ -78,7 +83,14 @@ struct FakeHost {
     profile_providers: Mutex<BTreeMap<String, String>>,
     profile_api_bindings: Mutex<BTreeMap<String, ApiProfileBinding>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
-    thread_sandboxes: Mutex<Vec<(String, String)>>,
+    default_runtime_id: Mutex<Option<String>>,
+    session_computes: Mutex<Vec<(String, Option<String>)>>,
+    native_compute_pins: Mutex<BTreeMap<String, String>>,
+    compute_clears: Mutex<Vec<String>>,
+    cf_compute_clears: Mutex<Vec<String>>,
+    unpin_compute_calls: Mutex<Vec<String>>,
+    unpin_compute_error: Mutex<Option<String>>,
+    turn_expected_runtimes: Mutex<Vec<Option<String>>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -216,15 +228,31 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
-            (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
-            (services::RUNTIMES, "get_thread_sandbox") => Ok(self.get_thread_sandbox(&input)),
-            (services::RUNTIMES, "list") => Ok(Self::list_test_runtimes()),
-            (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
-                Ok(self.record_sandbox_ensure(svc, &input))
+            (services::RUNTIMES, "get_thread_runtime") => Ok(self.get_thread_runtime(&input)),
+            (services::RUNTIMES, "list") => Ok(self.list_test_runtimes()),
+            (services::COMPUTE, "set_session_compute") => Ok(self.record_session_compute(&input)),
+            (services::COMPUTE, "ensure") => self.record_compute_ensure(&input),
+            (services::RUNTIMES, "unpin_compute") => self.record_unpin_compute(&input),
+            ("service.compute.cloudflare", "clear") => self.record_cf_compute_clear(&input),
+            (services::COMPUTE, "clear") => {
+                if let Some(sid) = input["session_id"].as_str() {
+                    self.compute_clears
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(sid.to_owned());
+                    self.native_compute_pins
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(sid);
+                }
+                Ok(Value::Null)
             }
             (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
+            (crate::manifest::JOBS_SERVICE, "has_pending_background") => {
+                self.has_pending_background(&input)
+            }
             (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => self.handle_handoff(service, method, input),
         }
@@ -475,6 +503,27 @@ impl FakeHost {
         Ok(Value::Null)
     }
 
+    fn has_pending_background(&self, input: &Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        self.pending_background_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sid.to_owned());
+        let entry = self
+            .pending_background_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(sid)
+            .cloned();
+        match entry {
+            Some(val) => Ok(val),
+            None => Err(HostError::new(
+                "service_not_found",
+                "service.dyna_jobs.has_pending_background",
+            )),
+        }
+    }
+
     fn record_steer(&self, input: Value) -> Result<Value, HostError> {
         self.loop_steers
             .lock()
@@ -493,76 +542,145 @@ impl FakeHost {
         Value::Null
     }
 
-    fn record_thread_sandbox(&self, input: &Value) -> Value {
-        let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
-        let rid = input["runtime_id"].as_str().unwrap_or_default().to_owned();
-        self.thread_sandboxes
+    fn effective_runtime_id(&self, sid: &str) -> String {
+        self.thread_runtimes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((sid, rid));
-        Value::Null
+            .iter()
+            .rev()
+            .find(|(s, _)| s == sid)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_else(|| {
+                self.default_runtime_id
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or_else(|| "local".to_owned())
+            })
     }
 
-    fn get_thread_sandbox(&self, input: &Value) -> Value {
+    fn get_thread_runtime(&self, input: &Value) -> Value {
         let sid = input["session_id"].as_str().unwrap_or_default();
-        let rid = self
-            .thread_sandboxes
+        let assigned = self
+            .thread_runtimes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .rev()
             .find(|(s, _)| s == sid)
             .map(|(_, r)| r.clone());
-        json!({ "session_id": sid, "runtime_id": rid })
-    }
-
-    fn list_test_runtimes() -> Value {
         json!({
-            "runtimes": [
-                {
-                    "id": "incus-a",
-                    "plugin_id": "dyna.runtime-incus-a",
-                    "service": "service.runtime.incus_a",
-                    "label": "Incus A",
-                    "icon": "box",
-                    "description": "test",
-                    "readiness": "ready"
-                },
-                {
-                    "id": "incus-b",
-                    "plugin_id": "dyna.runtime-incus-b",
-                    "service": "service.runtime.incus_b",
-                    "label": "Incus B",
-                    "icon": "box",
-                    "description": "test",
-                    "readiness": "ready"
-                }
-            ],
-            "default_runtime_id": "local"
+            "session_id": sid,
+            "runtime_id": self.effective_runtime_id(sid),
+            "assigned_runtime_id": assigned
         })
     }
 
-    fn record_sandbox_ensure(&self, svc: &str, input: &Value) -> Value {
+    fn record_unpin_compute(&self, input: &Value) -> Result<Value, HostError> {
+        if let Some(sid) = input["session_id"].as_str() {
+            self.unpin_compute_calls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sid.to_owned());
+        }
+        if let Some(msg) = self
+            .unpin_compute_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(HostError::new("unpin_failed", msg));
+        }
+        Ok(Value::Null)
+    }
+
+    fn record_cf_compute_clear(&self, input: &Value) -> Result<Value, HostError> {
+        if let Some(sid) = input["session_id"].as_str() {
+            self.cf_compute_clears
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sid.to_owned());
+        }
+        Ok(Value::Null)
+    }
+
+    fn record_session_compute(&self, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+        let pid = input["provider_id"].as_str().map(str::to_owned);
+        self.session_computes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((sid, pid));
+        Value::Null
+    }
+
+    fn record_compute_ensure(&self, input: &Value) -> Result<Value, HostError> {
+        if *self.sandbox_not_ready.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(HostError::new("compute_unavailable", "sandbox is not ready"));
+        }
         let sid = input["session_id"].as_str().unwrap_or("").to_owned();
-        let rid = if svc == "service.runtime.incus_a" {
-            "incus-a"
-        } else {
-            "incus-b"
-        };
+        let provider_id = self
+            .session_computes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(s, _)| s == &sid)
+            .and_then(|(_, p)| p.clone())
+            .unwrap_or_else(|| "cf-container".to_owned());
+        let service = format!("service.compute.{}", provider_id.replace('-', "_"));
         self.sandbox_ensures
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((svc.to_owned(), sid.clone()));
-        let instance_id = self
+            .push((provider_id.clone(), sid.clone()));
+        self.native_compute_pins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid.clone(), provider_id.clone());
+        let generation = self
             .sandbox_instance_id
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        json!({
+        Ok(json!({
             "session_id": sid,
-            "runtime_id": rid,
-            "ready": !*self.sandbox_not_ready.lock().unwrap(),
-            "instance_id": instance_id,
+            "provider_id": provider_id,
+            "service": service,
+            "tier": "container",
+            "generation": generation,
+            "capabilities": ["workspace_files", "shell", "code_exec"],
+        }))
+    }
+
+    fn list_test_runtimes(&self) -> Value {
+        let default_id = self
+            .default_runtime_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| "local".to_owned());
+        json!({
+            "runtimes": [
+                {
+                    "id": "local",
+                    "plugin_id": "nacho.runtime.local",
+                    "service": "service.runtime.local",
+                    "label": "This machine",
+                    "icon": "laptop",
+                    "description": "test",
+                    "readiness": "ready"
+                },
+                {
+                    "id": "cloudflare",
+                    "plugin_id": "nacho.runtime.cloudflare",
+                    "service": "service.runtime.cloudflare",
+                    "label": "Cloudflare",
+                    "icon": "cloud",
+                    "description": "test",
+                    "readiness": "ready"
+                }
+            ],
+            "default_runtime_id": default_id
         })
     }
 
@@ -684,6 +802,15 @@ impl FakeHost {
     }
 
     fn log_append(&self, input: Value) -> Result<Value, HostError> {
+        let mut fail = self
+            .fail_next_log_append
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *fail {
+            *fail = false;
+            return Err(HostError::new("append_failed", "injected log_append failure"));
+        }
+        drop(fail);
         let req: LogAppendReq = decode(input)?;
         let id = req.data.get("id").and_then(Value::as_str).unwrap_or("");
         self.mark(format!("append:{id}"));
@@ -699,6 +826,10 @@ impl FakeHost {
     }
 
     fn log_read(&self, input: Value) -> Result<Value, HostError> {
+        *self
+            .log_read_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
         let req: LogReadReq = decode(input)?;
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let mut entries: Vec<LogEntry> = guard
@@ -717,7 +848,27 @@ impl FakeHost {
     }
 
     fn run_turn(&self, input: Value) -> Result<Value, HostError> {
+        let expected = input
+            .get("expected_runtime_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.turn_expected_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(expected);
         let req: RunTurnReq = decode(input)?;
+        if self.effective_runtime_id(&req.session_id) == "cloudflare"
+            && self
+                .native_compute_pins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&req.session_id)
+        {
+            return Err(HostError::new(
+                "incompatible_compute_pin",
+                "cloudflare loop cannot run with a native compute pin",
+            ));
+        }
         self.turn_reqs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1784,4 +1935,3 @@ mod turn_redraw;
 mod waiting_notice;
 mod waiting_owed;
 mod wake_false;
-mod workspace_prepare;

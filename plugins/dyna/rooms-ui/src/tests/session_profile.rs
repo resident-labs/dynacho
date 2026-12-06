@@ -235,7 +235,7 @@ async fn set_runtime_action_updates_and_clears_session_runtime() {
     let UiNode::Dropdown { label, .. } = &bottom_left[1] else {
         panic!("expected runtime dropdown");
     };
-    assert_eq!(label, "cloudflare");
+    assert_eq!(label, "Cloudflare");
 
     let cleared = crate::tests::session_panel::act(
         &host,
@@ -244,4 +244,65 @@ async fn set_runtime_action_updates_and_clears_session_runtime() {
     )
     .await;
     assert!(cleared.ok, "{:?}", cleared.message);
+}
+
+#[tokio::test]
+async fn runtime_picker_displays_real_thread_runtime_after_global_default_changes() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    host.set_selection(Some(room_id), Some(root_id));
+
+    let before = render_slot(&host, "dyna_rooms_session").await;
+    let UiNode::Dropdown { label, .. } = &composer_bottom_left(&before)[1] else {
+        panic!("expected runtime dropdown");
+    };
+    assert_eq!(label, "Local");
+
+    host.call(
+        services::RUNTIMES,
+        "set_default",
+        json!({ "runtime_id": "cloudflare" }),
+    )
+    .await
+    .unwrap();
+
+    let after = render_slot(&host, "dyna_rooms_session").await;
+    let UiNode::Dropdown { label, .. } = &composer_bottom_left(&after)[1] else {
+        panic!("expected runtime dropdown");
+    };
+    assert_eq!(label, "Local");
+}
+
+#[tokio::test]
+async fn runtime_picker_shows_unavailable_when_assigned_cloudflare_is_disabled() {
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &host,
+            "create_room",
+            json!({ "name": "cf-disabled", "root_profile": "haiku", "runtime": "cloudflare" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    host.set_selection(Some(room_id), Some(root_id));
+
+    host.call(
+        services::RUNTIMES,
+        "set_cf_enabled",
+        json!({ "enabled": false }),
+    )
+    .await
+    .unwrap();
+
+    let surface = render_slot(&host, "dyna_rooms_session").await;
+    let UiNode::Dropdown { label, .. } = &composer_bottom_left(&surface)[1] else {
+        panic!("expected runtime dropdown");
+    };
+    assert_eq!(label, "cloudflare (unavailable)");
 }

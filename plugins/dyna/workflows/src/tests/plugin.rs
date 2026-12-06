@@ -349,6 +349,17 @@ async fn deliver_post_verifies_handler_owner_and_steers_running_workers() {
     .await
     .unwrap();
     assert_eq!(ok["delivered"], true);
+    assert_eq!(ok["outcome"], "delivered");
+    let declined = call_api(
+        &engine,
+        &host,
+        "deliver_post",
+        json!({ "room_id": "room_1", "session_id": "missing_session", "text": "steer", "handler_owner": ID }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(declined["delivered"], false);
+    assert_eq!(declined["outcome"], "declined");
     let paused = call_api(&engine, &host, "pause", json!({ "run_id": run_id }))
         .await
         .unwrap();

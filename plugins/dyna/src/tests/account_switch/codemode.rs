@@ -100,10 +100,6 @@ async fn failed_api_turn(
 ) -> AdmittedTurn {
     post_dm(state, host, (room, sid), INPUT).await;
     claim_pending_as_orphan(state, host, room, sid, FIRST_TURN).await;
-    let has_box = crate::workspace::ensure_workspace_ready(state, host, room, sid)
-        .await
-        .unwrap();
-    assert!(has_box);
     let phase = LoopPhase::Failed {
         error: "quota".into(),
     };
@@ -126,7 +122,6 @@ async fn failed_api_turn(
             step_budget: None,
             provenance: None,
         },
-        has_box,
     )
     .await;
     assert!(!prepared.deferred_pre_dispatch);

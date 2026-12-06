@@ -85,6 +85,7 @@ pub(crate) async fn set_room_runtime<H: Host + ?Sized>(
     req: SetRoomRuntimeReq,
 ) -> Result<RoomMeta, HostError> {
     let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
+    let _ = crate::runtime_route::resolve_target_runtime(host, runtime.as_deref()).await?;
     let meta = {
         let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
         let mut meta = ops::get_room(host, &req.room_id).await?;
@@ -110,7 +111,7 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
     req: SetSessionRuntimeReq,
 ) -> Result<crate::models::SessionRecord, HostError> {
     let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
-    let (updated, room_runtime) = {
+    let updated = {
         let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
         let meta = ops::get_room(host, &req.room_id).await?;
         let mut tree = ops::load_tree(host, &req.room_id).await?;
@@ -123,18 +124,18 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
                 "cannot change runtime on a closed session",
             ));
         }
+        crate::runtime_route::bind_session_runtime(
+            host,
+            &req.session_id,
+            runtime.as_deref(),
+            meta.runtime.as_deref(),
+        )
+        .await?;
         sess.runtime = runtime;
         let updated = sess.clone();
         store::put_tree(host, &req.room_id, &tree).await?;
-        (updated, meta.runtime)
+        updated
     };
-    crate::runtime_route::rebind_session_runtime(
-        host,
-        &updated,
-        room_runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
     redraw::emit_ui_updated(host, "session_runtime_changed").await;
     Ok(updated)
 }

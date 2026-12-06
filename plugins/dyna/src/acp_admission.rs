@@ -24,7 +24,18 @@ pub(crate) async fn select<H: Host + ?Sized>(
     let result = host
         .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
         .await?;
-    Ok(decode::<CodemodeAdmission>(result)?.direct_tool)
+    let declared = decode::<CodemodeAdmission>(result)?;
+    let tool = declared
+        .direct_tool
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    if declared.session_id != session_id || tool.is_none() {
+        return Err(HostError::new(
+            "narrow_acp_unavailable",
+            "This profile requires codemode-only ACP mode, but no working boxed tool bridge is available for this session.",
+        ));
+    }
+    Ok(tool)
 }
 
 pub(crate) async fn read<H: Host + ?Sized>(

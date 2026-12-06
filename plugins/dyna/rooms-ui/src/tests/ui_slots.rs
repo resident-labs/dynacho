@@ -39,13 +39,35 @@ impl PluginInstance for ShellStub {
 
     fn invoke_service<'a>(
         &'a self,
-        _service: &'a str,
+        service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let req: Value = input.parse_json().unwrap_or(Value::Null);
-            self.calls.lock().unwrap().push((method.to_owned(), req));
+            self.calls.lock().unwrap().push((method.to_owned(), req.clone()));
+            if service == services::RUNTIMES {
+                return match method {
+                    "list" => Payload::json(&json!({
+                        "default_runtime_id": "local",
+                        "runtimes": [{
+                            "id": "local",
+                            "plugin_id": "nacho.runtime.local",
+                            "service": "service.runtime.local",
+                            "label": "Local",
+                            "icon": "laptop",
+                            "description": "test",
+                            "readiness": "ready"
+                        }]
+                    })),
+                    "get_thread_runtime" => Payload::json(&json!({
+                        "session_id": req["session_id"].as_str().unwrap_or_default(),
+                        "runtime_id": "local",
+                        "assigned_runtime_id": "local"
+                    })),
+                    _ => Payload::json(&Value::Null),
+                };
+            }
             if method == "ui_action" {
                 return Payload::json(&json!({ "ok": true, "message": null, "data": null }));
             }

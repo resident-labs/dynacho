@@ -147,20 +147,7 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
         return run_approved(host, SET_PROFILE_KIND, &req.room_id, &caller, &req).await;
     }
     require_known(host, &profile).await?;
-    let updated = write_profile(state, host, &req.room_id, &target, &profile).await?;
-    if let Some(sess) = updated {
-        let room_runtime = crate::ops::get_room(host, &req.room_id)
-            .await
-            .ok()
-            .and_then(|meta| meta.runtime);
-        crate::runtime_route::rebind_session_runtime(
-            host,
-            &sess,
-            room_runtime.as_deref(),
-            state.config.remote_runtime.as_deref(),
-        )
-        .await;
-    }
+    let _ = write_profile(state, host, &req.room_id, &target, &profile).await?;
     redraw::emit_ui_updated(host, "session_profile_changed").await;
     Ok(SetProfileRes {
         session_id: target,

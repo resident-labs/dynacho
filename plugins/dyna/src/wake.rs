@@ -31,7 +31,9 @@ use crate::store::{
 use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn};
 use crate::turn_settlement::{self, PendingSettlement};
 pub(crate) use crate::waiting::compute_waits;
-use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
+use crate::waiting::{
+    find_child_at_work, has_pending_wake, pending_background_jobs, wake_stranded_owed,
+};
 
 pub(crate) struct SettleRequest {
     pub room_id: String,
@@ -79,25 +81,12 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     (room_id, session_id): (&str, &str),
     mut action: WakeAction,
 ) -> Result<(), HostError> {
-    crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
     let turn_id = turn_id.clone();
     let resumed = matches!(&action, WakeAction::Resume { .. });
     let mut direct_steers = match &mut action {
         WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
         WakeAction::Resume { .. } => Vec::new(),
-    };
-    let has_box = match crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
-        .await
-    {
-        Ok(has_box) => has_box,
-        Err(error) => {
-            let mut pending = PendingSettlement::failed(error.message);
-            pending.input_recorded = resumed;
-            pending.deferred_pre_dispatch = !resumed;
-            return turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending)
-                .await;
-        }
     };
     let ids = (room_id, session_id);
     let claim = ClaimCheck {
@@ -108,7 +97,7 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
-    let prepared = prepare_turn(host, session_id, action, has_box).await;
+    let prepared = prepare_turn(host, session_id, action).await;
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
@@ -467,7 +456,8 @@ async fn build_settle_input<H: Host + ?Sized>(
     let child_at_work =
         find_child_at_work(host, &meta.req.room_id, room_tree, &meta.req.session_id).await?;
     let holds = resp::list_holds(host, &meta.req.session_id).await?;
-    let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
+    let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count()
+        + pending_background_jobs(host, &meta.req.session_id).await?;
     Ok(SettleInput {
         session: meta.req.session_id.clone(),
         session_name: meta.sess_name.clone(),
@@ -496,6 +486,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     migrate_legacy_room_index(host).await?;
     crate::session_meta::migrate_parents(host).await?;
     crate::session_meta::migrate_room_folders(host).await?;
+    let _ = crate::job_wait::drain_all_completions(state, host).await;
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {
         let Some(meta) = get_meta(host, &room_id).await? else {
@@ -822,6 +813,7 @@ pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn on_tick<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    let _ = crate::job_wait::drain_all_completions(state, host).await;
     let _ = reconcile_pending_wakes(state, host).await;
     schedule_tick(host).await;
 }

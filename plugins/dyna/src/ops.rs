@@ -62,13 +62,6 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     };
     let root_id = generate_id("ses")?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
-    runtime_route::bind_session_runtime(
-        host,
-        &res.root_session,
-        res.room.runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
     redraw::emit_ui_updated(host, "room_created").await;
     Ok(res)
 }
@@ -84,6 +77,8 @@ async fn write_room<H: Host + ?Sized>(
     if get_stored_tree(host, room_id).await?.is_some() {
         return Err(HostError::new("room_exists", format!("room {room_id} already exists")));
     }
+    let room_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
+    runtime_route::bind_session_runtime(host, root_id, None, room_runtime.as_deref()).await?;
     let now = host.now_ms();
     let meta = RoomMeta {
         id: room_id.to_owned(),
@@ -95,7 +90,7 @@ async fn write_room<H: Host + ?Sized>(
             .map(str::trim)
             .filter(|f| !f.is_empty())
             .map_or_else(|| Some(room_id.to_owned()), |f| Some(f.to_owned())),
-        runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
+        runtime: room_runtime,
         paused: false,
         approval_required: req.approval_required,
         created_at_ms: now,
@@ -220,7 +215,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         .filter(|id| !id.is_empty())
         .map(|id| client_post_key(&input.room_id, &input.from, id));
     let Some(key) = dedup_key else {
-        return post_message_inner(state, host, input, notice).await;
+        return post_with_attachments(state, host, input, notice).await;
     };
     let held = state.gate(&key).hold_owned().await;
     if let Some(prior) = get_kv::<H, PostRes>(host, NS_CLIENT_POST, &key).await? {
@@ -228,13 +223,41 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         state.drop_gate(&key);
         return Ok(prior);
     }
-    let res = post_message_inner(state, host, input, notice).await;
+    let res = post_with_attachments(state, host, input, notice).await;
     if let Ok(ref ok) = res {
         put_kv(host, NS_CLIENT_POST, &key, ok).await?;
     }
     drop(held);
     state.drop_gate(&key);
     res
+}
+
+async fn post_with_attachments<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    mut input: PostInput,
+    notice: (Option<NoticeKind>, bool),
+) -> Result<PostRes, HostError> {
+    let event_id = generate_id("evt")?;
+    let paths = std::mem::take(&mut input.req.paths);
+    let created_ids = if paths.is_empty() {
+        Vec::new()
+    } else {
+        let session_id = input.from.session_id().ok_or_else(|| {
+            HostError::new("sandbox_required", "only a session can attach sandbox paths")
+        })?;
+        let (attached, created_ids) = crate::attachments::attach_paths(
+            state.compute_export.as_deref(),
+            host,
+            &input.room_id,
+            session_id,
+            &paths,
+        )
+        .await?;
+        input.req.attachments.extend(attached);
+        created_ids
+    };
+    post_message_inner(state, host, input, notice, (event_id, &created_ids)).await
 }
 
 type RoutedPost = (Vec<SessionId>, Vec<HandlerDelivery>, Vec<SessionId>);
@@ -310,22 +333,33 @@ async fn post_message_inner<H: Host + ?Sized>(
     host: &H,
     input: PostInput,
     notice: (Option<NoticeKind>, bool),
+    (event_id, created_ids): (String, &[String]),
 ) -> Result<PostRes, HostError> {
-    let event_id = generate_id("evt")?;
     let (paused, entry, seq, routed) = {
         let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
-        let meta = load_meta(host, &input.room_id).await?;
-        let room_tree = load_tree(host, &input.room_id).await?;
-        refuse_closed_sender(&room_tree, &input.from)?;
-        let entry = plan_post(host, &room_tree, &input, &event_id, &notice)?;
+        let prepared = prepare_post_entry(host, &input, &event_id, &notice).await;
+        let (meta, room_tree, entry) = match prepared {
+            Ok(parts) => parts,
+            Err(err) => {
+                drop(_room);
+                crate::attachments::delete_attachments(host, created_ids).await;
+                return Err(err);
+            }
+        };
         let seq = store::append_post(host, &input.room_id, &entry).await?;
         let routed = route_deliveries(host, &room_tree, &entry, seq).await?;
         (meta.paused, entry, seq, routed)
     };
     let (to_wake, handler_deliveries, delivered_to) = routed;
     for delivery in handler_deliveries {
-        deliver_handler_post(state, host, (&input.room_id, &entry), &input.req.mentions, delivery)
-            .await;
+        let _ = deliver_handler_post(
+            state,
+            host,
+            (&input.room_id, &entry),
+            &input.req.mentions,
+            delivery,
+        )
+        .await;
     }
     if !paused {
         for target in to_wake {
@@ -339,6 +373,19 @@ async fn post_message_inner<H: Host + ?Sized>(
         delivered_to,
         attachments: entry.attachments,
     })
+}
+
+async fn prepare_post_entry<H: Host + ?Sized>(
+    host: &H,
+    input: &PostInput,
+    event_id: &str,
+    notice: &(Option<NoticeKind>, bool),
+) -> Result<(RoomMeta, RoomTree, FeedEntry), HostError> {
+    let meta = load_meta(host, &input.room_id).await?;
+    let room_tree = load_tree(host, &input.room_id).await?;
+    refuse_closed_sender(&room_tree, &input.from)?;
+    let entry = plan_post(host, &room_tree, input, event_id, notice)?;
+    Ok((meta, room_tree, entry))
 }
 
 fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), HostError> {
@@ -358,13 +405,29 @@ fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), Ho
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HandlerDeliveryOutcome {
+    Delivered,
+    Declined,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+struct HandlerDeliveryReply {
+    #[serde(default)]
+    delivered: Option<bool>,
+    #[serde(default)]
+    outcome: Option<HandlerDeliveryOutcome>,
+}
+
 pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     post: (&str, &FeedEntry),
     mentions: &[String],
     delivery: HandlerDelivery,
-) {
+) -> HandlerDeliveryOutcome {
     let (room_id, entry) = post;
     let payload = json!({
         "room_id": room_id,
@@ -375,15 +438,28 @@ pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
         "mentions": mentions,
         "handler_owner": delivery.handler_owner,
     });
-    let delivered = host
-        .call(&delivery.service, "deliver_post", payload)
-        .await
-        .ok()
-        .and_then(|val| val.get("delivered").and_then(Value::as_bool))
-        .unwrap_or(false);
-    if delivered {
+    let outcome = match host.call(&delivery.service, "deliver_post", payload).await {
+        Ok(val) => match serde_json::from_value::<HandlerDeliveryReply>(val) {
+            Ok(HandlerDeliveryReply {
+                outcome: Some(outcome),
+                ..
+            }) => outcome,
+            Ok(HandlerDeliveryReply {
+                delivered: Some(true),
+                outcome: None,
+            }) => HandlerDeliveryOutcome::Delivered,
+            Ok(HandlerDeliveryReply {
+                delivered: Some(false),
+                outcome: None,
+            }) => HandlerDeliveryOutcome::Declined,
+            _ => HandlerDeliveryOutcome::Unavailable,
+        },
+        Err(_) => HandlerDeliveryOutcome::Unavailable,
+    };
+    if outcome == HandlerDeliveryOutcome::Delivered {
         let _ = mark_delivery_read(state, host, (room_id, &delivery.session_id), delivery.seq).await;
     }
+    outcome
 }
 
 async fn mark_delivery_read<H: Host + ?Sized>(

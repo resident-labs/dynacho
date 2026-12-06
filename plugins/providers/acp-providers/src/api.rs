@@ -11,11 +11,9 @@ use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
 
 use crate::accounts;
-use crate::boxed_mcp;
 use crate::external_turn;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE};
-use crate::sandbox;
 use crate::turn::{self, AgentCliState};
 use crate::usage_sync;
 
@@ -67,25 +65,6 @@ pub async fn dispatch<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        boxed_mcp::AVAILABLE => encode(&state.boxed_mcp_base_url.is_some()),
-        boxed_mcp::TOOL_EXCLUSIONS => {
-            #[derive(serde::Deserialize)]
-            struct SessionReq {
-                session_id: String,
-            }
-            let SessionReq { session_id } = decode(input)?;
-            encode(&state.mcp_registry.boxed_tool_exclusions(&session_id))
-        }
-        boxed_mcp::ISSUE => {
-            let base_url = state.boxed_mcp_base_url.as_deref().ok_or_else(|| {
-                HostError::new("boxed_mcp_unavailable", "boxed MCP is not configured")
-            })?;
-            encode(&state.mcp_registry.issue_boxed(base_url, decode(input)?)?)
-        }
-        boxed_mcp::REVOKE => {
-            state.mcp_registry.boxed.revoke(&decode(input)?);
-            Ok(Value::Null)
-        }
         "run_external_turn" => {
             encode(&external_turn::run_external_turn(state, host, decode(input)?).await?)
         }
@@ -113,8 +92,6 @@ pub async fn dispatch<H: Host + ?Sized>(
                 .await?;
             Ok(Value::Null)
         }
-        "compute_status" | "sleep_compute" | "pull_changes" | "remote_git_status"
-        | "remote_git_diff" => sandbox::forward_compute(host, method, input).await,
         _ => dispatch_accounts(state, host, method, input).await,
     }
 }

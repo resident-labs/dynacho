@@ -8,7 +8,6 @@ pub mod acp;
 pub mod agy;
 pub mod api;
 mod attachments;
-mod boxed_mcp;
 pub mod claude;
 pub mod client;
 mod events;
@@ -19,7 +18,6 @@ pub mod manifest;
 mod mcp;
 mod mcp_launch;
 mod native;
-mod sandbox;
 mod session_binding;
 mod supervisor;
 mod tool_admission;
@@ -41,14 +39,6 @@ pub use vendor::{
     AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, VendorLaunchSpec, VendorTransport,
 };
 pub use vibe::VibeVendor;
-
-pub fn is_boxed_mcp_control(service: &str, method: &str) -> bool {
-    service == SERVICE
-        && matches!(
-            method,
-            boxed_mcp::TOOL_EXCLUSIONS | boxed_mcp::ISSUE | boxed_mcp::REVOKE
-        )
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct VendorBinaryOverrides {

@@ -226,7 +226,7 @@ async fn switch_test_room(state: &RoomsState, host: &FakeHost) -> CreateRoomRes 
             state,
             host,
             "create_room",
-            json!({"name":"account switch", "root_profile":"test", "runtime":"incus-a"}),
+            json!({"name":"account switch", "root_profile":"test"}),
         )
         .await
         .unwrap(),
@@ -269,8 +269,10 @@ async fn assert_workspace_denial(
     prior_dispatches: usize,
 ) {
     const DENIED: &str = "Workspace access denied for this turn.";
-    *host.sandbox_instance_id.lock().unwrap() = Some("denied-box".to_owned());
-    *host.workspace_prepare_error.lock().unwrap() = Some(DENIED.to_owned());
+    host.turn_results
+        .lock()
+        .unwrap()
+        .push_back(Err(HostError::new("denied", DENIED)));
     host.set_now_ms(host.now_ms() + 60_000);
     post_dm(
         state,
@@ -284,7 +286,7 @@ async fn assert_workspace_denial(
     assert!(host.wakes.lock().unwrap().is_empty());
     assert!(account_switch::source(host, sid).await.unwrap().is_none());
     wake::wake_session(state, host, room, sid).await.unwrap();
-    assert_eq!(host.turn_reqs.lock().unwrap().len(), prior_dispatches);
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), prior_dispatches + 1);
     assert!(host.resume_reqs.lock().unwrap().is_empty());
     let feed = store::read_feed(host, room, 0, None).await.unwrap();
     let replies: Vec<_> = feed

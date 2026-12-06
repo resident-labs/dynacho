@@ -271,8 +271,6 @@ async fn assert_failed_open_keeps_abandonment(
 #[tokio::test]
 async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_held() {
     use super::mcp_and_accounts::post_mcp;
-    use crate::boxed_mcp::{ISSUE, RunKey};
-    use sha2::{Digest, Sha256};
 
     let gate = Arc::new(ToolInvokeGate::default());
     let host = Arc::new(FakeHost {
@@ -284,7 +282,6 @@ async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_hel
     let server =
         spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&state.mcp_registry)).await;
     state.mcp_addr = Some(server.addr);
-    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
     turn(&state, &host, "a", "small", 1).await.unwrap();
     let frame = log.params_for("session/new");
     let local = &frame[0]["mcpServers"][0];
@@ -296,27 +293,11 @@ async fn unsupported_warm_model_switch_revokes_bearer_while_its_tool_call_is_hel
         .unwrap();
     let ping = json!({"jsonrpc":"2.0", "id":1, "method":"ping"});
     assert_eq!(post_mcp(url, bearer, ping.clone()).await.0, 200);
-    const BOXED_BEARER: &str = "warm-switch-boxed-fixture";
-    let key = RunKey {
-        session_id: SESSION.into(),
-        run_id: "warm-switch".into(),
-    };
-    api::dispatch(&state, &*host, ISSUE, json!({
-        "session_id":SESSION, "run_id":key.run_id, "ttl_ms":10_000,
-        "bearer_sha256":format!("{:x}", Sha256::digest(BOXED_BEARER)), "excluded_tools":["code_exec"]
-    })).await.unwrap();
     *log.model_rpc_error.lock().unwrap() = Some(json!({"code":-32601,"message":"no such method"}));
     let held_call = hold_loopback_call(url.to_owned(), bearer.to_owned(), &gate).await;
     assert_warm_model_refusal(&state, &host).await;
     assert!(!held_call.is_finished());
     assert_eq!(post_mcp(url, bearer, ping).await.0, 401);
-    assert!(
-        state
-            .mcp_registry
-            .boxed
-            .authorize(&key, BOXED_BEARER)
-            .is_some()
-    );
     gate.release.notify_one();
     let (status, response) = tokio::time::timeout(Duration::from_secs(5), held_call)
         .await
