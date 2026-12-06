@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 use crate::api;
 use crate::boxed_tools::{
     BoxedRuns, BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostFrame, SandboxFrame,
+    SubcallSink,
 };
 use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::{SERVICE, TOPIC_BOXED_TOOL_EXCLUSIONS};
@@ -212,6 +213,7 @@ pub(crate) struct MockHostInner {
     state: Mutex<MockState>,
     gate: Gate,
     boxed_runs: BoxedRuns,
+    subcall_sink: SubcallSink,
     paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
 }
 
@@ -298,6 +300,7 @@ impl MockHost {
             }),
             gate: Gate::default(),
             boxed_runs: BoxedRuns::default(),
+            subcall_sink: SubcallSink::default(),
             paused_command: Mutex::new(None),
         }),
         })
@@ -1151,6 +1154,10 @@ impl Host for MockHost {
 
     fn boxed_runs(&self) -> &BoxedRuns {
         &self.boxed_runs
+    }
+
+    fn subcall_sink(&self) -> &SubcallSink {
+        &self.subcall_sink
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {

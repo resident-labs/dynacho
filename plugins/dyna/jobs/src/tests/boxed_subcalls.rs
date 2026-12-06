@@ -276,3 +276,107 @@ async fn append_event_failure_never_fails_boxed_subcall() {
     };
     assert!(result.is_some() && error.is_none());
 }
+
+#[tokio::test]
+async fn unmount_aborts_drainer_discards_queued_subcalls_and_rejects_new_sends() {
+    let (state, host) = rig();
+    let pause = host.pause_next("append_event");
+    let transport = MockStreamTransport::with_frames(vec![
+        call_frame("1", "read_file", json!({ "path": "a.rs" })),
+        call_frame("2", "list_files", json!({ "path": "." })),
+        exit_ok(),
+    ]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 'ok';", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok);
+    tokio::time::timeout(Duration::from_secs(1), pause.entered.notified())
+        .await
+        .expect("first append_event should be held open");
+
+    crate::tools::unmounted(host.as_ref()).await;
+    let rejected = crate::host::Host::subcall_sink(host.as_ref()).try_send(
+        host.as_ref(),
+        "s1".to_owned(),
+        BoxedSubcallRecord {
+            run_id: "j_after".to_owned(),
+            subcall_id: "sub_after".to_owned(),
+            tool: "post".to_owned(),
+            outcome: BoxedSubcallOutcome::Ok,
+            started_at_ms: 1,
+            finished_at_ms: 2,
+            duration_ms: 1,
+        },
+    );
+    assert!(!rejected);
+
+    pause.resume.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let drained = read_subcalls(&host);
+    assert!(
+        drained.iter().all(|(_, rec)| rec.tool != "list_files" && rec.tool != "post"),
+        "queued or post-unmount subcalls must not drain after unmount: {drained:?}"
+    );
+}
+
+#[tokio::test]
+async fn successive_runs_share_single_mount_wide_64_row_subcall_bound() {
+    let (state, host) = rig();
+    let pause = host.pause_next("append_event");
+
+    let mut run1_frames: Vec<SandboxFrame> = (0..40)
+        .map(|i| call_frame(&format!("r1_{i}"), "read_file", json!({ "path": "a.rs" })))
+        .collect();
+    run1_frames.push(exit_ok());
+    let t1 = MockStreamTransport::with_frames(run1_frames);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&t1)));
+    let res1 = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 1;", "language": "js" }),
+    )
+    .await;
+    assert!(res1.ok);
+    tokio::time::timeout(Duration::from_secs(1), pause.entered.notified())
+        .await
+        .expect("first append_event should hold drainer open");
+
+    let mut run2_frames: Vec<SandboxFrame> = (0..40)
+        .map(|i| call_frame(&format!("r2_{i}"), "list_files", json!({ "path": "." })))
+        .collect();
+    run2_frames.push(exit_ok());
+    let t2 = MockStreamTransport::with_frames(run2_frames);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&t2)));
+    let res2 = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 2;", "language": "js" }),
+    )
+    .await;
+    assert!(res2.ok);
+
+    pause.resume.notify_one();
+    let events = wait_subcalls(&host, 65).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let final_events = read_subcalls(&host);
+    assert_eq!(events.len(), 65);
+    assert_eq!(final_events.len(), 65);
+    let run1_count = final_events
+        .iter()
+        .filter(|(_, rec)| rec.tool == "read_file")
+        .count();
+    let run2_count = final_events
+        .iter()
+        .filter(|(_, rec)| rec.tool == "list_files")
+        .count();
+    assert_eq!(run1_count, 40);
+    assert_eq!(run2_count, 25);
+}

@@ -11,7 +11,7 @@ use nacho_kernel::{
 };
 use serde_json::Value;
 
-use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport};
+use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport, SubcallSink};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED, VERSION};
 use crate::state::JobsState;
@@ -23,6 +23,7 @@ pub struct DynaJobsNativePlugin {
     state: JobsState,
     gate: Arc<Gate>,
     boxed_runs: Arc<BoxedRuns>,
+    subcall_sink: Arc<SubcallSink>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
@@ -33,15 +34,15 @@ impl DynaJobsNativePlugin {
             state: JobsState::new(),
             gate: Arc::new(Gate::default()),
             boxed_runs: Arc::new(BoxedRuns::default()),
+            subcall_sink: Arc::new(SubcallSink::default()),
             boxed_transport: None,
         }
     }
 
     pub fn with_boxed_transport(transport: Arc<dyn BoxedStreamTransport>) -> Self {
-        Self {
-            boxed_transport: Some(transport),
-            ..Self::new()
-        }
+        let mut plugin = Self::new();
+        plugin.boxed_transport = Some(transport);
+        plugin
     }
 
     fn context(&self) -> Result<Context, KernelError> {
@@ -57,8 +58,15 @@ impl DynaJobsNativePlugin {
             ctx,
             gate: Arc::clone(&self.gate),
             boxed_runs: Arc::clone(&self.boxed_runs),
+            subcall_sink: Arc::clone(&self.subcall_sink),
             boxed_transport: self.boxed_transport.clone(),
         }
+    }
+}
+
+impl Drop for DynaJobsNativePlugin {
+    fn drop(&mut self) {
+        self.subcall_sink.shutdown();
     }
 }
 
@@ -73,6 +81,7 @@ struct ContextHost {
     ctx: Context,
     gate: Arc<Gate>,
     boxed_runs: Arc<BoxedRuns>,
+    subcall_sink: Arc<SubcallSink>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
@@ -135,6 +144,10 @@ impl Host for ContextHost {
         &self.boxed_runs
     }
 
+    fn subcall_sink(&self) -> &SubcallSink {
+        &self.subcall_sink
+    }
+
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {
         Box::pin(tokio::time::sleep(Duration::from_millis(ms)))
     }
@@ -172,6 +185,7 @@ impl PluginInstance for DynaJobsNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            self.subcall_sink.shutdown();
             let prev = self
                 .ctx
                 .lock()

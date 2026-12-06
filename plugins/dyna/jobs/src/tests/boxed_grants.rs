@@ -890,6 +890,10 @@ impl crate::host::Host for MalformedKvListHost {
         self.0.boxed_runs()
     }
 
+    fn subcall_sink(&self) -> &crate::boxed_tools::SubcallSink {
+        self.0.subcall_sink()
+    }
+
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {
         self.0.sleep(ms)
     }

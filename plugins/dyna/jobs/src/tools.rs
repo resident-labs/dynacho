@@ -57,6 +57,7 @@ async fn set_disabled_builtins(host: &dyn Host, names: &[&str]) {
 }
 
 pub(crate) async fn mounted(host: &dyn Host) {
+    host.subcall_sink().reopen();
     for def in tool_defs() {
         let req = RegisterToolReq {
             plugin_id: ID.to_owned(),
@@ -70,6 +71,7 @@ pub(crate) async fn mounted(host: &dyn Host) {
 }
 
 pub(crate) async fn unmounted(host: &dyn Host) {
+    host.subcall_sink().shutdown();
     host.boxed_runs().revoke_all();
     let _ = call_void(
         host,

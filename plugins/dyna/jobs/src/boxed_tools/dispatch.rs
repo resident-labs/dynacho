@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_session_contracts::{
@@ -16,29 +16,85 @@ use tokio::sync::mpsc;
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 
 const MAX_TOOL_NAME_LEN: usize = 128;
-const SUBCALL_QUEUE_CAPACITY: usize = 64;
+pub(crate) const SUBCALL_QUEUE_CAPACITY: usize = 64;
 const SUBCALL_APPEND_TIMEOUT: Duration = Duration::from_secs(5);
 static NEXT_SUBCALL_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct DispatchScope<'a> {
-    pub(crate) session_id: &'a str,
-    pub(crate) run_id: &'a str,
-    pub(crate) exclusions: &'a [String],
-    pub(crate) subcalls: &'a mpsc::Sender<BoxedSubcallRecord>,
+struct ActiveSink {
+    tx: mpsc::Sender<(String, BoxedSubcallRecord)>,
+    task: tokio::task::JoinHandle<()>,
 }
 
-pub(super) fn spawn_subcall_sink(
+enum SinkState {
+    Idle,
+    Active(ActiveSink),
+    Closed,
+}
+
+pub(crate) struct SubcallSink(Mutex<SinkState>);
+
+impl Default for SubcallSink {
+    fn default() -> Self {
+        Self(Mutex::new(SinkState::Idle))
+    }
+}
+
+impl SubcallSink {
+    pub(crate) fn reopen(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if let SinkState::Active(active) = std::mem::replace(&mut *guard, SinkState::Idle) {
+            drop(active.tx);
+            active.task.abort();
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if let SinkState::Active(active) = std::mem::replace(&mut *guard, SinkState::Closed) {
+            drop(active.tx);
+            active.task.abort();
+        }
+    }
+
+    pub(crate) fn try_send(
+        &self,
+        host: &dyn Host,
+        session_id: String,
+        record: BoxedSubcallRecord,
+    ) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        match &*guard {
+            SinkState::Closed => false,
+            SinkState::Active(active) => active.tx.try_send((session_id, record)).is_ok(),
+            SinkState::Idle => {
+                let (tx, rx) =
+                    mpsc::channel::<(String, BoxedSubcallRecord)>(SUBCALL_QUEUE_CAPACITY);
+                let accepted = tx.try_send((session_id, record)).is_ok();
+                let task = spawn_drainer(host.clone_host(), rx);
+                *guard = SinkState::Active(ActiveSink { tx, task });
+                accepted
+            }
+        }
+    }
+}
+
+impl Drop for SubcallSink {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn spawn_drainer(
     host: Arc<dyn Host>,
-    session_id: String,
-) -> mpsc::Sender<BoxedSubcallRecord> {
-    let (tx, mut rx) = mpsc::channel::<BoxedSubcallRecord>(SUBCALL_QUEUE_CAPACITY);
+    mut rx: mpsc::Receiver<(String, BoxedSubcallRecord)>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(record) = rx.recv().await {
+        while let Some((session_id, record)) = rx.recv().await {
             let Ok(payload) = encode(&record) else {
                 continue;
             };
             let req = AppendEventReq {
-                session_id: session_id.clone(),
+                session_id,
                 kind: EVENT_BOXED_SUBCALL.to_owned(),
                 payload,
             };
@@ -48,8 +104,13 @@ pub(super) fn spawn_subcall_sink(
             )
             .await;
         }
-    });
-    tx
+    })
+}
+
+pub(crate) struct DispatchScope<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) run_id: &'a str,
+    pub(crate) exclusions: &'a [String],
 }
 
 pub(crate) async fn dispatch_tool_request(
@@ -183,7 +244,9 @@ fn record_subcall(
         finished_at_ms,
         duration_ms,
     };
-    let _ = scope.subcalls.try_send(record);
+    let _ = host
+        .subcall_sink()
+        .try_send(host, scope.session_id.to_owned(), record);
 }
 
 fn is_safe_tool_name(name: &str) -> bool {
