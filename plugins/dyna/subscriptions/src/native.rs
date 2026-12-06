@@ -7,7 +7,8 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::cancel_owner_timers;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 pub struct DynaSubscriptionsNativePlugin {
@@ -99,16 +100,24 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
+            let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
+            let _ = ctx.subscribe(TOPIC_ROOM_REPOS_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
+            self.gate.clear_github_due_at();
             let _ = api::reconcile_storage(&host, &self.gate).await;
+            crate::github_migrate::migrate_legacy_github_watches(&host, &self.gate)
+                .await
+                .map_err(kernel_error)?;
             let _ = api::reconcile_due(&host, &self.gate, host.now_ms()).await;
+            crate::github_poll::rearm_github_timer(&host, &self.gate).await;
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            self.gate.clear_github_due_at();
             let prev = self.ctx.lock().unwrap_or_else(|err| err.into_inner()).take();
             if let Some(ctx) = prev {
                 let host = ContextHost { ctx };

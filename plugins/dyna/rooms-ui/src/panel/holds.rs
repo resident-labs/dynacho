@@ -6,7 +6,6 @@ use nacho_contracts::ui::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::github::{Held, Item};
 use super::nodes;
 use crate::chat::nodes::Action;
 use crate::host::{Host, HostError, decode};
@@ -21,42 +20,30 @@ const ROW_HEIGHT: u16 = 31;
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum HoldKind {
-    Prs,
-    Issues,
     ChildSessions,
 }
 
 impl HoldKind {
     fn icon(self) -> &'static str {
         match self {
-            Self::Prs => "git-pull-request",
-            Self::Issues => "circle-dot",
             Self::ChildSessions => "users",
         }
     }
 
-    fn label(self, count: usize) -> &'static str {
-        match (self, count) {
-            (Self::Prs, 1) => "PR",
-            (Self::Prs, _) => "PRs",
-            (Self::Issues, 1) => "Issue",
-            (Self::Issues, _) => "Issues",
-            (Self::ChildSessions, _) => "Child sessions",
+    fn label(self) -> &'static str {
+        match self {
+            Self::ChildSessions => "Child sessions",
         }
     }
 
     fn empty(self) -> &'static str {
         match self {
-            Self::Prs => "No open PRs",
-            Self::Issues => "No open issues",
             Self::ChildSessions => "No child sessions",
         }
     }
 
     fn key(self) -> &'static str {
         match self {
-            Self::Prs => "prs",
-            Self::Issues => "issues",
             Self::ChildSessions => "child_sessions",
         }
     }
@@ -91,7 +78,7 @@ pub(crate) fn children<'a>(
     children
 }
 
-pub(crate) fn section(held: &Held, child_count: usize) -> UiNode {
+pub(crate) fn section(child_count: usize) -> UiNode {
     let heading = nodes::boxed(
         NodeStyle {
             padding_x: Some(8),
@@ -100,16 +87,7 @@ pub(crate) fn section(held: &Held, child_count: usize) -> UiNode {
         },
         vec![nodes::bold("Holds", TextSize::Xs, UiTone::Default)],
     );
-    let mut rows = vec![heading];
-    for (kind, count) in [
-        (HoldKind::Prs, held.prs.len()),
-        (HoldKind::Issues, held.issues.len()),
-    ] {
-        if count > 0 {
-            rows.push(hold_row(kind, count, held.blocked));
-        }
-    }
-    rows.push(hold_row(HoldKind::ChildSessions, child_count, false));
+    let rows = vec![heading, hold_row(HoldKind::ChildSessions, child_count)];
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -121,17 +99,13 @@ pub(crate) fn section(held: &Held, child_count: usize) -> UiNode {
     )
 }
 
-fn hold_row(kind: HoldKind, count: usize, blocked: bool) -> UiNode {
+fn hold_row(kind: HoldKind, count: usize) -> UiNode {
     let left = vec![
         nodes::icon(kind.icon(), 13, UiTone::Muted),
-        nodes::text(kind.label(count), TextSize::Xs, UiTone::Default),
+        nodes::text(kind.label(), TextSize::Xs, UiTone::Default),
         nodes::mono(count.to_string(), TextSize::Xs, UiTone::Muted),
     ];
-    let mut right = Vec::new();
-    if blocked {
-        right.push(blocked_pill());
-    }
-    right.push(nodes::icon("chevron-right", 12, UiTone::Muted));
+    let right = vec![nodes::icon("chevron-right", 12, UiTone::Muted)];
     UiNode::Clickable {
         id: format!("dyna.rooms.holds.{}", kind.key().replace('_', "-")),
         style: NodeStyle {
@@ -152,42 +126,6 @@ fn hold_row(kind: HoldKind, count: usize, blocked: bool) -> UiNode {
         children: vec![nodes::row(6, left), nodes::row(6, right)],
         context_menu: Vec::new(),
     }
-}
-
-fn blocked_pill() -> UiNode {
-    UiNode::Badge {
-        label: "Blocked".to_owned(),
-        tone: UiTone::Danger,
-    }
-}
-
-fn item_line(item: &Item, icon: &str, blocked: bool) -> UiNode {
-    let label = item.label();
-    let mut children = vec![
-        nodes::icon(icon, 13, UiTone::Muted),
-        nodes::boxed(
-            NodeStyle::default(),
-            vec![UiNode::Markdown {
-                id: format!("dyna.rooms.hold-item.{label}"),
-                content: format!("[{label}]({})", item.url()),
-                stream_smooth: false,
-            }],
-        ),
-    ];
-    if blocked {
-        children.push(blocked_pill());
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            padding_x: Some(8),
-            height: Some(ROW_HEIGHT),
-            gap: Some(8),
-            ..NodeStyle::default()
-        },
-        children,
-    )
 }
 
 pub(crate) async fn open<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
@@ -219,7 +157,6 @@ pub(crate) async fn modal<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     sessions: &[SessionSummary],
-    held: &Held,
 ) -> Option<UiNode> {
     let stored: HoldModal = store::get_kv(host, NS_STATE, MODAL_KEY)
         .await
@@ -235,17 +172,8 @@ pub(crate) async fn modal<H: Host + ?Sized>(
             let all: Vec<&SessionSummary> = sessions.iter().collect();
             session_cards(room_id, &all, &children(sessions, session_id))
         }
-        HoldKind::Prs | HoldKind::Issues => {
-            let items = if matches!(kind, HoldKind::Prs) {
-                &held.prs
-            } else {
-                &held.issues
-            };
-            let line = |item: &Item| item_line(item, kind.icon(), held.blocked);
-            items.iter().map(line).collect()
-        }
     };
-    Some(overlay(kind.label(rows.len()), kind.empty(), rows))
+    Some(overlay(kind.label(), kind.empty(), rows))
 }
 
 fn overlay(title: &str, empty: &str, rows: Vec<UiNode>) -> UiNode {

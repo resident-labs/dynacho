@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::github_observe::GithubRepoSnapshot;
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
     DigestBuffer, FeedDedupRecord, FeedRateWindow, KeyState, SubIndex, SubscriptionRecord,
@@ -17,9 +18,11 @@ pub(crate) const NS_STATE: &str = "dyna_subs_state";
 pub(crate) const NS_DIGEST: &str = "dyna_subs_digest";
 pub(crate) const NS_FEED_DEDUP: &str = "dyna_subs_feed_dedup";
 pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
+pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
+pub(crate) const GITHUB_SNAP_PREFIX: &str = "gh_repo:";
 
 pub(crate) fn sub_key(id: &str) -> String {
     format!("{SUB_PREFIX}{id}")
@@ -234,4 +237,40 @@ pub(crate) async fn put_feed_rate<H: Host + ?Sized>(
     window: &FeedRateWindow,
 ) -> Result<(), HostError> {
     put_kv(host, NS_FEED_RATE, rate_key(room_id, service), window).await
+}
+
+pub(crate) async fn get_kv_raw<H: Host + ?Sized, T: DeserializeOwned>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+) -> Result<Option<T>, HostError> {
+    get_kv(host, namespace, key).await
+}
+
+pub(crate) async fn put_kv_raw<H: Host + ?Sized, T: Serialize>(
+    host: &H,
+    namespace: &str,
+    key: String,
+    value: &T,
+) -> Result<(), HostError> {
+    put_kv(host, namespace, key, value).await
+}
+
+pub(crate) fn github_snap_key(canon_repo: &str) -> String {
+    format!("{GITHUB_SNAP_PREFIX}{canon_repo}")
+}
+
+pub(crate) async fn get_github_snap<H: Host + ?Sized>(
+    host: &H,
+    canon_repo: &str,
+) -> Result<Option<GithubRepoSnapshot>, HostError> {
+    get_kv(host, NS_GITHUB_SNAP, &github_snap_key(canon_repo)).await
+}
+
+pub(crate) async fn put_github_snap<H: Host + ?Sized>(
+    host: &H,
+    canon_repo: &str,
+    snap: &GithubRepoSnapshot,
+) -> Result<(), HostError> {
+    put_kv(host, NS_GITHUB_SNAP, github_snap_key(canon_repo), snap).await
 }
