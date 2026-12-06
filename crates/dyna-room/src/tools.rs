@@ -34,13 +34,14 @@ fn history_tool_spec() -> ToolSpec {
 fn post_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "post",
-        description: "Post a message to the room feed or mention sessions (@name, @parent, @children, @siblings, @root). Set forward to an event ID to forward a feed post or your own DM from your room, with optional text.",
+        description: "Post a message to the room feed or mention sessions (@name, @parent, @children, @siblings, @root). Set forward to an event ID to forward a feed post or your own DM from your room, with optional text. Pass workspace-relative file paths in paths to attach files from your sandbox.",
         parameters: json!({
             "type": "object",
             "properties": {
                 "text": { "type": "string" },
                 "forward": { "type": "string" },
                 "mentions": { "type": "array", "items": { "type": "string" } },
+                "paths": { "type": "array", "items": { "type": "string" } },
                 "reply_to": { "type": "string" },
                 "end_turn": { "type": "boolean" },
                 "client_id": { "type": "string" }

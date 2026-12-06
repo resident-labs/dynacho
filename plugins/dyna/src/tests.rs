@@ -250,9 +250,6 @@ impl FakeHost {
             (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
-            (crate::manifest::JOBS_SERVICE, "has_pending_background") => {
-                self.has_pending_background(&input)
-            }
             (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => self.handle_handoff(service, method, input),
         }
@@ -516,11 +513,14 @@ impl FakeHost {
             .get(sid)
             .cloned();
         match entry {
-            Some(val) => Ok(val),
-            None => Err(HostError::new(
-                "service_not_found",
-                "service.dyna_jobs.has_pending_background",
-            )),
+            Some(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.entry("session_id".to_owned())
+                        .or_insert_with(|| json!(sid));
+                }
+                Ok(val)
+            }
+            None => Ok(json!({ "session_id": sid, "count": 0 })),
         }
     }
 
@@ -976,6 +976,8 @@ impl FakeHost {
                 Some(hook) => hook(data),
                 None => Ok(data),
             }
+        } else if topic == dyna_session_contracts::TOPIC_PENDING_BACKGROUND_JOBS {
+            self.has_pending_background(&data)
         } else if topic == crate::resp::TOPIC_REQUEST {
             let method = data.get("method").and_then(Value::as_str).unwrap_or("");
             let params = data.get("params").cloned().unwrap_or(Value::Null);

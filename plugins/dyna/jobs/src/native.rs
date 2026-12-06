@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_session_contracts::{
-    CodemodeAdmission, JobWait, TOPIC_CODEMODE_ADMISSION, TOPIC_JOB_WAIT, TOPIC_TOOL_DECLARATIONS,
-    ToolDeclarations,
+    CodemodeAdmission, JobWait, PendingBackgroundJobs, TOPIC_CODEMODE_ADMISSION, TOPIC_JOB_WAIT,
+    TOPIC_PENDING_BACKGROUND_JOBS, TOPIC_TOOL_DECLARATIONS, ToolDeclarations,
 };
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use nacho_kernel::{
@@ -162,6 +162,7 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.subscribe(AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.intercept(TOPIC_TOOL_DECLARATIONS, 0)?;
             let _ = ctx.intercept(TOPIC_CODEMODE_ADMISSION, 0)?;
+            let _ = ctx.intercept(TOPIC_PENDING_BACKGROUND_JOBS, 0)?;
             let host = self.host(ctx.clone());
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             tools::mounted(&host).await;
@@ -221,6 +222,14 @@ impl PluginInstance for DynaJobsNativePlugin {
                     } else {
                         Ok(InterceptOutcome::Pass(data))
                     }
+                }
+                TOPIC_PENDING_BACKGROUND_JOBS => {
+                    let mut payload: PendingBackgroundJobs = data.parse_json()?;
+                    let count = crate::store::pending_background_count(&host, &payload.session_id)
+                        .await
+                        .map_err(kernel_error)?;
+                    payload.count = u32::try_from(count).unwrap_or(u32::MAX);
+                    Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
                 }
                 TOPIC_TOOL_DECLARATIONS => {
                     let mut payload: ToolDeclarations = data.parse_json()?;

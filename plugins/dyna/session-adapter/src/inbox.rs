@@ -170,6 +170,7 @@ async fn wake_idle<H: Host + ?Sized>(
         step_budget: None,
         supports_vision: Some(resolved.supports_vision),
         context_window: resolved.context_window,
+        expected_runtime_id: None,
     });
     Ok(DeliverRes {
         delivered: true,

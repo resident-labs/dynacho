@@ -150,6 +150,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
+            let _ = ctx.subscribe(topics::AGENT_CANCEL_REQUESTED)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let mut state = AgentCliState::new(
@@ -246,18 +247,24 @@ impl PluginInstance for DynaAgentCliNativePlugin {
 
     fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_USAGE_REFRESH_REQUESTED {
-                return Ok(());
-            }
             let Ok((ctx, state)) = self.mounted_pair() else {
                 return Ok(());
             };
             let payload = request_json(&data).unwrap_or(Value::Null);
+            let host = ContextHost { ctx };
+            if topic == topics::AGENT_CANCEL_REQUESTED {
+                if let Ok(req) = serde_json::from_value(payload) {
+                    let _ = external_turn::cancel_external_turn(&state, &host, req).await;
+                }
+                return Ok(());
+            }
+            if topic != TOPIC_USAGE_REFRESH_REQUESTED {
+                return Ok(());
+            }
             let source_id = payload
                 .get("source_id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let host = ContextHost { ctx };
             crate::usage_sync::handle_refresh_requested(&state, &host, source_id.as_deref()).await;
             Ok(())
         })

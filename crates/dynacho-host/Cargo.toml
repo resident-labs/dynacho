@@ -39,17 +39,17 @@ dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features
 dyna-rooms = { path = "../../plugins/dyna" }
 dyna-runtime-boat = { path = "../../plugins/machines/runtime-boat", features = ["native"] }
 dyna-runtime-incus = { path = "../../plugins/machines/runtime-incus", features = ["native"] }
-dyna-sandbox-router = { path = "../../plugins/machines/sandbox-router", features = ["native"] }
 dyna-skills = { path = "../../plugins/dyna/skills" }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
+nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47", features = ["native"] }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -61,10 +61,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wreq = { workspace = true }
 
 [dev-dependencies]
+dyna-session-contracts = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
 p256 = "0.13"
-sandbox-binding = { workspace = true }
 tokio-tungstenite = "0.29"
 tempfile = "3"
 

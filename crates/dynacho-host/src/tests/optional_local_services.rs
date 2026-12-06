@@ -9,6 +9,7 @@ async fn boot_kernel_without_local_workspace(agents_md_path: &Path) -> nacho_ker
         .await
         .unwrap();
     kernel.unload("nacho.host.workspace-local").await.unwrap();
+    kernel.unload("nacho.compute.local").await.unwrap();
     for (plugin, config) in [
         (
             Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
@@ -83,16 +84,15 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
     .await;
     assert_eq!(job_res["ok"], false);
     assert!(
-        job_res["output"]
+        job_res["summary"]
             .as_str()
             .unwrap_or_default()
-            .contains("service.shell_local is not mounted"),
+            .contains("compute_unavailable"),
         "unexpected jobs output: {job_res}"
     );
     let status = call_jobs_tool(&kernel, "job", json!({ "action": "status" })).await;
     assert_eq!(status["ok"], true);
     let status_out = status["output"].as_str().unwrap_or_default();
-    assert!(status_out.contains("failed"), "expected terminal failed job: {status_out}");
     assert!(!status_out.contains("stopping"), "job must not stay stopping: {status_out}");
     let prompt: Value = kernel
         .emit(

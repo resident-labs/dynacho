@@ -7,39 +7,32 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 
-use serde::Deserialize;
-use serde_json::json;
+use dyna_session_contracts::{PendingBackgroundJobs, TOPIC_PENDING_BACKGROUND_JOBS};
 
 use crate::fold::standing;
-use crate::host::{Host, HostError, call_json};
-use crate::manifest::JOBS_SERVICE;
+use crate::host::{Host, HostError, decode, encode};
 use crate::models::{EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime};
 use crate::resp::{self, RespHold};
 use crate::store::{self, NS_SESS, generate_id, get_kv, sess_key};
 
 const OWED_REPLY_NOTICE_TEXT: &str = "What you were waiting for is gone without a result: a job lost with its box, or a child that was closed.";
 
-#[derive(Deserialize)]
-struct PendingBackgroundRes {
-    count: u32,
-}
-
 pub(crate) async fn pending_background_jobs<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<usize, HostError> {
-    match call_json::<_, _, PendingBackgroundRes>(
-        host,
-        JOBS_SERVICE,
-        "has_pending_background",
-        &json!({ "session_id": session_id }),
-    )
-    .await
-    {
-        Ok(res) => Ok(usize::try_from(res.count).unwrap_or(usize::MAX)),
-        Err(err) if err.code == "service_not_found" => Ok(0),
-        Err(err) => Err(err),
+    let req = PendingBackgroundJobs {
+        session_id: session_id.to_owned(),
+        count: 0,
+    };
+    let reply = host
+        .emit_intercept(TOPIC_PENDING_BACKGROUND_JOBS, encode(&req)?)
+        .await?;
+    if reply.is_null() {
+        return Ok(0);
     }
+    let res: PendingBackgroundJobs = decode(reply)?;
+    Ok(usize::try_from(res.count).unwrap_or(usize::MAX))
 }
 
 pub(crate) fn has_pending_wake(rt: &SessionRuntime) -> bool {

@@ -1,5 +1,5 @@
 use nacho_contracts::runtime::{
-    GetThreadRuntimeReq, ListRuntimesRes, ListThreadRuntimesRes, SetThreadRuntimeReq,
+    GetThreadRuntimeReq, ListRuntimesRes, SetThreadRuntimeReq, ThreadRuntimeRes,
 };
 use serde_json::Value;
 
@@ -36,10 +36,15 @@ pub(crate) async fn resolve_session_assignment<H: Host + ?Sized>(
     let req = GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    let raw: Value = call_json(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
+    let res: ThreadRuntimeRes = call_json(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
         .await
         .map_err(map_runtimes_err)?;
-    let assigned = extract_assigned_runtime(host, session_id, &raw).await?;
+    let assigned = normalize_runtime(res.assigned_runtime_id.as_deref()).ok_or_else(|| {
+        HostError::new(
+            "runtime_unavailable",
+            "session has no active assigned loop runtime",
+        )
+    })?;
     let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
         .await
         .map_err(map_runtimes_err)?;
@@ -52,45 +57,6 @@ pub(crate) async fn resolve_session_assignment<H: Host + ?Sized>(
     Ok(ResolvedAssignment {
         runtime_id: assigned,
     })
-}
-
-async fn extract_assigned_runtime<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    raw: &Value,
-) -> Result<String, HostError> {
-    if let Some(obj) = raw.as_object()
-        && let Some(field) = obj.get("assigned_runtime_id")
-    {
-        return field
-            .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                HostError::new(
-                    "runtime_unavailable",
-                    "session has no assigned loop runtime",
-                )
-            });
-    }
-    let listed: ListThreadRuntimesRes =
-        call_json(host, RUNTIMES_SERVICE, "list_thread_runtimes", &Value::Null)
-            .await
-            .map_err(map_runtimes_err)?;
-    listed
-        .assignments
-        .get(session_id)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            HostError::new(
-                "runtime_unavailable",
-                "session has no active assigned loop runtime",
-            )
-        })
 }
 
 pub(crate) async fn resolve_target_runtime<H: Host + ?Sized>(

@@ -519,19 +519,19 @@ fn batch_deadline_ms_and_serde_defaults() {
 }
 
 #[test]
-fn post_tool_spec_hides_paths_until_host_transfer_and_session_omits_local_host() {
+fn post_tool_spec_exposes_paths_and_session_omits_local_host() {
     let post = crate::tools::tool_specs()
         .into_iter()
         .find(|spec| spec.name == "post")
         .unwrap();
     assert!(!post.description.contains("/box/shared"));
-    assert!(!post.description.contains("paths"));
+    assert!(post.description.contains("paths"));
     let props = post.parameters["properties"].as_object().unwrap();
-    assert!(!props.contains_key("paths"));
     for expected in [
         "text",
         "forward",
         "mentions",
+        "paths",
         "reply_to",
         "end_turn",
         "client_id",

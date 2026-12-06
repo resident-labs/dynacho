@@ -212,26 +212,12 @@ async fn load_thread_runtime<H: Host + ?Sized>(host: &H, session_id: &str) -> Op
     let req = nacho_contracts::runtime::GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    let raw: Value = call_json(host, services::RUNTIMES, "get_thread_runtime", &req)
-        .await
-        .ok()?;
-    if let Some(obj) = raw.as_object()
-        && let Some(field) = obj.get("assigned_runtime_id")
-    {
-        return field
-            .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
-    }
-    let listed: nacho_contracts::runtime::ListThreadRuntimesRes =
-        call_json(host, services::RUNTIMES, "list_thread_runtimes", &Value::Null)
+    let res: nacho_contracts::runtime::ThreadRuntimeRes =
+        call_json(host, services::RUNTIMES, "get_thread_runtime", &req)
             .await
             .ok()?;
-    listed
-        .assignments
-        .get(session_id)
-        .map(String::as_str)
+    res.assigned_runtime_id
+        .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)

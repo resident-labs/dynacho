@@ -155,6 +155,7 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
             "command": command,
             "backend": "container",
         }),
+        parent_call_id: None,
     };
     let res: InvokeToolRes = call_json(host, place.service, "invoke_tool", &req).await?;
     let exit_code = res

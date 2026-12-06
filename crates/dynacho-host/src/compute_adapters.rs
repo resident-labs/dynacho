@@ -1,0 +1,298 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use dyna_jobs::{
+    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostError as JobsHostError, HostFrame,
+    HostFuture as JobsHostFuture, SandboxFrame,
+};
+use dyna_rooms::{
+    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes,
+};
+use nacho_kernel::{KernelError, PluginInstance};
+use nacho_runtime_cloudflare::{
+    ExportFileReq, RuntimeCloudflareNativePlugin, SandboxExecStream, SandboxStreamEvent,
+    StreamExecOpenReq, StreamExecStart, StreamTerminal as CfStreamTerminal,
+};
+use serde_json::{Value, json};
+
+pub(crate) struct CloudflareBoxedTransport {
+    plugin: Arc<RuntimeCloudflareNativePlugin>,
+    services: Vec<String>,
+}
+
+impl CloudflareBoxedTransport {
+    pub(crate) fn new(plugin: Arc<RuntimeCloudflareNativePlugin>) -> Self {
+        let services = plugin.describe().provides;
+        Self { plugin, services }
+    }
+
+    fn owns_service(&self, service: &str) -> bool {
+        self.services.iter().any(|provided| provided == service)
+    }
+}
+
+impl BoxedStreamTransport for CloudflareBoxedTransport {
+    fn open_stream<'a>(
+        &'a self,
+        req: BoxedStreamOpen,
+    ) -> JobsHostFuture<'a, Result<Box<dyn BoxedStream>, JobsHostError>> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(JobsHostError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support streaming execution",
+                        req.service
+                    ),
+                ));
+            }
+            let expected_generation = req
+                .generation
+                .as_deref()
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .ok_or_else(|| {
+                    JobsHostError::new(
+                        "sandbox_generation_changed",
+                        "sandbox generation is required to open exec stream",
+                    )
+                })?
+                .to_owned();
+            let timeout_ms = u64::try_from(req.ttl_ms).ok().filter(|&ms| ms > 0);
+            let open_req = StreamExecOpenReq {
+                session_id: req.session_id,
+                run_id: req.run_id,
+                start: StreamExecStart {
+                    command: node_exec_command(&req.script),
+                    cwd: req.cwd.unwrap_or_default(),
+                    env: BTreeMap::new(),
+                    timeout_ms,
+                },
+                expected_generation,
+            };
+            let stream = self
+                .plugin
+                .open_exec_stream(open_req)
+                .await
+                .map_err(kernel_to_jobs_err)?;
+            Ok(Box::new(CloudflareBoxedStream {
+                stream: Some(stream),
+                terminal_emitted: false,
+            }) as Box<dyn BoxedStream>)
+        })
+    }
+}
+
+struct CloudflareBoxedStream {
+    stream: Option<SandboxExecStream>,
+    terminal_emitted: bool,
+}
+
+impl BoxedStream for CloudflareBoxedStream {
+    fn next_frame(&mut self) -> JobsHostFuture<'_, Result<Option<SandboxFrame>, JobsHostError>> {
+        Box::pin(async move {
+            let Some(stream) = self.stream.as_mut() else {
+                return Ok(None);
+            };
+            if let Some(ev) = stream.next_event().await {
+                return Ok(Some(map_stream_event(ev)));
+            }
+            if self.terminal_emitted {
+                return Ok(None);
+            }
+            self.terminal_emitted = true;
+            Ok(map_terminal(stream.terminal()))
+        })
+    }
+
+    fn send_frame(&mut self, frame: HostFrame) -> JobsHostFuture<'_, Result<(), JobsHostError>> {
+        Box::pin(async move {
+            let Some(stream) = self.stream.as_ref() else {
+                return Err(JobsHostError::new(
+                    "sandbox_stream_closed",
+                    "sandbox exec stream closed",
+                ));
+            };
+            match frame {
+                HostFrame::ToolRes {
+                    id,
+                    result,
+                    error: Some(err),
+                } => stream
+                    .send_tool_error(
+                        id,
+                        json!({
+                            "code": err.code,
+                            "message": err.message,
+                            "result": result,
+                        }),
+                    )
+                    .await
+                    .map_err(|e| JobsHostError::new(e.code, e.message)),
+                HostFrame::ToolRes {
+                    id,
+                    result,
+                    error: None,
+                } => stream
+                    .send_tool_result(id, result.unwrap_or(Value::Null))
+                    .await
+                    .map_err(|e| JobsHostError::new(e.code, e.message)),
+                HostFrame::Cancel => stream
+                    .cancel()
+                    .await
+                    .map_err(|e| JobsHostError::new(e.code, e.message)),
+            }
+        })
+    }
+
+    fn close(&mut self) -> JobsHostFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(stream) = self.stream.take() {
+                stream.close();
+            }
+        })
+    }
+}
+
+pub(crate) struct CloudflareComputeExport {
+    plugin: Arc<RuntimeCloudflareNativePlugin>,
+    services: Vec<String>,
+}
+
+impl CloudflareComputeExport {
+    pub(crate) fn new(plugin: Arc<RuntimeCloudflareNativePlugin>) -> Self {
+        let services = plugin.describe().provides;
+        Self { plugin, services }
+    }
+
+    fn owns_service(&self, service: &str) -> bool {
+        self.services.iter().any(|provided| provided == service)
+    }
+
+    async fn resolve_workspace_id(
+        &self,
+        session_id: &str,
+        expected_generation: &str,
+        provided: Option<String>,
+    ) -> Result<String, ComputeExportError> {
+        if let Some(ws) = provided.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(ws.to_owned());
+        }
+        let identity = self
+            .plugin
+            .session_identity(session_id)
+            .await
+            .map_err(kernel_to_export_err)?;
+        if identity.generation.as_deref().map(str::trim) != Some(expected_generation) {
+            return Err(ComputeExportError::new(
+                "sandbox_generation_changed",
+                "sandbox generation did not match expected generation",
+            ));
+        }
+        identity
+            .workspace_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                ComputeExportError::new(
+                    "compute_unavailable",
+                    "sandbox workspace identity is unavailable",
+                )
+            })
+    }
+}
+
+impl ComputeExportTransfer for CloudflareComputeExport {
+    fn export_workspace_file<'a>(&'a self, req: ExportWorkspaceFileReq) -> ExportFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeExportError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace file export",
+                        req.service
+                    ),
+                ));
+            }
+            let expected_generation = req.expected_generation.trim().to_owned();
+            let expected_workspace_id = self
+                .resolve_workspace_id(
+                    &req.session_id,
+                    &expected_generation,
+                    req.expected_workspace_id,
+                )
+                .await?;
+            let export_req = ExportFileReq {
+                session_id: req.session_id,
+                path: req.path,
+                max_bytes: req.max_bytes,
+                expected_generation,
+                expected_workspace_id,
+            };
+            let res = self
+                .plugin
+                .export_workspace_file(&export_req)
+                .await
+                .map_err(kernel_to_export_err)?;
+            Ok(ExportWorkspaceFileRes {
+                bytes_base64: res.bytes_base64,
+                size_bytes: res.size_bytes,
+                generation: res.generation,
+                workspace_id: res.workspace_id,
+            })
+        })
+    }
+}
+
+fn node_exec_command(script: &str) -> String {
+    let encoded = STANDARD.encode(script);
+    format!(
+        "command -v node >/dev/null || {{ echo 'Sandbox JavaScript requires Node.js'; exit 127; }}; d=$(mktemp -d); printf %s {encoded} | base64 -d >\"$d/code.cjs\"; node \"$d/code.cjs\"; rc=$?; rm -rf \"$d\"; exit $rc"
+    )
+}
+
+fn map_stream_event(ev: SandboxStreamEvent) -> SandboxFrame {
+    match ev {
+        SandboxStreamEvent::Stdout { chunk } => SandboxFrame::Stdout { chunk },
+        SandboxStreamEvent::Stderr { chunk } => SandboxFrame::Stderr { chunk },
+        SandboxStreamEvent::ToolReq { id, method, params } => {
+            SandboxFrame::ToolReq { id, method, params }
+        }
+        SandboxStreamEvent::Exit {
+            code,
+            output_truncated,
+        } => SandboxFrame::Exit {
+            code,
+            output_truncated,
+        },
+    }
+}
+
+fn map_terminal(terminal: Option<CfStreamTerminal>) -> Option<SandboxFrame> {
+    match terminal {
+        Some(CfStreamTerminal::Cancelled) => Some(SandboxFrame::Cancelled),
+        Some(CfStreamTerminal::Failed(err)) => Some(SandboxFrame::Failed {
+            message: err.message,
+        }),
+        Some(CfStreamTerminal::Exit { .. } | CfStreamTerminal::Disconnected(_)) | None => None,
+    }
+}
+
+fn kernel_to_jobs_err(error: KernelError) -> JobsHostError {
+    match error {
+        KernelError::Plugin { code, message } => JobsHostError::new(code, message),
+        other => JobsHostError::new("kernel", other.to_string()),
+    }
+}
+
+fn kernel_to_export_err(error: KernelError) -> ComputeExportError {
+    match error {
+        KernelError::Plugin { code, message } => ComputeExportError::new(code, message),
+        other => ComputeExportError::new("kernel", other.to_string()),
+    }
+}

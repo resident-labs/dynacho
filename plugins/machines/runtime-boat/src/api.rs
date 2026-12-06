@@ -7,13 +7,44 @@ use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
-use sandbox_binding::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
-    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureReq, SandboxEnsureRes,
-    SandboxListToolsReq,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub(crate) const METHOD_SANDBOX_ENSURE: &str = "sandbox_ensure";
+pub(crate) const METHOD_SANDBOX_LIST_TOOLS: &str = "sandbox_list_tools";
+pub(crate) const METHOD_SANDBOX_INVOKE_TOOL: &str = "sandbox_invoke_tool";
+pub(crate) const METHOD_SANDBOX_CAPACITY: &str = "sandbox_capacity";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SandboxEnsureReq {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SandboxEnsureRes {
+    pub session_id: String,
+    pub runtime_id: String,
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SandboxListToolsReq {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct SandboxCapacityRes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_slots: Option<u32>,
+    #[serde(default)]
+    pub active_sessions: u32,
+    #[serde(default)]
+    pub healthy: bool,
+}
 
 use crate::client;
 use crate::compute;

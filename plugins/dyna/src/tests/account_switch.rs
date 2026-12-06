@@ -349,6 +349,7 @@ fn api_target(context_window: u32) -> (TurnModel, RunTurnReq) {
         step_budget: None,
         supports_vision: model.supports_vision,
         context_window: model.context_window,
+        expected_runtime_id: None,
     };
     (model, req)
 }

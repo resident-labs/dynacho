@@ -2,7 +2,7 @@ use dyna_session_contracts::{
     BoxedRequestStatus, BoxedToolCall, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
 };
 use nacho_contracts::services;
-use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -48,10 +48,10 @@ async fn list_boxed_tools(
     run_id: &str,
     exclusions: &[String],
 ) -> Result<Value, HostError> {
-    let req = json!({
-        "session_id": session_id,
-        "parent_call_id": run_id,
-    });
+    let req = ListToolsReq {
+        session_id: Some(session_id.to_owned()),
+        parent_call_id: Some(run_id.to_owned()),
+    };
     let mut listed: ListToolsRes = call_json(host, services::TOOLS, "list_defs", &req).await?;
     listed
         .tools
@@ -97,12 +97,12 @@ async fn call_boxed_tool(
         .cloned()
         .unwrap_or_else(|| json!({}));
     authorize_call(host, session_id, &name, &arguments).await?;
-    let invoke_req = json!({
-        "session_id": session_id,
-        "tool_name": name,
-        "arguments": arguments,
-        "parent_call_id": run_id,
-    });
+    let invoke_req = InvokeToolReq {
+        session_id: session_id.to_owned(),
+        tool_name: name,
+        arguments,
+        parent_call_id: Some(run_id.to_owned()),
+    };
     let res: InvokeToolRes = call_json(host, services::TOOLS, "invoke", &invoke_req).await?;
     encode(&res)
 }

@@ -2,11 +2,41 @@ use std::sync::Arc;
 
 use dyna_github_core::valid_repo;
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
-use sandbox_binding::{
-    METHOD_SANDBOX_INVOKE_TOOL, SandboxInvokeToolReq, SandboxInvokeToolRes, bound_service,
-};
+use nacho_contracts::runtime::ListRuntimesRes;
+use nacho_contracts::services;
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+const METHOD_SANDBOX_INVOKE_TOOL: &str = "sandbox_invoke_tool";
+
+#[derive(Deserialize)]
+struct ThreadSandboxRes {
+    #[serde(default)]
+    runtime_id: Option<String>,
+}
+
+async fn bound_service(host: &dyn Host, session_id: &str) -> Result<Option<String>, HostError> {
+    let binding: ThreadSandboxRes = call_json(
+        host,
+        services::RUNTIMES,
+        "get_thread_sandbox",
+        &json!({ "session_id": session_id }),
+    )
+    .await?;
+    let Some(runtime_id) = binding
+        .runtime_id
+        .filter(|id| !id.is_empty() && id != "local")
+    else {
+        return Ok(None);
+    };
+    let listed: ListRuntimesRes = call_json(host, services::RUNTIMES, "list", &Value::Null).await?;
+    Ok(listed
+        .runtimes
+        .into_iter()
+        .find(|rt| rt.id == runtime_id)
+        .map(|rt| rt.service))
+}
 
 use crate::git_auth::mint_token;
 use crate::host::{Host, HostError, call_json, decode};
@@ -35,12 +65,7 @@ pub(crate) async fn on_workspace_prepare(
     if repos.is_empty() {
         return Ok(input);
     }
-    let Ok(Some(sandbox_service)) = bound_service(
-        |svc, method, input| host.call(svc, method, input),
-        &req.session_id,
-    )
-    .await
-    else {
+    let Ok(Some(sandbox_service)) = bound_service(host.as_ref(), &req.session_id).await else {
         return Ok(input);
     };
     let git_base = state.git_base_url().ok_or_else(|| {
@@ -70,12 +95,13 @@ async fn run_prepare_script(
     cmd: &str,
     token: &str,
 ) -> Result<(), HostError> {
-    let invoke = SandboxInvokeToolReq {
+    let invoke = InvokeToolReq {
         session_id: session_id.to_owned(),
         tool_name: "run_command".to_owned(),
         arguments: json!({ "command": cmd, "cwd": "/" }),
+        parent_call_id: None,
     };
-    let res: SandboxInvokeToolRes = call_json(
+    let res: InvokeToolRes = call_json(
         host,
         sandbox_service,
         METHOD_SANDBOX_INVOKE_TOOL,
@@ -124,12 +150,7 @@ pub(crate) async fn on_system_prompt(host: &dyn Host, mut input: Value) -> Resul
     if repos.is_empty() {
         return Ok(input);
     }
-    let Ok(Some(_)) = bound_service(
-        |svc, method, input| host.call(svc, method, input),
-        session_id,
-    )
-    .await
-    else {
+    let Ok(Some(_)) = bound_service(host, session_id).await else {
         return Ok(input);
     };
     let paths: Vec<String> = repos.iter().map(|r| format!("/workspace/{r}")).collect();

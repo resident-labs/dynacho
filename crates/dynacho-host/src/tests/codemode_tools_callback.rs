@@ -12,10 +12,13 @@ use nacho_contracts::compute::{
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{
-    InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes, RegisterToolReq,
+    InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes, PreInvokePayload, RegisterToolReq,
     SetSessionToolModeReq, ToolMode,
 };
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_contracts::topics;
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde_json::{Value, json};
 
 const COMPUTE_SVC: &str = "service.test_codemode_compute";
@@ -99,6 +102,7 @@ impl PluginInstance for MockComputeProvider {
 #[derive(Default)]
 struct MockRoomTool {
     calls: Mutex<Vec<InvokeToolReq>>,
+    pre_invokes: Mutex<Vec<String>>,
 }
 
 impl PluginInstance for MockRoomTool {
@@ -114,6 +118,7 @@ impl PluginInstance for MockRoomTool {
     fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(ROOM_TOOL_SVC)?;
+            let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 0)?;
             let req = RegisterToolReq {
                 plugin_id: "test.codemode-room-tool".to_owned(),
                 service: ROOM_TOOL_SVC.to_owned(),
@@ -129,6 +134,21 @@ impl PluginInstance for MockRoomTool {
             ctx.call_service(services::TOOLS, "register_tool", Payload::json(&req)?)
                 .await?;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic == topics::TOOLS_PRE_INVOKE
+                && let Ok(payload) = data.parse_json::<PreInvokePayload>()
+            {
+                self.pre_invokes.lock().unwrap().push(payload.tool_name);
+            }
+            Ok(InterceptOutcome::Pass(data))
         })
     }
 
@@ -237,6 +257,7 @@ async fn invoke_tool(
                 session_id: SESSION_ID.to_owned(),
                 tool_name: tool_name.to_owned(),
                 arguments,
+                parent_call_id: None,
             })
             .unwrap(),
         )
@@ -246,46 +267,47 @@ async fn invoke_tool(
         .unwrap()
 }
 
-fn assert_codemode_callbacks(sent: &[HostFrame]) {
-    assert_eq!(sent.len(), 3);
-    match &sent[0] {
-        HostFrame::ToolRes { id, result, error } => {
-            assert_eq!(id, "1");
-            assert!(error.is_none());
-            let names: Vec<&str> = result.as_ref().unwrap()["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|t| t["name"].as_str())
-                .collect();
-            assert!(names.contains(&"room_ping"), "missing room_ping: {names:?}");
-            assert!(!names.contains(&"code_exec"));
-            assert!(!names.contains(&"run_command"));
-        }
-        other => panic!("expected ToolRes for tools/list, got {other:?}"),
-    }
-    match &sent[1] {
-        HostFrame::ToolRes { id, result, error } => {
-            assert_eq!(id, "2");
-            assert!(error.is_none());
-            let res = result.as_ref().unwrap();
-            assert_eq!(res["ok"], true);
-            assert_eq!(res["output"], "room_pong");
-        }
-        other => panic!("expected ToolRes for room_ping, got {other:?}"),
-    }
-    match &sent[2] {
-        HostFrame::ToolRes { id, result, error } => {
-            assert_eq!(id, "3");
-            assert!(result.is_none());
-            assert_eq!(error.as_ref().unwrap().code, "tool_excluded");
-        }
-        other => panic!("expected ToolRes for code_exec, got {other:?}"),
-    }
+fn assert_tools_list_frame(frame: &HostFrame) {
+    let HostFrame::ToolRes { id, result, error } = frame else {
+        panic!("expected ToolRes for tools/list, got {frame:?}");
+    };
+    assert_eq!(id, "1");
+    assert!(error.is_none());
+    let names: Vec<&str> = result.as_ref().unwrap()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"room_ping"), "missing room_ping: {names:?}");
+    assert!(!names.contains(&"code_exec"));
+    assert!(!names.contains(&"run_command"));
 }
 
-#[tokio::test]
-async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() {
+fn assert_codemode_callbacks(sent: &[HostFrame]) {
+    assert_eq!(sent.len(), 3);
+    assert_tools_list_frame(&sent[0]);
+    let HostFrame::ToolRes { id, result, error } = &sent[1] else {
+        panic!("expected ToolRes for room_ping, got {:?}", sent[1]);
+    };
+    assert_eq!(id, "2");
+    assert!(error.is_none());
+    let res = result.as_ref().unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["output"], "room_pong");
+    let HostFrame::ToolRes { id, result, error } = &sent[2] else {
+        panic!("expected ToolRes for code_exec, got {:?}", sent[2]);
+    };
+    assert_eq!(id, "3");
+    assert!(result.is_none());
+    assert_eq!(error.as_ref().unwrap().code, "tool_excluded");
+}
+
+async fn setup_codemode_kernel() -> (
+    nacho_kernel::Kernel,
+    Arc<MockRoomTool>,
+    Arc<Mutex<Vec<HostFrame>>>,
+) {
     let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(None, true)
         .await
         .unwrap();
@@ -306,7 +328,6 @@ async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() 
             .await
             .unwrap();
     }
-
     kernel
         .call_service(
             services::TOOLS,
@@ -319,13 +340,19 @@ async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() 
         )
         .await
         .unwrap();
+    (kernel, room_tool, sent)
+}
 
+#[tokio::test]
+async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() {
+    let (kernel, room_tool, sent) = setup_codemode_kernel().await;
     let listed: ListToolsRes = kernel
         .call_service(
             services::TOOLS,
             "list_defs",
             Payload::json(&ListToolsReq {
                 session_id: Some(SESSION_ID.to_owned()),
+                parent_call_id: None,
             })
             .unwrap(),
         )
@@ -366,4 +393,9 @@ async fn codemode_only_allows_tools_callbacks_while_gating_direct_model_calls() 
     assert_eq!(calls[0].session_id, SESSION_ID);
     assert_eq!(calls[0].tool_name, "room_ping");
     assert_eq!(calls[0].arguments, json!({ "msg": "from-codemode" }));
+    let pre_invokes = room_tool.pre_invokes.lock().unwrap();
+    assert!(
+        pre_invokes.iter().any(|name| name == "room_ping"),
+        "expected tools.pre_invoke for room_ping, got {pre_invokes:?}"
+    );
 }

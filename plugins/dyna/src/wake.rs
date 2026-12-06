@@ -147,8 +147,9 @@ async fn drive_turn_slices<H: Host + ?Sized>(
                         let req = ResumeReq {
                             session_id: session_id.to_owned(),
                             step_budget,
+                            expected_runtime_id: None,
                         };
-                        slice_res = execute_resume_turn(host, &req).await;
+                        slice_res = execute_resume_turn(host, req).await;
                     }
                 }
             }

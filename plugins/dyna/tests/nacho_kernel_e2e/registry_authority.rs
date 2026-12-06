@@ -310,9 +310,13 @@ async fn disabled_cloudflare_binding_fails_closed_on_wake_and_close_with_real_re
     )
     .await
     .unwrap();
-    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "no active assigned loop runtime")
-        .await
-        .unwrap();
+    let _ = super::wait_for_feed_text(
+        &harness.kernel,
+        &room_id,
+        "assigned loop runtime 'cloudflare' is unavailable",
+    )
+    .await
+    .unwrap();
     assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
     assert!(session_pin(&harness.kernel, &root_id).await.pin.is_none());
 

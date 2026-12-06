@@ -108,8 +108,6 @@ pub struct AgentCliHostConfig {
     #[serde(default)]
     pub bind_addr: Option<String>,
     #[serde(default)]
-    pub boxed_mcp_base_url: Option<String>,
-    #[serde(default)]
     pub agy_binary: Option<PathBuf>,
     #[serde(default)]
     pub agy_hook_binary: Option<String>,

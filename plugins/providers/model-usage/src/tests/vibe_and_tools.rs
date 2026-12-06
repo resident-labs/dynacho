@@ -235,6 +235,7 @@ async fn invoke_tool(
         session_id: "ses_test".to_owned(),
         tool_name: TOOL_NAME.to_owned(),
         arguments,
+        parent_call_id: None,
     };
     let out = api::dispatch(
         host,

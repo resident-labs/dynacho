@@ -223,6 +223,7 @@ async fn invoke_session_tool(
             session_id: session_id.to_owned(),
             tool_name: tool_name.to_owned(),
             arguments,
+            parent_call_id: None,
         }),
     )
     .await
@@ -349,6 +350,7 @@ async fn e2e_standalone_durable_loop_without_dyna_rooms() {
             step_budget: None,
             supports_vision: Some(true),
             context_window: None,
+            expected_runtime_id: None,
         }),
     )
     .await

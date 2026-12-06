@@ -27,23 +27,25 @@ use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
 use dyna_runtime_boat::RuntimeBoatNativePlugin;
 use dyna_runtime_incus::RuntimeIncusNativePlugin;
-use dyna_sandbox_router::SandboxRouterNativePlugin;
 use dyna_skills::DynaSkillsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
+use nacho_contracts::runtime::{ListRuntimesRes, UnregisterRuntimeReq};
 use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use nacho_media_viewer::MediaViewerNativePlugin;
+use nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin;
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 
+use crate::compute_adapters::{CloudflareBoxedTransport, CloudflareComputeExport};
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const REPLACED_NACHO_PLUGINS: [&str; 18] = [
+const REPLACED_NACHO_PLUGINS: [&str; 19] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
@@ -62,6 +64,7 @@ const REPLACED_NACHO_PLUGINS: [&str; 18] = [
     "nacho.plugin-repos",
     "nacho.host.browser-auth",
     "nacho.compute.local",
+    "nacho.runtime.cloudflare",
 ];
 const STRIPPED_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -86,7 +89,6 @@ pub struct DynachoHost {
     pub connect: Arc<DynaConnectNativePlugin>,
     pub connect_port: Option<u16>,
     pub git_bind: Option<std::net::SocketAddr>,
-    pub(crate) boxed_mcp: Option<axum::Router>,
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
@@ -187,7 +189,6 @@ impl DynachoHost {
             connect: core.connect,
             connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
             git_bind,
-            boxed_mcp: core.boxed_mcp,
             app_path: crate::http::app_path(),
             ephemeral_connect_dir: core.ephemeral_connect_dir,
             ephemeral_files_dir: core.ephemeral_files_dir,
@@ -223,13 +224,12 @@ struct MountedCore {
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
     owner: Arc<OwnerBridgePlugin>,
-    boxed_mcp: Option<axum::Router>,
     sandbox_mcp_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 struct Stage3Infra {
     ephemeral_files_dir: Option<PathBuf>,
-    boxed_mcp: Option<axum::Router>,
+    cf_runtime: Arc<RuntimeCloudflareNativePlugin>,
     sandbox_mcp_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -254,7 +254,14 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    mount_stage_4_coordination(kernel, plugins, opts.git_base_url, mounted_ids).await?;
+    mount_stage_4_coordination(
+        kernel,
+        plugins,
+        opts.git_base_url,
+        stage3.cf_runtime,
+        mounted_ids,
+    )
+    .await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
     register(
@@ -269,7 +276,6 @@ async fn mount_all_stages(
         ephemeral_connect_dir,
         ephemeral_files_dir: stage3.ephemeral_files_dir,
         owner,
-        boxed_mcp: stage3.boxed_mcp,
         sandbox_mcp_shutdown: stage3.sandbox_mcp_shutdown,
     })
 }
@@ -329,7 +335,7 @@ async fn mount_stage_3_infra(
     opts: &BootOpts<'_>,
     mounted: &mut Vec<String>,
 ) -> Result<Stage3Infra, BootError> {
-    mount_runtimes(kernel, mounted).await?;
+    let cf_runtime = mount_runtimes(kernel, mounted).await?;
     let ephemeral_files_dir = mount_attachments_stack(kernel, opts.nacho_db, mounted).await?;
     register(
         kernel,
@@ -338,10 +344,7 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    let boxed_mcp_base_url = opts
-        .git_bind
-        .and(opts.plugins.agent_cli.boxed_mcp_base_url.as_deref());
-    let agent_cli = build_agent_cli(opts, boxed_mcp_base_url).await?;
+    let agent_cli = build_agent_cli(opts).await?;
     register(
         kernel,
         Arc::clone(&agent_cli.plugin) as Arc<dyn PluginInstance>,
@@ -358,7 +361,7 @@ async fn mount_stage_3_infra(
     .await?;
     Ok(Stage3Infra {
         ephemeral_files_dir,
-        boxed_mcp: boxed_mcp_base_url.map(|_| agent_cli.plugin.boxed_mcp_router()),
+        cf_runtime,
         sandbox_mcp_shutdown: agent_cli.sandbox_mcp_shutdown,
     })
 }
@@ -366,7 +369,17 @@ async fn mount_stage_3_infra(
 async fn mount_runtimes(
     kernel: &Kernel,
     mounted: &mut Vec<String>,
-) -> Result<(), BootError> {
+) -> Result<Arc<RuntimeCloudflareNativePlugin>, BootError> {
+    let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
+    let cf_plugin_id = cf.describe().id;
+    register(
+        kernel,
+        Arc::clone(&cf) as Arc<dyn PluginInstance>,
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    unregister_plugin_turn_runtimes(kernel, &cf_plugin_id).await?;
     register(
         kernel,
         Arc::new(RuntimeBoatNativePlugin::new()),
@@ -381,13 +394,28 @@ async fn mount_runtimes(
         mounted,
     )
     .await?;
-    register(
-        kernel,
-        Arc::new(SandboxRouterNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
+    Ok(cf)
+}
+
+async fn unregister_plugin_turn_runtimes(
+    kernel: &Kernel,
+    plugin_id: &str,
+) -> Result<(), BootError> {
+    let listed: ListRuntimesRes = kernel
+        .call_service("service.runtimes", "list", Payload::empty())
+        .await?
+        .parse_json()?;
+    for target in listed.runtimes {
+        if target.plugin_id == plugin_id {
+            kernel
+                .call_service(
+                    "service.runtimes",
+                    "unregister",
+                    json_payload(&UnregisterRuntimeReq { id: target.id })?,
+                )
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -472,10 +500,7 @@ async fn bind_sandbox_mcp_listener(
     Ok((listener, addr))
 }
 
-async fn build_agent_cli(
-    opts: &BootOpts<'_>,
-    boxed_mcp_base_url: Option<&str>,
-) -> Result<AgentCliMount, BootError> {
+async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError> {
     let cfg = &opts.plugins.agent_cli;
     let data_dir = cfg
         .data_dir
@@ -523,7 +548,6 @@ async fn build_agent_cli(
     };
     let payload = json_payload(&json!({
         "data_dir": data_dir,
-        "boxed_mcp_base_url": boxed_mcp_base_url,
     }))?;
     Ok(AgentCliMount {
         plugin,
@@ -536,11 +560,14 @@ async fn mount_stage_4_coordination(
     kernel: &Kernel,
     plugins: &PluginsConfig,
     git_base_url: Option<&str>,
+    cf_runtime: Arc<RuntimeCloudflareNativePlugin>,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
+    let export_adapter = Arc::new(CloudflareComputeExport::new(Arc::clone(&cf_runtime)));
+    let rooms = DynaRoomsNativePlugin::new().with_compute_export(export_adapter);
     register(
         kernel,
-        Arc::new(DynaRoomsNativePlugin::new()),
+        Arc::new(rooms),
         json_payload(
             &plugins
                 .rooms
@@ -549,8 +576,10 @@ async fn mount_stage_4_coordination(
         mounted,
     )
     .await?;
+    let boxed_transport = Arc::new(CloudflareBoxedTransport::new(cf_runtime));
     for plugin in [
-        Arc::new(DynaJobsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(DynaJobsNativePlugin::with_boxed_transport(boxed_transport))
+            as Arc<dyn PluginInstance>,
         Arc::new(DynaOpsNativePlugin::new()),
     ] {
         register(kernel, plugin, Payload::empty(), mounted).await?;

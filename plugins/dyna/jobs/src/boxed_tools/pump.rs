@@ -33,17 +33,7 @@ pub(super) async fn run_owner(mut args: OwnerArgs) {
     let deadline =
         Instant::now() + Duration::from_millis(u64::try_from(args.ttl_ms).unwrap_or(u64::MAX));
     let mut cancel_rx = args.handle.subscribe_cancel();
-    let terminal = run_lifecycle(
-        args.host.as_ref(),
-        args.transport.as_ref(),
-        &args.handle,
-        &mut args.job,
-        &args.spec,
-        &mut cancel_rx,
-        deadline,
-        args.ttl_ms,
-    )
-    .await;
+    let terminal = run_lifecycle(&mut args, &mut cancel_rx, deadline).await;
     let record = crate::poll::build_persisted_terminal(
         Some(args.handle.tail_snapshot(RESULT_TAIL)),
         terminal.clone(),
@@ -92,71 +82,73 @@ async fn persist_terminal_with_retry(
     Err(last_err.unwrap_or_else(|| HostError::new("storage", "failed to persist terminal")))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_lifecycle(
-    host: &dyn Host,
-    transport: &dyn BoxedStreamTransport,
-    handle: &RunHandle,
-    job: &mut Job,
-    spec: &LaunchSpec,
+    args: &mut OwnerArgs,
     cancel_rx: &mut watch::Receiver<bool>,
     deadline: Instant,
-    ttl_ms: i64,
 ) -> StreamTerminal {
-    let exclusions = match spec.boxed_exclusions(JobKind::BoxedScript) {
-        Ok(Some(list)) => EXCLUDED_TOOLS
-            .into_iter()
-            .map(str::to_owned)
-            .chain(list.iter().cloned())
-            .collect::<Vec<_>>(),
-        Ok(None) => EXCLUDED_TOOLS.into_iter().map(str::to_owned).collect(),
+    let exclusions = match boxed_exclusions(&args.spec) {
+        Ok(list) => list,
         Err(err) => return StreamTerminal::LaunchFailed(err),
     };
     if *cancel_rx.borrow() {
         return StreamTerminal::Cancelled;
     }
-    let _ = prune_finished(host, &job.session_id).await;
+    let host = args.host.as_ref();
+    let _ = prune_finished(host, &args.job.session_id).await;
     let ensured = tokio::select! {
         biased;
         () = wait_cancelled(cancel_rx) => return StreamTerminal::Cancelled,
         () = tokio::time::sleep_until(deadline) => {
-            let _ = crate::manage::request_stop(host, &job.id, false, "timeout").await;
+            let _ = crate::manage::request_stop(host, &args.job.id, false, "timeout").await;
             return StreamTerminal::Cancelled;
         }
-        res = crate::sandbox::ensure(host, &job.session_id, true) => res,
+        res = crate::sandbox::ensure(host, &args.job.session_id, true) => res,
     };
     let ensured = match ensured {
         Ok(ensured) => ensured,
         Err(err) => return StreamTerminal::LaunchFailed(err),
     };
-    job.sandbox_service = Some(ensured.service.clone());
-    job.sandbox_generation = ensured.generation.clone();
-    let dir = format!("/tmp/dyna-jobs/{}", job.id);
-    match claim_stream_launch(host, job, &dir).await {
-        Ok(true) => {
-            job.dir = Some(dir);
-        }
+    args.job.sandbox_service = Some(ensured.service.clone());
+    args.job.sandbox_generation = ensured.generation.clone();
+    let dir = format!("/tmp/dyna-jobs/{}", args.job.id);
+    match claim_stream_launch(host, &args.job, &dir).await {
+        Ok(true) => args.job.dir = Some(dir),
         Ok(false) => return StreamTerminal::Cancelled,
         Err(err) => return StreamTerminal::LaunchFailed(err),
     }
-    let script = spec.script.as_deref().unwrap_or(&job.command).to_owned();
+    let script = args
+        .spec
+        .script
+        .as_deref()
+        .unwrap_or(&args.job.command)
+        .to_owned();
     let open = BoxedStreamOpen {
-        session_id: job.session_id.clone(),
-        run_id: job.id.clone(),
+        session_id: args.job.session_id.clone(),
+        run_id: args.job.id.clone(),
         service: ensured.service,
         generation: ensured.generation,
-        cwd: spec.cwd.clone(),
+        cwd: args.spec.cwd.clone(),
         script,
-        ttl_ms,
+        ttl_ms: args.ttl_ms,
     };
     let ctx = PumpContext {
-        session_id: &job.session_id,
-        run_id: &job.id,
+        session_id: &args.job.session_id,
+        run_id: &args.job.id,
         exclusions: &exclusions,
-        handle,
+        handle: &args.handle,
         deadline,
     };
-    open_and_pump(host, transport, open, &ctx, cancel_rx).await
+    open_and_pump(host, args.transport.as_ref(), open, &ctx, cancel_rx).await
+}
+
+fn boxed_exclusions(spec: &LaunchSpec) -> Result<Vec<String>, HostError> {
+    let extra = spec.boxed_exclusions(JobKind::BoxedScript)?;
+    Ok(EXCLUDED_TOOLS
+        .into_iter()
+        .map(str::to_owned)
+        .chain(extra.into_iter().flatten().cloned())
+        .collect())
 }
 
 async fn claim_stream_launch(host: &dyn Host, job: &Job, dir: &str) -> Result<bool, HostError> {
