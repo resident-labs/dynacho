@@ -1,13 +1,11 @@
-use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
-#[cfg(any(feature = "native", test))]
 use dyna_session_contracts::{
-    GetNodeReq, JobCompletion, JobCompletionStatus, JobWaitTransition, METHOD_GET_NODE,
-    SESSION_TREE, SessionTreeNode,
+    DeliverReq, GetNodeReq, JobCompletion, JobCompletionStatus, JobWaitTransition, METHOD_DELIVER,
+    METHOD_GET_NODE, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::services;
 use serde_json::json;
 
-use crate::host::{Host, HostError, call_void};
+use crate::host::{Host, HostError, call_json, call_void};
 use crate::manage::{request_stop, request_stop_if};
 use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
@@ -15,11 +13,10 @@ use crate::manifest::{
 use crate::run::{Launch, launch, launch_failed};
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
-    End, Job, JobState, StopNote, begin_background, finish, finish_if, get_job, list_jobs, update,
+    End, Job, JobState, StopNote, begin_background, delete_job, finish, finish_if, get_job,
+    list_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
-#[cfg(any(feature = "native", test))]
-use crate::{host::call_json, store::delete_job};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
     let req = json!({
@@ -66,9 +63,8 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn notice_text(host: &dyn Host, job: &Job) -> String {
-    let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
-    let head = match (job.state, job.cause.as_deref(), job.exit_code) {
+fn notice_head(job: &Job, lasted: &str) -> String {
+    match (job.state, job.cause.as_deref(), job.exit_code) {
         (state, _, _) if job.stop_note.is_some() => format!(
             "job {} {}: {}. {}",
             job.id,
@@ -102,17 +98,32 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             code.unwrap_or(-1),
             job.label()
         ),
-    };
-    let Some(dir) = &job.dir else {
+    }
+}
+
+async fn notice_text(host: &dyn Host, job: &Job) -> String {
+    let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
+    if job.is_legacy_local() {
+        if job.state == JobState::Lost {
+            return format!(
+                "job {} lost: {}. This job predates sandbox-only execution; no host process was probed or signalled, so it may still be running.",
+                job.id,
+                job.label()
+            );
+        }
+        let head = notice_head(job, &lasted);
+        return format!("{head}\nHistorical host output is unavailable.");
+    }
+    let head = notice_head(job, &lasted);
+    let (Some(dir), Some(place)) = (&job.dir, job.place()) else {
         return head;
     };
-    let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
+    let raw = shell::tail(host, place, dir, WAKE_TAIL + 1).await;
     let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
     let text = format!("{head}\n{tail}\nfull output: {dir}/out");
-    #[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
     if matches!(job.state, JobState::Failed | JobState::Lost)
         && job.cause.as_deref() != Some("cancelled")
-        && let Some(kib) = shell::free_space_kib(host, job.place(), dir).await
+        && let Some(kib) = shell::free_space_kib(host, place, dir).await
     {
         return format!("{text}\nWorkspace free space: {kib} KiB");
     }
@@ -126,7 +137,6 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     if fresh.woken || !fresh.wake_on_completion {
         return Ok(true);
     }
-    #[cfg(any(feature = "native", test))]
     let job_completion = Some(JobCompletion {
         id: fresh.id.clone(),
         status: if fresh.cause.as_deref() == Some("cancelled") {
@@ -135,13 +145,10 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
             JobCompletionStatus::Finished
         },
     });
-    #[cfg(any(feature = "native", test))]
     let should_deliver = fresh.cause.as_deref() != Some("cancelled")
         || host
             .job_wait(fresh.wait_event(JobWaitTransition::Cancelled))
             .await?;
-    #[cfg(not(any(feature = "native", test)))]
-    let should_deliver = fresh.state != JobState::Cancelled;
     if should_deliver {
         let req = DeliverReq {
             text: notice_text(host, &fresh).await,
@@ -150,7 +157,6 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
             wake: true,
             immediate: true,
             dedupe_key: Some(fresh.id),
-            #[cfg(any(feature = "native", test))]
             job_completion,
             ..DeliverReq::default()
         };
@@ -173,25 +179,22 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    #[cfg(any(feature = "native", test))]
-    {
-        let node: Result<SessionTreeNode, HostError> = call_json(
-            host,
-            SESSION_TREE,
-            METHOD_GET_NODE,
-            &GetNodeReq {
-                session_id: job.session_id.clone(),
-            },
-        )
-        .await;
-        let closed = match node {
-            Ok(node) => !node.active,
-            Err(error) if error.code == "session_not_found" => true,
-            Err(error) => return Err(error),
-        };
-        if closed {
-            return delete_job(host, job).await;
-        }
+    let node: Result<SessionTreeNode, HostError> = call_json(
+        host,
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: job.session_id.clone(),
+        },
+    )
+    .await;
+    let closed = match node {
+        Ok(node) => !node.active,
+        Err(error) if error.code == "session_not_found" => true,
+        Err(error) => return Err(error),
+    };
+    if closed {
+        return delete_job(host, job).await;
     }
     if job.wake_on_completion && !job.woken {
         wake_or_retry(host, job).await?;
@@ -291,11 +294,14 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         )
         .await;
     };
+    let Some(place) = job.place() else {
+        return lost(host, job).await;
+    };
     let began_ms = host.now_ms();
-    let mut process = shell::probe(host, job.place(), dir, false).await?;
+    let mut process = shell::probe(host, place, dir, false).await?;
     if matches!(process, Process::Gone | Process::Unverified) {
         host.sleep(GONE_RECHECK_MS).await;
-        process = shell::probe(host, job.place(), dir, false).await?;
+        process = shell::probe(host, place, dir, false).await?;
     }
     match process {
         Process::Exited(info) => return ended(host, job, info).await,
@@ -318,8 +324,11 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let (lost, stop_note) = if let Some(dir) = &job.dir {
+        let Some(place) = job.place() else {
+            return settle_stopping(host, job, true, None).await;
+        };
         let began_ms = host.now_ms();
-        match shell::probe(host, job.place(), dir, true).await? {
+        match shell::probe(host, place, dir, true).await? {
             Process::Gone | Process::Exited(_) => (false, None),
             Process::Unverified => (false, Some(StopNote::GroupUnverified)),
             Process::Pending if job.launch_expired(began_ms) => (true, None),
@@ -331,6 +340,15 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     } else {
         (false, None)
     };
+    settle_stopping(host, job, lost, stop_note).await
+}
+
+async fn settle_stopping(
+    host: &dyn Host,
+    job: &Job,
+    lost: bool,
+    stop_note: Option<StopNote>,
+) -> Result<(), HostError> {
     let state = if lost {
         JobState::Lost
     } else if job.cause.as_deref() == Some("cancelled") {

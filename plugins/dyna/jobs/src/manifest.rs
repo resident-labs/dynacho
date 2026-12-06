@@ -1,4 +1,3 @@
-#[cfg(any(feature = "native", test))]
 use dyna_session_contracts::{SESSION_INBOX, SESSION_TREE};
 use nacho_contracts::services;
 
@@ -6,31 +5,21 @@ pub const ID: &str = "dyna.jobs";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_jobs";
 pub const NAMESPACE: &str = "dyna.jobs";
-pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-#[cfg(any(feature = "native", test))]
-pub const REQUIRES: [&str; 9] = [
+pub const REQUIRES: [&str; 7] = [
     services::STORAGE,
     services::TIMER,
     services::TOOLS,
-    services::PROJECTS,
     services::SESSION,
-    services::RUNTIMES,
-    services::CODEMODE,
+    services::COMPUTE,
     SESSION_INBOX,
     SESSION_TREE,
-];
-pub const GUEST_REQUIRES: [&str; 5] = [
-    services::STORAGE,
-    services::TIMER,
-    services::TOOLS,
-    services::SHELL_LOCAL,
-    services::PROJECTS,
 ];
 
 pub const TOPIC_POLL: &str = "dyna.jobs.poll";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
 
 pub const RUN_COMMAND: &str = "run_command";
 pub const JOB: &str = "job";

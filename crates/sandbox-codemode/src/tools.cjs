@@ -1,50 +1,84 @@
 async function runBoxedScript(source) {
-  const { createConnection } = require('node:net');
-  const url = process.env.DYNA_BOXED_TOOLS_URL;
-  const socketName = process.env.DYNA_BOXED_TOOLS_SOCKET;
-  delete process.env.DYNA_BOXED_TOOLS_URL;
-  delete process.env.DYNA_BOXED_TOOLS_SOCKET;
-  const socket = createConnection(`${process.env.d}/${socketName}`);
-  socket.setTimeout(1000, () => socket.destroy(new Error('Credential socket timed out.')));
-  socket.setEncoding('utf8');
-  let bearer = '';
-  try {
-    for await (const chunk of socket) {
-      if (bearer.length + chunk.length > 64) throw new Error('Invalid credential.');
-      bearer += chunk;
-    }
-    if (!/^[0-9a-f]{64}$/.test(bearer)) throw new Error('Invalid credential.');
-  } catch {
-    throw new Error('Could not consume the boxed tools credential.');
+  const { Socket } = require('node:net');
+  const rawFd = process.env.NACHO_TOOL_FD;
+  delete process.env.NACHO_TOOL_FD;
+  const fd = typeof rawFd === 'string' && /^[1-9][0-9]*$/.test(rawFd) ? Number(rawFd) : null;
+  let socket = null;
+  if (fd !== null) {
+    socket = new Socket({ fd, readable: true, writable: true });
+    socket.setEncoding('utf8');
+    socket.unref();
   }
-  const tools = boxedTools(url, bearer);
+  const tools = boxedTools(socket);
   const script = new Function('exports', 'require', 'module', '__filename', '__dirname', 'tools', source);
   script.call(exports, exports, require, module, __filename, __dirname, tools);
 }
 
-function boxedTools(url, bearer) {
+function boxedTools(socket) {
   const failure = (code, summary) => ({ ok: false, code, summary });
-  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` };
-  const send = globalThis.fetch;
-  const request = async (method, params) => {
-    if (!url || !bearer) return failure('boxed_tools_unavailable', 'Boxed tools are not configured for this run.');
-    let reply;
-    try {
-      const response = await send(url, {
-        method: 'POST', headers, redirect: 'error',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      });
-      if (!response.ok) {
-        return failure('boxed_tools_http', `Boxed tools returned HTTP ${response.status}.`);
+  const pending = new Map();
+  let seq = 0;
+  let closed = false;
+  let buffer = '';
+
+  const failPending = (code, summary) => {
+    closed = true;
+    const err = failure(code, summary);
+    for (const resolve of pending.values()) {
+      resolve(err);
+    }
+    pending.clear();
+  };
+
+  if (socket) {
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      for (;;) {
+        const nl = buffer.indexOf('\n');
+        if (nl === -1) break;
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg?.type !== 'tool_res' || typeof msg.id !== 'string') continue;
+        const resolve = pending.get(msg.id);
+        if (!resolve) continue;
+        pending.delete(msg.id);
+        if (pending.size === 0) socket.unref();
+        if (msg.error) {
+          resolve(failure(msg.error.code ?? msg.error.data?.code ?? 'boxed_tool_error', msg.error.message ?? 'Boxed tool error.'));
+        } else if (Object.hasOwn(msg, 'result') && msg.result !== undefined) {
+          resolve(msg.result);
+        } else {
+          resolve(failure('boxed_tools_protocol', 'Boxed tools returned no result.'));
+        }
       }
-      reply = await response.json();
-    } catch {
-      return failure('boxed_tools_transport', 'Could not exchange a response with the boxed tools endpoint.');
-    }
-    if (reply?.error) {
-      return failure(reply.error.data?.code ?? 'boxed_tool_error', reply.error.message);
-    }
-    return reply?.result ?? failure('boxed_tools_protocol', 'Boxed tools returned no result.');
+    });
+    socket.on('error', () => failPending('sandbox_stream_closed', 'Boxed tools stream closed.'));
+    socket.on('close', () => failPending('sandbox_stream_closed', 'Boxed tools stream closed.'));
+    socket.on('end', () => failPending('sandbox_stream_closed', 'Boxed tools stream closed.'));
+  }
+
+  const request = (method, params) => {
+    if (!socket) return Promise.resolve(failure('boxed_tools_unavailable', 'Boxed tools are not configured for this run.'));
+    if (closed) return Promise.resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
+    const id = String(++seq);
+    return new Promise((resolve) => {
+      pending.set(id, resolve);
+      socket.ref();
+      try {
+        socket.write(`${JSON.stringify({ type: 'tool_req', id, method, params })}\n`);
+      } catch {
+        pending.delete(id);
+        if (pending.size === 0) socket.unref();
+        resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
+      }
+    });
   };
 
   const list = () => request('tools/list', {});

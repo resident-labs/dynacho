@@ -26,7 +26,7 @@ async fn handed_off_at_the_deadline(
     arguments: Value,
 ) -> String {
     host.set_sandbox("box-a");
-    let pause = host.pause_next("sandbox_ensure");
+    let pause = host.pause_next("ensure");
     let run = tool((state, host), "s1", "run_command", arguments);
     let before = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(run, pause.entered.notified());
@@ -78,7 +78,7 @@ async fn readiness_that_outlasts_the_deadline_still_runs_the_command() {
 async fn readiness_that_finishes_after_the_handoff_runs_the_command_once() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("sandbox_ensure");
+    let pause = host.pause_next("ensure");
     let run = tool(
         (&state, &host),
         "s1",
@@ -97,7 +97,7 @@ async fn readiness_that_finishes_after_the_handoff_runs_the_command_once() {
 async fn a_message_during_sandbox_readiness_still_runs_the_command() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next("sandbox_ensure");
+    let pause = host.pause_next("ensure");
     let run = tool(
         (&state, &host),
         "s1",
@@ -251,7 +251,7 @@ async fn the_timeout_applies_while_resumed_readiness_is_pending() {
     )
     .await;
     host.advance(5_000);
-    let _pause = host.pause_next("sandbox_ensure");
+    let _pause = host.pause_next("ensure");
     let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
     assert!(resumed.is_ok());
     poll(&host, &id).await;
@@ -272,7 +272,7 @@ async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
     )
     .await;
     host.advance(5_000);
-    let pause = host.pause_next("sandbox_ensure");
+    let pause = host.pause_next("ensure");
     let resumed = poll(&host, &id);
     let hold = async {
         pause.entered.notified().await;

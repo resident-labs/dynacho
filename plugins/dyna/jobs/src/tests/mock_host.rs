@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -7,21 +7,159 @@ use dyna_session_contracts::{
     DeliverRes, InterruptPendingRes, JobWait, JobWaitTransition, METHOD_DELIVER, METHOD_GET_NODE,
     METHOD_INTERRUPT_PENDING, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
+use nacho_contracts::compute::{
+    ComputeCapability, ComputeEnsureRes, ComputeTier, SessionCapabilitiesRes,
+};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
-use sandbox_binding::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::api;
+use crate::boxed_tools::{
+    BoxedRuns, BoxedStream, BoxedStreamOpen, BoxedStreamTransport, BoxedToolExclusions, HostFrame,
+    SandboxFrame,
+};
 use crate::host::{Gate, Host, HostError, HostFuture, encode};
-use crate::manifest::SERVICE;
+use crate::manifest::{SERVICE, TOPIC_BOXED_TOOL_EXCLUSIONS};
 use crate::state::JobsState;
 
 enum SandboxLaunchFault {
     Refused,
     LostReply,
     StartFails,
+}
+
+#[derive(Default)]
+pub(crate) struct LegacySpy {
+    pub(crate) shell_local: usize,
+    pub(crate) codemode: usize,
+    pub(crate) projects: usize,
+}
+
+pub(crate) struct MockStreamTransport {
+    frames: Mutex<VecDeque<Result<Option<SandboxFrame>, HostError>>>,
+    opened: Mutex<Vec<BoxedStreamOpen>>,
+    sent: Mutex<Vec<HostFrame>>,
+    closed: Mutex<usize>,
+    hold_after_frames: bool,
+}
+
+impl MockStreamTransport {
+    pub(crate) fn with_frames(frames: Vec<SandboxFrame>) -> Arc<Self> {
+        Arc::new(Self {
+            frames: Mutex::new(frames.into_iter().map(|f| Ok(Some(f))).collect()),
+            opened: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
+            closed: Mutex::new(0),
+            hold_after_frames: false,
+        })
+    }
+
+    pub(crate) fn hanging() -> Arc<Self> {
+        Arc::new(Self {
+            frames: Mutex::new(VecDeque::new()),
+            opened: Mutex::new(Vec::new()),
+            sent: Mutex::new(Vec::new()),
+            closed: Mutex::new(0),
+            hold_after_frames: true,
+        })
+    }
+
+    pub(crate) fn opened(&self) -> Vec<(String, String, String)> {
+        self.opened
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|o| (o.session_id.clone(), o.run_id.clone(), o.script.clone()))
+            .collect()
+    }
+
+    pub(crate) fn sent(&self) -> Vec<HostFrame> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+struct MockBoxedStream {
+    transport: Arc<MockStreamTransport>,
+    hold: Arc<Notify>,
+}
+
+impl BoxedStream for MockBoxedStream {
+    fn next_frame(&mut self) -> HostFuture<'_, Result<Option<SandboxFrame>, HostError>> {
+        let next = self.transport.frames.lock().unwrap().pop_front();
+        let hold = self.transport.hold_after_frames;
+        let notify = Arc::clone(&self.hold);
+        Box::pin(async move {
+            match next {
+                Some(frame) => frame,
+                None if hold => {
+                    notify.notified().await;
+                    Ok(None)
+                }
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn send_frame(&mut self, frame: HostFrame) -> HostFuture<'_, Result<(), HostError>> {
+        let is_cancel = matches!(frame, HostFrame::Cancel);
+        self.transport.sent.lock().unwrap().push(frame);
+        if is_cancel {
+            self.hold.notify_waiters();
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn close(&mut self) -> HostFuture<'_, ()> {
+        *self.transport.closed.lock().unwrap() += 1;
+        self.hold.notify_waiters();
+        Box::pin(async {})
+    }
+}
+
+impl BoxedStreamTransport for MockStreamTransport {
+    fn open_stream<'a>(
+        &'a self,
+        req: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        self.opened.lock().unwrap().push(req);
+        let stream: Box<dyn BoxedStream> = Box::new(MockBoxedStream {
+            transport: Arc::new(Self {
+                frames: Mutex::new(std::mem::take(&mut *self.frames.lock().unwrap())),
+                opened: Mutex::new(Vec::new()),
+                sent: Mutex::new(Vec::new()),
+                closed: Mutex::new(0),
+                hold_after_frames: self.hold_after_frames,
+            }),
+            hold: Arc::new(Notify::new()),
+        });
+        Box::pin(async move { Ok(stream) })
+    }
+}
+
+pub(crate) struct SharedMockTransport {
+    inner: Arc<MockStreamTransport>,
+}
+
+impl SharedMockTransport {
+    pub(crate) fn new(inner: Arc<MockStreamTransport>) -> Arc<Self> {
+        Arc::new(Self { inner })
+    }
+}
+
+impl BoxedStreamTransport for SharedMockTransport {
+    fn open_stream<'a>(
+        &'a self,
+        req: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        self.inner.opened.lock().unwrap().push(req);
+        let stream: Box<dyn BoxedStream> = Box::new(MockBoxedStream {
+            transport: Arc::clone(&self.inner),
+            hold: Arc::new(Notify::new()),
+        });
+        Box::pin(async move { Ok(stream) })
+    }
 }
 
 struct MockState {
@@ -36,7 +174,6 @@ struct MockState {
     kills: Vec<i64>,
     removed: Vec<String>,
     sessions: Vec<Option<String>>,
-    cancel_slices: usize,
     interrupt: Option<String>,
     interrupt_ms: Option<i64>,
     interrupt_after_launch: Option<String>,
@@ -52,7 +189,6 @@ struct MockState {
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
     sandbox_launch_fault: Option<SandboxLaunchFault>,
-    project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
     kv_put_error: Option<&'static str>,
@@ -61,16 +197,18 @@ struct MockState {
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
     sandbox: Option<String>,
+    sandbox_tier: ComputeTier,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
-    boxed_tools_digest: Option<String>,
     boxed_tool_exclusions: Vec<String>,
-    boxed_tools_calls: Vec<(String, Value)>,
+    boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
+    spy: LegacySpy,
 }
 
 pub(crate) struct MockHost {
     state: Mutex<MockState>,
     gate: Gate,
+    boxed_runs: BoxedRuns,
     paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
 }
 
@@ -108,7 +246,6 @@ impl MockHost {
                 kills: Vec::new(),
                 removed: Vec::new(),
                 sessions: Vec::new(),
-                cancel_slices: 0,
                 interrupt: None,
                 interrupt_ms: None,
                 interrupt_after_launch: None,
@@ -124,7 +261,6 @@ impl MockHost {
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
                 sandbox_launch_fault: None,
-                project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
                 kv_put_error: None,
@@ -132,24 +268,38 @@ impl MockHost {
                 fail_activity: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
-                sandbox: None,
+                sandbox: Some("box-a".to_owned()),
+                sandbox_tier: ComputeTier::Container,
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
-                boxed_tools_digest: None,
                 boxed_tool_exclusions: Vec::new(),
-                boxed_tools_calls: Vec::new(),
+                boxed_transport: None,
+                spy: LegacySpy::default(),
             }),
             gate: Gate::default(),
+            boxed_runs: BoxedRuns::default(),
             paused_command: Mutex::new(None),
         })
     }
 
     pub(crate) fn set_sandbox(&self, id: &str) {
-        self.state.lock().unwrap().sandbox = Some(id.to_owned());
+        let mut s = self.state.lock().unwrap();
+        s.sandbox = Some(id.to_owned());
+        s.sandbox_tier = ComputeTier::Container;
     }
 
-    pub(crate) fn set_boxed_tools_digest(&self, digest: &str) {
-        self.state.lock().unwrap().boxed_tools_digest = Some(digest.to_owned());
+    pub(crate) fn set_isolate_only(&self, id: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.sandbox = Some(id.to_owned());
+        s.sandbox_tier = ComputeTier::Isolate;
+    }
+
+    pub(crate) fn clear_sandbox(&self) {
+        self.state.lock().unwrap().sandbox = None;
+    }
+
+    pub(crate) fn set_boxed_transport(&self, transport: Arc<dyn BoxedStreamTransport>) {
+        self.state.lock().unwrap().boxed_transport = Some(transport);
     }
 
     pub(crate) fn set_boxed_tool_exclusions(&self, exclusions: &[&str]) {
@@ -157,8 +307,18 @@ impl MockHost {
             exclusions.iter().map(|name| (*name).to_owned()).collect();
     }
 
-    pub(crate) fn boxed_tools_calls(&self) -> Vec<(String, Value)> {
-        self.state.lock().unwrap().boxed_tools_calls.clone()
+    pub(crate) fn legacy_spy(&self) -> (usize, usize, usize) {
+        let s = self.state.lock().unwrap();
+        (s.spy.shell_local, s.spy.codemode, s.spy.projects)
+    }
+
+    pub(crate) fn assert_zero_legacy_calls(&self) {
+        let (shell_local, codemode, projects) = self.legacy_spy();
+        assert_eq!(
+            (shell_local, codemode, projects),
+            (0, 0, 0),
+            "expected zero legacy calls (shell_local, codemode, projects)"
+        );
     }
 
     pub(crate) fn pause_next(&self, contains: &'static str) -> Arc<Pause> {
@@ -200,10 +360,6 @@ impl MockHost {
 
     pub(crate) fn set_free_space_kib(&self, value: Option<u64>) {
         self.state.lock().unwrap().free_space_kib = value;
-    }
-
-    pub(crate) fn set_project(&self, root: Option<&str>) {
-        self.state.lock().unwrap().project = root.map(str::to_owned);
     }
 
     pub(crate) fn finish_on_start(&self, code: i32, out: &str) {
@@ -313,10 +469,6 @@ impl MockHost {
         self.state.lock().unwrap().fail_exit_checks = true;
     }
 
-    pub(crate) fn cancel_slices(&self, count: usize) {
-        self.state.lock().unwrap().cancel_slices = count;
-    }
-
     pub(crate) fn set_interrupt(&self, reason: &str) {
         Self::post_message(&mut self.state.lock().unwrap(), reason);
     }
@@ -339,14 +491,6 @@ impl MockHost {
 
     pub(crate) fn without_room_waits(&self) {
         self.state.lock().unwrap().room_waits = false;
-    }
-
-    pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
-        self.state.lock().unwrap().interrupt_calls.clone()
-    }
-
-    pub(crate) fn sessions(&self) -> Vec<Option<String>> {
-        self.state.lock().unwrap().sessions.clone()
     }
 
     pub(crate) fn kills(&self) -> Vec<i64> {
@@ -468,10 +612,7 @@ impl MockHost {
     }
 
     fn exec(s: &mut MockState, command: &str) -> (String, i32) {
-        if command.starts_with("node -e ") && command.contains("server.listen(") {
-            let digest = s.boxed_tools_digest.as_deref().unwrap_or_default();
-            (format!("tools-aaaaaaaaaaaa.sock {digest}"), 0)
-        } else if command.contains("setsid") {
+        if command.contains("setsid") {
             Self::start(s, command)
         } else if command.contains("tail -c +") {
             (Self::tail_from(s, command), 0)
@@ -539,10 +680,6 @@ impl MockHost {
     }
 
     fn slice(s: &mut MockState, command: &str) -> Value {
-        if s.cancel_slices > 0 {
-            s.cancel_slices -= 1;
-            return json!({ "stdout": "", "stderr": "Command cancelled.", "exit_code": 130 });
-        }
         let path = command
             .split(" sh '")
             .nth(1)
@@ -677,22 +814,54 @@ impl MockHost {
         }))
     }
 
-    fn boxed_tools(&self, method: &str, input: Value) -> Result<Value, HostError> {
-        let mut s = self.state.lock().unwrap();
+    fn compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let s = self.state.lock().unwrap();
+        let session_id = input["session_id"].as_str().unwrap_or("").to_owned();
         match method {
-            "boxed_tools_available" => Ok(json!(s.boxed_tools_digest.is_some())),
-            "boxed_tool_exclusions" => Ok(json!(s.boxed_tool_exclusions)),
-            "issue_boxed_run" | "revoke_boxed_run" => {
-                s.boxed_tools_calls.push((method.to_owned(), input));
-                if method == "issue_boxed_run" {
-                    Ok(json!({ "url": "http://box-fixture.invalid/mcp/boxed/s1/run1" }))
-                } else {
-                    Ok(Value::Null)
-                }
+            "capabilities" => {
+                let capabilities = match s.sandbox.as_deref() {
+                    Some(id) if !id.is_empty() && id != "local" => vec![
+                        ComputeCapability::WorkspaceFiles,
+                        ComputeCapability::Shell,
+                        ComputeCapability::CodeExec,
+                    ],
+                    _ => Vec::new(),
+                };
+                encode(&SessionCapabilitiesRes {
+                    session_id,
+                    capabilities,
+                })
+            }
+            "ensure" => {
+                let Some(id) = s
+                    .sandbox
+                    .as_deref()
+                    .filter(|id| !id.is_empty() && *id != "local")
+                else {
+                    return Err(HostError::new(
+                        "compute_unavailable",
+                        "no compute provider is available for this session",
+                    ));
+                };
+                let provider_id = if id == "router" { "box-a" } else { id };
+                let service = format!("service.fake.{provider_id}");
+                encode(&ComputeEnsureRes {
+                    session_id,
+                    provider_id: provider_id.to_owned(),
+                    service,
+                    tier: s.sandbox_tier,
+                    generation: Some("gen-1".to_owned()),
+                    capabilities: vec![
+                        ComputeCapability::WorkspaceFiles,
+                        ComputeCapability::Shell,
+                        ComputeCapability::CodeExec,
+                    ],
+                    detail: None,
+                })
             }
             _ => Err(HostError::new(
-                "unknown_service",
-                format!("service.dyna_acp_agent.{method}"),
+                "unknown_method",
+                format!("service.compute.{method}"),
             )),
         }
     }
@@ -700,21 +869,26 @@ impl MockHost {
     fn other(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
         match (service, method) {
-            (services::RUNTIMES, "get_thread_sandbox") => Ok(json!({
-                "session_id": input["session_id"], "runtime_id": s.sandbox
-            })),
-            (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => Ok(json!({
-                "session_id": input["session_id"],
-                "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
-                "ready": true,
-                "instance_id": (s.sandbox.as_deref() != Some("host")).then_some("fixture-box")
-            })),
-            (services::RUNTIMES, "list") => {
-                let runtimes = ["box-a", "box-b"].map(|id| json!({
-                    "id": id, "label": id, "service": format!("service.fake.{id}"), "plugin_id": id,
-                    "icon": "", "description": ""
-                }));
-                Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+            (services::SHELL_LOCAL, _) => {
+                s.spy.shell_local += 1;
+                Err(HostError::new(
+                    "forbidden_legacy_service",
+                    "service.shell_local must never be called",
+                ))
+            }
+            (services::CODEMODE, _) => {
+                s.spy.codemode += 1;
+                Err(HostError::new(
+                    "forbidden_legacy_service",
+                    "service.codemode must never be called",
+                ))
+            }
+            (services::PROJECTS, _) => {
+                s.spy.projects += 1;
+                Err(HostError::new(
+                    "forbidden_legacy_service",
+                    "service.projects must never be called",
+                ))
             }
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
@@ -723,17 +897,6 @@ impl MockHost {
             (services::TOOLS, _) => {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
-            }
-            (services::CODEMODE, "run") => Ok(json!({
-                "stdout": input["code"], "stderr": "", "exit_code": 0,
-                "files_modified": [], "files_deleted": [], "backend_used": "bounded-test-interpreter"
-            })),
-            (services::PROJECTS, _) => {
-                let project = s
-                    .project
-                    .as_ref()
-                    .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
-                Ok(json!({ "session_id": input["session_id"], "project": project }))
             }
             (SESSION_TREE, METHOD_GET_NODE) => {
                 let session_id = input["session_id"].as_str().unwrap().to_owned();
@@ -766,7 +929,7 @@ impl Host for MockHost {
         Box::pin(async move {
             let pause = {
                 let mut paused = self.paused_command.lock().unwrap();
-                let args = if method == METHOD_SANDBOX_INVOKE_TOOL {
+                let args = if method == "invoke_tool" {
                     &input["arguments"]
                 } else {
                     &input
@@ -783,15 +946,9 @@ impl Host for MockHost {
                 }
             };
             if let Some(pause) = pause {
-                if pause.after_sandbox_dispatch
-                    || (service == "service.dyna_acp_agent" && method == "issue_boxed_run")
-                {
-                    let response = if pause.after_sandbox_dispatch {
-                        assert_eq!(method, METHOD_SANDBOX_INVOKE_TOOL);
-                        self.sandbox_exec(service, input)
-                    } else {
-                        self.boxed_tools(method, input)
-                    };
+                if pause.after_sandbox_dispatch {
+                    assert_eq!(method, "invoke_tool");
+                    let response = self.sandbox_exec(service, input);
                     pause.entered.notify_one();
                     pause.resume.notified().await;
                     return response;
@@ -807,14 +964,27 @@ impl Host for MockHost {
                     Err(HostError::new("storage", message))
                 }
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
-                (services::SHELL_LOCAL, _) => self.shell(&input),
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
                 (services::SESSION, "append_event") => self.append_activity(input),
-                (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
-                ("service.dyna_acp_agent", _) => self.boxed_tools(method, input),
+                (services::COMPUTE, _) => self.compute(method, input),
+                (_, "invoke_tool") => self.sandbox_exec(service, input),
                 _ => self.other(service, method, input),
             }
         })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, payload: Value) -> HostFuture<'a, Result<Value, HostError>> {
+        let reply = if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
+            let exclusions = self.state.lock().unwrap().boxed_tool_exclusions.clone();
+            let session_id = payload["session_id"].as_str().unwrap_or("").to_owned();
+            encode(&BoxedToolExclusions {
+                session_id,
+                excluded_tools: exclusions,
+            })
+        } else {
+            Ok(payload)
+        };
+        Box::pin(async move { reply })
     }
 
     fn job_wait(&self, event: JobWait) -> HostFuture<'_, Result<bool, HostError>> {
@@ -833,6 +1003,14 @@ impl Host for MockHost {
             }
         };
         Box::pin(async move { Ok(waiting) })
+    }
+
+    fn boxed_transport(&self) -> Option<Arc<dyn BoxedStreamTransport>> {
+        self.state.lock().unwrap().boxed_transport.clone()
+    }
+
+    fn boxed_runs(&self) -> &BoxedRuns {
+        &self.boxed_runs
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {

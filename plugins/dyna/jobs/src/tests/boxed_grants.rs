@@ -2,86 +2,62 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::tests::mock_host::{MockHost, rig, tool};
+use crate::boxed_tools::{HostFrame, SandboxFrame};
+use crate::tests::mock_host::{MockStreamTransport, SharedMockTransport, rig, tool};
 
-async fn background_script() -> (crate::state::JobsState, Arc<MockHost>, String) {
+#[tokio::test]
+async fn boxed_script_runs_over_stream_transport_and_returns_output() {
     let (state, host) = rig();
-    host.set_sandbox("box-a");
-    host.set_boxed_tools_digest(&"0".repeat(64));
+    let transport = MockStreamTransport::with_frames(vec![
+        SandboxFrame::Stdout {
+            chunk: "hello from stream\n".to_owned(),
+        },
+        SandboxFrame::Exit { code: 0 },
+    ]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
     let output = tool(
         (&state, &host),
         "s1",
         "code_exec",
-        json!({ "code": "return await tools.history({action: 'list'})" }),
+        json!({ "code": "return 'hello from stream';", "language": "js" }),
     )
     .await;
-    let id = host.started()[0].clone();
     assert!(output.ok);
-    assert_eq!(host.row(&id)["background"], true);
-    assert_eq!(host.boxed_tools_calls()[0].0, "issue_boxed_run");
-    (state, host, id)
+    assert_eq!(output.output, "hello from stream\n");
+    assert_eq!(output.backend_used.as_deref(), Some("sandbox"));
+    assert_eq!(transport.opened().len(), 1);
+    host.assert_zero_legacy_calls();
 }
 
 #[tokio::test]
-async fn cancelling_a_boxed_script_revokes_its_grant_before_the_stop_probe() {
-    let (state, host, id) = background_script().await;
-    let result = tool(
+async fn cancelling_a_running_boxed_stream_sends_cancel_frame() {
+    let (state, host) = rig();
+    let transport = MockStreamTransport::hanging();
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+    let host_cancel = Arc::clone(&host);
+    let cancel_task = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        crate::api::on_event(
+            host_cancel.as_ref(),
+            crate::manifest::TOPIC_SESSION_CLOSED,
+            json!({ "closed": ["s1"] }),
+        )
+        .await;
+    });
+    let output = tool(
         (&state, &host),
         "s1",
-        "job",
-        json!({ "action": "cancel", "id": id }),
+        "code_exec",
+        json!({ "code": "await new Promise(() => {});", "language": "js" }),
     )
     .await;
-    assert!(result.ok);
-    assert_eq!(host.row(&id)["state"], "stopping");
-    assert!(host.kills().is_empty());
-    assert_eq!(
-        host.boxed_tools_calls()[1],
-        (
-            "revoke_boxed_run".to_owned(),
-            json!({ "session_id": "s1", "run_id": id })
-        )
+    cancel_task.await.unwrap();
+    assert!(!output.ok);
+    assert!(
+        transport
+            .sent()
+            .iter()
+            .any(|frame| matches!(frame, HostFrame::Cancel))
     );
-}
-
-#[tokio::test]
-async fn losing_a_boxed_script_revokes_its_grant() {
-    let (_, host, id) = background_script().await;
-    host.lose(&id);
-    crate::poll::poll(host.as_ref(), &id).await.unwrap();
-    assert_eq!(host.row(&id)["state"], "lost");
-    assert_eq!(
-        host.boxed_tools_calls()[1],
-        (
-            "revoke_boxed_run".to_owned(),
-            json!({ "session_id": "s1", "run_id": id })
-        )
-    );
-}
-
-#[tokio::test]
-async fn closing_the_session_revokes_its_running_script_grant() {
-    let (_, host, id) = background_script().await;
-    crate::api::on_event(
-        host.as_ref(),
-        crate::manifest::TOPIC_SESSION_CLOSED,
-        json!({ "closed": ["s2"] }),
-    )
-    .await;
-    assert_eq!(host.boxed_tools_calls().len(), 1);
-    host.mark_closed("s1");
-    crate::api::on_event(
-        host.as_ref(),
-        crate::manifest::TOPIC_SESSION_CLOSED,
-        json!({ "closed": ["s1"] }),
-    )
-    .await;
-    assert_eq!(host.row(&id)["state"], "stopping");
-    assert_eq!(
-        host.boxed_tools_calls()[1],
-        (
-            "revoke_boxed_run".to_owned(),
-            json!({ "session_id": "s1", "run_id": id })
-        )
-    );
+    host.assert_zero_legacy_calls();
 }

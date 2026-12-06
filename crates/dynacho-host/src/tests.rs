@@ -712,6 +712,7 @@ async fn append_activity_sentinel(kernel: &nacho_kernel::Kernel, session_id: &st
 
 mod agent_cli_mount;
 mod allowed_tools;
+mod codemode_tools_callback;
 mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
