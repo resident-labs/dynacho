@@ -802,20 +802,29 @@ async fn handle_sub_event(
         req.key
     };
     if let Some(tx_id) = sub_event_id(&req.event) {
+        store::prune_expired_wfq_events(&*host, &req.subscription_id, now).await;
+        let expires_at_ms = req
+            .event
+            .get("expires_at_ms")
+            .and_then(Value::as_i64)
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| now.saturating_add(store::SINK_TTL_MS));
+        let created_at_ms = req
+            .event
+            .get("observed_at_ms")
+            .and_then(Value::as_i64)
+            .filter(|&v| v > 0)
+            .unwrap_or(now);
         let record = store::WfqEventRecord {
             key,
             event: req.event.clone(),
             latest: req.latest,
-            created_at_ms: now,
-            expires_at_ms: now.saturating_add(store::SINK_TTL_MS),
+            created_at_ms,
+            expires_at_ms,
         };
         store::put_wfq_event(&*host, &req.subscription_id, tx_id, &record).await?;
-        let ingested = store::ingest_wfq_events(&*host, &req.subscription_id, now).await?;
         engine.pump_service_queue(host, &req.subscription_id).await;
-        return match ingested {
-            Some(row_id) => Ok(json!({ "enqueued": true, "row_id": row_id })),
-            None => Ok(json!({ "enqueued": false, "duplicate": true })),
-        };
+        return Ok(json!({ "enqueued": true, "event_id": tx_id }));
     }
     let row_id = store::update_service_queue(&*host, &req.subscription_id, |q| {
         q.next_row_id = q.next_row_id.saturating_add(1);

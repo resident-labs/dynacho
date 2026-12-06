@@ -19,12 +19,13 @@ pub(crate) const NS_DIGEST: &str = "dyna_subs_digest";
 pub(crate) const NS_FEED_DEDUP: &str = "dyna_subs_feed_dedup";
 pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
 pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
-pub(crate) const NS_GITHUB_SEQ: &str = "dyna_subs_github_seq";
 pub(crate) const NS_GITHUB_TRANSITIONS: &str = "dyna_subs_github_tx";
 pub(crate) const NS_GITHUB_DELIVERED: &str = "dyna_subs_github_del";
 pub(crate) const NS_DIGEST_EVENTS: &str = "dyna_subs_digest_events";
 pub(crate) const NS_DIGEST_CONSUMED: &str = "dyna_subs_digest_consumed";
 pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) const CONSUMED_EXTRA_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const RETRY_HORIZON_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
@@ -282,27 +283,6 @@ pub(crate) async fn put_github_snap<H: Host + ?Sized>(
     put_kv(host, NS_GITHUB_SNAP, github_snap_key(canon_repo), snap).await
 }
 
-pub(crate) fn github_seq_key(canon_repo: &str) -> String {
-    format!("seq:{canon_repo}")
-}
-
-pub(crate) async fn get_github_seq<H: Host + ?Sized>(
-    host: &H,
-    canon_repo: &str,
-) -> Result<u64, HostError> {
-    Ok(get_kv::<_, u64>(host, NS_GITHUB_SEQ, &github_seq_key(canon_repo))
-        .await?
-        .unwrap_or(0))
-}
-
-pub(crate) async fn put_github_seq<H: Host + ?Sized>(
-    host: &H,
-    canon_repo: &str,
-    seq: u64,
-) -> Result<(), HostError> {
-    put_kv(host, NS_GITHUB_SEQ, github_seq_key(canon_repo), &seq).await
-}
-
 pub(crate) fn github_tx_key(tx_id: &str) -> String {
     format!("{GITHUB_TX_PREFIX}{tx_id}")
 }
@@ -332,6 +312,11 @@ pub(crate) async fn list_github_transitions<H: Host + ?Sized>(
             ),
         }
     }
+    out.sort_by(|a, b| {
+        a.observed_at_ms
+            .cmp(&b.observed_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     Ok(out)
 }
 
@@ -342,33 +327,63 @@ pub(crate) async fn delete_github_transition<H: Host + ?Sized>(
     delete_kv(host, NS_GITHUB_TRANSITIONS, github_tx_key(tx_id)).await
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ExpiryMarker {
+    expires_at_ms: i64,
+}
+
 pub(crate) async fn is_github_delivered<H: Host + ?Sized>(
     host: &H,
     tx_id: &str,
     dest_key: &str,
+    now_ms: i64,
 ) -> Result<bool, HostError> {
-    Ok(get_kv::<_, bool>(host, NS_GITHUB_DELIVERED, &github_del_key(tx_id, dest_key))
-        .await?
-        .unwrap_or(false))
+    let val: Option<Value> = get_kv(host, NS_GITHUB_DELIVERED, &github_del_key(tx_id, dest_key)).await?;
+    Ok(match val {
+        Some(Value::Bool(b)) => b,
+        Some(other) => decode::<ExpiryMarker>(other).is_ok_and(|m| m.expires_at_ms > now_ms),
+        None => false,
+    })
 }
 
 pub(crate) async fn mark_github_delivered<H: Host + ?Sized>(
     host: &H,
     tx_id: &str,
     dest_key: &str,
+    expires_at_ms: i64,
 ) -> Result<(), HostError> {
-    put_kv(host, NS_GITHUB_DELIVERED, github_del_key(tx_id, dest_key), &true).await
+    let marker = ExpiryMarker { expires_at_ms };
+    put_kv(host, NS_GITHUB_DELIVERED, github_del_key(tx_id, dest_key), &marker).await
+}
+
+pub(crate) async fn prune_expired_github_producer_rows<H: Host + ?Sized>(
+    host: &H,
+    now_ms: i64,
+) {
+    if let Ok(res) = list_kv(host, NS_GITHUB_DELIVERED, "del:").await {
+        for entry in res.entries {
+            if let Ok(m) = decode::<ExpiryMarker>(entry.value)
+                && m.expires_at_ms <= now_ms
+            {
+                let _ = delete_kv(host, NS_GITHUB_DELIVERED, entry.key).await;
+            }
+        }
+    }
+    if let Ok(res) = list_kv(host, NS_DIGEST_EVENTS, "digest/").await {
+        for entry in res.entries {
+            if let Ok(rec) = decode::<DigestEventRecord>(entry.value)
+                && rec.expires_at_ms <= now_ms
+            {
+                let _ = delete_kv(host, NS_DIGEST_EVENTS, entry.key).await;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DigestEventRecord {
     pub entry: crate::models::DigestEntry,
     pub expires_at_ms: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ConsumedMarker {
-    expires_at_ms: i64,
 }
 
 pub(crate) fn digest_event_key(sub_id: &str, tx_id: &str) -> String {
@@ -412,7 +427,7 @@ pub(crate) async fn is_digest_consumed<H: Host + ?Sized>(
     tx_id: &str,
     now_ms: i64,
 ) -> Result<bool, HostError> {
-    let marker: Option<ConsumedMarker> =
+    let marker: Option<ExpiryMarker> =
         get_kv(host, NS_DIGEST_CONSUMED, &digest_consumed_key(sub_id, tx_id)).await?;
     Ok(marker.is_some_and(|m| m.expires_at_ms > now_ms))
 }
@@ -423,8 +438,22 @@ pub(crate) async fn mark_digest_consumed<H: Host + ?Sized>(
     tx_id: &str,
     expires_at_ms: i64,
 ) -> Result<(), HostError> {
-    let marker = ConsumedMarker { expires_at_ms };
+    let marker = ExpiryMarker { expires_at_ms };
     put_kv(host, NS_DIGEST_CONSUMED, digest_consumed_key(sub_id, tx_id), &marker).await
+}
+
+pub(crate) async fn count_waiting_digest<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    now_ms: i64,
+) -> Result<usize, HostError> {
+    let mut count = get_digest(host, sub_id).await?.entries.len();
+    for (tx_id, item) in list_digest_events(host, sub_id).await? {
+        if item.expires_at_ms > now_ms && !is_digest_consumed(host, sub_id, &tx_id, now_ms).await? {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 pub(crate) async fn drain_digest_entries<H: Host + ?Sized>(
@@ -432,15 +461,34 @@ pub(crate) async fn drain_digest_entries<H: Host + ?Sized>(
     sub_id: &str,
     now_ms: i64,
 ) -> Result<(Vec<crate::models::DigestEntry>, bool), HostError> {
+    prune_expired_digest_consumed(host, sub_id, now_ms).await;
     let mut entries = get_digest(host, sub_id).await?.entries;
     let had_legacy = !entries.is_empty();
-    let expires_at_ms = now_ms.saturating_add(SINK_TTL_MS);
     for (tx_id, item) in list_digest_events(host, sub_id).await? {
         if item.expires_at_ms <= now_ms || is_digest_consumed(host, sub_id, &tx_id, now_ms).await? {
             continue;
         }
-        mark_digest_consumed(host, sub_id, &tx_id, expires_at_ms).await?;
+        let consumed_expires = item.expires_at_ms.saturating_add(CONSUMED_EXTRA_TTL_MS);
+        mark_digest_consumed(host, sub_id, &tx_id, consumed_expires).await?;
         entries.push(item.entry);
     }
     Ok((entries, had_legacy))
+}
+
+async fn prune_expired_digest_consumed<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    now_ms: i64,
+) {
+    let prefix = format!("consumed/{sub_id}/");
+    let Ok(res) = list_kv(host, NS_DIGEST_CONSUMED, &prefix).await else {
+        return;
+    };
+    for entry in res.entries {
+        if let Ok(m) = decode::<ExpiryMarker>(entry.value)
+            && m.expires_at_ms <= now_ms
+        {
+            let _ = delete_kv(host, NS_DIGEST_CONSUMED, entry.key).await;
+        }
+    }
 }

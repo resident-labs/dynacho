@@ -235,7 +235,7 @@ async fn handle_update<H: Host + ?Sized>(
         call_deliver_lifecycle(host, &prev_sub, "remove").await;
     }
     call_deliver_lifecycle(host, &sub, "update").await;
-    let waiting = store::get_digest(host, &req.id).await?.entries.len();
+    let waiting = store::count_waiting_digest(host, &req.id, now).await?;
     Ok(UpdateRes {
         subscription: sub.to_info(waiting),
     })
@@ -324,7 +324,7 @@ async fn handle_set_enabled<H: Host + ?Sized>(
     rearm_timer(host, now).await;
     crate::github_poll::rearm_github_timer(host, gate).await;
     call_deliver_lifecycle(host, &sub, "set_enabled").await;
-    let waiting = store::get_digest(host, &req.id).await?.entries.len();
+    let waiting = store::count_waiting_digest(host, &req.id, now).await?;
     Ok(SetEnabledRes {
         subscription: sub.to_info(waiting),
     })
@@ -446,7 +446,7 @@ async fn handle_list<H: Host + ?Sized>(
             continue;
         }
         let waiting = if !sub.on.is_empty() && sub.every_ms > 0 {
-            store::get_digest(host, &sub.id).await?.entries.len()
+            store::count_waiting_digest(host, &sub.id, host.now_ms()).await?
         } else {
             0
         };
@@ -640,6 +640,8 @@ async fn append_digest_entry<H: Host + ?Sized>(
         summary: req.summary.clone(),
         payload: req.payload.clone(),
         received_at_ms: now_ms,
+        pinned_wake: None,
+        pinned_deliver_service: None,
     };
     let _hold = gate.hold().await;
     let mut buffer = store::get_digest(host, sub_id).await?;
@@ -786,11 +788,15 @@ async fn advance_due<H: Host + ?Sized>(
     let (missed_slots, late_by_ms, next_due) =
         compute_missed_catchup(sub.due_at_ms, sub.every_ms, now_ms);
     let is_digest = !sub.on.is_empty();
-    let (entries, had_legacy_buffer) = if is_digest {
+    let (raw_entries, had_legacy_buffer) = if is_digest {
         store::drain_digest_entries(host, sub_id, now_ms).await?
     } else {
         (Vec::new(), false)
     };
+    let entries: Vec<DigestEntry> = raw_entries
+        .into_iter()
+        .filter(|e| e.matches_target(&sub))
+        .collect();
     let notify = !is_digest || !entries.is_empty();
     sub.due_at_ms = next_due;
     sub.updated_at_ms = now_ms;

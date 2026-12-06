@@ -15,7 +15,13 @@ fn seed_room_repo(host: &MockHost, room_id: &str, repo: &str, pr_events: bool) {
         .push(json!({ "repo": repo, "room_id": room_id, "pr_events": pr_events }));
 }
 
-fn pr_json(number: u64, title: &str, state: &str, meta: (bool, bool, &str)) -> Value {
+fn pr_json_at(
+    number: u64,
+    title: &str,
+    state: &str,
+    meta: (bool, bool, &str),
+    updated_at: &str,
+) -> Value {
     let (draft, merged, head_sha) = meta;
     json!({
         "number": number,
@@ -29,7 +35,12 @@ fn pr_json(number: u64, title: &str, state: &str, meta: (bool, bool, &str)) -> V
         "base": "main",
         "author": "alice",
         "labels": ["ci"],
+        "updated_at": updated_at,
     })
+}
+
+fn pr_json(number: u64, title: &str, state: &str, meta: (bool, bool, &str)) -> Value {
+    pr_json_at(number, title, state, meta, "2026-12-06T00:00:00Z")
 }
 
 fn issue_json(number: u64, title: &str, state: &str, labels: &[&str]) -> Value {
@@ -132,7 +143,7 @@ fn pr_events_delivers_to_root_deduped_and_wraps_external_title() {
 }
 
 #[test]
-fn a_b_a_b_title_changes_at_same_sha_get_distinct_seq_ids_and_deliver() {
+fn a_b_a_b_with_github_updated_at_gets_distinct_deterministic_ids() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
@@ -141,14 +152,18 @@ fn a_b_a_b_title_changes_at_same_sha_get_distinct_seq_ids_and_deliver() {
 
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
-        vec![pr_json(10, "Title A", "open", (false, false, "same_sha"))],
+        vec![pr_json_at(10, "Title A", "open", (false, false, "same_sha"), "2026-12-06T00:00:01Z")],
     );
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 
-    for title in ["Title B", "Title A", "Title B"] {
+    for (title, ts) in [
+        ("Title B", "2026-12-06T00:01:00Z"),
+        ("Title A", "2026-12-06T00:02:00Z"),
+        ("Title B", "2026-12-06T00:03:00Z"),
+    ] {
         host.gh_prs.lock().unwrap().insert(
             "org/repo".to_owned(),
-            vec![pr_json(10, title, "open", (false, false, "same_sha"))],
+            vec![pr_json_at(10, title, "open", (false, false, "same_sha"), ts)],
         );
         assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
     }
@@ -161,9 +176,8 @@ fn a_b_a_b_title_changes_at_same_sha_get_distinct_seq_ids_and_deliver() {
         .collect();
     assert_eq!(ids.len(), 3);
     assert_ne!(ids[0], ids[2]);
-    assert!(ids[0].starts_with("s000000000001:"));
-    assert!(ids[1].starts_with("s000000000002:"));
-    assert!(ids[2].starts_with("s000000000003:"));
+    assert_eq!(ids[0], "org/repo:pr.updated:10:2026-12-06T00:01:00Z@same_sha");
+    assert_eq!(ids[2], "org/repo:pr.updated:10:2026-12-06T00:03:00Z@same_sha");
 }
 
 #[test]
@@ -465,34 +479,187 @@ fn timer_liveness_across_unrelated_changes_unmount_remount_and_repo_updates() {
 }
 
 #[test]
-fn disable_reenable_reseed_keeps_strictly_higher_seq_id() {
+fn frozen_expiry_retry_horizon_and_owner_gc_prevent_day_7_5_replay() {
+    let day = 24 * 60 * 60 * 1_000_i64;
+    let host = MockHost::new(day);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    let digest_res: AddRes = decode(
+        call_with_gate(
+            &host,
+            &gate,
+            "add",
+            json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "every": "5m", "wake": "peer" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json_at(1, "Freeze me", "open", (false, false, "s1"), "2026-12-06T00:00:01Z")],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
+    let listed: ListRes = decode(
+        call_with_gate(&host, &gate, "list", json!({ "room_id": "r1" })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed.subscriptions[0].waiting, 1);
+
+    host.set_now(day + 300_000);
+    let first_tick: TickRes =
+        decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
+    assert_eq!(first_tick.fired, 1);
+
+    let events = block_on(store::list_digest_events(&host, &digest_res.subscription.id)).unwrap();
+    let frozen_exp = events[0].1.expires_at_ms;
+    assert_eq!(frozen_exp, day + store::SINK_TTL_MS);
+
+    host.set_now(day * 2);
+    block_on(store::put_digest_event(&host, &digest_res.subscription.id, &events[0].0, &events[0].1))
+        .unwrap();
+
+    host.set_now(day + 7 * day + day / 2);
+    let _ = poll_with_gate(&host, &gate);
+    assert!(block_on(store::list_digest_events(&host, &digest_res.subscription.id)).unwrap().is_empty());
+    let late_tick: TickRes =
+        decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
+    assert_eq!(late_tick.fired, 0);
+}
+
+#[test]
+fn per_destination_hol_ordering_and_pinned_digest_target_revocation() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     setup_room(&host);
     seed_room_repo(&host, "r1", "org/repo", false);
     watch_all_github_events(&host, &gate, "worker");
+    watch_all_github_events(&host, &gate, "peer");
+    let digest_res: AddRes = decode(
+        call_with_gate(
+            &host,
+            &gate,
+            "add",
+            json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "every": "5m", "wake": "lead" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 
+    *host.fail_deliver_session.lock().unwrap() = Some("worker".to_owned());
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
-        vec![pr_json(1, "First", "open", (false, false, "s1"))],
+        vec![pr_json_at(1, "T1", "open", (false, false, "s1"), "2026-12-06T00:01:00Z")],
     );
-    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
-    let first_id = host.deliveries.lock().unwrap()[0].dedupe_key.clone().unwrap();
-    assert!(first_id.starts_with("s000000000001:"));
+    assert_eq!(poll_with_gate(&host, &gate).errors, 1);
 
-    host.room_repos.lock().unwrap().clear();
-    block_on(api::on_event(&host, &gate, TOPIC_ROOM_REPOS_UPDATED, json!({})));
+    host.set_now(2_000);
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![
+            pr_json_at(1, "T1", "open", (false, false, "s1"), "2026-12-06T00:01:00Z"),
+            pr_json_at(2, "T2", "open", (false, false, "s2"), "2026-12-06T00:02:00Z"),
+        ],
+    );
+    let _ = poll_with_gate(&host, &gate);
+    assert_eq!(host.notices().iter().filter(|(_, s, _)| s.as_deref() == Some("peer")).count(), 2);
+    assert!(!host.notices().iter().any(|(_, s, _)| s.as_deref() == Some("worker")));
+
+    *host.fail_deliver_session.lock().unwrap() = None;
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    let worker_texts: Vec<String> = host
+        .notices()
+        .into_iter()
+        .filter(|(_, s, _)| s.as_deref() == Some("worker"))
+        .map(|(_, _, t)| t)
+        .collect();
+    assert_eq!(worker_texts.len(), 2);
+    assert!(worker_texts[0].contains("#1") && worker_texts[1].contains("#2"));
+
+    call_with_gate(&host, &gate, "update", json!({ "id": digest_res.subscription.id, "wake": "root" })).unwrap();
+    host.set_now(1_000 + 300_000);
+    let tick: TickRes = decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
+    assert_eq!(tick.fired, 0);
+    assert!(!host.notices().iter().any(|(_, s, _)| s.as_deref() == Some("root")));
+}
+
+#[test]
+fn room_root_reason_survives_sub_disable_and_dedupes_when_both_active() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", true);
+    let sub: AddRes = decode(
+        call_with_gate(
+            &host,
+            &gate,
+            "add",
+            json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    *host.fail_deliver_session.lock().unwrap() = Some("root".to_owned());
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json_at(3, "Root survives", "open", (false, false, "s3"), "2026-12-06T00:01:00Z")],
+    );
+    assert!(poll_with_gate(&host, &gate).errors >= 1);
+
+    call_with_gate(&host, &gate, "set_enabled", json!({ "id": sub.subscription.id, "enabled": false }))
+        .unwrap();
+    *host.fail_deliver_session.lock().unwrap() = None;
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    assert_eq!(host.notices().iter().filter(|(_, s, _)| s.as_deref() == Some("root")).count(), 1);
+}
+
+#[test]
+fn rotating_point_read_cursor_and_refreshed_open_item_diff() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
     seed_room_repo(&host, "r1", "org/repo", false);
+    watch_all_github_events(&host, &gate, "worker");
+    *host.gh_page_size.lock().unwrap() = Some(25);
+
+    let mut initial: Vec<Value> = (1..=22)
+        .map(|n| issue_json(n, &format!("Issue {n}"), "open", &[]))
+        .collect();
+    host.gh_issues.lock().unwrap().insert("org/repo".to_owned(), initial.clone());
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 
-    host.gh_prs.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![pr_json(1, "Renamed", "open", (false, false, "s1"))],
-    );
+    *host.gh_page_size.lock().unwrap() = Some(1);
+    *host.gh_force_truncated.lock().unwrap() = true;
+    initial[1] = json!({
+        "number": 2,
+        "title": "Issue 2 renamed",
+        "state": "open",
+        "html_url": "https://github.com/org/repo/issues/2",
+        "author": "bob",
+        "labels": [],
+        "updated_at": "2026-12-06T01:00:00Z",
+    });
+    initial[21] = json!({
+        "number": 22,
+        "title": "Issue 22",
+        "state": "closed",
+        "html_url": "https://github.com/org/repo/issues/22",
+        "author": "bob",
+        "labels": [],
+        "updated_at": "2026-12-06T01:00:00Z",
+    });
+    host.gh_issues.lock().unwrap().insert("org/repo".to_owned(), initial);
+
     assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
-    let second_id = host.deliveries.lock().unwrap()[1].dedupe_key.clone().unwrap();
-    assert!(second_id.starts_with("s000000000002:"));
+    assert!(host.notices().iter().any(|(_, _, t)| t.contains("issue.updated") && t.contains("#2")));
+
+    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
+    assert!(host.notices().iter().any(|(_, _, t)| t.contains("issue.closed") && t.contains("#22")));
 }
 
 #[test]
@@ -511,6 +678,7 @@ fn tx_delivery_order_delivers_open_before_merge() {
     );
     assert_eq!(poll_with_gate(&host, &gate).errors, 1);
 
+    host.set_now(2_000);
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
         vec![pr_json(7, "Ordered PR", "closed", (false, true, "s7"))],

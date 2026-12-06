@@ -16,7 +16,7 @@ use crate::host::{Host, HostError, decode, encode};
 use crate::interrupt::{self, InterruptReq, Sender};
 use crate::link::LinkEnvelope;
 use crate::ops::{self, PostNoticeReq};
-use crate::store::{self, InboxEventRecord, SINK_TTL_MS};
+use crate::store::{self, CONSUMED_EXTRA_TTL_MS, InboxEventRecord, NS_INDEX, SINK_TTL_MS};
 
 #[derive(Debug, Deserialize)]
 struct LinkDeliverPayload {
@@ -131,8 +131,8 @@ async fn deliver<H: Host + ?Sized>(
                 "job completion requires a session ID, job ID and wake",
             ));
         }
-        let record = inbox_record(&req, host.now_ms());
-        return deliver_once(state, host, (&req.session_id, Some(job.id.as_str())), record, async {
+        let dedupe_key = format!("inbox_dedupe:{}:{}", req.session_id, job.id);
+        return deliver_job_once(state, host, &req.session_id, &dedupe_key, async {
             crate::job_wait::post_completion(state, host, &req, job).await
         })
         .await;
@@ -144,64 +144,124 @@ async fn deliver<H: Host + ?Sized>(
         .map(str::trim)
         .filter(|k| !k.is_empty())
         .map(str::to_owned);
-    let record = inbox_record(&req, host.now_ms());
-    deliver_once(state, host, (&dedupe_scope, tx_id.as_deref()), record, async {
-        let has_target = target_session_id.is_some();
-        ops::post_notice(
-            state,
-            host,
-            PostNoticeReq {
-                room_id,
-                target_session_id,
-                text: req.text,
-                notice_kind: None,
-                client_id: None,
-                immediate: req.immediate,
-                attachments: req.attachments,
-            },
-        )
-        .await?;
-        Ok(DeliverRes {
-            delivered: true,
-            woke: has_target && req.wake,
-        })
-    })
-    .await
-}
-
-fn inbox_record(req: &DeliverReq, now_ms: i64) -> InboxEventRecord {
-    InboxEventRecord {
-        text: req.text.clone(),
-        wake: req.wake,
-        immediate: req.immediate,
-        expires_at_ms: now_ms.saturating_add(SINK_TTL_MS),
+    if let Some(tx_id) = tx_id {
+        let now = host.now_ms();
+        store::prune_expired_inbox_events(host, &dedupe_scope, now).await;
+        let record = InboxEventRecord {
+            room_id,
+            target_session_id,
+            text: req.text,
+            wake: req.wake,
+            immediate: req.immediate,
+            attachments: req.attachments,
+            expires_at_ms: now.saturating_add(SINK_TTL_MS),
+        };
+        store::put_inbox_event(host, &dedupe_scope, &tx_id, &record).await?;
+        return consume_inbox_event(state, host, &dedupe_scope, &tx_id).await;
     }
+    let has_target = target_session_id.is_some();
+    post_inbox_notice(state, host, (room_id, target_session_id), (req.text, req.immediate, req.attachments)).await?;
+    Ok(DeliverRes {
+        delivered: true,
+        woke: has_target && req.wake,
+    })
 }
 
-async fn deliver_once<H: Host + ?Sized>(
+async fn post_inbox_notice<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    target: (&str, Option<&str>),
-    record: InboxEventRecord,
-    deliver: impl Future<Output = Result<DeliverRes, HostError>>,
+    target: (String, Option<String>),
+    content: (String, bool, Vec<AttachmentRef>),
+) -> Result<(), HostError> {
+    let (room_id, target_session_id) = target;
+    let (text, immediate, attachments) = content;
+    ops::post_notice(
+        state,
+        host,
+        PostNoticeReq {
+            room_id,
+            target_session_id,
+            text,
+            notice_kind: None,
+            client_id: None,
+            immediate,
+            attachments,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn consume_inbox_event<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    scope: &str,
+    tx_id: &str,
 ) -> Result<DeliverRes, HostError> {
-    let (scope, Some(tx_id)) = target else {
-        return deliver.await;
-    };
-    store::put_inbox_event(host, scope, tx_id, &record).await?;
     let _guard = state
         .gate(&format!("inbox_consume:{scope}"))
         .hold_owned()
         .await;
     let now = host.now_ms();
-    if store::is_inbox_consumed(host, scope, tx_id, now).await? {
+    store::prune_expired_inbox_consumed(host, scope, now).await;
+    let Some(record) = store::get_inbox_event(host, scope, tx_id).await? else {
+        return Ok(DeliverRes {
+            delivered: false,
+            woke: false,
+        });
+    };
+    if record.expires_at_ms <= now || store::is_inbox_consumed(host, scope, tx_id, now).await? {
         return Ok(DeliverRes {
             delivered: false,
             woke: false,
         });
     }
-    store::mark_inbox_consumed(host, scope, tx_id, now.saturating_add(SINK_TTL_MS)).await?;
-    deliver.await
+    let consumed_expires = record.expires_at_ms.saturating_add(CONSUMED_EXTRA_TTL_MS);
+    store::mark_inbox_consumed(host, scope, tx_id, consumed_expires).await?;
+    let has_target = record.target_session_id.is_some();
+    ops::post_notice(
+        state,
+        host,
+        PostNoticeReq {
+            room_id: record.room_id,
+            target_session_id: record.target_session_id,
+            text: record.text,
+            notice_kind: None,
+            client_id: None,
+            immediate: record.immediate,
+            attachments: record.attachments,
+        },
+    )
+    .await?;
+    Ok(DeliverRes {
+        delivered: true,
+        woke: has_target && record.wake,
+    })
+}
+
+async fn deliver_job_once<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    scope: &str,
+    key: &str,
+    deliver: impl Future<Output = Result<DeliverRes, HostError>>,
+) -> Result<DeliverRes, HostError> {
+    let _guard = state
+        .gate(&format!("inbox_dedupe:{scope}"))
+        .hold_owned()
+        .await;
+    let existing = store::get_kv::<H, Value>(host, NS_INDEX, key).await?;
+    if matches!(existing, Some(val) if !val.is_null()) {
+        return Ok(DeliverRes {
+            delivered: false,
+            woke: false,
+        });
+    }
+    let res = deliver.await?;
+    if res.delivered {
+        store::put_kv(host, NS_INDEX, key, &true).await?;
+    }
+    Ok(res)
 }
 
 async fn link_deliver<H: Host + ?Sized>(

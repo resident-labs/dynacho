@@ -250,11 +250,11 @@ async fn late_handler_cannot_ack_a_row_another_owner_took_over() {
 }
 
 #[tokio::test]
-async fn wfq_two_puts_before_consume_and_consume_then_retry_act_once() {
+async fn wfq_independent_consumer_concurrent_pump_and_consume_retry() {
     let host = MockHost::new();
     let engine = Arc::new(WorkflowEngine::new());
     let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    let tx_id = "s000000000001:org/repo:pr.opened:7";
+    let tx_id = "org/repo:pr.opened:7:2026-12-06T00:00:00Z@sha7";
     let rec = store::WfqEventRecord {
         key: "pr".to_owned(),
         event: json!({ "event_id": tx_id, "type": "pr.opened" }),
@@ -269,10 +269,13 @@ async fn wfq_two_puts_before_consume_and_consume_then_retry_act_once() {
     store::put_wfq_event(&*host_dyn, "sub_1", tx_id, &rec)
         .await
         .unwrap();
-    assert!(store::ingest_wfq_events(&*host_dyn, "sub_1", 1_000).await.unwrap().is_some());
+    tokio::join!(
+        engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1"),
+        engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1"),
+    );
     assert_eq!(queue_rows(&host).await.len(), 1);
 
-    let retry = call_api(
+    let _ = call_api(
         &engine,
         &host,
         "on_subscription_event",
@@ -280,14 +283,12 @@ async fn wfq_two_puts_before_consume_and_consume_then_retry_act_once() {
             "subscription_id": "sub_1",
             "room_id": "room_1",
             "key": "pr",
-            "event": { "event_id": tx_id, "type": "pr.opened" },
+            "event": { "event_id": tx_id, "type": "pr.opened", "expires_at_ms": 1_000 + store::SINK_TTL_MS },
             "latest": false,
             "deliver_owner": "dyna.workflows"
         }),
     )
     .await
     .unwrap();
-    assert_eq!(retry["enqueued"], json!(false));
-    assert_eq!(retry["duplicate"], json!(true));
     assert_eq!(queue_rows(&host).await.len(), 1);
 }

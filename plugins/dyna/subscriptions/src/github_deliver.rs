@@ -31,6 +31,10 @@ pub(crate) enum PlannedDestKind {
         sub_id: String,
         #[serde(default)]
         room_id: String,
+        #[serde(default)]
+        wake: String,
+        #[serde(default)]
+        deliver_service: Option<String>,
     },
     SubService {
         sub_id: String,
@@ -77,7 +81,7 @@ pub(crate) async fn plan_destinations_for_tx<H: Host + ?Sized>(
         }
         if tx.is_pr && pr_events {
             if let Some(root_id) = lookup_room_root(host, room_id, roots).await? {
-                let key = format!("inbox:{root_id}");
+                let key = format!("room_root:{room_id}:{root_id}");
                 if seen_keys.insert(key.clone()) {
                     out.push(PlannedDestination {
                         key,
@@ -105,6 +109,8 @@ pub(crate) async fn deliver_pending_transitions<H: Host + ?Sized>(
     watched: &BTreeMap<String, RepoWatch>,
     subs: &[SubscriptionRecord],
 ) -> DeliverOutcome {
+    let now = host.now_ms();
+    store::prune_expired_github_producer_rows(host, now).await;
     let mut out = DeliverOutcome::default();
     let transitions = match store::list_github_transitions(host).await {
         Ok(list) => list,
@@ -116,12 +122,27 @@ pub(crate) async fn deliver_pending_transitions<H: Host + ?Sized>(
     };
     let sub_map: BTreeMap<&str, &SubscriptionRecord> =
         subs.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut blocked_dests: BTreeSet<String> = BTreeSet::new();
     for tx in transitions {
+        let past_horizon = tx.observed_at_ms > 0
+            && now >= tx.observed_at_ms.saturating_add(store::RETRY_HORIZON_MS);
+        let expired = tx.expires_at_ms > 0 && now >= tx.expires_at_ms;
+        if past_horizon || expired {
+            let _ = store::delete_github_transition(host, &tx.id).await;
+            continue;
+        }
         let Some(watch) = watched.get(&tx.canon_repo) else {
             let _ = store::delete_github_transition(host, &tx.id).await;
             continue;
         };
-        deliver_one_transition(host, &tx, watch, &sub_map, &mut out).await;
+        deliver_one_transition(
+            host,
+            &tx,
+            (watch, &sub_map),
+            (&mut blocked_dests, &mut out),
+            now,
+        )
+        .await;
     }
     out
 }
@@ -129,27 +150,38 @@ pub(crate) async fn deliver_pending_transitions<H: Host + ?Sized>(
 async fn deliver_one_transition<H: Host + ?Sized>(
     host: &H,
     tx: &ObservedTransition,
-    watch: &RepoWatch,
-    sub_map: &BTreeMap<&str, &SubscriptionRecord>,
-    out: &mut DeliverOutcome,
+    auth: (&RepoWatch, &BTreeMap<&str, &SubscriptionRecord>),
+    state: (&mut BTreeSet<String>, &mut DeliverOutcome),
+    now: i64,
 ) {
+    let (blocked_dests, out) = state;
     let mut all_ok = true;
-    let now = host.now_ms();
+    let del_expires = if tx.expires_at_ms > 0 {
+        tx.expires_at_ms
+    } else {
+        now.saturating_add(store::SINK_TTL_MS)
+    };
     for dest in &tx.destinations {
-        match store::is_github_delivered(host, &tx.id, &dest.key).await {
+        if blocked_dests.contains(&dest.key) {
+            all_ok = false;
+            continue;
+        }
+        match store::is_github_delivered(host, &tx.id, &dest.key, now).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(err) => {
                 host.log("warn", &format!("delivered check failed for {}: {}", dest.key, err.message));
+                blocked_dests.insert(dest.key.clone());
                 out.errors += 1;
                 all_ok = false;
                 continue;
             }
         }
-        match execute_destination(host, tx, dest, (watch, sub_map), now).await {
+        match execute_destination(host, tx, dest, auth, now).await {
             Ok(sent) => {
-                if let Err(err) = store::mark_github_delivered(host, &tx.id, &dest.key).await {
+                if let Err(err) = store::mark_github_delivered(host, &tx.id, &dest.key, del_expires).await {
                     host.log("warn", &format!("failed to mark delivered {}: {}", dest.key, err.message));
+                    blocked_dests.insert(dest.key.clone());
                     out.errors += 1;
                     all_ok = false;
                 } else if sent {
@@ -158,6 +190,7 @@ async fn deliver_one_transition<H: Host + ?Sized>(
             }
             Err(err) => {
                 host.log("warn", &format!("delivery failed for {}: {}", dest.key, err.message));
+                blocked_dests.insert(dest.key.clone());
                 out.errors += 1;
                 all_ok = false;
             }
@@ -180,6 +213,8 @@ fn push_sub_dest(
             PlannedDestKind::SubDigest {
                 sub_id: sub.id.clone(),
                 room_id: room_id.to_owned(),
+                wake: sub.wake.clone(),
+                deliver_service: sub.deliver_service.clone(),
             },
         )
     } else if let Some(svc) = sub.deliver_service.as_ref() {
@@ -196,7 +231,7 @@ fn push_sub_dest(
         )
     } else {
         (
-            format!("inbox:{}", sub.wake),
+            format!("sub_inbox:{}:{}", sub.id, sub.wake),
             PlannedDestKind::SubInbox {
                 sub_id: sub.id.clone(),
                 room_id: room_id.to_owned(),
@@ -254,15 +289,8 @@ async fn execute_destination<H: Host + ?Sized>(
 ) -> Result<bool, HostError> {
     let (watch, sub_map) = auth;
     match &dest.kind {
-        PlannedDestKind::SubDigest { sub_id, room_id } => {
-            let Some(sub) = live_sub(sub_map, sub_id).filter(|s| s.every_ms > 0) else {
-                return Ok(false);
-            };
-            if !repo_authorized_for_sub(watch, room_id) {
-                return Ok(false);
-            }
-            deliver_digest(host, sub, tx, now_ms).await?;
-            Ok(true)
+        PlannedDestKind::SubDigest { .. } => {
+            deliver_sub_digest(host, tx, &dest.kind, (watch, sub_map), now_ms).await
         }
         PlannedDestKind::SubService { .. } => {
             deliver_sub_service(host, tx, &dest.kind, (watch, sub_map), now_ms).await
@@ -294,6 +322,51 @@ async fn execute_destination<H: Host + ?Sized>(
             Ok(true)
         }
     }
+}
+
+async fn deliver_sub_digest<H: Host + ?Sized>(
+    host: &H,
+    tx: &ObservedTransition,
+    kind: &PlannedDestKind,
+    auth: (&RepoWatch, &BTreeMap<&str, &SubscriptionRecord>),
+    now_ms: i64,
+) -> Result<bool, HostError> {
+    let PlannedDestKind::SubDigest {
+        sub_id,
+        room_id,
+        wake,
+        deliver_service,
+    } = kind
+    else {
+        return Ok(false);
+    };
+    let (watch, sub_map) = auth;
+    let Some(sub) = live_sub(sub_map, sub_id)
+        .filter(|s| s.every_ms > 0 && s.wake == *wake && s.deliver_service == *deliver_service)
+    else {
+        return Ok(false);
+    };
+    if !repo_authorized_for_sub(watch, room_id) {
+        return Ok(false);
+    }
+    let expires_at_ms = if tx.expires_at_ms > 0 {
+        tx.expires_at_ms
+    } else {
+        now_ms.saturating_add(store::SINK_TTL_MS)
+    };
+    let record = store::DigestEventRecord {
+        entry: DigestEntry {
+            event_type: tx.event_type.clone(),
+            summary: tx.summary.clone(),
+            payload: tx.payload.clone(),
+            received_at_ms: if tx.observed_at_ms > 0 { tx.observed_at_ms } else { now_ms },
+            pinned_wake: (!wake.is_empty()).then(|| wake.clone()),
+            pinned_deliver_service: deliver_service.clone(),
+        },
+        expires_at_ms,
+    };
+    store::put_digest_event(host, &sub.id, &tx.id, &record).await?;
+    Ok(true)
 }
 
 async fn deliver_sub_service<H: Host + ?Sized>(
@@ -329,6 +402,8 @@ async fn deliver_sub_service<H: Host + ?Sized>(
     }
     let body = json!({
         "event_id": tx.id,
+        "observed_at_ms": tx.observed_at_ms,
+        "expires_at_ms": tx.expires_at_ms,
         "type": tx.event_type,
         "summary": tx.summary,
         "payload": tx.payload,
@@ -343,24 +418,6 @@ fn live_sub<'a>(
     sub_id: &str,
 ) -> Option<&'a SubscriptionRecord> {
     sub_map.get(sub_id).copied().filter(|sub| sub.is_enabled())
-}
-
-async fn deliver_digest<H: Host + ?Sized>(
-    host: &H,
-    sub: &SubscriptionRecord,
-    tx: &ObservedTransition,
-    now_ms: i64,
-) -> Result<(), HostError> {
-    let record = store::DigestEventRecord {
-        entry: DigestEntry {
-            event_type: tx.event_type.clone(),
-            summary: tx.summary.clone(),
-            payload: tx.payload.clone(),
-            received_at_ms: now_ms,
-        },
-        expires_at_ms: now_ms.saturating_add(store::SINK_TTL_MS),
-    };
-    store::put_digest_event(host, &sub.id, &tx.id, &record).await
 }
 
 async fn record_sub_fired<H: Host + ?Sized>(

@@ -192,6 +192,19 @@ impl MockHost {
                 format!("session {} down", req.session_id),
             ));
         }
+        if let Some(dk) = req.dedupe_key.as_deref().filter(|s| !s.is_empty())
+            && self
+                .deliveries
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.session_id == req.session_id && d.dedupe_key.as_deref() == Some(dk))
+        {
+            return encode(&DeliverRes {
+                delivered: false,
+                woke: false,
+            });
+        }
         self.notices
             .lock()
             .unwrap()

@@ -162,6 +162,26 @@ pub struct DigestEntry {
     pub payload: Value,
     #[serde(default)]
     pub received_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_wake: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_deliver_service: Option<String>,
+}
+
+impl DigestEntry {
+    pub(crate) fn matches_target(&self, sub: &SubscriptionRecord) -> bool {
+        if let Some(wake) = self.pinned_wake.as_deref()
+            && sub.wake != wake
+        {
+            return false;
+        }
+        if let Some(svc) = self.pinned_deliver_service.as_deref()
+            && sub.deliver_service.as_deref() != Some(svc)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

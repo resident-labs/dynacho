@@ -23,6 +23,7 @@ pub(crate) const NS_SERVICE_QUEUE: &str = "dyna.workflows.service_queue";
 pub(crate) const NS_WFQ_EVENTS: &str = "dyna.workflows.wfq";
 pub(crate) const NS_WFQ_CONSUMED: &str = "dyna.workflows.wfq_consumed";
 pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) const CONSUMED_EXTRA_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub(crate) const MAX_ROOM_RUN_LIST: usize = 100;
 const RUN_PREFIX: &str = "run:";
@@ -550,15 +551,47 @@ pub(crate) async fn mark_wfq_consumed<H: Host + ?Sized>(
     put_kv(host, NS_WFQ_CONSUMED, wfq_consumed_key(sub_id, tx_id), &marker).await
 }
 
+pub(crate) async fn prune_expired_wfq_events<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    now_ms: i64,
+) {
+    let prefix = format!("wfq/{sub_id}/");
+    let Ok(entries) = list_kv(host, NS_WFQ_EVENTS, &prefix).await else {
+        return;
+    };
+    for entry in entries {
+        if let Ok(rec) = decode::<WfqEventRecord>(entry.value)
+            && rec.expires_at_ms <= now_ms
+        {
+            let _ = delete_kv(host, NS_WFQ_EVENTS, entry.key).await;
+        }
+    }
+}
+
+async fn prune_expired_wfq_consumed<H: Host + ?Sized>(host: &H, sub_id: &str, now_ms: i64) {
+    let prefix = format!("consumed/{sub_id}/");
+    let Ok(entries) = list_kv(host, NS_WFQ_CONSUMED, &prefix).await else {
+        return;
+    };
+    for entry in entries {
+        if let Ok(m) = decode::<ConsumedMarker>(entry.value)
+            && m.expires_at_ms <= now_ms
+        {
+            let _ = delete_kv(host, NS_WFQ_CONSUMED, entry.key).await;
+        }
+    }
+}
+
 pub(crate) async fn ingest_wfq_events<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
     now_ms: i64,
 ) -> Result<Option<i64>, HostError> {
+    prune_expired_wfq_consumed(host, sub_id, now_ms).await;
     let prefix = format!("wfq/{sub_id}/");
     let entries = list_kv(host, NS_WFQ_EVENTS, &prefix).await?;
     let mut last_row_id = None;
-    let expires_at_ms = now_ms.saturating_add(SINK_TTL_MS);
     for entry in entries {
         let Some(tx_id) = entry.key.strip_prefix(&prefix) else {
             continue;
@@ -569,7 +602,8 @@ pub(crate) async fn ingest_wfq_events<H: Host + ?Sized>(
         if rec.expires_at_ms <= now_ms || is_wfq_consumed(host, sub_id, tx_id, now_ms).await? {
             continue;
         }
-        mark_wfq_consumed(host, sub_id, tx_id, expires_at_ms).await?;
+        let consumed_expires = rec.expires_at_ms.saturating_add(CONSUMED_EXTRA_TTL_MS);
+        mark_wfq_consumed(host, sub_id, tx_id, consumed_expires).await?;
         let row_id = update_service_queue(host, sub_id, |q| {
             q.next_row_id = q.next_row_id.saturating_add(1);
             let id = q.next_row_id;

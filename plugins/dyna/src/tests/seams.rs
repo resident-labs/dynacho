@@ -101,9 +101,12 @@ async fn rooms_session_inbox_two_puts_before_consume_and_consume_then_retry() {
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
     let rec = store::InboxEventRecord {
+        room_id: room_id.clone(),
+        target_session_id: Some(lead.session.id.clone()),
         text: "pr opened".to_owned(),
         wake: true,
         immediate: true,
+        attachments: Vec::new(),
         expires_at_ms: 1_700_000_000_000 + store::SINK_TTL_MS,
     };
     store::put_inbox_event(&host, &lead.session.id, "tx1", &rec)
@@ -113,6 +116,11 @@ async fn rooms_session_inbox_two_puts_before_consume_and_consume_then_retry() {
         .await
         .unwrap();
 
+    let first = crate::seams::consume_inbox_event(&state, &host, &lead.session.id, "tx1")
+        .await
+        .unwrap();
+    assert_eq!(first, DeliverRes { delivered: true, woke: true });
+
     let req = json!({
         "session_id": lead.session.id,
         "text": "pr opened",
@@ -120,10 +128,6 @@ async fn rooms_session_inbox_two_puts_before_consume_and_consume_then_retry() {
         "wake": true,
         "dedupe_key": "tx1"
     });
-    let first: DeliverRes =
-        decode(inbox_call(&state, &host, METHOD_DELIVER, req.clone()).await.unwrap()).unwrap();
-    assert_eq!(first, DeliverRes { delivered: true, woke: true });
-
     let retry: DeliverRes =
         decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
     assert_eq!(retry, DeliverRes { delivered: false, woke: false });
