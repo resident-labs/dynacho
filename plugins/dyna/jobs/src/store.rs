@@ -350,21 +350,20 @@ pub(crate) async fn begin_boxed_background(
     Ok(Some(job.state))
 }
 
-pub(crate) async fn has_pending_background(
+pub(crate) async fn pending_background_count(
     host: &dyn Host,
     session_id: &str,
-) -> Result<bool, HostError> {
+) -> Result<usize, HostError> {
+    let mut count = 0usize;
     for job in session_jobs(host, session_id).await? {
-        let pending = if job.kind == JobKind::BoxedScript {
-            has_background_key(host, &job.id).await? && !has_wake_key(host, &job.id).await?
-        } else {
-            job.wake_on_completion && !job.woken
-        };
-        if pending {
-            return Ok(true);
+        if job.kind == JobKind::BoxedScript
+            && has_background_key(host, &job.id).await?
+            && !has_terminal(host, &job.id).await?
+        {
+            count += 1;
         }
     }
-    Ok(false)
+    Ok(count)
 }
 
 pub(crate) async fn write_terminal_once(

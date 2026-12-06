@@ -7,7 +7,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::boxed_tools::{RunHandle, StreamTerminal};
+use crate::boxed_tools::{RunHandle, StreamTerminal, TerminalOutcome};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
@@ -447,11 +447,11 @@ async fn wait_foreground_stream(
         session_id: &job.session_id,
         started_ms: job.started_ms,
     };
-    match wait_work(host, target, deadline, handle.wait_terminal()).await {
-        Ok(terminal) => terminal_to_response(job, &terminal, handle),
+    match wait_work(host, target, deadline, handle.wait_outcome()).await {
+        Ok(outcome) => outcome_to_response(job, &outcome, handle),
         Err(reason) => {
-            if let Some(terminal) = handle.terminal() {
-                return terminal_to_response(job, &terminal, handle);
+            if let Some(outcome) = handle.outcome() {
+                return outcome_to_response(job, &outcome, handle);
             }
             step_aside_stream(host, job, handle, reason).await
         }
@@ -468,11 +468,11 @@ async fn step_aside_stream(
         WaitEnd::Stopped => {
             match tokio::time::timeout(
                 std::time::Duration::from_millis(2_500),
-                handle.wait_terminal(),
+                handle.wait_outcome(),
             )
             .await
             {
-                Ok(terminal) => terminal_to_response(job, &terminal, handle),
+                Ok(outcome) => outcome_to_response(job, &outcome, handle),
                 Err(_) => Ok(result(
                     false,
                     "Stop requested".to_owned(),
@@ -486,15 +486,15 @@ async fn step_aside_stream(
             let lasted = format_duration(host.now_ms() - job.started_ms);
             match tokio::time::timeout(
                 std::time::Duration::from_millis(2_500),
-                handle.wait_terminal(),
+                handle.wait_outcome(),
             )
             .await
             {
-                Ok(StreamTerminal::Cancelled) => {
+                Ok(TerminalOutcome::Persisted(StreamTerminal::Cancelled)) => {
                     let summary = format!("Command stopped by its timeout after {lasted}");
                     Ok(result(false, summary.clone(), summary, None))
                 }
-                Ok(terminal) => terminal_to_response(job, &terminal, handle),
+                Ok(outcome) => outcome_to_response(job, &outcome, handle),
                 Err(_) => {
                     let summary = format!(
                         "Timeout stop requested after {lasted}; waiting for the sandbox to confirm exit."
@@ -515,13 +515,13 @@ async fn background_stream(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let Some(state) = begin_boxed_background(host, &job.id).await? else {
-        let terminal = match handle.terminal() {
-            Some(terminal) => terminal,
-            None => handle.wait_terminal().await,
+        let outcome = match handle.outcome() {
+            Some(outcome) => outcome,
+            None => handle.wait_outcome().await,
         };
-        return terminal_to_response(job, &terminal, handle);
+        return outcome_to_response(job, &outcome, handle);
     };
-    let ready = match handle.terminal() {
+    let ready = match handle.outcome() {
         Some(_) => Ok(true),
         None => has_terminal(host, &job.id).await,
     };
@@ -534,6 +534,22 @@ async fn background_stream(
         schedule(host, &job.id, crate::manifest::POLL_LOCAL_MS).await;
     }
     Ok(background_response(job, state, sender))
+}
+
+fn outcome_to_response(
+    job: &Job,
+    outcome: &TerminalOutcome,
+    handle: &RunHandle,
+) -> Result<InvokeToolRes, HostError> {
+    match outcome {
+        TerminalOutcome::Persisted(terminal) => terminal_to_response(job, terminal, handle),
+        TerminalOutcome::PersistFailed { message, .. } => Ok(result(
+            false,
+            "error [terminal_persist_failed]".to_owned(),
+            message.clone(),
+            None,
+        )),
+    }
 }
 
 fn terminal_to_response(

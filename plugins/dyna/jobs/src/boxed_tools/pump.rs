@@ -8,13 +8,12 @@ use tokio::time::Instant;
 use super::dispatch::{DispatchScope, dispatch_tool_request};
 use super::{
     BoxedStream, BoxedStreamOpen, BoxedStreamTransport, EXCLUDED_TOOLS, HostFrame, RunHandle,
-    SandboxFrame, StreamTerminal, ToolFrameError,
+    SandboxFrame, StreamTerminal, TerminalOutcome, ToolFrameError,
 };
 use crate::host::{Host, HostError};
 use crate::manifest::{POLL_LOCAL_MS, RESULT_TAIL};
 use crate::store::{
-    Job, JobKind, JobState, LaunchSpec, PersistedTerminal, get_job, has_background_key,
-    prune_finished, put_job, update,
+    Job, JobKind, JobState, LaunchSpec, PersistedTerminal, get_job, prune_finished, put_job, update,
 };
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
@@ -57,23 +56,18 @@ pub(super) async fn run_owner(mut args: OwnerArgs) {
             {
                 crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
             }
-            args.handle.finish(winning.terminal);
+            args.handle
+                .finish(TerminalOutcome::Persisted(winning.terminal));
         }
         Err(err) => {
             crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
-            let detached = has_background_key(args.host.as_ref(), &args.job.id)
-                .await
-                .unwrap_or(false);
-            if detached {
-                args.handle.finish(terminal);
-            } else {
-                args.handle.finish(StreamTerminal::Failed {
-                    message: format!(
-                        "failed to persist terminal outcome for job {}: {}",
-                        args.job.id, err.message
-                    ),
-                });
-            }
+            args.handle.finish(TerminalOutcome::PersistFailed {
+                observed: terminal,
+                message: format!(
+                    "failed to persist terminal outcome for job {}: {}",
+                    args.job.id, err.message
+                ),
+            });
         }
     }
 }

@@ -8,7 +8,7 @@ use crate::manage::{cancel_foreground, session_closed};
 use crate::manifest::{POLL_LOCAL_MS, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::poll::{poll, schedule};
 use crate::state::JobsState;
-use crate::store::has_pending_background;
+use crate::store::pending_background_count;
 use crate::tools::invoke_tool;
 
 #[derive(Deserialize)]
@@ -31,8 +31,8 @@ pub(crate) async fn dispatch(
         (SERVICE, "invoke_tool") => invoke_tool(state, host, input).await,
         (SERVICE, "has_pending_background") => {
             let req: PendingBackgroundReq = decode(input)?;
-            let pending = has_pending_background(host, &req.session_id).await?;
-            Ok(json!({ "pending": pending }))
+            let count = pending_background_count(host, &req.session_id).await?;
+            Ok(json!({ "pending": count > 0, "count": count }))
         }
         (SERVICE, method) => Err(HostError::new(
             "unknown_method",

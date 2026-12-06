@@ -514,7 +514,9 @@ async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_ret
 
     host.fail_kv_put(None);
     crate::poll::poll(host.as_ref(), &id).await.unwrap();
-    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.row(&id)["exit_code"], 0);
+    assert_eq!(host.row(&id)["stream_tail"]["text"], "quick-ok\n");
     assert!(host.notices().is_empty());
 }
 
@@ -793,15 +795,50 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
     crate::store::write_background_key(host.as_ref(), "bg0")
         .await
         .unwrap();
-    let pending = crate::api::dispatch(
-        &state,
+    host.put_row(
+        "ws0",
+        json!({
+            "id": "ws0",
+            "session_id": "s1",
+            "command": "sleep 10",
+            "description": "workspace bg",
+            "started_ms": 980_500,
+            "state": "running",
+            "exit_code": null,
+            "dir": "/tmp/dyna-jobs/ws0",
+            "background": true,
+            "woken": false,
+            "timeout_ms": null,
+            "cause": null,
+            "ended_ms": null,
+            "read_offset": 0,
+            "polls": 0,
+            "sandbox_service": "service.fake.box-a"
+        }),
+    );
+    let query = (crate::manifest::SERVICE, "has_pending_background");
+    let pending = crate::api::dispatch(&state, host.as_ref(), query, json!({ "session_id": "s1" }))
+        .await
+        .unwrap();
+    assert_eq!(pending, json!({ "pending": true, "count": 1 }));
+
+    crate::store::write_terminal_once(
         host.as_ref(),
-        (crate::manifest::SERVICE, "has_pending_background"),
-        json!({ "session_id": "s1" }),
+        "bg0",
+        &crate::store::PersistedTerminal {
+            terminal: crate::boxed_tools::StreamTerminal::Exit {
+                code: 0,
+                output_truncated: false,
+            },
+            tail: None,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(pending["pending"], true);
+    let after = crate::api::dispatch(&state, host.as_ref(), query, json!({ "session_id": "s1" }))
+        .await
+        .unwrap();
+    assert_eq!(after, json!({ "pending": false, "count": 0 }));
 
     for i in 0..=crate::manifest::KEEP_FINISHED {
         seed_done_boxed_row(&host, &format!("fin{i}"), 990_000 + i64::try_from(i).unwrap());
@@ -809,15 +846,4 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
     crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
     assert!(crate::store::get_job(host.as_ref(), "bg0").await.unwrap().is_some());
     assert!(crate::store::get_job(host.as_ref(), "fin0").await.unwrap().is_none());
-
-    crate::store::write_wake_key(host.as_ref(), "bg0").await.unwrap();
-    let after_wake = crate::api::dispatch(
-        &state,
-        host.as_ref(),
-        (crate::manifest::SERVICE, "has_pending_background"),
-        json!({ "session_id": "s1" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(after_wake["pending"], false);
 }

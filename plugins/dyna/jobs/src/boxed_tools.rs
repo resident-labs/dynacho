@@ -154,11 +154,31 @@ impl StreamOutput {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum TerminalOutcome {
+    Persisted(StreamTerminal),
+    PersistFailed {
+        observed: StreamTerminal,
+        message: String,
+    },
+}
+
+impl TerminalOutcome {
+    pub(crate) fn observed(&self) -> StreamTerminal {
+        match self {
+            Self::Persisted(terminal)
+            | Self::PersistFailed {
+                observed: terminal, ..
+            } => terminal.clone(),
+        }
+    }
+}
+
 pub(crate) struct RunHandle {
     cancel_tx: watch::Sender<bool>,
     _cancel_rx: watch::Receiver<bool>,
-    done_tx: watch::Sender<Option<StreamTerminal>>,
-    _done_rx: watch::Receiver<Option<StreamTerminal>>,
+    done_tx: watch::Sender<Option<TerminalOutcome>>,
+    _done_rx: watch::Receiver<Option<TerminalOutcome>>,
     active: AtomicBool,
     output: Mutex<StreamOutput>,
 }
@@ -199,23 +219,27 @@ impl RunHandle {
             .truncated = true;
     }
 
-    pub(crate) fn finish(&self, terminal: StreamTerminal) {
+    pub(crate) fn finish(&self, outcome: TerminalOutcome) {
         self.active.store(false, Ordering::SeqCst);
-        self.done_tx.send_replace(Some(terminal));
+        self.done_tx.send_replace(Some(outcome));
     }
 
-    pub(crate) fn terminal(&self) -> Option<StreamTerminal> {
+    pub(crate) fn outcome(&self) -> Option<TerminalOutcome> {
         self.done_tx.borrow().clone()
     }
 
-    pub(crate) async fn wait_terminal(&self) -> StreamTerminal {
+    pub(crate) fn terminal(&self) -> Option<StreamTerminal> {
+        self.done_tx.borrow().as_ref().map(TerminalOutcome::observed)
+    }
+
+    pub(crate) async fn wait_outcome(&self) -> TerminalOutcome {
         let mut rx = self.done_tx.subscribe();
         loop {
-            if let Some(terminal) = rx.borrow().clone() {
-                return terminal;
+            if let Some(outcome) = rx.borrow().clone() {
+                return outcome;
             }
             if rx.changed().await.is_err() {
-                return StreamTerminal::Disconnected;
+                return TerminalOutcome::Persisted(StreamTerminal::Disconnected);
             }
         }
     }
