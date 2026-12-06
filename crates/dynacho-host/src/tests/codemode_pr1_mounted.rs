@@ -24,11 +24,11 @@ use nacho_kernel::{
 use serde_json::json;
 use tokio::sync::{Notify, mpsc};
 
-const COMPUTE_SVC: &str = "service.test_pr1_compute";
+pub(super) const COMPUTE_SVC: &str = "service.test_pr1_compute";
 const MOCK_TOOL_SVC: &str = "service.test_pr1_tool";
 const SESSION_ID: &str = "s_pr1_mounted";
 
-struct ConfigurableCompute {
+pub(super) struct ConfigurableCompute {
     capabilities: Mutex<Vec<ComputeCapability>>,
     ensure_tier: Mutex<ComputeTier>,
     ensure_error: Mutex<Option<(&'static str, &'static str)>>,
@@ -36,7 +36,7 @@ struct ConfigurableCompute {
 }
 
 impl ConfigurableCompute {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             capabilities: Mutex::new(vec![
                 ComputeCapability::WorkspaceFiles,
@@ -177,8 +177,8 @@ impl PluginInstance for MockRequestStatusPlugin {
 }
 
 #[derive(Default)]
-struct CountingTool {
-    calls: AtomicUsize,
+pub(super) struct CountingTool {
+    pub(super) calls: AtomicUsize,
 }
 
 impl PluginInstance for CountingTool {
@@ -254,7 +254,7 @@ impl BoxedStream for ChannelStream {
     }
 }
 
-struct ScriptedTransport {
+pub(super) struct ScriptedTransport {
     rx: Mutex<Option<mpsc::UnboundedReceiver<SandboxFrame>>>,
     sent: Arc<Mutex<Vec<HostFrame>>>,
     sent_notify: Arc<Notify>,
@@ -270,7 +270,9 @@ struct LiveTransport {
 }
 
 impl ScriptedTransport {
-    fn from_frames(frames: Vec<SandboxFrame>) -> (Arc<Self>, Arc<Mutex<Vec<HostFrame>>>) {
+    pub(super) fn from_frames(
+        frames: Vec<SandboxFrame>,
+    ) -> (Arc<Self>, Arc<Mutex<Vec<HostFrame>>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         for frame in frames {
             tx.send(frame).unwrap();
@@ -534,6 +536,21 @@ async fn wait_for_request_approval_and_denial_over_mounted_boxed_stream() {
     }
 }
 
+async fn wait_sent<F: Fn(&[HostFrame]) -> bool>(
+    sent: &Mutex<Vec<HostFrame>>,
+    notify: &Notify,
+    predicate: F,
+    label: &str,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !predicate(&sent.lock().unwrap()) {
+            notify.notified().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
+}
+
 #[tokio::test]
 async fn stop_cancels_mounted_boxed_stream_and_forbids_new_dispatch() {
     let compute = Arc::new(ConfigurableCompute::new());
@@ -562,9 +579,7 @@ async fn stop_cancels_mounted_boxed_stream_and_forbids_new_dispatch() {
         params: json!({ "name": "probe_tool", "arguments": {} }),
     })
     .unwrap();
-    while sent.lock().unwrap().is_empty() {
-        sent_notify.notified().await;
-    }
+    wait_sent(&sent, &sent_notify, |f| !f.is_empty(), "initial ToolRes").await;
     assert_eq!(tool.calls.load(Ordering::SeqCst), 1);
 
     kernel
@@ -574,14 +589,13 @@ async fn stop_cancels_mounted_boxed_stream_and_forbids_new_dispatch() {
         )
         .await
         .unwrap();
-    while !sent
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|frame| matches!(frame, HostFrame::Cancel))
-    {
-        sent_notify.notified().await;
-    }
+    wait_sent(
+        &sent,
+        &sent_notify,
+        |f| f.iter().any(|frame| matches!(frame, HostFrame::Cancel)),
+        "Cancel frame",
+    )
+    .await;
     tx.send(SandboxFrame::ToolReq {
         id: "after-stop".to_owned(),
         method: "tools/call".to_owned(),
@@ -590,7 +604,10 @@ async fn stop_cancels_mounted_boxed_stream_and_forbids_new_dispatch() {
     .unwrap();
     tx.send(SandboxFrame::Cancelled).unwrap();
 
-    let res = run.await.unwrap();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+        .await
+        .expect("timed out waiting for cancelled run")
+        .unwrap();
     assert!(!res.ok, "{res:?}");
     assert_eq!(
         tool.calls.load(Ordering::SeqCst),

@@ -1,4 +1,5 @@
 use dyna_room::types::AttachmentRef;
+use dyna_session_contracts::{METHOD_VERIFY_STAGED_TURN, PROFILES_SERVICE, VerifyStagedTurnReq};
 use nacho_contracts::agent::{ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
@@ -162,6 +163,20 @@ pub(crate) async fn execute_resume_turn<H: Host + ?Sized>(
     host: &H,
     mut req: ResumeReq,
 ) -> Result<TurnRes, HostError> {
+    match call_void(
+        host,
+        PROFILES_SERVICE,
+        METHOD_VERIFY_STAGED_TURN,
+        &VerifyStagedTurnReq {
+            session_id: req.session_id.clone(),
+        },
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(err) if err.code == "service_not_found" => {}
+        Err(err) => return Err(err),
+    }
     let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
     req.expected_runtime_id = Some(assignment.runtime_id);
     call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", &req).await

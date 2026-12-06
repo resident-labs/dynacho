@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
-use dyna_session_contracts::{METHOD_STAGE_API_TURN, TOPIC_CODEMODE_ADMISSION};
+use dyna_session_contracts::{
+    METHOD_STAGE_API_TURN, METHOD_VERIFY_STAGED_TURN, TOPIC_CODEMODE_ADMISSION,
+};
 use serde_json::{Value, json};
 
 use super::calls::complete_req;
@@ -254,49 +256,38 @@ fn legacy_codemode_staged_turn_without_direct_tool_fails_closed_while_ordinary_t
         json!({
             "alias": alias,
             "binding": {
-                "provider_id": "openai",
-                "model": "gpt-5-codex",
-                "reasoning_effort": "high",
-                "codemode_only": true
+                "provider_id": "openai", "model": "gpt-5-codex",
+                "reasoning_effort": "high", "codemode_only": true
             },
-            "account_id": "o1",
-            "target_service": TEST_POOL_SERVICE
+            "account_id": "o1", "target_service": TEST_POOL_SERVICE
         }),
     );
     let config = json!({
-        "provider": SERVICE,
-        "model": alias,
-        "account_id": "o1",
-        "max_tokens": 512,
+        "provider": SERVICE, "model": alias, "account_id": "o1", "max_tokens": 512,
     });
     let mut req = complete_req(Some(SESSION));
     req["config"] = config.clone();
+    assert_eq!(call(&host, "complete", req).unwrap_err().code, "codemode_unavailable");
     assert_eq!(
-        call(&host, "complete", req).unwrap_err().code,
+        call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION }))
+            .unwrap_err()
+            .code,
         "codemode_unavailable"
     );
-    let pending = Mutex::default();
     let pre = block_on(route::on_pre_turn(
         &host,
-        &pending,
+        &Mutex::default(),
         json!({ "session_id": SESSION, "turn_id": 1, "model_config": config }),
     ))
     .unwrap();
-    assert!(
-        pre["abort_reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("codemode_unavailable"),
-        "expected codemode_unavailable abort, got {pre}"
-    );
+    assert!(pre["abort_reason"].as_str().unwrap_or_default().contains("codemode_unavailable"));
     assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
 
     let ordinary = staged_config(&host, "sol", "turn_ord", "o1");
+    call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION })).unwrap();
     let mut ord_req = complete_req(Some(SESSION));
     ord_req["config"] = ordinary;
-    ord_req["tools"] = json!([
-        {"name": "post", "description": "Message", "parameters": {}},
-    ]);
+    ord_req["tools"] = json!([{"name": "post", "description": "Message", "parameters": {}}]);
     call(&host, "complete", ord_req.clone()).unwrap();
     let sent = host.calls_to(TEST_POOL_SERVICE, "complete");
     assert_eq!(sent.len(), 1);

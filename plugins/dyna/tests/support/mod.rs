@@ -368,6 +368,7 @@ impl PluginInstance for MockProfilesPlugin {
                 "resolve" => json!({ "model_config": mock_model_config() }),
                 "get" => json!({ "profile": { "name": input["name"] } }),
                 "list" => json!({ "profiles": [{ "name": "mock" }] }),
+                dyna_session_contracts::METHOD_VERIFY_STAGED_TURN => Value::Null,
                 "link_complete" if input["payload"]["config"]["model"] == "missing" => {
                     return Err(KernelError::plugin("profile_not_found", "profile 'missing' not found"));
                 }

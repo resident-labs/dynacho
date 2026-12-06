@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
 
 pub const METHOD_STAGE_API_TURN: &str = "stage_api_turn";
+pub const METHOD_VERIFY_STAGED_TURN: &str = "verify_staged_turn";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiProfileBinding {
@@ -43,4 +44,9 @@ pub struct StageApiTurnReq {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StageApiTurnRes {
     pub model_config: ModelConfig,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerifyStagedTurnReq {
+    pub session_id: String,
 }

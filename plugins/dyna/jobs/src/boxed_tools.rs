@@ -370,20 +370,23 @@ pub(crate) fn revoke_session(host: &dyn Host, session_id: &str) {
     host.boxed_runs().revoke_session(session_id);
 }
 
-pub(crate) fn spawn_run(
-    host: &dyn Host,
-    job: &Job,
-    spec: LaunchSpec,
-) -> Result<Arc<RunHandle>, HostError> {
-    let transport = host
-        .boxed_transport()
+pub(crate) fn require_transport(host: &dyn Host) -> Result<Arc<dyn BoxedStreamTransport>, HostError> {
+    host.boxed_transport()
         .filter(|transport| transport.available())
         .ok_or_else(|| {
             HostError::new(
                 "boxed_tools_unavailable",
                 "Boxed tools stream transport is not available.",
             )
-        })?;
+        })
+}
+
+pub(crate) fn spawn_run(
+    host: &dyn Host,
+    transport: Arc<dyn BoxedStreamTransport>,
+    job: &Job,
+    spec: LaunchSpec,
+) -> Arc<RunHandle> {
     let ttl_ms = job
         .timeout_ms
         .unwrap_or(TIMEOUT_CAP_MS)
@@ -404,5 +407,5 @@ pub(crate) fn spawn_run(
         })
         .await;
     });
-    Ok(handle)
+    handle
 }

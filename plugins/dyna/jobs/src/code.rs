@@ -62,18 +62,10 @@ pub(crate) async fn invoke(
         ));
     }
     let (script, kind) = match args.language.as_deref().unwrap_or("js") {
-        "js" | "javascript" => {
-            if !crate::boxed_tools::available(host) {
-                return Err(HostError::new(
-                    "boxed_tools_unavailable",
-                    "Boxed tools stream transport is not available.",
-                ));
-            }
-            (
-                Some(sandbox_codemode::node_source_with_tools(&args.code)),
-                JobKind::BoxedScript,
-            )
-        }
+        "js" | "javascript" => (
+            Some(sandbox_codemode::node_source_with_tools(&args.code)),
+            JobKind::BoxedScript,
+        ),
         "sh" | "shell" | "bash" => (None, JobKind::Workspace),
         language => {
             return Err(HostError::new(

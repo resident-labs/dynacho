@@ -51,6 +51,19 @@ pub struct CodemodeAdmission {
     pub direct_tool: Option<String>,
 }
 
+impl CodemodeAdmission {
+    pub fn validated_tool(&self, session_id: &str) -> Option<String> {
+        if self.session_id != session_id {
+            return None;
+        }
+        self.direct_tool
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ToolDeclarations {
     pub session_id: String,

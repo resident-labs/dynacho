@@ -1,6 +1,6 @@
 use dyna_session_contracts::{
     ApiProfileBinding, CodemodeAdmission, StageApiTurnReq, StageApiTurnRes,
-    TOPIC_CODEMODE_ADMISSION,
+    TOPIC_CODEMODE_ADMISSION, VerifyStagedTurnReq,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::providers::non_default_account_id;
@@ -117,17 +117,37 @@ async fn resolve_direct_tool<H: Host + ?Sized>(
         .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
         .await?;
     let declared = decode::<CodemodeAdmission>(result)?;
-    let tool = declared
-        .direct_tool
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty());
-    if declared.session_id != session_id || tool.is_none() {
-        return Err(HostError::new(
+    declared.validated_tool(session_id).map(Some).ok_or_else(|| {
+        HostError::new(
             "codemode_unavailable",
             "This profile requires codemode-only mode, but no working boxed tool bridge is available for this session.",
+        )
+    })
+}
+
+fn ensure_direct_tool_valid(turn: &StagedApiTurn) -> Result<(), HostError> {
+    if turn.binding.codemode_only
+        && turn
+            .direct_tool
+            .as_deref()
+            .is_none_or(|tool| tool.trim().is_empty())
+    {
+        return Err(HostError::new(
+            "codemode_unavailable",
+            "The staged codemode-only turn has no admitted direct tool.",
         ));
     }
-    Ok(tool)
+    Ok(())
+}
+
+pub(crate) async fn verify<H: Host + ?Sized>(
+    host: &H,
+    req: VerifyStagedTurnReq,
+) -> Result<(), HostError> {
+    let Some(turn) = store::get_staged_turn(host, &req.session_id).await? else {
+        return Ok(());
+    };
+    ensure_direct_tool_valid(&turn)
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(
@@ -155,17 +175,7 @@ pub(crate) async fn load<H: Host + ?Sized>(
             "completion does not match the staged API turn provider and account",
         ));
     }
-    if turn.binding.codemode_only
-        && turn
-            .direct_tool
-            .as_deref()
-            .is_none_or(|tool| tool.trim().is_empty())
-    {
-        return Err(HostError::new(
-            "codemode_unavailable",
-            "The staged codemode-only turn has no admitted direct tool.",
-        ));
-    }
+    ensure_direct_tool_valid(&turn)?;
     Ok(turn)
 }
 
