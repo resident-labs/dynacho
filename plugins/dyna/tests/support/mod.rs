@@ -492,7 +492,16 @@ impl PluginInstance for MockComputePlugin {
 #[derive(Default)]
 pub struct MockRuntimesPlugin {
     ctx: Mutex<Option<Context>>,
-    threads: Mutex<BTreeMap<String, String>>,
+}
+
+impl MockRuntimesPlugin {
+    fn ctx(&self) -> Result<Context, KernelError> {
+        self.ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| KernelError::plugin("not_mounted", "runtimes not mounted"))
+    }
 }
 
 impl PluginInstance for MockRuntimesPlugin {
@@ -536,33 +545,22 @@ impl PluginInstance for MockRuntimesPlugin {
                 "get_thread_runtime" => {
                     let value: Value = input.parse_json().unwrap_or(Value::Null);
                     let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
-                    let rt = self
-                        .threads
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&sid)
-                        .cloned()
-                        .unwrap_or_else(|| "local".to_owned());
-                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt }))
+                    let req = KvGetReq { namespace: "test_runtimes".to_owned(), key: sid.clone() };
+                    let res = self.ctx()?.call_service(services::STORAGE, "kv_get", Payload::json(&req)?).await?;
+                    let assigned = res.parse_json::<KvGetRes>()?.value.and_then(|v| v.as_str().map(str::to_owned));
+                    let rt = assigned.clone().unwrap_or_else(|| "local".to_owned());
+                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt, "assigned_runtime_id": assigned }))
                 }
                 "set_thread_runtime" => {
                     let value: Value = input.parse_json().unwrap_or(Value::Null);
                     let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
                     let rt = value["runtime_id"].as_str().unwrap_or("local").to_owned();
-                    self.threads
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(sid, rt);
+                    let req = KvPutReq { namespace: "test_runtimes".to_owned(), key: sid, value: Value::String(rt) };
+                    let _ = self.ctx()?.call_service(services::STORAGE, "kv_put", Payload::json(&req)?).await?;
                     Payload::json(&Value::Null)
                 }
                 "run_turn" | "resume" | "steer" | "cancel_turn" | "turn_status" => {
-                    let ctx = self
-                        .ctx
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                        .ok_or_else(|| KernelError::plugin("not_mounted", "runtimes not mounted"))?;
-                    ctx.call_service(services::LOOP, method, input).await
+                    self.ctx()?.call_service(services::LOOP, method, input).await
                 }
                 other => Err(KernelError::plugin("unknown_method", other)),
             }

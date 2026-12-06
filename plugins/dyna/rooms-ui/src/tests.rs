@@ -157,6 +157,7 @@ impl PluginInstance for ProfilesStub {
 struct RuntimesStub {
     default_id: Mutex<String>,
     threads: Mutex<BTreeMap<String, String>>,
+    cf_enabled: Mutex<bool>,
 }
 
 impl Default for RuntimesStub {
@@ -164,7 +165,35 @@ impl Default for RuntimesStub {
         Self {
             default_id: Mutex::new("local".to_owned()),
             threads: Mutex::new(BTreeMap::new()),
+            cf_enabled: Mutex::new(true),
         }
+    }
+}
+
+impl RuntimesStub {
+    fn list_value(&self) -> Value {
+        let default_id = self.default_id.lock().unwrap().clone();
+        let mut runtimes = vec![json!({
+            "id": "local",
+            "plugin_id": "nacho.runtime.local",
+            "service": "service.runtime.local",
+            "label": "Local",
+            "icon": "laptop",
+            "description": "test",
+            "readiness": "ready"
+        })];
+        if *self.cf_enabled.lock().unwrap() {
+            runtimes.push(json!({
+                "id": "cloudflare",
+                "plugin_id": "nacho.runtime.cloudflare",
+                "service": "service.runtime.cloudflare",
+                "label": "Cloudflare",
+                "icon": "cloud",
+                "description": "test",
+                "readiness": "ready"
+            }));
+        }
+        json!({ "default_runtime_id": default_id, "runtimes": runtimes })
     }
 }
 
@@ -198,31 +227,12 @@ impl PluginInstance for RuntimesStub {
                 input.parse_json()?
             };
             match method {
-                "list" => {
-                    let default_id = self.default_id.lock().unwrap().clone();
-                    Payload::json(&json!({
-                        "default_runtime_id": default_id,
-                        "runtimes": [
-                            {
-                                "id": "local",
-                                "plugin_id": "nacho.runtime.local",
-                                "service": "service.runtime.local",
-                                "label": "Local",
-                                "icon": "laptop",
-                                "description": "test",
-                                "readiness": "ready"
-                            },
-                            {
-                                "id": "cloudflare",
-                                "plugin_id": "nacho.runtime.cloudflare",
-                                "service": "service.runtime.cloudflare",
-                                "label": "Cloudflare",
-                                "icon": "cloud",
-                                "description": "test",
-                                "readiness": "ready"
-                            }
-                        ]
-                    }))
+                "list" => Payload::json(&self.list_value()),
+                "set_cf_enabled" => {
+                    if let Some(enabled) = val["enabled"].as_bool() {
+                        *self.cf_enabled.lock().unwrap() = enabled;
+                    }
+                    Payload::json(&Value::Null)
                 }
                 "set_default" => {
                     if let Some(id) = val["runtime_id"].as_str() {
@@ -232,14 +242,18 @@ impl PluginInstance for RuntimesStub {
                 }
                 "get_thread_runtime" => {
                     let sid = val["session_id"].as_str().unwrap_or_default().to_owned();
-                    let rt = self
-                        .threads
-                        .lock()
-                        .unwrap()
-                        .get(&sid)
-                        .cloned()
-                        .unwrap_or_else(|| self.default_id.lock().unwrap().clone());
-                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt }))
+                    let assigned = self.threads.lock().unwrap().get(&sid).cloned();
+                    let cf_enabled = *self.cf_enabled.lock().unwrap();
+                    let effective = match assigned.as_deref() {
+                        Some("cloudflare") if cf_enabled => "cloudflare".to_owned(),
+                        Some("local") => "local".to_owned(),
+                        _ => self.default_id.lock().unwrap().clone(),
+                    };
+                    Payload::json(&json!({
+                        "session_id": sid,
+                        "runtime_id": effective,
+                        "assigned_runtime_id": assigned
+                    }))
                 }
                 "set_thread_runtime" => {
                     let sid = val["session_id"].as_str().unwrap_or_default().to_owned();
@@ -457,7 +471,12 @@ impl Host for FakeHost {
             || (service == services::RUNTIMES
                 && matches!(
                     method,
-                    "list" | "set_default" | "get_thread_runtime" | "set_thread_runtime"
+                    "list"
+                        | "set_default"
+                        | "set_cf_enabled"
+                        | "get_thread_runtime"
+                        | "set_thread_runtime"
+                        | "list_thread_runtimes"
                 ))
         {
             return Box::pin(self.kernel_call(service, method, input));

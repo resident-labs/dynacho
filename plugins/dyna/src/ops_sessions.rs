@@ -299,6 +299,7 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
+        state.drop_gate(&crate::runtime_route::runtime_gate_key(id));
     }
     let _ = host
         .emit(
@@ -324,7 +325,11 @@ async fn release_closed_sandboxes<H: Host + ?Sized>(
 ) {
     let mut failed = Vec::new();
     for id in closed {
-        if clear_bound_sandbox(host, id).await.is_err() {
+        let cleared = match crate::runtime_route::resolve_session_assignment(host, id).await {
+            Ok(assignment) => clear_bound_sandbox(host, id, &assignment).await,
+            Err(err) => Err(err),
+        };
+        if cleared.is_err() {
             failed.push(id.as_str());
         }
     }

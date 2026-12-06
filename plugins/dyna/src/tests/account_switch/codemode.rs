@@ -100,7 +100,10 @@ async fn failed_api_turn(
 ) -> AdmittedTurn {
     post_dm(state, host, (room, sid), INPUT).await;
     claim_pending_as_orphan(state, host, room, sid, FIRST_TURN).await;
-    crate::workspace::ensure_workspace_ready(state, host, room, sid)
+    let assignment = crate::runtime_route::resolve_session_assignment(host, sid)
+        .await
+        .unwrap();
+    crate::workspace::ensure_workspace_ready(state, host, room, sid, &assignment)
         .await
         .unwrap();
     let phase = LoopPhase::Failed {

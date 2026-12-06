@@ -6,7 +6,9 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::TOPIC_WORKSPACE_PREPARE;
-use crate::runtime_route::{LOCAL_LOOP_RUNTIME, effective_loop_runtime};
+use crate::runtime_route::{
+    LOCAL_LOOP_RUNTIME, ResolvedAssignment, resolve_session_assignment, runtime_gate_key,
+};
 use crate::store;
 
 pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
@@ -14,24 +16,12 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
+    assignment: &ResolvedAssignment,
 ) -> Result<(), HostError> {
-    if effective_loop_runtime(host, session_id).await? != LOCAL_LOOP_RUNTIME {
+    if assignment.runtime_id != LOCAL_LOOP_RUNTIME {
         return Ok(());
     }
-    let ensure_req = ComputeEnsureReq {
-        session_id: session_id.to_owned(),
-        min_tier: None,
-        required_capabilities: Vec::new(),
-    };
-    let ensured: ComputeEnsureRes = call_json(host, services::COMPUTE, "ensure", &ensure_req)
-        .await
-        .map_err(|err| {
-            if err.code == "service_not_found" {
-                HostError::new("compute_unavailable", "no compute service is available")
-            } else {
-                err
-            }
-        })?;
+    let ensured = ensure_local_compute(state, host, session_id, assignment).await?;
     let provider_id = ensured.provider_id.trim();
     if provider_id.is_empty() || provider_id.eq_ignore_ascii_case(LOCAL_LOOP_RUNTIME) {
         return Err(HostError::new(
@@ -69,15 +59,51 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     Ok(())
 }
 
+async fn ensure_local_compute<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    session_id: &str,
+    assignment: &ResolvedAssignment,
+) -> Result<ComputeEnsureRes, HostError> {
+    let _rt_gate = state.gate(&runtime_gate_key(session_id)).hold_owned().await;
+    let current = resolve_session_assignment(host, session_id).await?;
+    if current != *assignment {
+        return Err(HostError::new(
+            "runtime_changed",
+            format!(
+                "session loop runtime changed from '{}' to '{}' during workspace admission",
+                assignment.runtime_id, current.runtime_id
+            ),
+        ));
+    }
+    let ensure_req = ComputeEnsureReq {
+        session_id: session_id.to_owned(),
+        min_tier: None,
+        required_capabilities: Vec::new(),
+    };
+    call_json(host, services::COMPUTE, "ensure", &ensure_req)
+        .await
+        .map_err(|err| {
+            if err.code == "service_not_found" {
+                HostError::new("compute_unavailable", "no compute service is available")
+            } else {
+                err
+            }
+        })
+}
+
 pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
+    assignment: &ResolvedAssignment,
 ) -> Result<(), HostError> {
-    let loop_runtime = effective_loop_runtime(host, session_id).await?;
-    if loop_runtime != LOCAL_LOOP_RUNTIME {
+    if assignment.runtime_id != LOCAL_LOOP_RUNTIME {
         return Err(HostError::new(
             "remote_compute_clear_unsupported",
-            format!("remote compute disposal is not supported for '{loop_runtime}' loop sessions"),
+            format!(
+                "remote compute disposal is not supported for '{}' loop sessions",
+                assignment.runtime_id
+            ),
         ));
     }
     let request = ComputeSessionReq {

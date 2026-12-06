@@ -527,7 +527,19 @@ impl FakeHost {
 
     fn get_thread_runtime(&self, input: &Value) -> Value {
         let sid = input["session_id"].as_str().unwrap_or_default();
-        json!({ "session_id": sid, "runtime_id": self.effective_runtime_id(sid) })
+        let assigned = self
+            .thread_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(s, _)| s == sid)
+            .map(|(_, r)| r.clone());
+        json!({
+            "session_id": sid,
+            "runtime_id": self.effective_runtime_id(sid),
+            "assigned_runtime_id": assigned
+        })
     }
 
     fn record_session_compute(&self, input: &Value) -> Value {

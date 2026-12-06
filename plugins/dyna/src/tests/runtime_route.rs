@@ -160,7 +160,11 @@ async fn remote_close_reports_unsupported_disposal_with_zero_native_writes() {
     )
     .await
     .unwrap();
-    let direct_err = crate::workspace::clear_bound_sandbox(&host, &child.session.id)
+    let assignment = crate::runtime_route::resolve_session_assignment(&host, &child.session.id)
+        .await
+        .unwrap();
+    let direct_err =
+        crate::workspace::clear_bound_sandbox(&host, &child.session.id, &assignment)
         .await
         .unwrap_err();
     assert_eq!(direct_err.code, "remote_compute_clear_unsupported");

@@ -62,7 +62,8 @@ impl PluginInstance for ShellStub {
                     })),
                     "get_thread_runtime" => Payload::json(&json!({
                         "session_id": req["session_id"].as_str().unwrap_or_default(),
-                        "runtime_id": "local"
+                        "runtime_id": "local",
+                        "assigned_runtime_id": "local"
                     })),
                     _ => Payload::json(&Value::Null),
                 };

@@ -73,6 +73,16 @@ fn executor_key(session_id: &str) -> String {
     format!("wake_executor/{session_id}")
 }
 
+async fn admit_turn_workspace<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let assignment = crate::runtime_route::resolve_session_assignment(host, session_id).await?;
+    crate::workspace::ensure_workspace_ready(state, host, room_id, session_id, &assignment).await
+}
+
 async fn run_claimed_turn<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -86,9 +96,7 @@ async fn run_claimed_turn<H: Host + ?Sized>(
         WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
         WakeAction::Resume { .. } => Vec::new(),
     };
-    if let Err(error) = crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
-        .await
-    {
+    if let Err(error) = admit_turn_workspace(state, host, room_id, session_id).await {
         let mut pending = PendingSettlement::failed(error.message);
         pending.input_recorded = resumed;
         pending.deferred_pre_dispatch = !resumed;

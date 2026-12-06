@@ -1,5 +1,5 @@
 use nacho_contracts::runtime::{
-    GetThreadRuntimeReq, ListRuntimesRes, SetThreadRuntimeReq, ThreadRuntimeRes,
+    GetThreadRuntimeReq, ListRuntimesRes, ListThreadRuntimesRes, SetThreadRuntimeReq,
 };
 use serde_json::Value;
 
@@ -8,6 +8,15 @@ use crate::manifest::RUNTIMES_SERVICE;
 
 pub(crate) const LOCAL_LOOP_RUNTIME: &str = "local";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedAssignment {
+    pub(crate) runtime_id: String,
+}
+
+pub(crate) fn runtime_gate_key(session_id: &str) -> String {
+    format!("session_runtime/{session_id}")
+}
+
 pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -15,34 +24,79 @@ pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) async fn effective_loop_runtime<H: Host + ?Sized>(
+fn map_runtimes_err(err: HostError) -> HostError {
+    if err.code == "service_not_found" {
+        HostError::new(
+            "runtime_unavailable",
+            format!("{RUNTIMES_SERVICE} is unavailable"),
+        )
+    } else {
+        err
+    }
+}
+
+pub(crate) async fn resolve_session_assignment<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<String, HostError> {
+) -> Result<ResolvedAssignment, HostError> {
     let req = GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    let res: ThreadRuntimeRes =
-        call_json(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
-            .await
-            .map_err(|err| {
-                if err.code == "service_not_found" {
-                    HostError::new(
-                        "runtime_unavailable",
-                        format!("{RUNTIMES_SERVICE} is unavailable"),
-                    )
-                } else {
-                    err
-                }
-            })?;
-    let id = res.runtime_id.trim();
-    if id.is_empty() {
+    let raw: Value = call_json(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
+        .await
+        .map_err(map_runtimes_err)?;
+    let assigned = extract_assigned_runtime(host, session_id, &raw).await?;
+    let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
+        .await
+        .map_err(map_runtimes_err)?;
+    if !listed.runtimes.iter().any(|target| target.id == assigned) {
         return Err(HostError::new(
             "runtime_unavailable",
-            "session has no resolved loop runtime",
+            format!("assigned loop runtime '{assigned}' is unavailable"),
         ));
     }
-    Ok(id.to_owned())
+    Ok(ResolvedAssignment {
+        runtime_id: assigned,
+    })
+}
+
+async fn extract_assigned_runtime<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    raw: &Value,
+) -> Result<String, HostError> {
+    if let Some(obj) = raw.as_object()
+        && let Some(field) = obj.get("assigned_runtime_id")
+    {
+        return field
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                HostError::new(
+                    "runtime_unavailable",
+                    "session has no assigned loop runtime",
+                )
+            });
+    }
+    let listed: ListThreadRuntimesRes =
+        call_json(host, RUNTIMES_SERVICE, "list_thread_runtimes", &Value::Null)
+            .await
+            .map_err(map_runtimes_err)?;
+    listed
+        .assignments
+        .get(session_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            HostError::new(
+                "runtime_unavailable",
+                "session has no active assigned loop runtime",
+            )
+        })
 }
 
 pub(crate) async fn resolve_target_runtime<H: Host + ?Sized>(
@@ -52,16 +106,7 @@ pub(crate) async fn resolve_target_runtime<H: Host + ?Sized>(
     let explicit = normalize_runtime(explicit);
     let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
         .await
-        .map_err(|err| {
-            if err.code == "service_not_found" {
-                HostError::new(
-                    "runtime_unavailable",
-                    format!("{RUNTIMES_SERVICE} is unavailable"),
-                )
-            } else {
-                err
-            }
-        })?;
+        .map_err(map_runtimes_err)?;
     if let Some(rt) = explicit {
         if !listed.runtimes.iter().any(|target| target.id == rt) {
             return Err(HostError::new(
@@ -103,14 +148,5 @@ pub(crate) async fn set_thread_runtime<H: Host + ?Sized>(
     };
     call_void(host, RUNTIMES_SERVICE, "set_thread_runtime", &req)
         .await
-        .map_err(|err| {
-            if err.code == "service_not_found" {
-                HostError::new(
-                    "runtime_unavailable",
-                    format!("{RUNTIMES_SERVICE} is unavailable"),
-                )
-            } else {
-                err
-            }
-        })
+        .map_err(map_runtimes_err)
 }

@@ -150,17 +150,20 @@ pub(super) fn runtime_picker(
     let default_name = runtime_label(runtimes, fallback_id);
     let default_label = format!("Default ({default_name})");
     let effective = active_runtime.map(str::trim).filter(|rt| !rt.is_empty());
-    let label = effective.map_or_else(
-        || "Runtime unavailable".to_owned(),
-        |id| runtime_label(runtimes, id).to_owned(),
-    );
+    let active_target =
+        effective.and_then(|id| runtimes.runtimes.iter().find(|rt| rt.id == id));
+    let label = match (effective, active_target) {
+        (_, Some(target)) => target.label.clone(),
+        (Some(id), None) => format!("{id} (unavailable)"),
+        (None, None) => "Runtime unavailable".to_owned(),
+    };
     let mut items = vec![runtime_item(session, "default", default_label, None, false)];
     for target in runtimes
         .runtimes
         .iter()
         .filter(|rt| rt.readiness == RuntimeReadiness::Ready)
     {
-        let active = effective == Some(target.id.as_str());
+        let active = active_target.is_some_and(|cur| cur.id == target.id);
         items.push(runtime_item(
             session,
             &target.id,

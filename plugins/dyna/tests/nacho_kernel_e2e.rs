@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "nacho_kernel_e2e/registry_authority.rs"]
+mod registry_authority;
 #[path = "nacho_kernel_e2e/reply_delivery.rs"]
 mod reply_delivery;
 #[path = "support/midturn_delivery.rs"]

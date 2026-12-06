@@ -212,16 +212,29 @@ async fn load_thread_runtime<H: Host + ?Sized>(host: &H, session_id: &str) -> Op
     let req = nacho_contracts::runtime::GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    call_json::<_, _, nacho_contracts::runtime::ThreadRuntimeRes>(
-        host,
-        services::RUNTIMES,
-        "get_thread_runtime",
-        &req,
-    )
-    .await
-    .ok()
-    .map(|res| res.runtime_id.trim().to_owned())
-    .filter(|id| !id.is_empty())
+    let raw: Value = call_json(host, services::RUNTIMES, "get_thread_runtime", &req)
+        .await
+        .ok()?;
+    if let Some(obj) = raw.as_object()
+        && let Some(field) = obj.get("assigned_runtime_id")
+    {
+        return field
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+    }
+    let listed: nacho_contracts::runtime::ListThreadRuntimesRes =
+        call_json(host, services::RUNTIMES, "list_thread_runtimes", &Value::Null)
+            .await
+            .ok()?;
+    listed
+        .assignments
+        .get(session_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> bool {
