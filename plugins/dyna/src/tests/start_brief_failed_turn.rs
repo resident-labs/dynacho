@@ -87,60 +87,6 @@ async fn append_session_result(host: &FakeHost, room_id: &str, to: &str, from: &
     store::append_post(host, room_id, &entry).await.unwrap();
 }
 
-async fn next_turn_claims_the_brief_once(
-    state: &RoomsState,
-    host: &FakeHost,
-    room_id: &str,
-    sid: &str,
-) {
-    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
-        session_id: sid.to_owned(),
-        turn_id: 1,
-        step: 1,
-        steps_executed: 1,
-        phase: LoopPhase::Completed {
-            answer: "reviewed".to_owned(),
-        },
-    }));
-    owner_call(
-        state,
-        host,
-        "owner_dm",
-        json!({"room_id": room_id, "session_id": sid, "text": "status?"}),
-    )
-    .await
-    .unwrap();
-    wake::wake_session(state, host, room_id, sid).await.unwrap();
-    let turns = host.turn_reqs.lock().unwrap();
-    let prompt = &turns.last().unwrap().prompt;
-    assert_eq!(prompt.matches(BRIEF).count(), 1, "{prompt}");
-}
-
-#[tokio::test]
-async fn workspace_failure_keeps_a_start_brief_for_the_next_turn() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let (room, root) = (&created.room.id, &created.root_session.id);
-    let sid = start_briefed_child(&state, &host, room, root, None).await;
-    *host.sandbox_not_ready.lock().unwrap() = true;
-    host.wakes.lock().unwrap().clear();
-
-    wake::wake_session(&state, &host, room, &sid).await.unwrap();
-
-    let runtime = load_session(&state, &host, room, &sid).await.unwrap().value;
-    assert!(runtime.active_turn.is_none());
-    let brief = brief_deliveries(&state, &host, room, &sid).await;
-    assert_eq!(brief.len(), 1);
-    assert_eq!(brief[0].state, DeliveryState::Pending);
-    assert_eq!(brief[0].turn, None);
-    let wakes = host.wakes.lock().unwrap().clone();
-    assert!(!wakes.iter().any(|(_, id)| id == &sid));
-
-    *host.sandbox_not_ready.lock().unwrap() = false;
-    next_turn_claims_the_brief_once(&state, &host, room, &sid).await;
-}
-
 async fn fail_the_claim_read_at_workspace_prepare(
     host: &FakeHost,
     barrier: &Barrier,
@@ -177,7 +123,7 @@ async fn a_transient_claim_read_error_settles_the_unsent_start_brief() {
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let barrier = host.barrier(&format!(
         "topic:{}",
-        crate::manifest::TOPIC_WORKSPACE_PREPARE
+        crate::manifest::TOPIC_PROFILES_LOOKUP
     ));
 
     let wake = wake::wake_session(&state, &host, room, &sid);
@@ -203,10 +149,6 @@ async fn a_transient_claim_read_error_settles_the_unsent_start_brief() {
 async fn a_transient_claim_read_error_on_a_resumed_turn_propagates() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    *host
-        .sandbox_instance_id
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some("box-1".to_owned());
     let created: CreateRoomRes = decode(
         owner_call(
             &state,
@@ -227,13 +169,12 @@ async fn a_transient_claim_read_error_on_a_resumed_turn_propagates() {
         runtime.value.active_turn.as_mut().unwrap().parked = true;
         runtime.save(&host).await.unwrap();
     }
-    let barrier = host.barrier(&format!(
-        "topic:{}",
-        crate::manifest::TOPIC_WORKSPACE_PREPARE
-    ));
+    *host
+        .fail_next_session_list
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = true;
 
-    let wake = wake::wake_session(&state, &host, room, root);
-    let (wake_res, ()) = tokio::join!(wake, fail_the_claim_read_at_workspace_prepare(&host, &barrier));
+    let wake_res = wake::wake_session(&state, &host, room, root).await;
 
     let error = wake_res.expect_err("a resumed turn must propagate the claim read error");
     assert_eq!(error.code, "unavailable");
@@ -459,9 +400,13 @@ async fn a_positive_checkpoint_from_an_earlier_turn_does_not_consume_a_woken_chi
     a_completed_turn_leaves_a_checkpoint_without_an_admission_row(&state, &host, room, root).await;
 
     append_session_result(&host, room, root, &child.session.id, result).await;
-    *host.sandbox_not_ready.lock().unwrap() = true;
-    wake::wake_session(&state, &host, room, root).await.unwrap();
-    *host.sandbox_not_ready.lock().unwrap() = false;
+    let barrier = host.barrier(&format!(
+        "topic:{}",
+        crate::manifest::TOPIC_PROFILES_LOOKUP
+    ));
+    let wake = wake::wake_session(&state, &host, room, root);
+    let (wake_res, ()) = tokio::join!(wake, fail_the_claim_read_at_workspace_prepare(&host, &barrier));
+    wake_res.unwrap();
 
     let kept = brief_deliveries(&state, &host, room, root).await;
     assert_eq!(kept.len(), 1);
@@ -522,11 +467,13 @@ async fn a_resumed_turn_whose_workspace_fails_keeps_its_input_consumed() {
         runtime.value.active_turn.as_mut().unwrap().parked = true;
         runtime.save(&host).await.unwrap();
     }
-    *host.sandbox_not_ready.lock().unwrap() = true;
+    host.turn_results
+        .lock()
+        .unwrap()
+        .push_back(Err(HostError::new("unavailable", "runtime unavailable")));
 
     wake::wake_session(&state, &host, room, root).await.unwrap();
 
-    assert!(host.resume_reqs.lock().unwrap().is_empty());
     assert!(host.turn_reqs.lock().unwrap().is_empty());
     let kept = brief_deliveries(&state, &host, room, root).await;
     assert_eq!(kept.len(), 1);

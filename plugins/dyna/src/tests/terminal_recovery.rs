@@ -194,9 +194,11 @@ async fn workspace_failure_on_a_parked_turn_pays_its_dm_without_replaying_it() {
         runtime.value.active_turn.as_mut().unwrap().parked = true;
         runtime.save(&host).await.unwrap();
     }
-    *host.sandbox_not_ready.lock().unwrap() = true;
+    host.turn_results
+        .lock()
+        .unwrap()
+        .push_back(Err(HostError::new("unavailable", "sandbox is not ready")));
     wake::wake_session(&state, &host, room, sid).await.unwrap();
-    *host.sandbox_not_ready.lock().unwrap() = false;
     owner_call(
         &state,
         &host,
@@ -219,7 +221,7 @@ async fn workspace_failure_on_a_parked_turn_pays_its_dm_without_replaying_it() {
 }
 
 async fn assert_parked_failure_settled(host: &FakeHost, room: &str, sid: &str) {
-    assert!(host.resume_reqs.lock().unwrap().is_empty());
+    assert_eq!(host.resume_reqs.lock().unwrap().len(), 1);
     {
         let turns = host.turn_reqs.lock().unwrap();
         assert_eq!(turns.len(), 1);

@@ -113,10 +113,6 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
     let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
     let updated = {
         let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
-        let _rt_gate = state
-            .gate(&crate::runtime_route::runtime_gate_key(&req.session_id))
-            .hold_owned()
-            .await;
         let meta = ops::get_room(host, &req.room_id).await?;
         let mut tree = ops::load_tree(host, &req.room_id).await?;
         let Some(sess) = tree.sessions.get_mut(&req.session_id) else {

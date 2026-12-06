@@ -13,10 +13,6 @@ pub(crate) struct ResolvedAssignment {
     pub(crate) runtime_id: String,
 }
 
-pub(crate) fn runtime_gate_key(session_id: &str) -> String {
-    format!("session_runtime/{session_id}")
-}
-
 pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)

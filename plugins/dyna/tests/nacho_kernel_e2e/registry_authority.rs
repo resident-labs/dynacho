@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dyna_rooms::DynaRoomsNativePlugin;
 use nacho_compute_registry::ComputeRegistryNativePlugin;
+use nacho_contracts::compute::{ComputeEnsureReq, ComputeSessionReq, SessionComputeRes};
 use nacho_contracts::services;
 use nacho_durable_loop::DurableLoopNativePlugin;
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
@@ -19,28 +20,6 @@ use super::support::{
 
 struct TestKernelControl {
     cf_active: Arc<AtomicBool>,
-    ctx: Mutex<Option<Context>>,
-    status_calls: AtomicUsize,
-    switch_on_call: Mutex<Option<(usize, String, String)>>,
-    switch_done: Arc<AtomicBool>,
-}
-
-impl TestKernelControl {
-    fn new(cf_active: Arc<AtomicBool>) -> Self {
-        Self {
-            cf_active,
-            ctx: Mutex::new(None),
-            status_calls: AtomicUsize::new(0),
-            switch_on_call: Mutex::new(None),
-            switch_done: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn arm_switch_on_status(&self, call_num: usize, room_id: String, session_id: String) {
-        self.status_calls.store(0, Ordering::SeqCst);
-        self.switch_done.store(false, Ordering::SeqCst);
-        *self.switch_on_call.lock().unwrap() = Some((call_num, room_id, session_id));
-    }
 }
 
 impl PluginInstance for TestKernelControl {
@@ -60,7 +39,6 @@ impl PluginInstance for TestKernelControl {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(services::KERNEL_CONTROL)?;
-            *self.ctx.lock().unwrap() = Some(ctx);
             Ok(())
         })
     }
@@ -75,28 +53,10 @@ impl PluginInstance for TestKernelControl {
             if method != "status" {
                 return Err(KernelError::plugin("unknown_method", method));
             }
-            let n = self.status_calls.fetch_add(1, Ordering::SeqCst) + 1;
-            let pending = {
-                let mut guard = self.switch_on_call.lock().unwrap();
-                if guard.as_ref().is_some_and(|(target, _, _)| *target == n) {
-                    guard.take()
-                } else {
-                    None
-                }
-            };
-            if let Some((_, room_id, session_id)) = pending {
-                let ctx = self.ctx.lock().unwrap().clone().unwrap();
-                let payload = Payload::json(&json!({
-                    "room_id": room_id,
-                    "session_id": session_id,
-                    "runtime": "cloudflare"
-                }))?;
-                let _ = ctx
-                    .call_service("service.test_owner", "owner_set_session_runtime", payload)
-                    .await?;
-                self.switch_done.store(true, Ordering::SeqCst);
-            }
-            let mut plugins = vec![json!({ "id": "nacho.runtime.local", "state": "Active" })];
+            let mut plugins = vec![
+                json!({ "id": "nacho.runtime.local", "state": "Active" }),
+                json!({ "id": "test.compute.provider", "state": "Active" }),
+            ];
             if self.cf_active.load(Ordering::SeqCst) {
                 plugins.push(json!({ "id": "nacho.runtime.cloudflare", "state": "Active" }));
             }
@@ -142,6 +102,11 @@ impl PluginInstance for RecordingComputeProvider {
             let val: Value = input.parse_json().unwrap_or(Value::Null);
             let sid = val["session_id"].as_str().unwrap_or_default().to_owned();
             match method {
+                "capacity" => Payload::json(&json!({
+                    "admission": "open",
+                    "available_slots": 4,
+                    "active_sessions": 0
+                })),
                 "ensure" => {
                     self.ensures.fetch_add(1, Ordering::SeqCst);
                     Payload::json(&json!({
@@ -170,22 +135,24 @@ impl PluginInstance for RecordingComputeProvider {
 
 struct RealRegistryHarness {
     kernel: Kernel,
+    llm: Arc<MockLlmPlugin>,
     cf_active: Arc<AtomicBool>,
-    control: Arc<TestKernelControl>,
     compute: Arc<RecordingComputeProvider>,
 }
 
 async fn mount_real_registry_harness() -> RealRegistryHarness {
     let kernel = Kernel::new();
+    let llm = Arc::new(MockLlmPlugin::default());
     let cf_active = Arc::new(AtomicBool::new(true));
-    let control = Arc::new(TestKernelControl::new(Arc::clone(&cf_active)));
     let compute = Arc::new(RecordingComputeProvider::default());
     let plugins: Vec<Arc<dyn PluginInstance>> = vec![
         Arc::new(MemoryStoragePlugin::default()),
         Arc::new(SessionLogNativePlugin::new()),
-        Arc::new(MockLlmPlugin::default()),
+        Arc::clone(&llm) as Arc<dyn PluginInstance>,
         Arc::new(MockCodeModePlugin::default()),
-        Arc::clone(&control) as Arc<dyn PluginInstance>,
+        Arc::new(TestKernelControl {
+            cf_active: Arc::clone(&cf_active),
+        }),
         Arc::clone(&compute) as Arc<dyn PluginInstance>,
         Arc::new(ComputeRegistryNativePlugin::new()),
         Arc::new(RuntimeRegistryNativePlugin::new()),
@@ -200,8 +167,8 @@ async fn mount_real_registry_harness() -> RealRegistryHarness {
     register_registries(&kernel).await;
     RealRegistryHarness {
         kernel,
+        llm,
         cf_active,
-        control,
         compute,
     }
 }
@@ -240,10 +207,74 @@ async fn register_registries(kernel: &Kernel) {
             "description": "mock",
             "tier": "container",
             "capabilities": [],
-            "readiness": "ready"
+            "admission": "open"
         }
     });
     let _: Value = call_json(kernel, services::COMPUTE, "register", provider).await.unwrap();
+}
+
+async fn session_pin(kernel: &Kernel, session_id: &str) -> SessionComputeRes {
+    let req = ComputeSessionReq {
+        session_id: session_id.to_owned(),
+    };
+    call_json(
+        kernel,
+        services::COMPUTE,
+        "get_session_compute",
+        serde_json::to_value(req).unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn real_registries_allocate_only_on_explicit_compute_never_on_rooms_wake() {
+    let harness = mount_real_registry_harness().await;
+    let created: Value = call_json(
+        &harness.kernel,
+        SERVICE_ROOMS,
+        "create_room",
+        json!({ "name": "lazy-local", "root_profile": "mock", "runtime": "local" }),
+    )
+    .await
+    .unwrap();
+    let room_id = created["room"]["id"].as_str().unwrap().to_owned();
+    let root_id = created["root_session"]["id"].as_str().unwrap().to_owned();
+
+    harness.llm.push("hello without compute", Vec::new());
+    let _: Value = call_json(
+        &harness.kernel,
+        SERVICE_ROOMS,
+        "owner_post",
+        json!({ "room_id": room_id, "text": "hi local" }),
+    )
+    .await
+    .unwrap();
+    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "hello without compute")
+        .await
+        .unwrap();
+    assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
+    assert!(session_pin(&harness.kernel, &root_id).await.pin.is_none());
+
+    let ensure_req = ComputeEnsureReq {
+        session_id: root_id.clone(),
+        min_tier: None,
+        required_capabilities: Vec::new(),
+    };
+    let _: Value = call_json(
+        &harness.kernel,
+        services::COMPUTE,
+        "ensure",
+        serde_json::to_value(ensure_req).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 1);
+    let pinned = session_pin(&harness.kernel, &root_id).await;
+    assert_eq!(
+        pinned.pin.as_ref().map(|p| p.provider_id.as_str()),
+        Some("mock-box")
+    );
 }
 
 #[tokio::test]
@@ -279,19 +310,11 @@ async fn disabled_cloudflare_binding_fails_closed_on_wake_and_close_with_real_re
     )
     .await
     .unwrap();
-    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "no active assigned loop runtime")
+    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "cloudflare")
         .await
         .unwrap();
     assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
-    let pin: Value = call_json(
-        &harness.kernel,
-        services::COMPUTE,
-        "get_session_compute",
-        json!({ "session_id": root_id }),
-    )
-    .await
-    .unwrap();
-    assert!(pin["provider_id"].is_null());
+    assert!(session_pin(&harness.kernel, &root_id).await.pin.is_none());
 
     let _: Value = call_json(
         &harness.kernel,
@@ -305,50 +328,4 @@ async fn disabled_cloudflare_binding_fails_closed_on_wake_and_close_with_real_re
         .await
         .unwrap();
     assert_eq!(harness.compute.clears.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn interleaved_runtime_switch_during_workspace_admission_prevents_wrong_side_pin() {
-    let harness = mount_real_registry_harness().await;
-    let created: Value = call_json(
-        &harness.kernel,
-        SERVICE_ROOMS,
-        "create_room",
-        json!({ "name": "race-real", "root_profile": "mock", "runtime": "local" }),
-    )
-    .await
-    .unwrap();
-    let room_id = created["room"]["id"].as_str().unwrap().to_owned();
-    let root_id = created["root_session"]["id"].as_str().unwrap().to_owned();
-
-    harness
-        .control
-        .arm_switch_on_status(3, room_id.clone(), root_id.clone());
-
-    let _: Value = call_json(
-        &harness.kernel,
-        SERVICE_ROOMS,
-        "owner_post",
-        json!({ "room_id": room_id, "text": "race wake" }),
-    )
-    .await
-    .unwrap();
-    let _ = super::wait_for_feed_text(
-        &harness.kernel,
-        &room_id,
-        "session loop runtime changed from 'local' to 'cloudflare' during workspace admission",
-    )
-    .await
-    .unwrap();
-    assert!(harness.control.switch_done.load(Ordering::SeqCst));
-    assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
-    let pin: Value = call_json(
-        &harness.kernel,
-        services::COMPUTE,
-        "get_session_compute",
-        json!({ "session_id": root_id }),
-    )
-    .await
-    .unwrap();
-    assert!(pin["provider_id"].is_null());
 }

@@ -21,7 +21,7 @@ async fn post_and_run_turn(state: &RoomsState, host: &FakeHost, room_id: &str, s
 }
 
 #[tokio::test]
-async fn local_loop_uses_native_compute_while_cloudflare_loop_never_allocates_native_pin() {
+async fn rooms_never_pre_places_compute_on_local_or_cloudflare_wake() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
 
@@ -37,8 +37,8 @@ async fn local_loop_uses_native_compute_while_cloudflare_loop_never_allocates_na
     )
     .unwrap();
     post_and_run_turn(&state, &host, &local_room.room.id, &local_room.root_session.id, "hi local").await;
-    assert_eq!(host.sandbox_ensures.lock().unwrap().len(), 1);
-    assert!(host.native_compute_pins.lock().unwrap().contains_key(&local_room.root_session.id));
+    assert!(host.sandbox_ensures.lock().unwrap().is_empty());
+    assert!(host.native_compute_pins.lock().unwrap().is_empty());
 
     let cf_room: CreateRoomRes = decode(
         owner_call(
@@ -53,7 +53,7 @@ async fn local_loop_uses_native_compute_while_cloudflare_loop_never_allocates_na
     .unwrap();
     let (cf_room_id, cf_root_id) = (&cf_room.room.id, &cf_room.root_session.id);
     post_and_run_turn(&state, &host, cf_room_id, cf_root_id, "hi cloudflare").await;
-    assert_eq!(host.sandbox_ensures.lock().unwrap().len(), 1);
+    assert!(host.sandbox_ensures.lock().unwrap().is_empty());
     assert!(!host.native_compute_pins.lock().unwrap().contains_key(cf_root_id));
     assert_eq!(host.turn_reqs.lock().unwrap().len(), 2);
 
@@ -210,7 +210,7 @@ async fn missing_runtimes_authority_fails_closed_without_native_pin() {
     let feed = store::read_feed(&base, room_id, 0, None).await.unwrap();
     assert!(
         feed.iter()
-            .any(|ev| ev.post.text.contains("service.runtimes is unavailable"))
+            .any(|ev| ev.post.text.contains("service.runtimes not mounted"))
     );
 }
 

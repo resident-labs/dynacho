@@ -299,7 +299,6 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
-        state.drop_gate(&crate::runtime_route::runtime_gate_key(id));
     }
     let _ = host
         .emit(
