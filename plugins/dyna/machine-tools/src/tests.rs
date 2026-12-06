@@ -226,6 +226,19 @@ impl PluginInstance for FakeServices {
                     let req: Value = input.parse_json()?;
                     self.env.ops_submitted.lock().unwrap().push(req);
                     let mode = self.env.op_submit_mode.lock().unwrap().clone();
+                    if mode == "machine_busy" {
+                        return Payload::json(&json!({
+                            "operation": {
+                                "id": "op_r1_1",
+                                "state": "failed",
+                                "result": {
+                                    "summary": "machine is busy",
+                                    "cause": "machine_busy",
+                                    "output": null
+                                }
+                            }
+                        }));
+                    }
                     let state = if mode.is_empty() { "pending".to_owned() } else { mode };
                     Payload::json(&json!({
                         "operation": {
@@ -615,4 +628,37 @@ async fn execute_approved_returns_sanitized_failed_and_interrupted_receipts_with
         assert_exec_failure_case(&kernel, &env, op_id, res, expected_status).await;
     }
     assert!(crate::tool::tool_def().description.contains("never pass secrets"));
+}
+
+#[tokio::test]
+async fn busy_refusal_reports_refused_status_not_unknown_interrupted() {
+    let (kernel, env) = setup().await;
+    env.add_session("s_root", "room_1", true);
+    env.add_machine("mch_1", "ovh-rise5", MachineState::Active);
+    kernel
+        .call_service(
+            SERVICE,
+            METHOD_SET_ROOM_ELIGIBILITY,
+            Payload::json(&json!({
+                "room_id": "room_1",
+                "enrollment_id": "mch_1",
+                "eligible": true
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    *env.op_submit_mode.lock().unwrap() = "machine_busy".to_owned();
+
+    let res = call_hostexec(
+        &kernel,
+        "s_root",
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" }),
+    )
+    .await;
+    assert!(!res.ok);
+    let parsed: Value = serde_json::from_str(&res.output).unwrap();
+    assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["cause"], "machine_busy");
+    assert_eq!(parsed["status"], "refused");
 }

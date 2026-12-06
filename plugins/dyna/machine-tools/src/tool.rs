@@ -401,6 +401,25 @@ fn format_pending_outcome(op_id: &str, enrollment_id: &str) -> InvokeToolRes {
     }
 }
 
+fn is_pre_launch_refusal(state: &str, cause: &str) -> bool {
+    state == "denied"
+        || matches!(
+            cause,
+            "machine_busy"
+                | "not_eligible"
+                | "machine_inactive"
+                | "machine_draining"
+                | "machine_disabled"
+                | "peer_mismatch"
+                | "not_found"
+                | "denied"
+                | "forbidden"
+                | "invalid_args"
+                | "session_closed"
+                | "invalid_session"
+        )
+}
+
 fn format_other_outcome(
     cache: &OutputCache,
     session_id: &str,
@@ -419,6 +438,7 @@ fn format_other_outcome(
     let (status_val, exit_code, truncated) = match (&receipt, &cached) {
         (Some(r), _) => (json!(r.status), r.exit_code, r.truncated),
         (None, Some(e)) => (json!(e.status), e.exit_code, e.truncated),
+        (None, None) if is_pre_launch_refusal(&op.state, &cause) => (json!("refused"), None, false),
         (None, None) => (json!("unknown_interrupted"), None, false),
     };
     let mut output = json!({
