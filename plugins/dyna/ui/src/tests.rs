@@ -32,6 +32,8 @@ struct FakeHost {
     kernel_status: Mutex<Option<Value>>,
     marketplace: Mutex<Option<Value>>,
     marketplace_calls: Mutex<usize>,
+    machines: Mutex<Option<Value>>,
+    machine_eligibility: Mutex<BTreeMap<String, Vec<String>>>,
     failing: Mutex<BTreeMap<String, String>>,
 }
 
@@ -317,6 +319,52 @@ impl FakeHost {
             (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
             (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
             (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
+            ("service.machines", "list") => {
+                if let Some(message) = self
+                    .failing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get("machines_list")
+                    .cloned()
+                {
+                    return Err(HostError::new("failed", message));
+                }
+                let machines = self.machines.lock().unwrap_or_else(|e| e.into_inner());
+                match machines.clone() {
+                    Some(list) => Ok(json!({ "machines": list })),
+                    None => Err(HostError::new("service_not_found", "service.machines.list")),
+                }
+            }
+            ("service.dyna_machine_tools", "list_room_eligibility") => {
+                let room_id = input["room_id"].as_str().unwrap_or_default();
+                let ids = self
+                    .machine_eligibility
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(room_id)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(json!({ "enrollment_ids": ids }))
+            }
+            ("service.dyna_machine_tools", "set_room_eligibility") => {
+                self.record(service, method, input.clone())?;
+                let room_id = input["room_id"].as_str().unwrap_or_default().to_owned();
+                let enrollment_id = input["enrollment_id"].as_str().unwrap_or_default().to_owned();
+                let eligible = input["eligible"].as_bool().unwrap_or(false);
+                let mut map = self
+                    .machine_eligibility
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(room_id).or_default();
+                if eligible {
+                    if !entry.contains(&enrollment_id) {
+                        entry.push(enrollment_id);
+                    }
+                } else {
+                    entry.retain(|id| id != &enrollment_id);
+                }
+                Ok(json!({ "ok": true }))
+            }
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },
@@ -503,5 +551,6 @@ mod paused_rooms;
 mod plugins;
 mod rail;
 mod settings;
+mod settings_room_machines;
 mod settings_room_repos;
 mod settings_rooms;

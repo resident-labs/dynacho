@@ -27,6 +27,7 @@ dynacho/
     │   ├── context/
     │   ├── goals/
     │   ├── jobs/
+    │   ├── machine-tools/
     │   ├── ops/
     │   ├── profiles/
     │   ├── responsibilities/

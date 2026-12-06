@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_machines_contracts::{
-    EnrollMachineReq, EnrollMachineRes, GetMachineReq, GetMachineRes, ListMachinesRes,
-    METHOD_ENROLL, METHOD_GET, METHOD_LIST, METHOD_PROBE, METHOD_REMOVE, METHOD_SET_STATE,
-    MachineRecord, MachineState, ProbeMachineReq, ProbeMachineRes, RemoveMachineReq,
-    SetMachineStateReq, TOPIC_MACHINES_UPDATED,
+    EnrollMachineReq, EnrollMachineRes, ExecShellReq, ExecShellRes, GetMachineReq, GetMachineRes,
+    ListMachinesRes, METHOD_ENROLL, METHOD_EXEC_SHELL, METHOD_GET, METHOD_LIST, METHOD_PROBE,
+    METHOD_REMOVE, METHOD_SET_STATE, MachineRecord, MachineState, ProbeMachineReq, ProbeMachineRes,
+    RemoveMachineReq, SetMachineStateReq, TOPIC_MACHINES_UPDATED,
 };
 use nacho_contracts::topics;
 use nacho_contracts::ui::UiActionReq;
@@ -16,9 +16,12 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 use crate::settings::{self, SettingsUi};
-use crate::ssh::{SshBinaries, SshTransport};
+use crate::ssh::{ExecParams, SshBinaries, SshTransport};
 use crate::store;
-use crate::validate::{new_enrollment_id, validate_enrollment, validate_enrollment_id};
+use crate::validate::{
+    new_enrollment_id, peer_matches, validate_enrollment, validate_enrollment_id,
+    validate_exec_command, validate_exec_cwd,
+};
 
 pub struct DynaMachinesNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -149,15 +152,7 @@ impl DynaMachinesNativePlugin {
         if *cancel_rx.borrow() {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
         }
-        match record.state {
-            MachineState::Active => {}
-            MachineState::Draining => {
-                return Err(KernelError::plugin("machine_draining", "machine is draining"));
-            }
-            MachineState::Disabled => {
-                return Err(KernelError::plugin("machine_disabled", "machine is disabled"));
-            }
-        }
+        ensure_active(record.state)?;
         let Some(probe) = self
             .transport
             .probe_machine(&record, now_unix_ms(), cancel_rx.clone())
@@ -171,6 +166,42 @@ impl DynaMachinesNativePlugin {
         store::put_probe(&ctx, &enrollment_id, &probe).await?;
         emit_updated(&ctx, "probed", &enrollment_id).await;
         Ok(ProbeMachineRes { probe })
+    }
+
+    pub(crate) async fn exec_shell(&self, req: ExecShellReq) -> Result<ExecShellRes, KernelError> {
+        let cancel_rx = self.unmounted_tx.subscribe();
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is not mounted"));
+        }
+        let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
+        let command = validate_exec_command(&req.command)?;
+        let cwd = validate_exec_cwd(req.cwd)?;
+        let gate = self.gate(&enrollment_id);
+        let _guard = gate.lock().await;
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        }
+        let ctx = self.context()?;
+        let Some(record) = store::get_machine(&ctx, &enrollment_id).await? else {
+            return Err(KernelError::plugin("not_found", "machine not found"));
+        };
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        }
+        ensure_active(record.state)?;
+        if !peer_matches(&req.expected_peer, &record.exec_ssh) {
+            return Err(KernelError::plugin(
+                "peer_mismatch",
+                "enrolled machine SSH target does not match expected_peer",
+            ));
+        }
+        let params = ExecParams {
+            command: &command,
+            cwd: cwd.as_deref(),
+            timeout_ms: req.timeout_ms,
+            max_output_bytes: req.max_output_bytes,
+        };
+        Ok(self.transport.exec_shell(&record, &params, cancel_rx).await)
     }
 
     pub(crate) async fn emit_ui_updated(&self) {
@@ -200,6 +231,7 @@ impl DynaMachinesNativePlugin {
                 Payload::json(&json!({ "ok": true }))
             }
             METHOD_PROBE => Payload::json(&self.probe(input.parse_json()?).await?),
+            METHOD_EXEC_SHELL => Payload::json(&self.exec_shell(input.parse_json()?).await?),
             "render_ui" => {
                 let surface = settings::render_surface(self, &self.ui, input).await?;
                 Payload::json(&surface)
@@ -265,6 +297,14 @@ impl PluginInstance for DynaMachinesNativePlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move { self.dispatch(service, method, input).await })
+    }
+}
+
+fn ensure_active(state: MachineState) -> Result<(), KernelError> {
+    match state {
+        MachineState::Active => Ok(()),
+        MachineState::Draining => Err(KernelError::plugin("machine_draining", "machine is draining")),
+        MachineState::Disabled => Err(KernelError::plugin("machine_disabled", "machine is disabled")),
     }
 }
 

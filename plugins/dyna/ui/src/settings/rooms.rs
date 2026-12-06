@@ -8,7 +8,7 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ToggleRowSpec, room_repos, toggle_setting_row};
+use super::{ToggleRowSpec, room_machines, room_repos, toggle_setting_row};
 use crate::api::{emit_selection_updated, invalid_action, required_str};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, ROOMS_SERVICE, ROOMS_UI_SERVICE, SERVICE};
@@ -73,12 +73,16 @@ async fn room_group<H: Host + ?Sized>(host: &H, rooms: &[RoomView]) -> UiNode {
             let room_info = room_detail(host, &room.id).await;
             let room_repos_res = repos::list(host, &room.id).await;
             let repo_ui = room_repos::load_state(host).await;
+            let machines_res = room_machines::load(host, &room.id).await;
             Some(detail(
                 room,
-                room_info,
-                runtimes.as_ref(),
-                room_repos_res.as_deref(),
-                &repo_ui,
+                &RoomPanelData {
+                    detail: room_info,
+                    runtimes: runtimes.as_ref(),
+                    repos: room_repos_res.as_deref(),
+                    repo_ui: &repo_ui,
+                    machines: machines_res.as_ref(),
+                },
             ))
         } else {
             None
@@ -143,17 +147,19 @@ fn room_row(room: &RoomView, panel: Option<UiNode>) -> UiNode {
     )
 }
 
-fn detail(
-    room: &RoomView,
+struct RoomPanelData<'a> {
     detail: Result<RoomDetail, HostError>,
-    runtimes: Option<&nacho_contracts::runtime::ListRuntimesRes>,
-    repos: Result<&[RoomRepo], &HostError>,
-    repo_ui: &room_repos::RepoUiState,
-) -> UiNode {
+    runtimes: Option<&'a nacho_contracts::runtime::ListRuntimesRes>,
+    repos: Result<&'a [RoomRepo], &'a HostError>,
+    repo_ui: &'a room_repos::RepoUiState,
+    machines: Result<&'a room_machines::RoomMachinesData, &'a HostError>,
+}
+
+fn detail(room: &RoomView, data: &RoomPanelData<'_>) -> UiNode {
     let mut children = vec![name_row(room)];
-    match detail {
+    match &data.detail {
         Ok(detail) => {
-            if let Some(runtimes) = runtimes {
+            if let Some(runtimes) = data.runtimes {
                 children.push(field_group(
                     "Runtime",
                     Some("Default for new sessions"),
@@ -183,7 +189,8 @@ fn detail(
             UiTone::Danger,
         )),
     }
-    children.push(room_repos::section(&room.id, repos, repo_ui));
+    children.push(room_repos::section(&room.id, data.repos, data.repo_ui));
+    children.push(room_machines::section(&room.id, data.machines));
     children.push(pause_row(room));
     nodes::boxed(
         NodeStyle {

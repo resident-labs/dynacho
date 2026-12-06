@@ -11,6 +11,7 @@ use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
+use dyna_machine_tools::DynaMachineToolsNativePlugin;
 use dyna_machines::DynaMachinesNativePlugin;
 use dyna_marketplace::DynaMarketplacePlugin;
 use dyna_model_usage::ModelUsageNativePlugin;
@@ -738,6 +739,7 @@ async fn mount_stage_4_coordination(
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(boxed_transport))
             as Arc<dyn PluginInstance>,
         Arc::new(DynaOpsNativePlugin::new()),
+        Arc::new(DynaMachineToolsNativePlugin::new()),
         Arc::new(DynaSubscriptionsNativePlugin::new()),
         Arc::new(DynaWorkflowsNativePlugin::new()),
         Arc::new(DynaGoalsNativePlugin::new()),

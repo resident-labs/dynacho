@@ -26,6 +26,7 @@ dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
+dyna-machine-tools = { path = "../../plugins/dyna/machine-tools" }
 dyna-machines = { path = "../../plugins/machines/machines" }
 dyna-marketplace = { path = "../../plugins/ui/marketplace", features = ["native"] }
 dyna-model-usage = { path = "../../plugins/providers/model-usage", features = ["native"] }

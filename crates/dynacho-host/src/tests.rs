@@ -38,6 +38,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.rooms",
     "dyna.jobs",
     "dyna.ops",
+    "dyna.machine-tools",
     "dyna.subscriptions",
     "dyna.workflows",
     "dyna.goals",

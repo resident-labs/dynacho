@@ -1,8 +1,10 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use dyna_machines_contracts::{EnrollMachineReq, MachineState, SshProfile};
+use dyna_machines_contracts::{EnrollMachineReq, ExpectedPeer, MachineState, SshProfile};
 use nacho_kernel::KernelError;
 use sha2::{Digest, Sha256};
+
+pub(crate) const MAX_EXEC_COMMAND_BYTES: usize = 16_384;
 
 pub(crate) struct ValidatedEnrollment {
     pub slug: String,
@@ -153,6 +155,39 @@ pub(crate) fn host_key_fingerprint(host_key: &str) -> String {
     };
     let digest = Sha256::digest(decoded);
     format!("SHA256:{}", STANDARD_NO_PAD.encode(digest))
+}
+
+pub(crate) fn validate_exec_command(raw: &str) -> Result<String, KernelError> {
+    if raw.trim().is_empty() {
+        return Err(invalid("command is required"));
+    }
+    if raw.len() > MAX_EXEC_COMMAND_BYTES {
+        return Err(invalid("command exceeds 16384 bytes"));
+    }
+    if raw.contains('\0') {
+        return Err(invalid("command must not contain NUL bytes"));
+    }
+    Ok(raw.to_owned())
+}
+
+pub(crate) fn validate_exec_cwd(raw: Option<String>) -> Result<Option<String>, KernelError> {
+    let Some(dir) = raw else {
+        return Ok(None);
+    };
+    if dir.trim().is_empty() {
+        return Err(invalid("cwd must not be empty when set"));
+    }
+    if dir.chars().any(char::is_control) {
+        return Err(invalid("cwd must not contain control characters"));
+    }
+    Ok(Some(dir))
+}
+
+pub(crate) fn peer_matches(expected: &ExpectedPeer, profile: &SshProfile) -> bool {
+    expected.destination == profile.destination
+        && expected.port == profile.port
+        && expected.user == profile.user
+        && expected.host_key == profile.host_key
 }
 
 fn invalid(message: &str) -> KernelError {

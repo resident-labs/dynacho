@@ -19,6 +19,7 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "profile",
     "skill",
     "model_usage",
+    "hostexec",
 ];
 
 fn allowed_set() -> BTreeSet<&'static str> {

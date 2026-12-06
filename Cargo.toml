@@ -16,6 +16,7 @@ members = [
     "plugins/dyna/context",
     "plugins/dyna/goals",
     "plugins/dyna/jobs",
+    "plugins/dyna/machine-tools",
     "plugins/dyna/ops",
     "plugins/dyna/profiles",
     "plugins/dyna/responsibilities",
