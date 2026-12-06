@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -7,14 +8,13 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use dyna_session_contracts::{TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
-use nacho_contracts::llm::{ImageAttachment, ToolDef};
+use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
-mod images;
 mod registry;
 pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth};
 
@@ -397,20 +397,18 @@ fn cli_result(
     (mcp_started_at_ms, started): (u64, Instant),
 ) -> Value {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let (reply, text, validated_images) = mcp_tool_result(
-        &res,
-        auth.vendor.max_tool_result_bytes(),
-        auth.vendor.supports_mcp_tool_images(),
-    );
+    let supports_vision = auth.mcp_tool_images_supported.load(Ordering::SeqCst);
+    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes(), supports_vision);
+    let output = (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned());
     if let (Some(telemetry), Some(pending)) = (auth.telemetry.as_ref(), pending) {
         telemetry.complete(
             &pending,
             ToolCallTelemetry {
                 ok: res.ok,
-                output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
+                output,
                 backend_used: res.backend_used,
                 run_id: res.run_id,
-                images: validated_images,
+                images: res.images,
                 duration_ms,
                 mcp_started_at_ms,
                 mcp_finished_at_ms: unix_ms(),
@@ -439,21 +437,20 @@ fn mcp_tool_result(
     res: &InvokeToolRes,
     max_bytes: Option<usize>,
     supports_vision: bool,
-) -> (Value, Cow<'_, str>, Vec<ImageAttachment>) {
-    let text = if res.output.is_empty() {
+) -> (Value, Cow<'_, str>) {
+    let raw_text = if res.output.is_empty() {
         res.summary.as_str()
     } else {
         res.output.as_str()
     };
     let text = match max_bytes {
-        Some(limit) if text.len() > limit => Cow::Owned(shorten_tool_result(text, limit)),
-        _ => Cow::Borrowed(text),
+        Some(limit) if raw_text.len() > limit => Cow::Owned(shorten_tool_result(raw_text, limit)),
+        _ => Cow::Borrowed(raw_text),
     };
-    let validated = images::validate_mcp_images(&res.images);
-    let mut content = Vec::with_capacity(1 + if supports_vision { validated.len() } else { 0 });
-    if validated.is_empty() || supports_vision {
+    let mut content = Vec::with_capacity(1 + if supports_vision { res.images.len() } else { 0 });
+    if res.images.is_empty() || supports_vision {
         content.push(json!({ "type": "text", "text": text }));
-        for img in &validated {
+        for img in &res.images {
             content.push(json!({
                 "type": "image",
                 "data": img.data_base64,
@@ -461,26 +458,45 @@ fn mcp_tool_result(
             }));
         }
     } else {
-        let note = if validated.len() == 1 {
-            "[1 tool image omitted: CLI does not support vision]".to_owned()
+        let note = if res.images.len() == 1 {
+            "[1 tool image omitted: CLI route does not support tool images]".to_owned()
         } else {
             format!(
-                "[{} tool images omitted: CLI does not support vision]",
-                validated.len()
+                "[{} tool images omitted: CLI route does not support tool images]",
+                res.images.len()
             )
         };
-        let cli_text = if text.trim().is_empty() {
-            note
-        } else {
-            format!("{text}\n{note}")
-        };
+        let cli_text = append_omission_within_limit(raw_text, &note, max_bytes);
         content.push(json!({ "type": "text", "text": cli_text }));
     }
     let reply = json!({
         "content": content,
         "isError": !res.ok,
     });
-    (reply, text, validated)
+    (reply, text)
+}
+
+fn append_omission_within_limit(raw_text: &str, note: &str, max_bytes: Option<usize>) -> String {
+    if raw_text.trim().is_empty() {
+        return match max_bytes {
+            Some(limit) if note.len() > limit => note[..note.floor_char_boundary(limit)].to_owned(),
+            _ => note.to_owned(),
+        };
+    }
+    let Some(limit) = max_bytes else {
+        return format!("{raw_text}\n{note}");
+    };
+    if raw_text.len() + 1 + note.len() <= limit {
+        return format!("{raw_text}\n{note}");
+    }
+    let Some(body_limit) = limit.checked_sub(note.len() + 1) else {
+        return note[..note.floor_char_boundary(limit)].to_owned();
+    };
+    if body_limit == 0 {
+        return note[..note.floor_char_boundary(limit)].to_owned();
+    }
+    let shortened = shorten_tool_result(raw_text, body_limit);
+    format!("{shortened}\n{note}")
 }
 
 fn shorten_tool_result(text: &str, limit: usize) -> String {

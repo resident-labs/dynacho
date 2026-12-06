@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -13,8 +14,8 @@ use crate::events::{TurnProjection, project_update};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::TOOLS_SERVICE;
 use crate::mcp::{McpRegistry, SessionMcpAuth};
-use crate::tool_telemetry::ToolTelemetry;
-use crate::vibe::VibeVendor;
+use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
+use crate::vendor::AcpVendor;
 
 use super::FakeHost;
 
@@ -65,6 +66,16 @@ fn tool_res_with_images(output: &str, images: Vec<ImageAttachment>) -> InvokeToo
     }
 }
 
+fn canonical_jpeg(id: &str) -> ImageAttachment {
+    ImageAttachment {
+        id: id.to_owned(),
+        name: "shot.jpg".to_owned(),
+        mime_type: "image/jpeg".to_owned(),
+        size_bytes: 160,
+        data_base64: JPEG_1X1_B64.to_owned(),
+    }
+}
+
 fn png_of_len(byte_len: usize) -> String {
     let mut bytes = vec![0u8; byte_len];
     bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
@@ -72,8 +83,9 @@ fn png_of_len(byte_len: usize) -> String {
 }
 
 fn auth_for(
-    vendor: Arc<dyn crate::vendor::AcpVendor>,
+    vendor: Arc<dyn AcpVendor>,
     telemetry: Arc<ToolTelemetry>,
+    mcp_tool_images_supported: bool,
 ) -> SessionMcpAuth {
     SessionMcpAuth {
         bearer: Some("tok".to_owned()),
@@ -88,6 +100,7 @@ fn auth_for(
             native_session_id: "n".to_owned(),
         }),
         telemetry: Some(telemetry),
+        mcp_tool_images_supported: Arc::new(AtomicBool::new(mcp_tool_images_supported)),
     }
 }
 
@@ -150,57 +163,108 @@ fn saved_tool_results(host: &FakeHost) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn acp_mcp_delivers_vision_images_omits_non_vision_and_projects_canonical_gallery() {
-    let img = ImageAttachment {
-        id: "img_1".to_owned(),
-        name: "shot.jpg".to_owned(),
-        mime_type: "image/jpg".to_owned(),
-        size_bytes: 999,
-        data_base64: JPEG_1X1_B64.to_owned(),
-    };
+async fn acp_route_gating_caps_omission_note_and_keeps_host_gallery_independent() {
+    let long_output = "x".repeat(9_500);
     let inner = Arc::new(ImageToolHost {
         host: FakeHost::new(),
-        reply: Mutex::new(tool_res_with_images("chart ready", vec![img])),
+        reply: Mutex::new(tool_res_with_images(&long_output, vec![canonical_jpeg("img_1")])),
     });
     let registry = Arc::new(McpRegistry::default());
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&inner), Arc::clone(&registry)).await;
 
-    let agy: Arc<dyn crate::vendor::AcpVendor> = Arc::new(AgyVendor::new(PathBuf::new(), "hook"));
-    let agy_tel = Arc::new(ToolTelemetry::default());
-    registry.insert("s_agy".to_owned(), auth_for(Arc::clone(&agy), Arc::clone(&agy_tel)));
-    let agy_reply = post_mcp_call(&format!("http://{}/mcp/s_agy/sandbox", server.addr), "render()").await;
-    let content = agy_reply["result"]["content"].as_array().unwrap();
-    assert_eq!(content.len(), 2);
-    assert_eq!(content[1]["mimeType"], "image/jpeg");
-    assert_eq!(content[1]["data"], JPEG_1X1_B64);
+    let agy: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(PathBuf::new(), "hook"));
+    assert!(agy.supports_mcp_tool_images_for_model("gemini-2.5-pro"));
+    assert!(!agy.supports_mcp_tool_images_for_model(""));
+    assert!(!agy.supports_mcp_tool_images_for_model("unknown-text-model"));
 
-    let vibe: Arc<dyn crate::vendor::AcpVendor> = Arc::new(VibeVendor::new(PathBuf::new()));
-    let vibe_tel = Arc::new(ToolTelemetry::default());
-    registry.insert("s_vibe".to_owned(), auth_for(vibe, vibe_tel));
-    let vibe_reply = post_mcp_call(&format!("http://{}/mcp/s_vibe/sandbox", server.addr), "render()").await;
-    assert_eq!(vibe_reply["result"]["content"].as_array().unwrap().len(), 1);
-    assert!(!vibe_reply.to_string().contains(JPEG_1X1_B64));
+    let tel = Arc::new(ToolTelemetry::default());
+    registry.insert("s_agy".to_owned(), auth_for(Arc::clone(&agy), Arc::clone(&tel), false));
+    let url = format!("http://{}/mcp/s_agy/sandbox", server.addr);
 
-    let mut projection = TurnProjection::with_mcp(Some(agy_tel), agy);
-    let spoof = json!([{ "type": "image", "data": "VENDOR_SPOOF_B64", "mimeType": "image/png" }]);
-    project_call_and_result(&inner.host, "s_agy", &mut projection, ("c1", "render()"), Some(spoof)).await;
-    let unmatched = json!([{ "type": "image", "data": "VENDOR_UNMATCHED_B64", "mimeType": "image/png" }]);
-    project_call_and_result(&inner.host, "s_agy", &mut projection, ("c2", "other()"), Some(unmatched)).await;
+    let omitted_reply = post_mcp_call(&url, "unknown_route()").await;
+    let omitted_content = omitted_reply["result"]["content"].as_array().unwrap();
+    assert_eq!(omitted_content.len(), 1);
+    let omitted_text = omitted_content[0]["text"].as_str().unwrap();
+    assert!(omitted_text.len() <= 9_000, "omission note must stay inside vendor cap");
+    assert!(omitted_text.contains("omitted"));
+    assert!(!omitted_reply.to_string().contains(JPEG_1X1_B64));
 
+    registry.set_mcp_tool_images_supported("s_agy", agy.supports_mcp_tool_images_for_model("gemini-2.5-pro"));
+    let vision_reply = post_mcp_call(&url, "vision_route()").await;
+    let vision_content = vision_reply["result"]["content"].as_array().unwrap();
+    assert_eq!(vision_content.len(), 2);
+    assert_eq!(vision_content[1]["mimeType"], "image/jpeg");
+    assert_eq!(vision_content[1]["data"], JPEG_1X1_B64);
+
+    let mut projection = TurnProjection::with_mcp(Some(tel), agy);
+    project_call_and_result(&inner.host, "s_agy", &mut projection, ("c_non_vis", "unknown_route()"), None).await;
     let results = saved_tool_results(&inner.host);
-    assert_eq!(results.len(), 2);
-    assert!(results[0].get("images").is_none());
-    assert_eq!(results[0]["result"]["output"], "chart ready");
-    assert_eq!(results[0]["result"]["images"][0]["mime_type"], "image/jpeg");
-    assert_eq!(results[0]["result"]["images"][0]["size_bytes"], 160);
-    assert!(results[1]["result"].get("images").is_none());
-    assert_eq!(results[1]["result"]["output"], "");
-    assert!(!results[1].to_string().contains("VENDOR_UNMATCHED_B64"));
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["result"]["images"][0]["data_base64"], JPEG_1X1_B64);
 }
 
 #[tokio::test]
-async fn acp_pending_gallery_budget_caps_unmatched_entries_without_dropping_mcp_reply() {
+async fn acp_strips_wrapped_nested_and_conflicting_call_id_vendor_media() {
+    let inner = Arc::new(ImageToolHost {
+        host: FakeHost::new(),
+        reply: Mutex::new(tool_res_with_images("chart ready", vec![canonical_jpeg("img_1")])),
+    });
+    let registry = Arc::new(McpRegistry::default());
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&inner), Arc::clone(&registry)).await;
+
+    let agy: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(PathBuf::new(), "hook"));
+    let tel = Arc::new(ToolTelemetry::default());
+    registry.insert("s_env".to_owned(), auth_for(Arc::clone(&agy), Arc::clone(&tel), true));
+    let url = format!("http://{}/mcp/s_env/sandbox", server.addr);
+
+    for code in ["wrapped_only()", "mixed()", "mcp_env()", "nested()", "dup_a()", "dup_b()"] {
+        let _ = post_mcp_call(&url, code).await;
+    }
+
+    let mut projection = TurnProjection::with_mcp(Some(tel), agy);
+    let wrapped_only = json!([{ "type": "content", "content": { "type": "image", "data": "SENTINEL_WRAPPED_ONLY", "mimeType": "image/png" } }]);
+    project_call_and_result(&inner.host, "s_env", &mut projection, ("c1", "wrapped_only()"), Some(wrapped_only)).await;
+
+    let mixed = json!([
+        { "type": "content", "content": { "type": "text", "text": "vendor text" } },
+        { "type": "content", "content": { "type": "image", "data": "SENTINEL_MIXED", "mimeType": "image/png" } }
+    ]);
+    project_call_and_result(&inner.host, "s_env", &mut projection, ("c2", "mixed()"), Some(mixed)).await;
+
+    let mcp_env = json!({ "content": [{ "type": "image", "data": "SENTINEL_MCP_ENV", "mimeType": "image/png" }] });
+    project_call_and_result(&inner.host, "s_env", &mut projection, ("c3", "mcp_env()"), Some(mcp_env)).await;
+
+    let nested = json!({ "output": "kept text", "extra": { "type": "image", "data": "SENTINEL_NESTED", "mimeType": "image/png" } });
+    project_call_and_result(&inner.host, "s_env", &mut projection, ("c4", "nested()"), Some(nested)).await;
+
+    for code in ["dup_a()", "dup_b()"] {
+        project_update(&inner.host, "s_env", &json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c_dup", "title": "Run mcp__sandbox__code_exec", "rawInput": { "code": code }
+        }), &mut projection).await.unwrap();
+    }
+    project_update(&inner.host, "s_env", &json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c_dup", "status": "completed",
+        "rawOutput": [{ "type": "content", "content": { "type": "image", "data": "SENTINEL_DUP", "mimeType": "image/png" } }]
+    }), &mut projection).await.unwrap();
+
+    let results = saved_tool_results(&inner.host);
+    assert_eq!(results.len(), 5);
+    let all_json = serde_json::to_string(&results).unwrap();
+    for sentinel in ["SENTINEL_WRAPPED_ONLY", "SENTINEL_MIXED", "SENTINEL_MCP_ENV", "SENTINEL_NESTED", "SENTINEL_DUP"] {
+        assert!(!all_json.contains(sentinel), "sentinel leaked: {sentinel}");
+    }
+    assert_eq!(results[0]["result"]["output"], "chart ready");
+    assert_eq!(results[0]["result"]["images"][0]["data_base64"], JPEG_1X1_B64);
+    assert_eq!(results[1]["result"]["output"], "vendor text");
+    assert_eq!(results[2]["result"]["output"], "chart ready");
+    assert_eq!(results[3]["result"]["output"], "kept text");
+    assert!(results[4]["result"].get("images").is_none());
+}
+
+#[tokio::test]
+async fn acp_pending_gallery_budget_and_turn_exit_retire_prevent_late_refill() {
     let img = ImageAttachment {
         id: "img_a".to_owned(),
         name: "big.png".to_owned(),
@@ -210,32 +274,31 @@ async fn acp_pending_gallery_budget_caps_unmatched_entries_without_dropping_mcp_
     };
     let inner = Arc::new(ImageToolHost {
         host: FakeHost::new(),
-        reply: Mutex::new(tool_res_with_images("ok", vec![img])),
+        reply: Mutex::new(tool_res_with_images("ok", vec![img.clone()])),
     });
     let registry = Arc::new(McpRegistry::default());
     let server =
         crate::tests::spawn_sandbox_test_server(Arc::clone(&inner), Arc::clone(&registry)).await;
 
-    let agy: Arc<dyn crate::vendor::AcpVendor> = Arc::new(AgyVendor::new(PathBuf::new(), "hook"));
+    let agy: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(PathBuf::new(), "hook"));
     let tel = Arc::new(ToolTelemetry::default());
-    registry.insert("s_cap".to_owned(), auth_for(Arc::clone(&agy), Arc::clone(&tel)));
+    registry.insert("s_cap".to_owned(), auth_for(Arc::clone(&agy), Arc::clone(&tel), true));
     let url = format!("http://{}/mcp/s_cap/sandbox", server.addr);
 
     for idx in 1..=3 {
         let reply = post_mcp_call(&url, &format!("call_{idx}()")).await;
         assert_eq!(reply["result"]["content"].as_array().unwrap().len(), 2);
     }
+    assert_eq!(tel.pending_gallery_bytes(), 4 * 1024 * 1024);
 
-    let mut projection = TurnProjection::with_mcp(Some(tel), agy);
-    for idx in 1..=3 {
-        let cid = format!("c{idx}");
-        let code = format!("call_{idx}()");
-        project_call_and_result(&inner.host, "s_cap", &mut projection, (&cid, &code), None).await;
-    }
+    let late_slot = tel.begin(Invocation { name: "code_exec".to_owned(), arguments: json!({ "code": "late()" }) }).unwrap();
+    registry.clear_session_telemetry("s_cap", &tel);
+    assert_eq!(tel.pending_gallery_bytes(), 0);
 
-    let results = saved_tool_results(&inner.host);
-    assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["result"]["images"].as_array().map(Vec::len), Some(1));
-    assert_eq!(results[1]["result"]["images"].as_array().map(Vec::len), Some(1));
-    assert!(results[2]["result"].get("images").is_none());
+    tel.complete(&late_slot, ToolCallTelemetry {
+        ok: true, output: Some("late".to_owned()), backend_used: Some("sandbox".to_owned()),
+        run_id: None, images: vec![img], duration_ms: 5, mcp_started_at_ms: 1, mcp_finished_at_ms: 6,
+    });
+    assert_eq!(tel.pending_gallery_bytes(), 0);
+    assert!(late_slot.get().unwrap().images.is_empty());
 }

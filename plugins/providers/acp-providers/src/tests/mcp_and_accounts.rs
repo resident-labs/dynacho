@@ -51,6 +51,7 @@ fn make_mcp_auth() -> SessionMcpAuth {
             native_session_id: "fixture-owner".to_owned(),
         }),
         telemetry: Some(Arc::default()),
+        mcp_tool_images_supported: Arc::default(),
     }
 }
 

@@ -21,6 +21,7 @@ pub(crate) struct SessionMcpAuth {
     pub direct_tool: Option<String>,
     pub owner: Option<NativeSessionOwner>,
     pub telemetry: Option<Arc<ToolTelemetry>>,
+    pub mcp_tool_images_supported: Arc<AtomicBool>,
 }
 
 impl SessionMcpAuth {
@@ -243,6 +244,33 @@ impl McpRegistry {
         let telemetry = sessions.get_mut(session_id)?.telemetry.as_mut()?;
         *telemetry = Arc::default();
         Some(Arc::clone(telemetry))
+    }
+
+    pub(crate) fn clear_session_telemetry(
+        &self,
+        session_id: &str,
+        expected: &Arc<ToolTelemetry>,
+    ) {
+        expected.retire();
+        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        if let Some(auth) = sessions.get_mut(session_id)
+            && let Some(current) = auth.telemetry.as_mut()
+            && Arc::ptr_eq(current, expected)
+        {
+            *current = Arc::default();
+        }
+    }
+
+    pub(crate) fn set_mcp_tool_images_supported(&self, session_id: &str, supported: bool) {
+        if let Some(auth) = self
+            .sessions
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(session_id)
+        {
+            auth.mcp_tool_images_supported
+                .store(supported, Ordering::SeqCst);
+        }
     }
 }
 

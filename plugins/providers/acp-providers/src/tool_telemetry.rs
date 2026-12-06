@@ -33,14 +33,33 @@ struct Pending {
 struct TelemetryState {
     entries: Vec<Pending>,
     pending_gallery_bytes: usize,
+    closed: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct ToolTelemetry(Mutex<TelemetryState>);
 
 impl ToolTelemetry {
+    pub(crate) fn retire(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        state.closed = true;
+        state.entries.clear();
+        state.pending_gallery_bytes = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_gallery_bytes(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .pending_gallery_bytes
+    }
+
     pub(crate) fn begin(&self, invocation: Invocation) -> Option<Arc<OnceLock<ToolCallTelemetry>>> {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if state.closed {
+            return None;
+        }
         if let Some(existing) = state
             .entries
             .iter_mut()
@@ -66,6 +85,11 @@ impl ToolTelemetry {
         mut info: ToolCallTelemetry,
     ) {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if state.closed {
+            info.images.clear();
+            let _ = slot.set(info);
+            return;
+        }
         let entry_idx = state.entries.iter().position(|item| {
             item.result
                 .as_ref()

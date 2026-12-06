@@ -141,7 +141,7 @@ pub trait AcpVendor: Send + Sync {
         None
     }
 
-    fn supports_mcp_tool_images(&self) -> bool {
+    fn supports_mcp_tool_images_for_model(&self, _model: &str) -> bool {
         false
     }
 

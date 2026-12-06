@@ -297,6 +297,12 @@ impl BoxedRuns {
             .cloned()
     }
 
+    pub(crate) fn discard_images(&self, session_id: &str, run_id: &str) {
+        if let Some(handle) = self.get(session_id, run_id) {
+            handle.discard_images();
+        }
+    }
+
     pub(crate) fn revoke(&self, session_id: &str, run_id: &str) -> bool {
         if let Some(handle) = self.get(session_id, run_id) {
             handle.cancel();
@@ -420,6 +426,12 @@ pub(crate) async fn tool_exclusions(
         BoxedToolExclusionsStatus::Denied { reason } => {
             Err(HostError::new("acp_policy_unavailable", reason))
         }
+    }
+}
+
+pub(crate) fn discard_images(host: &dyn Host, job: &Job) {
+    if job.kind == JobKind::BoxedScript {
+        host.boxed_runs().discard_images(&job.session_id, &job.id);
     }
 }
 

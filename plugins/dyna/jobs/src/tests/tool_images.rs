@@ -70,13 +70,28 @@ impl BoxedStream for ChannelStream {
 
 struct ChannelTransport {
     stream: Mutex<Option<ChannelStream>>,
+    opened_run_id: Mutex<Option<String>>,
+}
+
+impl ChannelTransport {
+    fn new(stream: ChannelStream) -> Arc<Self> {
+        Arc::new(Self {
+            stream: Mutex::new(Some(stream)),
+            opened_run_id: Mutex::new(None),
+        })
+    }
+
+    fn run_id(&self) -> String {
+        self.opened_run_id.lock().unwrap().clone().unwrap()
+    }
 }
 
 impl BoxedStreamTransport for ChannelTransport {
     fn open_stream<'a>(
         &'a self,
-        _req: BoxedStreamOpen,
+        req: BoxedStreamOpen,
     ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        *self.opened_run_id.lock().unwrap() = Some(req.run_id);
         let stream = self.stream.lock().unwrap().take();
         Box::pin(async move {
             stream
@@ -158,9 +173,7 @@ async fn background_handoff_discards_images_and_rejects_post_handoff_return_imag
     let (state, host) = rig();
     let (tx, rx) = mpsc::unbounded_channel();
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
-    host.set_boxed_transport(Arc::new(ChannelTransport {
-        stream: Mutex::new(Some(ChannelStream { rx, sent_tx })),
-    }));
+    host.set_boxed_transport(ChannelTransport::new(ChannelStream { rx, sent_tx }));
 
     let state = Arc::new(state);
     let state_run = Arc::clone(&state);
@@ -244,4 +257,51 @@ async fn host_subcall_strips_images_before_ws_encoding_and_keeps_next_subcall_wo
         second,
         HostFrame::ToolRes { result: Some(val), error: None, .. } if val["output"] == "second_ok"
     ));
+}
+
+#[tokio::test]
+async fn cancel_and_dropped_waiter_discard_staged_images_even_on_late_exit_zero() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let transport = ChannelTransport::new(ChannelStream { rx, sent_tx });
+    host.set_boxed_transport(Arc::clone(&transport) as Arc<dyn BoxedStreamTransport>);
+    let state = Arc::new(state);
+    let state_run = Arc::clone(&state);
+    let host_run = Arc::clone(&host);
+    let run_task = tokio::spawn(async move {
+        tool((&state_run, &host_run), "s1", "code_exec", json!({ "code": "slow()", "language": "js" })).await
+    });
+
+    tx.send(return_image_frame("1", "image/png", PNG_1X1_B64, "before.png")).unwrap();
+    let _ = sent_rx.recv().await.unwrap();
+    let run_id = transport.run_id();
+    let _ = crate::manage::request_stop(host.as_ref(), &run_id, false, "cancel").await;
+    tx.send(exit_ok()).unwrap();
+
+    let res = run_task.await.unwrap();
+    assert!(res.images.is_empty(), "late Exit(0) after cancel must never attach staged images");
+
+    let (state2, host2) = rig();
+    let (tx2, rx2) = mpsc::unbounded_channel();
+    let (sent_tx2, mut sent_rx2) = mpsc::unbounded_channel();
+    host2.set_boxed_transport(ChannelTransport::new(ChannelStream { rx: rx2, sent_tx: sent_tx2 }));
+    let state2 = Arc::new(state2);
+    let state2_run = Arc::clone(&state2);
+    let host2_run = Arc::clone(&host2);
+    let dropped_task = tokio::spawn(async move {
+        tool((&state2_run, &host2_run), "s1", "code_exec", json!({ "code": "slow()", "language": "js" })).await
+    });
+    tx2.send(return_image_frame("1", "image/png", PNG_1X1_B64, "dropped.png")).unwrap();
+    let _ = sent_rx2.recv().await.unwrap();
+    dropped_task.abort();
+    let _ = dropped_task.await;
+
+    tx2.send(return_image_frame("2", "image/png", PNG_1X1_B64, "after_drop.png")).unwrap();
+    let after = sent_rx2.recv().await.unwrap();
+    assert!(matches!(
+        after,
+        HostFrame::ToolRes { id, error: Some(err), .. } if id == "2" && err.code == "image_return_inline_only"
+    ));
+    tx2.send(exit_ok()).unwrap();
 }

@@ -118,6 +118,52 @@ pub(crate) async fn cancel_external_turn<H: Host + ?Sized>(
     res
 }
 
+struct TelemetryTurnGuard<'a> {
+    registry: &'a crate::mcp::McpRegistry,
+    session_id: &'a str,
+    telemetry: Option<Arc<crate::tool_telemetry::ToolTelemetry>>,
+}
+
+impl Drop for TelemetryTurnGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(telemetry) = self.telemetry.take() {
+            self.registry
+                .clear_session_telemetry(self.session_id, &telemetry);
+        }
+    }
+}
+
+fn begin_turn_telemetry<'a>(
+    state: &'a AgentCliState,
+    vendor: &Arc<dyn AcpVendor>,
+    ctx: &TurnContext,
+    turn: &'a ExternalTurnReq,
+) -> (TelemetryTurnGuard<'a>, TurnProjection) {
+    let session_id = &turn.session_id;
+    let active_model = ctx
+        .managed
+        .applied_model
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let effective_model = if active_model.trim().is_empty() {
+        turn.model_config.model.as_str()
+    } else {
+        active_model.as_str()
+    };
+    state.mcp_registry.set_mcp_tool_images_supported(
+        session_id,
+        vendor.supports_mcp_tool_images_for_model(effective_model),
+    );
+    let telemetry = state.mcp_registry.reset_session_telemetry(session_id);
+    let guard = TelemetryTurnGuard {
+        registry: &state.mcp_registry,
+        session_id,
+        telemetry: telemetry.clone(),
+    };
+    (guard, TurnProjection::with_mcp(telemetry, Arc::clone(vendor)))
+}
+
 async fn execute_external_prompt<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
@@ -133,10 +179,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         return Ok(ok_result("Stopped.".to_owned()));
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut projection = TurnProjection::with_mcp(
-        state.mcp_registry.reset_session_telemetry(session_id),
-        Arc::clone(vendor),
-    );
+    let (_telemetry_guard, mut projection) = begin_turn_telemetry(state, vendor, ctx, turn);
     let res = match submit_prompt(host, ctx, (session_id, &turn.images), tx).await {
         Ok(response) => {
             drive_prompt(

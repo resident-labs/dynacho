@@ -59,6 +59,21 @@ impl TurnProjection {
                 }
                 Some(invocation)
             });
+        if let Some(existing) = self.calls.get_mut(call_id) {
+            if existing.invocation != invocation {
+                if let Some((telemetry, _)) = self.mcp.as_ref() {
+                    if let Some(prev) = existing.invocation.take() {
+                        telemetry.disqualify(prev);
+                    }
+                    if let Some(next) = invocation {
+                        telemetry.disqualify(next);
+                    }
+                } else {
+                    existing.invocation = None;
+                }
+            }
+            return;
+        }
         self.calls.insert(
             call_id.to_owned(),
             ObservedToolCall {
@@ -256,11 +271,23 @@ async fn project_tool_result<H: Host + ?Sized>(
 }
 
 fn empty_output(value: &Value) -> bool {
-    match value {
+    let inner = unwrap_acp_content(value);
+    match inner {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
         Value::Array(items) => items.is_empty() || items.iter().all(is_vendor_image_value),
-        Value::Object(fields) => fields.is_empty() || is_vendor_image_object(fields),
+        Value::Object(fields) => {
+            if fields.is_empty() || is_vendor_image_object(fields) {
+                return true;
+            }
+            if !fields.contains_key("output")
+                && !fields.contains_key("summary")
+                && let Some(items) = fields.get("content").and_then(Value::as_array)
+            {
+                return items.is_empty() || items.iter().all(is_vendor_image_value);
+            }
+            false
+        }
         _ => false,
     }
 }
@@ -318,16 +345,32 @@ fn build_tool_result_payload(
 }
 
 fn normalize_tool_result(ok: bool, raw: Value) -> Value {
+    let raw = unwrap_acp_content(&raw).clone();
     match raw {
         Value::Object(mut map) if map.contains_key("output") || map.contains_key("summary") => {
             map.remove("backend_used");
             map.remove("run_id");
             map.remove("images");
+            strip_nested_vendor_media(&mut map);
             map.entry("ok".to_owned()).or_insert(Value::Bool(ok));
             Value::Object(map)
         }
         Value::Object(ref map) if is_vendor_image_object(map) => {
             json!({ "ok": ok, "output": "" })
+        }
+        Value::Object(mut map) if map.get("content").is_some_and(Value::is_array) => {
+            let items = map
+                .remove("content")
+                .and_then(|val| val.as_array().cloned())
+                .unwrap_or_default();
+            normalize_array_result(ok, items)
+        }
+        Value::Object(ref map)
+            if map.get("type").and_then(Value::as_str) == Some("text")
+                && map.get("text").and_then(Value::as_str).is_some() =>
+        {
+            let text = map.get("text").and_then(Value::as_str).unwrap_or_default();
+            json!({ "ok": ok, "output": text })
         }
         Value::String(text) => json!({ "ok": ok, "output": text }),
         Value::Null => json!({ "ok": ok, "output": "" }),
@@ -336,23 +379,60 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
     }
 }
 
+fn strip_nested_vendor_media(map: &mut serde_json::Map<String, Value>) {
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for key in keys {
+        if key == "ok" {
+            continue;
+        }
+        let Some(val) = map.get_mut(&key) else {
+            continue;
+        };
+        if is_vendor_image_value(val) {
+            map.remove(&key);
+            continue;
+        }
+        if let Value::Array(items) = val
+            && items.iter().any(is_vendor_image_value)
+        {
+            items.retain(|item| !is_vendor_image_value(item));
+            if items.is_empty() {
+                map.remove(&key);
+            }
+        } else if let Value::Object(inner) = val {
+            strip_nested_vendor_media(inner);
+            if inner.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+}
+
 fn normalize_array_result(ok: bool, items: Vec<Value>) -> Value {
     let mut texts = Vec::new();
     let mut non_image = Vec::new();
     let mut saw_image = false;
+    let mut has_non_text = false;
+    let mut has_top_level_text = false;
     for item in items {
-        if is_vendor_image_value(&item) {
+        if item.get("text").and_then(Value::as_str).is_some() {
+            has_top_level_text = true;
+        }
+        let inner = unwrap_acp_content(&item);
+        if is_vendor_image_value(inner) {
             saw_image = true;
             continue;
         }
-        if let Some(text) = item.get("text").and_then(Value::as_str) {
+        if let Some(text) = inner.get("text").and_then(Value::as_str) {
             texts.push(text.to_owned());
+        } else {
+            has_non_text = true;
         }
         non_image.push(item);
     }
-    let output = if !texts.is_empty() {
+    let output = if !texts.is_empty() && (saw_image || !has_non_text || has_top_level_text) {
         texts.join("\n")
-    } else if saw_image || non_image.is_empty() {
+    } else if non_image.is_empty() {
         String::new()
     } else {
         Value::Array(non_image).to_string()
@@ -360,16 +440,49 @@ fn normalize_array_result(ok: bool, items: Vec<Value>) -> Value {
     json!({ "ok": ok, "output": output })
 }
 
+fn unwrap_acp_content(value: &Value) -> &Value {
+    let mut cur = value;
+    for _ in 0..4 {
+        let Some(map) = cur.as_object() else {
+            break;
+        };
+        if map.get("type").and_then(Value::as_str) == Some("content")
+            && let Some(inner) = map.get("content")
+            && inner.is_object()
+        {
+            cur = inner;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
 fn is_vendor_image_value(value: &Value) -> bool {
-    value.as_object().is_some_and(is_vendor_image_object)
+    unwrap_acp_content(value)
+        .as_object()
+        .is_some_and(is_vendor_image_object)
 }
 
 fn is_vendor_image_object(map: &serde_json::Map<String, Value>) -> bool {
+    if map.get("type").and_then(Value::as_str) == Some("content")
+        && let Some(inner) = map.get("content").and_then(Value::as_object)
+    {
+        return is_vendor_image_object(inner);
+    }
     let kind = map.get("type").and_then(Value::as_str).unwrap_or_default();
     if matches!(kind, "image" | "image_url" | "input_image") {
         return true;
     }
     if map.contains_key("image_url") || map.contains_key("data_base64") {
+        return true;
+    }
+    if map
+        .get("source")
+        .and_then(|s| s.get("type"))
+        .and_then(Value::as_str)
+        == Some("base64")
+    {
         return true;
     }
     map.contains_key("data") && (map.contains_key("mimeType") || map.contains_key("mime_type"))
