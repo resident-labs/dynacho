@@ -144,3 +144,31 @@ fn boxed_script_reports_syntax_error_cleanly() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("SyntaxError"));
 }
+
+#[test]
+fn boxed_script_return_image_enforces_768kib_frame_cap_and_keeps_stream_open() {
+    let handler = r#"
+if (req.method === 'images/return') {
+  return { result: { ok: true, id: 'img_1', name: req.params.name, mime_type: req.params.mime_type, size_bytes: 68 } };
+}
+if (req.method === 'tools/call' && req.params.name === 'ping') {
+  return { result: { ok: true, output: 'pong' } };
+}
+return { error: { code: 'unexpected', message: 'unexpected method' } };
+"#;
+    let code = r#"
+const assert = require('node:assert/strict');
+const huge = 'A'.repeat(768 * 1024);
+const rejected = await tools.returnImage({ mime_type: 'image/png', data_base64: huge, name: 'huge.png' });
+assert.equal(rejected.ok, false);
+assert.equal(rejected.code, 'image_too_large');
+const small = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const ok = await tools.returnImage({ mime_type: 'image/png', data_base64: small, name: 'ok.png' });
+assert.equal(ok.ok, true);
+assert.equal(ok.id, 'img_1');
+const after = await tools.ping({});
+assert.equal(after.output, 'pong');
+return 'stream-alive';
+"#;
+    assert_eq!(mocked_script(handler, code), b"stream-alive\n");
+}

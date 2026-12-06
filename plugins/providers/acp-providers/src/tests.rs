@@ -33,6 +33,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
 mod acp_quota;
+mod tool_images;
 mod cli_codemode;
 mod cold_cancel;
 mod agy;

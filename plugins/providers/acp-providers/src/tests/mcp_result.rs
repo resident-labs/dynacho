@@ -13,6 +13,7 @@ fn result(output: String) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }
@@ -23,7 +24,7 @@ fn agy_preserves_small_and_exactly_at_limit_text() {
     assert_eq!(cap, Some(9_000));
     for output in ["small\n🦊".to_owned(), "a".repeat(9_000)] {
         let res = result(output);
-        let (reply, _) = mcp_tool_result(&res, cap);
+        let (reply, _, _) = mcp_tool_result(&res, cap, true);
         assert_eq!(reply["content"][0]["type"], "text");
         assert_eq!(reply["content"][0]["text"], res.output);
         assert_eq!(reply["isError"], false);
@@ -35,7 +36,7 @@ fn agy_bounds_large_text_and_counts_omitted_bytes() {
     let cap = AgyVendor::new(PathBuf::new(), "hook").max_tool_result_bytes();
     for size in [9_001, 20_000] {
         let res = result(format!("begin{}end", "x".repeat(size - 8)));
-        let (reply, _) = mcp_tool_result(&res, cap);
+        let (reply, _, _) = mcp_tool_result(&res, cap, true);
         let shown = reply["content"][0]["text"].as_str().unwrap();
         assert!(shown.len() <= 9_000);
         if size == 20_000 {
@@ -54,7 +55,7 @@ fn agy_bounds_large_text_and_counts_omitted_bytes() {
 fn agy_keeps_utf8_and_prefers_nearby_newlines() {
     let cap = AgyVendor::new(PathBuf::new(), "hook").max_tool_result_bytes();
     let res = result("🦊".repeat(5_000));
-    let (reply, _) = mcp_tool_result(&res, cap);
+    let (reply, _, _) = mcp_tool_result(&res, cap, true);
     let shown = reply["content"][0]["text"].as_str().unwrap();
     assert!(shown.len() <= 9_000);
     let mut lines = shown.lines();
@@ -67,7 +68,7 @@ fn agy_keeps_utf8_and_prefers_nearby_newlines() {
     let head = format!("start\n{}", "🦊".repeat(1_100));
     let tail = format!("{}\nend", "🐈".repeat(1_100));
     let res = result(format!("{head}\n{}\n{tail}", "x".repeat(10_000)));
-    let (reply, _) = mcp_tool_result(&res, cap);
+    let (reply, _, _) = mcp_tool_result(&res, cap, true);
     let shown = reply["content"][0]["text"].as_str().unwrap();
     assert!(shown.len() <= 9_000);
     let notice = shown
@@ -86,7 +87,7 @@ fn agy_caps_fallback_summary_without_changing_error_flag() {
     let mut res = result(String::new());
     res.ok = false;
     res.summary = "message".repeat(2_000);
-    let (reply, _) = mcp_tool_result(&res, cap);
+    let (reply, _, _) = mcp_tool_result(&res, cap, true);
     assert_eq!(reply["isError"], true);
     let shown = reply["content"][0]["text"].as_str().unwrap();
     assert!(shown.len() <= 9_000 && shown.starts_with("message"));
@@ -100,7 +101,7 @@ fn vibe_and_claude_keep_large_results_unchanged() {
         ClaudeVendor::new(PathBuf::new()).max_tool_result_bytes(),
     ] {
         assert_eq!(cap, None);
-        let (reply, _) = mcp_tool_result(&res, cap);
+        let (reply, _, _) = mcp_tool_result(&res, cap, true);
         assert_eq!(reply["content"][0]["text"], res.output);
         assert_eq!(reply["isError"], false);
     }

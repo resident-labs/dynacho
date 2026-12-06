@@ -259,8 +259,8 @@ fn empty_output(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
-        Value::Array(items) => items.is_empty(),
-        Value::Object(fields) => fields.is_empty(),
+        Value::Array(items) => items.is_empty() || items.iter().all(is_vendor_image_value),
+        Value::Object(fields) => fields.is_empty() || is_vendor_image_object(fields),
         _ => false,
     }
 }
@@ -276,10 +276,17 @@ fn sandbox_tool_name(name: &str) -> Option<&str> {
 fn build_tool_result_payload(
     call_id: &str,
     ok: bool,
-    result: Value,
+    mut result: Value,
     name: Option<String>,
     telemetry: Option<ToolCallTelemetry>,
 ) -> Value {
+    if let Some(info) = telemetry.as_ref()
+        && !info.images.is_empty()
+        && let Ok(encoded_images) = serde_json::to_value(&info.images)
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.insert("images".to_owned(), encoded_images);
+    }
     let mut payload = json!({
         "call_id": call_id,
         "ok": ok,
@@ -315,25 +322,57 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
         Value::Object(mut map) if map.contains_key("output") || map.contains_key("summary") => {
             map.remove("backend_used");
             map.remove("run_id");
+            map.remove("images");
             map.entry("ok".to_owned()).or_insert(Value::Bool(ok));
             Value::Object(map)
         }
+        Value::Object(ref map) if is_vendor_image_object(map) => {
+            json!({ "ok": ok, "output": "" })
+        }
         Value::String(text) => json!({ "ok": ok, "output": text }),
         Value::Null => json!({ "ok": ok, "output": "" }),
-        Value::Array(items) => {
-            let texts: Vec<&str> = items
-                .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
-                .collect();
-            let output = if texts.is_empty() {
-                Value::Array(items).to_string()
-            } else {
-                texts.join("\n")
-            };
-            json!({ "ok": ok, "output": output })
-        }
+        Value::Array(items) => normalize_array_result(ok, items),
         other => json!({ "ok": ok, "output": other.to_string() }),
     }
+}
+
+fn normalize_array_result(ok: bool, items: Vec<Value>) -> Value {
+    let mut texts = Vec::new();
+    let mut non_image = Vec::new();
+    let mut saw_image = false;
+    for item in items {
+        if is_vendor_image_value(&item) {
+            saw_image = true;
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(Value::as_str) {
+            texts.push(text.to_owned());
+        }
+        non_image.push(item);
+    }
+    let output = if !texts.is_empty() {
+        texts.join("\n")
+    } else if saw_image || non_image.is_empty() {
+        String::new()
+    } else {
+        Value::Array(non_image).to_string()
+    };
+    json!({ "ok": ok, "output": output })
+}
+
+fn is_vendor_image_value(value: &Value) -> bool {
+    value.as_object().is_some_and(is_vendor_image_object)
+}
+
+fn is_vendor_image_object(map: &serde_json::Map<String, Value>) -> bool {
+    let kind = map.get("type").and_then(Value::as_str).unwrap_or_default();
+    if matches!(kind, "image" | "image_url" | "input_image") {
+        return true;
+    }
+    if map.contains_key("image_url") || map.contains_key("data_base64") {
+        return true;
+    }
+    map.contains_key("data") && (map.contains_key("mimeType") || map.contains_key("mime_type"))
 }
 
 fn extract_text(body: &Value) -> &str {

@@ -7,13 +7,14 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use dyna_session_contracts::{TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
-use nacho_contracts::llm::ToolDef;
+use nacho_contracts::llm::{ImageAttachment, ToolDef};
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
+mod images;
 mod registry;
 pub(crate) use registry::{McpRegistry, PendingMcp, SessionMcpAuth};
 
@@ -396,17 +397,25 @@ fn cli_result(
     (mcp_started_at_ms, started): (u64, Instant),
 ) -> Value {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
-    if let Some(pending) = pending {
-        let _ = pending.set(ToolCallTelemetry {
-            ok: res.ok,
-            output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
-            backend_used: res.backend_used,
-            run_id: res.run_id,
-            duration_ms,
-            mcp_started_at_ms,
-            mcp_finished_at_ms: unix_ms(),
-        });
+    let (reply, text, validated_images) = mcp_tool_result(
+        &res,
+        auth.vendor.max_tool_result_bytes(),
+        auth.vendor.supports_mcp_tool_images(),
+    );
+    if let (Some(telemetry), Some(pending)) = (auth.telemetry.as_ref(), pending) {
+        telemetry.complete(
+            &pending,
+            ToolCallTelemetry {
+                ok: res.ok,
+                output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
+                backend_used: res.backend_used,
+                run_id: res.run_id,
+                images: validated_images,
+                duration_ms,
+                mcp_started_at_ms,
+                mcp_finished_at_ms: unix_ms(),
+            },
+        );
     }
     reply
 }
@@ -426,7 +435,11 @@ fn mcp_tool_json(def: ToolDef) -> Value {
     })
 }
 
-fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow<'_, str>) {
+fn mcp_tool_result(
+    res: &InvokeToolRes,
+    max_bytes: Option<usize>,
+    supports_vision: bool,
+) -> (Value, Cow<'_, str>, Vec<ImageAttachment>) {
     let text = if res.output.is_empty() {
         res.summary.as_str()
     } else {
@@ -436,11 +449,38 @@ fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow
         Some(limit) if text.len() > limit => Cow::Owned(shorten_tool_result(text, limit)),
         _ => Cow::Borrowed(text),
     };
+    let validated = images::validate_mcp_images(&res.images);
+    let mut content = Vec::with_capacity(1 + if supports_vision { validated.len() } else { 0 });
+    if validated.is_empty() || supports_vision {
+        content.push(json!({ "type": "text", "text": text }));
+        for img in &validated {
+            content.push(json!({
+                "type": "image",
+                "data": img.data_base64,
+                "mimeType": img.mime_type,
+            }));
+        }
+    } else {
+        let note = if validated.len() == 1 {
+            "[1 tool image omitted: CLI does not support vision]".to_owned()
+        } else {
+            format!(
+                "[{} tool images omitted: CLI does not support vision]",
+                validated.len()
+            )
+        };
+        let cli_text = if text.trim().is_empty() {
+            note
+        } else {
+            format!("{text}\n{note}")
+        };
+        content.push(json!({ "type": "text", "text": cli_text }));
+    }
     let reply = json!({
-        "content": [{ "type": "text", "text": text }],
+        "content": content,
         "isError": !res.ok,
     });
-    (reply, text)
+    (reply, text, validated)
 }
 
 fn shorten_tool_result(text: &str, limit: usize) -> String {

@@ -646,3 +646,56 @@ fn debug_impls_redact_id_token_and_omit_response_body() {
     assert!(!resp_dbg.contains("super-secret-token-in-body"));
     assert!(resp_dbg.contains("body_len: 26"));
 }
+
+#[test]
+fn codex_request_emits_tool_result_images_as_input_image_parts() {
+    use crate::vendor::codex_request::build_codex_request_body;
+    use nacho_contracts::llm::{ChatMessage, CompleteReq, ImageAttachment, ModelConfig, ToolCall};
+
+    const PNG_1X1_B64: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let img = ImageAttachment {
+        id: "img_1".to_owned(),
+        name: "shot.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        size_bytes: 68,
+        data_base64: PNG_1X1_B64.to_owned(),
+    };
+    let msg = |role: &str, content: &str, images, tool_calls, tool_call_id| ChatMessage {
+        role: role.to_owned(),
+        content: content.to_owned(),
+        images,
+        tool_calls,
+        tool_call_id,
+    };
+    let req = CompleteReq {
+        config: ModelConfig {
+            provider: "codex".to_owned(),
+            model: "gpt-5.2-codex".to_owned(),
+            base_url: None,
+            api_key: None,
+            max_tokens: None,
+            reasoning_effort: None,
+            account_id: None,
+        },
+        messages: vec![
+            msg("assistant", "", vec![], vec![ToolCall { id: "call_img".to_owned(), name: "code_exec".to_owned(), arguments: r#"{"code":"snap()"}"#.to_owned() }], None),
+            msg("tool", r#"{"ok":true,"summary":"captured"}"#, vec![img], vec![], Some("call_img".to_owned())),
+            msg("tool", "plain text", vec![], vec![], Some("call_plain".to_owned())),
+        ],
+        tools: Vec::new(),
+        stream_session_id: None,
+        headers: Default::default(),
+    };
+    let body = build_codex_request_body(&req);
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[1]["type"], "function_call_output");
+    assert_eq!(input[1]["call_id"], "call_img");
+    let parts = input[1]["output"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "input_text");
+    assert_eq!(parts[0]["text"], r#"{"ok":true,"summary":"captured"}"#);
+    assert_eq!(parts[1]["type"], "input_image");
+    assert_eq!(parts[1]["image_url"], format!("data:image/png;base64,{PNG_1X1_B64}"));
+    assert_eq!(input[2]["output"], "plain text");
+}

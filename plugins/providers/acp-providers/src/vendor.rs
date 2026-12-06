@@ -141,6 +141,10 @@ pub trait AcpVendor: Send + Sync {
         None
     }
 
+    fn supports_mcp_tool_images(&self) -> bool {
+        false
+    }
+
     fn pending_signin(&self) -> Option<PendingSignIn> {
         None
     }

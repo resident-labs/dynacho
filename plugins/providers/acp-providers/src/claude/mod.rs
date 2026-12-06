@@ -181,6 +181,10 @@ impl AcpVendor for ClaudeVendor {
         args
     }
 
+    fn supports_mcp_tool_images(&self) -> bool {
+        true
+    }
+
     fn pending_signin(&self) -> Option<PendingSignIn> {
         self.installer.pending().or_else(|| self.login.pending())
     }

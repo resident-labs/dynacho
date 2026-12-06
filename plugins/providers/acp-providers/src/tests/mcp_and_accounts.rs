@@ -295,6 +295,7 @@ fn recorded_output(output: &str, duration_ms: u64) -> ToolCallTelemetry {
         output: Some(output.to_owned()),
         backend_used: Some("incus".to_owned()),
         run_id: None,
+        images: Vec::new(),
         duration_ms,
         mcp_started_at_ms: 1_000,
         mcp_finished_at_ms: 1_000 + duration_ms,
@@ -534,6 +535,7 @@ impl Host for RunIdHost {
                     backend_used: Some("sandbox".to_owned()),
                     run_id: Some(self.run_id.to_owned()),
                     exit_code: Some(0),
+                    images: Vec::new(),
                 })
                 .unwrap());
             }
@@ -596,6 +598,7 @@ async fn acp_post_mcp_propagates_run_id_strips_vendor_spoof_and_omits_when_absen
         ok: true, duration_ms: 10, mcp_started_at_ms: 1_000, mcp_finished_at_ms: 1_010,
         output: Some("dup".to_owned()), backend_used: Some("sandbox".to_owned()),
         run_id: Some("j_dup".to_owned()),
+        images: Vec::new(),
     }).unwrap();
     project_results(&inner.host, &mut projection, [
         call("c_dup_1", tool, json!({ "code": "dup" })),

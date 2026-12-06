@@ -53,6 +53,7 @@ pub(crate) fn result(
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code,
     }
 }
@@ -533,6 +534,7 @@ async fn background_stream(
         };
         return outcome_to_response(job, &outcome, handle);
     };
+    let discarded_images = handle.discard_images();
     let ready = match handle.outcome() {
         Some(_) => Ok(true),
         None => has_terminal(host, &job.id).await,
@@ -545,7 +547,7 @@ async fn background_stream(
     if woken.is_err() {
         schedule(host, &job.id, crate::manifest::POLL_LOCAL_MS).await;
     }
-    Ok(background_response(job, state, sender))
+    Ok(background_response(job, state, sender, discarded_images))
 }
 
 fn outcome_to_response(
@@ -555,12 +557,15 @@ fn outcome_to_response(
 ) -> Result<InvokeToolRes, HostError> {
     match outcome {
         TerminalOutcome::Persisted(terminal) => terminal_to_response(job, terminal, handle),
-        TerminalOutcome::PersistFailed { message, .. } => Ok(result(
-            false,
-            "error [terminal_persist_failed]".to_owned(),
-            message.clone(),
-            None,
-        )),
+        TerminalOutcome::PersistFailed { message, .. } => {
+            handle.discard_images();
+            Ok(result(
+                false,
+                "error [terminal_persist_failed]".to_owned(),
+                message.clone(),
+                None,
+            ))
+        }
     }
 }
 
@@ -570,12 +575,18 @@ fn terminal_to_response(
     handle: &RunHandle,
 ) -> Result<InvokeToolRes, HostError> {
     if let StreamTerminal::LaunchFailed(err) = terminal {
+        handle.discard_images();
         return Err(err.clone());
     }
     let (raw, truncated) = handle.snapshot_output();
     let mut response = stream_result(job, terminal, &raw, truncated);
     response.backend_used = Some("sandbox".to_owned());
     response.run_id = Some(job.id.clone());
+    if matches!(terminal, StreamTerminal::Exit { code: 0, .. }) {
+        response.images = handle.take_inline_images();
+    } else {
+        handle.discard_images();
+    }
     Ok(response)
 }
 
@@ -734,11 +745,16 @@ async fn background(
     let Some(state) = moved? else {
         return Ok(cancelled_result());
     };
-    Ok(background_response(job, state, sender))
+    Ok(background_response(job, state, sender, 0))
 }
 
-fn background_response(job: &Job, state: JobState, sender: Option<&str>) -> InvokeToolRes {
-    let (summary, status) = if state == JobState::Launching {
+fn background_response(
+    job: &Job,
+    state: JobState,
+    sender: Option<&str>,
+    discarded_images: usize,
+) -> InvokeToolRes {
+    let (summary, mut status) = if state == JobState::Launching {
         let prefix = sender.map_or_else(String::new, |who| format!("{who} sent you a message; "));
         (
             "Launching in the background",
@@ -757,6 +773,14 @@ fn background_response(job: &Job, state: JobState, sender: Option<&str>) -> Invo
             ),
         )
     };
+    if discarded_images > 0 {
+        let note = if discarded_images == 1 {
+            " 1 inline image was discarded on background handoff.".to_owned()
+        } else {
+            format!(" {discarded_images} inline images were discarded on background handoff.")
+        };
+        status.push_str(&note);
+    }
     let mut response = result(
         true,
         summary.to_owned(),
