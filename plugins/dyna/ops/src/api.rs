@@ -257,6 +257,7 @@ fn build_new_operation(
         args_sha256: prep.args_sha256.clone(),
         summary: req.summary.clone(),
         execute_service: req.execute_service.trim().to_owned(),
+        execute_method: req.execute_method.trim().to_owned(),
         card: req.card.clone(),
         decider: None,
         decided_by: if prep.immediate {
@@ -278,7 +279,7 @@ fn build_new_operation(
     }
 }
 
-async fn handle_op_submit<H: Host + ?Sized>(
+pub(crate) async fn handle_op_submit<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     req: OpSubmitReq,
@@ -383,34 +384,7 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
             },
         )
     } else {
-        let exec_req = ExecuteApprovedReq {
-            op_id: running.id.clone(),
-            kind: running.kind.clone(),
-            room_id: running.room_id.clone(),
-            actor: running.actor.clone(),
-            args: running.args.clone(),
-            requested_by: running.requested_by.clone(),
-        };
-        match invoke_execute_approved(host, &running.execute_service, &exec_req).await {
-            Ok(output) => (
-                OpState::Done,
-                OpResult {
-                    ok: true,
-                    summary: "ok".to_owned(),
-                    cause: String::new(),
-                    output,
-                },
-            ),
-            Err(err) => (
-                OpState::Failed,
-                OpResult {
-                    ok: false,
-                    summary: err.message,
-                    cause: err.code,
-                    output: Value::Null,
-                },
-            ),
-        }
+        execute_approved_target(host, &running).await
     };
     let finished =
         transition_op(host, gate, (room_id, op_id), (final_state, Some(result))).await?;
@@ -426,6 +400,50 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     )
     .await;
     Ok(finished)
+}
+
+async fn execute_approved_target<H: Host + ?Sized>(
+    host: &H,
+    running: &Operation,
+) -> (OpState, OpResult) {
+    let outcome = if running.execute_method.is_empty() {
+        let exec_req = ExecuteApprovedReq {
+            op_id: running.id.clone(),
+            kind: running.kind.clone(),
+            room_id: running.room_id.clone(),
+            actor: running.actor.clone(),
+            args: running.args.clone(),
+            requested_by: running.requested_by.clone(),
+        };
+        invoke_execute_approved(host, &running.execute_service, &exec_req).await
+    } else {
+        host.call(
+            &running.execute_service,
+            &running.execute_method,
+            running.args.clone(),
+        )
+        .await
+    };
+    match outcome {
+        Ok(output) => (
+            OpState::Done,
+            OpResult {
+                ok: true,
+                summary: "ok".to_owned(),
+                cause: String::new(),
+                output,
+            },
+        ),
+        Err(err) => (
+            OpState::Failed,
+            OpResult {
+                ok: false,
+                summary: err.message,
+                cause: err.code,
+                output: Value::Null,
+            },
+        ),
+    }
 }
 
 async fn transition_op<H: Host + ?Sized>(

@@ -69,6 +69,7 @@ impl NachoPlugin for DynaOpsPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
         let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
+        let _ = ctx.intercept(nacho_contracts::topics::TOOLS_PRE_INVOKE, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -120,20 +121,30 @@ impl NachoPlugin for DynaOpsPlugin {
         data: Payload,
     ) -> Result<InterceptOutcome, PluginError> {
         let host = WasmHost { ctx };
-        let output = match topic {
+        match topic {
             TOPIC_APPROVAL_CHECK => {
                 let output = block_on(api::on_approval_check(&host, &Gate, request_json(&data)?))
                     .map_err(plugin_error)?;
-                Payload::json(&output)?
+                Ok(InterceptOutcome::Halt(Payload::json(&output)?))
             }
             TOPIC_BOXED_REQUEST_STATUS => {
                 let status = block_on(crate::boxed_request::status(&host, data.parse_json()?))
                     .map_err(plugin_error)?;
-                Payload::json(&status)?
+                Ok(InterceptOutcome::Halt(Payload::json(&status)?))
             }
-            _ => return Ok(InterceptOutcome::Pass(data)),
-        };
-        Ok(InterceptOutcome::Halt(output))
+            nacho_contracts::topics::TOOLS_PRE_INVOKE => {
+                let payload = data.parse_json()?;
+                match block_on(crate::github_gate::on_pre_invoke(&host, &Gate, payload)) {
+                    crate::github_gate::GateOutcome::Pass(passed) => {
+                        Ok(InterceptOutcome::Pass(Payload::json(&passed)?))
+                    }
+                    crate::github_gate::GateOutcome::Halt(halted) => {
+                        Ok(InterceptOutcome::Halt(Payload::json(&halted)?))
+                    }
+                }
+            }
+            _ => Ok(InterceptOutcome::Pass(data)),
+        }
     }
 }
 

@@ -156,7 +156,7 @@ impl FakeHost {
                     .retain(|h| h["id"].as_str() != Some(id.as_str()));
                 Ok(json!({}))
             }
-            (svc, "execute_approved") => {
+            (svc, "execute_approved" | "invoke_tool") => {
                 let guard = self.executor.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.as_ref() {
                     Some(f) => f(svc, input),
@@ -862,6 +862,7 @@ mod authority;
 mod climb;
 mod decide_grant;
 mod decider;
+mod github_gate;
 mod question_climb;
 mod tools;
 mod ui;

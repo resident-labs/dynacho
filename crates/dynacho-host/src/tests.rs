@@ -714,6 +714,7 @@ mod allowed_tools;
 mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
+mod github_ops_gate;
 mod launcher_routes;
 mod marketplace;
 mod office_preview;

@@ -10,6 +10,8 @@ mod boxed_request;
 mod decide;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod domain;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod github_gate;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
