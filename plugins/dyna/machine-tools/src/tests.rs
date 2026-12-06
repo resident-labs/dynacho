@@ -458,8 +458,12 @@ async fn run_refuses_ineligible_before_submitting_op_and_execute_approved_keeps_
     assert_eq!(submitted.len(), 1);
     assert_eq!(submitted[0]["kind"], "machine.exec.mch_1");
     assert_eq!(submitted[0]["class"], "delegated");
+    assert_eq!(submitted[0]["card"]["title"], "Run command on ovh-rise5");
+    assert_eq!(submitted[0]["card"]["body"], "");
+    assert_eq!(submitted[0]["card"]["details"]["target"], "dyna@100.64.0.10:22");
     assert_eq!(submitted[0]["card"]["details"]["command"], "uname -a");
     assert_eq!(submitted[0]["card"]["details"]["cwd"], "/srv/app");
+    assert!(submitted[0]["card"]["details"].get("machine").is_none());
 
     assert_approved_receipt_and_scoped_reads(&kernel, submitted[0]["args"].clone()).await;
 }

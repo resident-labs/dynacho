@@ -288,12 +288,8 @@ async fn submit_exec_op(
 ) -> Result<OpSubmitRes, KernelError> {
     let record = spec.record;
     let target = format!(
-        "{} ({}) · {}@{}:{}",
-        record.slug,
-        record.enrollment_id,
-        record.exec_ssh.user,
-        record.exec_ssh.destination,
-        record.exec_ssh.port,
+        "{}@{}:{}",
+        record.exec_ssh.user, record.exec_ssh.destination, record.exec_ssh.port,
     );
     let args = ApprovedExecArgs {
         enrollment_id: record.enrollment_id.clone(),
@@ -303,21 +299,16 @@ async fn submit_exec_op(
         cwd: spec.cwd.clone(),
         timeout_ms: spec.timeout_ms,
     };
+    let mut details = serde_json::Map::new();
+    details.insert("target".to_owned(), json!(target));
+    if let Some(cwd) = spec.cwd.as_deref() {
+        details.insert("cwd".to_owned(), json!(cwd));
+    }
+    details.insert("command".to_owned(), json!(spec.command));
     let card = json!({
         "title": format!("Run command on {}", record.slug),
-        "body": format!("Execute shell command on {target}"),
-        "details": {
-            "target": target,
-            "machine": {
-                "enrollment_id": record.enrollment_id,
-                "slug": record.slug,
-                "user": record.exec_ssh.user,
-                "destination": record.exec_ssh.destination,
-                "port": record.exec_ssh.port,
-            },
-            "cwd": spec.cwd,
-            "command": spec.command,
-        }
+        "body": "",
+        "details": details,
     });
     let req = json!({
         "kind": format!("machine.exec.{}", record.enrollment_id),

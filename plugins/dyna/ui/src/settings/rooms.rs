@@ -39,7 +39,7 @@ pub(super) async fn section<H: Host + ?Sized>(
 ) -> UiNode {
     let mut children = vec![section_title(
         "Rooms",
-        "Rename a room, manage its repositories, choose whether its sessions need approval, or pause it.",
+        "Rename a room, manage its repositories and machines, choose whether its sessions need approval, or pause it.",
     )];
     match rooms {
         Ok([]) => children.push(nodes::text("No rooms yet.", TextSize::Xs, UiTone::Muted)),
