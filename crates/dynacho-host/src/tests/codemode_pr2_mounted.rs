@@ -11,8 +11,8 @@ use dyna_jobs::{
 use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 use dyna_session_contracts::TOPIC_BOXED_TOOL_EXCLUSIONS;
 use nacho_contracts::llm::ToolDef;
-use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
+use nacho_contracts::{services, topics};
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
@@ -82,6 +82,7 @@ struct PolicyAndToolsPlugin {
     exclusions_by_session: ExclusionsMap,
     policy_override: PolicyReplyOverride,
     pause_gate: Mutex<Option<Arc<PauseGate>>>,
+    pre_invoke_gate: Mutex<Option<Arc<PauseGate>>>,
     tool_pause_gate: Mutex<Option<Arc<PauseGate>>>,
     settles_tx: mpsc::UnboundedSender<Value>,
 }
@@ -101,6 +102,7 @@ impl PluginInstance for PolicyAndToolsPlugin {
             ctx.provide_service(POLICY_TOOLS_SVC)?;
             let _ = ctx.intercept("agent_cli.mcp_servers", 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_EXCLUSIONS, -10)?;
+            let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 0)?;
             let _ = ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
             for name in ["allowed_tool", "exact_secret", "foo_alpha", "foo_beta"] {
                 let req = RegisterToolReq {
@@ -140,6 +142,23 @@ impl PluginInstance for PolicyAndToolsPlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
+            if topic == topics::TOOLS_PRE_INVOKE {
+                let val: Value = data.parse_json()?;
+                if val["tool_name"].as_str() == Some("code_exec") {
+                    let gate = self.pre_invoke_gate.lock().unwrap().take();
+                    if let Some(gate) = gate {
+                        let paused_tx = gate.paused_tx.lock().unwrap().take();
+                        if let Some(tx) = paused_tx {
+                            let _ = tx.send(());
+                        }
+                        let resume_rx = gate.resume_rx.lock().await.take();
+                        if let Some(rx) = resume_rx {
+                            let _ = rx.await;
+                        }
+                    }
+                }
+                return Ok(InterceptOutcome::Pass(data));
+            }
             if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
                 let gate = self.pause_gate.lock().unwrap().take();
                 if let Some(gate) = gate {
@@ -352,6 +371,7 @@ async fn setup_pr2_host(dir: &Path) -> Pr2Fixture {
         exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
         policy_override: Arc::new(Mutex::new(None)),
         pause_gate: Mutex::new(None),
+        pre_invoke_gate: Mutex::new(None),
         tool_pause_gate: Mutex::new(None),
         settles_tx,
     });
@@ -473,10 +493,12 @@ fn latest_mcp_creds(dir: &Path, sid: &str) -> (String, String) {
         .into_iter()
         .rev()
         .find(|f| {
-            f["method"] == "session/new"
-                && f["params"]["mcpServers"][0]["url"]
-                    .as_str()
-                    .is_some_and(|u| u.ends_with(&suffix))
+            matches!(
+                f["method"].as_str(),
+                Some("session/new" | "session/resume" | "session/load")
+            ) && f["params"]["mcpServers"][0]["url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with(&suffix))
         })
         .expect("missing session/new frame");
     let server = &frame["params"]["mcpServers"][0];
@@ -902,6 +924,7 @@ async fn session_adapter_native_only_runs_js_code_exec_without_rooms_or_acp() {
         exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
         policy_override: Arc::new(Mutex::new(None)),
         pause_gate: Mutex::new(None),
+        pre_invoke_gate: Mutex::new(None),
         tool_pause_gate: Mutex::new(None),
         settles_tx,
     });
@@ -940,6 +963,98 @@ async fn session_adapter_native_only_runs_js_code_exec_without_rooms_or_acp() {
     assert_tool_res_ok(&frames, "exact", "ok:exact_secret");
     assert_tool_res_ok(&frames, "prefix", "ok:foo_alpha");
     assert_tool_res_err(&frames, "recursive", "tool_excluded");
+}
+
+async fn mount_working_acp_replacement(
+    host: &DynachoHost,
+    dir: &Path,
+) -> oneshot::Sender<()> {
+    let binary = dir.join("fake-acp");
+    let data_dir = dir.join("agent-cli");
+    let overrides = dyna_acp_providers::VendorBinaryOverrides {
+        agy_binary: Some(binary.clone()),
+        vibe_binary: Some(binary),
+        ..dyna_acp_providers::VendorBinaryOverrides::default()
+    };
+    let vendors = dyna_acp_providers::default_vendors(&data_dir, &overrides);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind_addr = listener.local_addr().unwrap();
+    let plugin = Arc::new(
+        dyna_acp_providers::DynaAgentCliNativePlugin::new(
+            data_dir.clone(),
+            vendors,
+            Arc::new(agent_cli_host::AgentCliHost::new()),
+            Ok(bind_addr),
+        )
+        .with_required_rooms_admission(),
+    );
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let router = Arc::clone(&plugin).sandbox_mcp_router();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+    host.kernel
+        .register_plugin(
+            plugin,
+            Payload::json(&json!({ "data_dir": data_dir })).unwrap(),
+        )
+        .await
+        .unwrap();
+    shutdown_tx
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_remount_delayed_launch_uses_current_policy_b_when_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "remount-policy-room", "acp-ordinary").await;
+    set_policy(&fixture, &sid, &["exact_secret"]);
+    let (_, url_a, auth_a) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "turn A").await;
+
+    let (gate, paused_rx, resume_tx) = PauseGate::new();
+    *fixture.policy.pre_invoke_gate.lock().unwrap() = Some(gate);
+    let old_call = tokio::spawn(async move { post_mcp_code_exec(&url_a, &auth_a).await });
+    tokio::time::timeout(Duration::from_secs(5), paused_rx).await.unwrap().unwrap();
+
+    fixture.host.kernel.unload(dyna_acp_providers::ID).await.unwrap();
+    assert_eq!(job_count(&fixture.host, &sid).await, 0);
+
+    let mcp_shutdown = mount_working_acp_replacement(&fixture.host, dir.path()).await;
+    upsert_account(&fixture.host, "agy-a", "antigravity").await;
+    let unbound = invoke_code_exec_direct(&fixture.host, &sid).await;
+    assert_eq!(unbound.summary, "error [acp_policy_unavailable]");
+    assert_eq!(job_count(&fixture.host, &sid).await, 0);
+
+    set_policy(&fixture, &sid, &["foo_*"]);
+    let (settled_b, url_b, auth_b) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "turn B").await;
+    assert_eq!(settled_b["outcome"], "completed", "{settled_b}");
+
+    let (tool_gate, tool_paused_rx, tool_resume_tx) = PauseGate::new();
+    *fixture.policy.tool_pause_gate.lock().unwrap() = Some(tool_gate);
+    let held_b = tokio::spawn(async move { post_mcp_tool(&url_b, &auth_b, "allowed_tool").await });
+    tokio::time::timeout(Duration::from_secs(5), tool_paused_rx).await.unwrap().unwrap();
+
+    let mut rx_delayed = fixture.transport.enqueue(probe_frames());
+    resume_tx.send(()).unwrap();
+    let delayed_reply = tokio::time::timeout(Duration::from_secs(5), old_call).await.unwrap().unwrap();
+    assert_eq!(delayed_reply["result"]["isError"], false, "{delayed_reply}");
+    let frames = collect_frames(&mut rx_delayed).await;
+    assert_tool_res_ok(&frames, "allowed", "ok:allowed_tool");
+    assert_tool_res_ok(&frames, "exact", "ok:exact_secret");
+    assert_tool_res_err(&frames, "prefix", "tool_excluded");
+    assert_tool_res_err(&frames, "recursive", "tool_excluded");
+
+    tool_resume_tx.send(()).unwrap();
+    let held_reply = tokio::time::timeout(Duration::from_secs(5), held_b).await.unwrap().unwrap();
+    assert_eq!(held_reply["result"]["isError"], false, "{held_reply}");
+    let _ = mcp_shutdown.send(());
+    fixture.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
