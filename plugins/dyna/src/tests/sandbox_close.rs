@@ -22,11 +22,11 @@ impl Host for ComputeCloseHost<'_> {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             match (service, method) {
-                (services::COMPUTE, "clear") if self.compute_missing => Err(HostError::new(
+                (services::RUNTIMES, "unpin_compute") if self.compute_missing => Err(HostError::new(
                     "service_not_found",
-                    "compute registry unavailable",
+                    "runtime registry unavailable",
                 )),
-                (services::COMPUTE, "clear") => {
+                (services::RUNTIMES, "unpin_compute") => {
                     let request: ComputeSessionReq = decode(input)?;
                     assert!(
                         self.host

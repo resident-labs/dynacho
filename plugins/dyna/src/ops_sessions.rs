@@ -324,11 +324,7 @@ async fn release_closed_sandboxes<H: Host + ?Sized>(
 ) {
     let mut failed = Vec::new();
     for id in closed {
-        let cleared = match crate::runtime_route::resolve_session_assignment(host, id).await {
-            Ok(assignment) => clear_bound_sandbox(host, id, &assignment).await,
-            Err(err) => Err(err),
-        };
-        if cleared.is_err() {
+        if clear_bound_sandbox(host, id).await.is_err() {
             failed.push(id.as_str());
         }
     }

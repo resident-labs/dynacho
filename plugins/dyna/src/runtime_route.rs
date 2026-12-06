@@ -6,8 +6,6 @@ use serde_json::Value;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::RUNTIMES_SERVICE;
 
-pub(crate) const LOCAL_LOOP_RUNTIME: &str = "local";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedAssignment {
     pub(crate) runtime_id: String,

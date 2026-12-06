@@ -147,18 +147,35 @@ async fn prepare_input<H: Host + ?Sized>(
     Ok((request, expected))
 }
 
+fn with_expected_runtime<T: serde::Serialize>(
+    req: &T,
+    runtime_id: &str,
+) -> Result<serde_json::Value, HostError> {
+    let mut payload = serde_json::to_value(req)
+        .map_err(|err| HostError::new("encode", err.to_string()))?;
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "expected_runtime_id".to_owned(),
+            serde_json::Value::String(runtime_id.to_owned()),
+        );
+    }
+    Ok(payload)
+}
+
 async fn execute_run_turn<H: Host + ?Sized>(
     host: &H,
     req: &RunTurnReq,
 ) -> Result<TurnRes, HostError> {
-    let _ = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
-    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await
+    let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
+    let payload = with_expected_runtime(req, &assignment.runtime_id)?;
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", &payload).await
 }
 
 pub(crate) async fn execute_resume_turn<H: Host + ?Sized>(
     host: &H,
     req: &ResumeReq,
 ) -> Result<TurnRes, HostError> {
-    let _ = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
-    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", req).await
+    let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
+    let payload = with_expected_runtime(req, &assignment.runtime_id)?;
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", &payload).await
 }

@@ -56,6 +56,10 @@ async fn rooms_never_pre_places_compute_on_local_or_cloudflare_wake() {
     assert!(host.sandbox_ensures.lock().unwrap().is_empty());
     assert!(!host.native_compute_pins.lock().unwrap().contains_key(cf_root_id));
     assert_eq!(host.turn_reqs.lock().unwrap().len(), 2);
+    assert_eq!(
+        *host.turn_expected_runtimes.lock().unwrap(),
+        vec![Some("local".to_owned()), Some("cloudflare".to_owned())]
+    );
 
     host.native_compute_pins
         .lock()
@@ -126,7 +130,7 @@ async fn global_and_room_default_changes_only_affect_new_sessions() {
 }
 
 #[tokio::test]
-async fn cloudflare_close_delegates_to_cf_compute_clear_and_surfaces_failure() {
+async fn close_delegates_to_runtimes_unpin_compute_and_surfaces_failure() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created: CreateRoomRes = decode(
@@ -151,12 +155,16 @@ async fn cloudflare_close_delegates_to_cf_compute_clear_and_surfaces_failure() {
     .await
     .unwrap();
     assert!(host.compute_clears.lock().unwrap().is_empty());
-    assert_eq!(*host.cf_compute_clears.lock().unwrap(), vec![worker_a.session.id.clone()]);
+    assert!(host.cf_compute_clears.lock().unwrap().is_empty());
+    assert_eq!(
+        *host.unpin_compute_calls.lock().unwrap(),
+        vec![worker_a.session.id.clone()]
+    );
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|ev| ev.post.text.contains("could not release their sandboxes")));
 
     let worker_b = start_child(&state, &host, room_id, "worker-b", root_id).await;
-    *host.cf_compute_clear_error.lock().unwrap() = Some("do unreachable".to_owned());
+    *host.unpin_compute_error.lock().unwrap() = Some("do unreachable".to_owned());
     owner_call(
         &state,
         &host,
@@ -166,6 +174,7 @@ async fn cloudflare_close_delegates_to_cf_compute_clear_and_surfaces_failure() {
     .await
     .unwrap();
     assert!(host.compute_clears.lock().unwrap().is_empty());
+    assert!(host.cf_compute_clears.lock().unwrap().is_empty());
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|ev| {
         ev.post.text.contains("could not release their sandboxes")

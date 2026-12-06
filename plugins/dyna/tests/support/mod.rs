@@ -559,6 +559,7 @@ impl PluginInstance for MockRuntimesPlugin {
                     let _ = self.ctx()?.call_service(services::STORAGE, "kv_put", Payload::json(&req)?).await?;
                     Payload::json(&Value::Null)
                 }
+                "unpin_compute" => Payload::json(&Value::Null),
                 "run_turn" | "resume" | "steer" | "cancel_turn" | "turn_status" => {
                     self.ctx()?.call_service(services::LOOP, method, input).await
                 }

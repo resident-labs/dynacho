@@ -261,6 +261,7 @@ impl PluginInstance for RuntimesStub {
                     self.threads.lock().unwrap().insert(sid, rt);
                     Payload::json(&Value::Null)
                 }
+                "unpin_compute" => Payload::json(&Value::Null),
                 other => Err(KernelError::plugin("unknown_method", other)),
             }
         })
