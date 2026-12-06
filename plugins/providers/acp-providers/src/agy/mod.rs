@@ -168,11 +168,6 @@ impl AcpVendor for AgyVendor {
         Some(9_000)
     }
 
-    fn supports_mcp_tool_images_for_model(&self, model: &str) -> bool {
-        let m = model.trim().to_ascii_lowercase();
-        m.starts_with("gemini-") || m.starts_with("claude-")
-    }
-
     fn pending_signin(&self) -> Option<PendingSignIn> {
         self.installer.pending().or_else(|| self.login.pending())
     }

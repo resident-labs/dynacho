@@ -51,7 +51,6 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         direct_tool: direct_tool.map(str::to_owned),
         owner: None,
         telemetry: only_local.then(Arc::default),
-        mcp_tool_images_supported: Arc::default(),
     };
     let pending = state.mcp_registry.begin_launch(session_id, auth)?;
     tracing::debug!(

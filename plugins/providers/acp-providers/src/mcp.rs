@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -397,23 +396,18 @@ fn cli_result(
     (mcp_started_at_ms, started): (u64, Instant),
 ) -> Value {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let supports_vision = auth.mcp_tool_images_supported.load(Ordering::SeqCst);
-    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes(), supports_vision);
+    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
     let output = (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned());
-    if let (Some(telemetry), Some(pending)) = (auth.telemetry.as_ref(), pending) {
-        telemetry.complete(
-            &pending,
-            ToolCallTelemetry {
-                ok: res.ok,
-                output,
-                backend_used: res.backend_used,
-                run_id: res.run_id,
-                images: res.images,
-                duration_ms,
-                mcp_started_at_ms,
-                mcp_finished_at_ms: unix_ms(),
-            },
-        );
+    if let Some(pending) = pending {
+        let _ = pending.set(ToolCallTelemetry {
+            ok: res.ok,
+            output,
+            backend_used: res.backend_used,
+            run_id: res.run_id,
+            duration_ms,
+            mcp_started_at_ms,
+            mcp_finished_at_ms: unix_ms(),
+        });
     }
     reply
 }
@@ -433,11 +427,7 @@ fn mcp_tool_json(def: ToolDef) -> Value {
     })
 }
 
-fn mcp_tool_result(
-    res: &InvokeToolRes,
-    max_bytes: Option<usize>,
-    supports_vision: bool,
-) -> (Value, Cow<'_, str>) {
+fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow<'_, str>) {
     let raw_text = if res.output.is_empty() {
         res.summary.as_str()
     } else {
@@ -447,16 +437,8 @@ fn mcp_tool_result(
         Some(limit) if raw_text.len() > limit => Cow::Owned(shorten_tool_result(raw_text, limit)),
         _ => Cow::Borrowed(raw_text),
     };
-    let mut content = Vec::with_capacity(1 + if supports_vision { res.images.len() } else { 0 });
-    if res.images.is_empty() || supports_vision {
-        content.push(json!({ "type": "text", "text": text }));
-        for img in &res.images {
-            content.push(json!({
-                "type": "image",
-                "data": img.data_base64,
-                "mimeType": img.mime_type,
-            }));
-        }
+    let cli_text = if res.images.is_empty() {
+        text.clone()
     } else {
         let note = if res.images.len() == 1 {
             "[1 tool image omitted: CLI route does not support tool images]".to_owned()
@@ -466,11 +448,10 @@ fn mcp_tool_result(
                 res.images.len()
             )
         };
-        let cli_text = append_omission_within_limit(raw_text, &note, max_bytes);
-        content.push(json!({ "type": "text", "text": cli_text }));
-    }
+        Cow::Owned(append_omission_within_limit(raw_text, &note, max_bytes))
+    };
     let reply = json!({
-        "content": content,
+        "content": [{ "type": "text", "text": cli_text }],
         "isError": !res.ok,
     });
     (reply, text)

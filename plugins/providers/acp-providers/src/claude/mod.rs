@@ -181,11 +181,6 @@ impl AcpVendor for ClaudeVendor {
         args
     }
 
-    fn supports_mcp_tool_images_for_model(&self, model: &str) -> bool {
-        let m = model.trim().to_ascii_lowercase();
-        m.starts_with("claude-") || matches!(m.as_str(), "opus" | "sonnet" | "haiku")
-    }
-
     fn pending_signin(&self) -> Option<PendingSignIn> {
         self.installer.pending().or_else(|| self.login.pending())
     }

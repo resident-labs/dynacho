@@ -513,26 +513,26 @@ async fn step_aside_stream(
 ) -> Result<InvokeToolRes, HostError> {
     match reason {
         WaitEnd::Stopped => {
-            image_guard.discard();
             match tokio::time::timeout(
                 std::time::Duration::from_millis(2_500),
                 handle.wait_outcome(),
             )
             .await
             {
-                Ok(outcome) => {
-                    outcome_to_response(job, &outcome, handle, InlineImageGuard::new(handle))
+                Ok(outcome) => outcome_to_response(job, &outcome, handle, image_guard),
+                Err(_) => {
+                    image_guard.discard();
+                    Ok(result(
+                        false,
+                        "Stop requested".to_owned(),
+                        "Stop requested; waiting for the sandbox to confirm exit.".to_owned(),
+                        None,
+                    ))
                 }
-                Err(_) => Ok(result(
-                    false,
-                    "Stop requested".to_owned(),
-                    "Stop requested; waiting for the sandbox to confirm exit.".to_owned(),
-                    None,
-                )),
             }
         }
         WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-            image_guard.discard();
+            handle.discard_images();
             let _ = request_stop(host, &job.id, true, "timeout").await?;
             let lasted = format_duration(host.now_ms() - job.started_ms);
             match tokio::time::timeout(
@@ -542,13 +542,13 @@ async fn step_aside_stream(
             .await
             {
                 Ok(TerminalOutcome::Persisted(StreamTerminal::Cancelled)) => {
+                    image_guard.discard();
                     let summary = format!("Command stopped by its timeout after {lasted}");
                     Ok(result(false, summary.clone(), summary, None))
                 }
-                Ok(outcome) => {
-                    outcome_to_response(job, &outcome, handle, InlineImageGuard::new(handle))
-                }
+                Ok(outcome) => outcome_to_response(job, &outcome, handle, image_guard),
                 Err(_) => {
+                    image_guard.discard();
                     let summary = format!(
                         "Timeout stop requested after {lasted}; waiting for the sandbox to confirm exit."
                     );

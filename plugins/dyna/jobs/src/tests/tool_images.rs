@@ -305,3 +305,42 @@ async fn cancel_and_dropped_waiter_discard_staged_images_even_on_late_exit_zero(
     ));
     tx2.send(exit_ok()).unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn done_before_handle_notify_preserves_inline_images() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
+    let transport = ChannelTransport::new(ChannelStream { rx, sent_tx });
+    host.set_boxed_transport(Arc::clone(&transport) as Arc<dyn BoxedStreamTransport>);
+    let state = Arc::new(state);
+    let state_run = Arc::clone(&state);
+    let host_run = Arc::clone(&host);
+    let run_task = tokio::spawn(async move {
+        tool((&state_run, &host_run), "s1", "code_exec", json!({ "code": "ok()", "language": "js" })).await
+    });
+
+    tx.send(return_image_frame("1", "image/png", PNG_1X1_B64, "done_race.png")).unwrap();
+    let _ = sent_rx.recv().await.unwrap();
+    let run_id = transport.run_id();
+    let pause = host.pause_next("get_node");
+    tx.send(exit_ok()).unwrap();
+    pause.entered.notified().await;
+
+    let row = crate::store::get_job(host.as_ref(), &run_id).await.unwrap().unwrap();
+    assert_eq!(row.state, crate::store::JobState::Done);
+    let handle = crate::host::Host::boxed_runs(host.as_ref())
+        .get("s1", &run_id)
+        .unwrap();
+    assert!(handle.outcome().is_none(), "handle outcome must still be pending during pause");
+
+    tokio::time::advance(std::time::Duration::from_millis(500)).await;
+    tokio::task::yield_now().await;
+    pause.resume.notify_one();
+
+    let res = run_task.await.unwrap();
+    assert!(res.ok);
+    assert_eq!(res.images.len(), 1, "inline image must survive Done-before-notify race");
+    assert_eq!(res.images[0].data_base64, PNG_1X1_B64);
+    assert_eq!(res.images[0].name, "done_race.png");
+}

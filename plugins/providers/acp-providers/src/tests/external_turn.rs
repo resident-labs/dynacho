@@ -187,7 +187,6 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
                 output: Some("contents".to_owned()),
                 backend_used: Some("incus".to_owned()),
                 run_id: None,
-                images: Vec::new(),
                 duration_ms: 42,
                 mcp_started_at_ms: 1_000,
                 mcp_finished_at_ms: 1_043,
