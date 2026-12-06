@@ -7,7 +7,7 @@ use crate::compute::map_incus_status;
 use crate::host::{Gate, Host, HostError};
 use crate::manifest::NAMESPACE;
 use crate::store;
-use nacho_contracts::runtime::ComputeState;
+use nacho_contracts::compute::ComputeState;
 
 const READY_PREFIX: &str = "ready:";
 

@@ -1,5 +1,5 @@
+use nacho_contracts::compute::{ComputeState, ComputeStatus, PullChangesRes};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{ComputeState, ComputeStatus, PullChangesRes};
 use sandbox_binding::{bound_runtime_id, registered_runtime_service};
 use serde_json::{Value, json};
 

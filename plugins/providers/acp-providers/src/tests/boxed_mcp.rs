@@ -177,7 +177,7 @@ async fn boxed_registry_dispatch_keeps_session_and_typed_results() {
     assert_eq!(
         rig.host.calls_to(TOOLS_SERVICE, "invoke"),
         [json!({
-            "session_id": SID, "host_only": false, "tool_name": "post", "arguments": payload,
+            "session_id": SID, "tool_name": "post", "arguments": payload,
         })]
     );
 
@@ -276,7 +276,7 @@ async fn boxed_call_policy_can_deny_but_cannot_rewrite_the_invocation() {
     assert_eq!(
         rig.host.calls_to(TOOLS_SERVICE, "invoke"),
         [json!({
-            "session_id": SID, "tool_name": "read_file", "host_only": false, "arguments": {"path":"original"},
+            "session_id": SID, "tool_name": "read_file", "arguments": {"path":"original"},
         })]
     );
 }

@@ -79,7 +79,7 @@ async fn assert_boxed_policy(host: &FakeHost, urls: [String; 2]) {
         let allowed = boxed_call(&url, "read_file", arguments.clone()).await;
         assert_eq!(allowed["result"]["ok"], true);
         expected_calls.push(json!({
-            "session_id":SID, "tool_name":"read_file", "host_only":false, "arguments":arguments
+            "session_id":SID, "tool_name":"read_file", "arguments":arguments
         }));
         assert_eq!(host.calls_to(TOOLS_SERVICE, "invoke"), expected_calls);
     }

@@ -359,7 +359,6 @@ async fn mounted_boxed_ancestor_message_races_with_finished_node_and_replies_onc
             session_id: root,
             tool_name: "post".to_owned(),
             arguments: json!({"text": INTERRUPT, "mentions": ["@worker"]}),
-            host_only: false,
         }),
     )
     .await?;

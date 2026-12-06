@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nacho_contracts::runtime::ComputeState;
+use nacho_contracts::compute::ComputeState;
 use serde::{Deserialize, Serialize};
 
 use crate::api::IncusRuntimeConfig;

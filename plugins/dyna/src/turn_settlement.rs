@@ -61,7 +61,9 @@ pub(crate) async fn terminal<H: Host + ?Sized>(
         }
         LoopPhase::Failed { error } => result.error = error,
         LoopPhase::Idle => result.outcome = TurnOutcome::Stopped,
-        LoopPhase::PendingModel | LoopPhase::PendingExec { .. } => return Ok(None),
+        LoopPhase::PendingModel
+        | LoopPhase::PendingExec { .. }
+        | LoopPhase::PendingExternal { .. } => return Ok(None),
     }
     Ok(Some(result))
 }

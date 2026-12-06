@@ -1,14 +1,17 @@
 use nacho_contracts::agent::ClearRes;
+use nacho_contracts::compute::{ComputeState, ComputeStatus, PullChangesRes};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
 use nacho_contracts::runtime::{
-    ComputeState, ComputeStatus, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE,
-    METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, PullChangesRes, RegisterRuntimeReq,
-    RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes,
-    SandboxEnsureReq, SandboxListToolsReq, UnregisterRuntimeReq,
+    RegisterRuntimeReq, RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget,
+    UnregisterRuntimeReq,
 };
 use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
+use sandbox_binding::{
+    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureReq, SandboxListToolsReq,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

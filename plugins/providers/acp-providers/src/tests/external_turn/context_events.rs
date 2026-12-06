@@ -31,15 +31,16 @@ pub(super) fn logged_context(host: &FakeHost) -> Vec<String> {
         .collect()
 }
 
-async fn run_context_turn(state: &AgentCliState, host: &FakeHost, turn_id: u64) -> ExternalTurnRes {
+async fn run_context_turn(
+    state: &AgentCliState,
+    host: &FakeHost,
+    turn_id: u64,
+) -> Result<ExternalTurnRes, HostError> {
     let mut req = external_req(SESSION, "fake-agy", "continue", Some("acct_1"), None);
     req["turn_id"] = json!(turn_id);
-    decode(
-        api::dispatch(state, host, "run_external_turn", req)
-            .await
-            .unwrap(),
-    )
-    .unwrap()
+    api::dispatch(state, host, "run_external_turn", req)
+        .await
+        .map(|val| decode(val).unwrap())
 }
 
 #[tokio::test]
@@ -57,8 +58,8 @@ async fn transient_prompt_failure_is_uncertain_and_does_not_retry() {
         Arc::clone(&log),
     );
 
-    let res = run_context_turn(&state, &host, 1).await;
-    assert_eq!(res.error_code.as_deref(), Some("acp_turn_failed"));
+    let err = run_context_turn(&state, &host, 1).await.unwrap_err();
+    assert_eq!(err.code, "acp_turn_failed");
     let binding: SessionBindingRes = decode(
         api::dispatch(
             &state,
@@ -95,7 +96,7 @@ async fn restored_acp_session_keeps_history_and_logs_only_new_context() {
         first_log,
     );
     set_context(&host, [(DIFF, false)]);
-    assert_eq!(run_context_turn(&first, &host, 1).await.error, None);
+    run_context_turn(&first, &host, 1).await.unwrap();
     first.supervisor.stop_all().await;
     drop(first);
 
@@ -106,7 +107,7 @@ async fn restored_acp_session_keeps_history_and_logs_only_new_context() {
         Arc::clone(&restarted_log),
     );
     set_context(&host, []);
-    assert_eq!(run_context_turn(&restarted, &host, 2).await.error, None);
+    run_context_turn(&restarted, &host, 2).await.unwrap();
     assert_eq!(restarted_log.params_for("session/resume").len(), 1);
     assert_eq!(
         restarted_log.params_for("session/prompt")[0]["prompt"][0]["text"],
@@ -116,6 +117,6 @@ async fn restored_acp_session_keeps_history_and_logs_only_new_context() {
 
     let new_context = "[Dyna context updated]\nChanged live context";
     set_context(&host, [(new_context, false)]);
-    assert_eq!(run_context_turn(&restarted, &host, 3).await.error, None);
+    run_context_turn(&restarted, &host, 3).await.unwrap();
     assert_eq!(logged_context(&host), [DIFF, new_context]);
 }

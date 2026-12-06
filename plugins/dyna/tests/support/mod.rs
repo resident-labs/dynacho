@@ -230,7 +230,7 @@ impl PluginInstance for MockCodeModePlugin {
         Manifest {
             id: "test.codemode".to_owned(),
             version: "0.1.0".to_owned(),
-            provides: vec![services::CODEMODE.to_owned()],
+            provides: vec![services::CODEMODE.to_owned(), services::TOOLS.to_owned()],
             requires: Vec::new(),
         }
     }
@@ -238,6 +238,7 @@ impl PluginInstance for MockCodeModePlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(services::CODEMODE)?;
+            let _ = ctx.provide_service(services::TOOLS)?;
             Ok(())
         })
     }
@@ -252,13 +253,18 @@ impl PluginInstance for MockCodeModePlugin {
         let release = self.release.clone();
         let runs = &self.runs;
         Box::pin(async move {
+            let tool_def = ToolDef {
+                name: "code_exec".to_owned(),
+                description: "mock code exec".to_owned(),
+                parameters: json!({"type": "object"}),
+            };
             match method {
-                "tool_def" => Payload::json(&ToolDef {
-                    name: "code_exec".to_owned(),
-                    description: "mock code exec".to_owned(),
-                    parameters: json!({"type": "object"}),
+                "tool_def" => Payload::json(&tool_def),
+                "list_defs" => Payload::json(&nacho_contracts::tools::ListToolsRes {
+                    tools: vec![tool_def],
                 }),
-                "run" => {
+                "register_tool" | "unregister_plugin" => Payload::json(&Value::Null),
+                "run" | "invoke" => {
                     if let Ok(value) = input.parse_json::<Value>() {
                         runs.lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -270,14 +276,27 @@ impl PluginInstance for MockCodeModePlugin {
                     if let Some(gate) = release {
                         gate.notified().await;
                     }
-                    Payload::json(&CodeModeRunRes {
-                        stdout: "ok".to_owned(),
-                        stderr: String::new(),
-                        exit_code: 0,
-                        files_modified: Vec::new(),
-                        files_deleted: Vec::new(),
-                        backend_used: "mock".to_owned(),
-                    })
+                    if method == "invoke" {
+                        Payload::json(&nacho_contracts::tools::InvokeToolRes {
+                            ok: true,
+                            summary: "ok".to_owned(),
+                            output: "ok".to_owned(),
+                            file_path: None,
+                            additions: 0,
+                            deletions: 0,
+                            backend_used: Some("mock".to_owned()),
+                            exit_code: Some(0),
+                        })
+                    } else {
+                        Payload::json(&CodeModeRunRes {
+                            stdout: "ok".to_owned(),
+                            stderr: String::new(),
+                            exit_code: 0,
+                            files_modified: Vec::new(),
+                            files_deleted: Vec::new(),
+                            backend_used: "mock".to_owned(),
+                        })
+                    }
                 }
                 other => Err(KernelError::plugin("unknown_method", other)),
             }

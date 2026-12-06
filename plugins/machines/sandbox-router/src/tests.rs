@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use nacho_contracts::runtime::{
-    ComputeState, ComputeStatus, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE,
-    METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, RuntimeReadiness, RuntimeTarget,
-    SandboxCapacityRes, SandboxEnsureRes,
-};
+use nacho_contracts::compute::{ComputeState, ComputeStatus};
+use nacho_contracts::runtime::{RuntimeReadiness, RuntimeTarget};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
+use sandbox_binding::{
+    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
+};
 use serde_json::{Value, json};
 
 use crate::api;

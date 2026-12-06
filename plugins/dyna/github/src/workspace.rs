@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use dyna_github_core::valid_repo;
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_INVOKE_TOOL, SandboxInvokeToolReq, SandboxInvokeToolRes,
+use sandbox_binding::{
+    METHOD_SANDBOX_INVOKE_TOOL, SandboxInvokeToolReq, SandboxInvokeToolRes, bound_service,
 };
-use sandbox_binding::bound_service;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -75,7 +74,6 @@ async fn run_prepare_script(
         session_id: session_id.to_owned(),
         tool_name: "run_command".to_owned(),
         arguments: json!({ "command": cmd, "cwd": "/" }),
-        host_only: false,
     };
     let res: SandboxInvokeToolRes = call_json(
         host,

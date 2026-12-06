@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::runtime::{METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxEnsureRes};
 use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use sandbox_binding::{METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxEnsureRes};
 
 use super::*;
 

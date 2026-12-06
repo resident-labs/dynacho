@@ -14,6 +14,7 @@ fn turn_req(session_id: &str, turn_id: u64) -> Value {
         prompt: "go".to_owned(),
         images: Vec::new(),
         system_prompt: None,
+        fresh: false,
         model_config: ModelConfig {
             provider: "fake-agy".to_owned(),
             model: "fake-model".to_owned(),
@@ -65,7 +66,6 @@ async fn a_cancel_during_cold_startup_stops_the_turn_before_any_prompt() {
     );
     let res: ExternalTurnRes = decode(turn_res.unwrap()).unwrap();
     assert_eq!(res.answer, "Stopped.");
-    assert_eq!(res.error, None);
 }
 
 #[tokio::test]
@@ -79,13 +79,12 @@ async fn a_cancel_while_no_prompt_runs_leaves_the_next_turn_running() {
         Arc::clone(&log),
     );
     let sid = "ses_idle";
-    let first: ExternalTurnRes = decode(
+    let _first: ExternalTurnRes = decode(
         api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 1))
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(first.error, None);
     assert!(state.supervisor.get(sid).is_some());
 
     api::dispatch(&state, &host, "cancel_turn", json!({ "session_id": sid }))
@@ -107,7 +106,6 @@ async fn a_cancel_while_no_prompt_runs_leaves_the_next_turn_running() {
         .count();
     assert_eq!(prompts, 2, "the turn after an idle cancel sent no prompt");
     assert_ne!(second.answer, "Stopped.");
-    assert_eq!(second.error, None);
 }
 
 
@@ -195,7 +193,6 @@ async fn a_second_stop_during_the_cancelled_flush_leaves_the_next_turn_running()
         "the turn after a second stop sent no prompt"
     );
     assert_ne!(second.answer, "Stopped.");
-    assert_eq!(second.error, None);
 }
 
 #[tokio::test]
@@ -227,7 +224,6 @@ async fn a_turn_that_errors_after_a_stop_leaves_the_next_turn_running() {
         "the turn after the failed flush sent no prompt"
     );
     assert_ne!(second.answer, "Stopped.");
-    assert_eq!(second.error, None);
 }
 
 #[tokio::test]
@@ -241,13 +237,12 @@ async fn a_cancel_during_a_warm_prepare_leaves_the_client_alive() {
         Arc::clone(&log),
     );
     let sid = "ses_warm_cancel";
-    let first: ExternalTurnRes = decode(
+    let _first: ExternalTurnRes = decode(
         api::dispatch(&state, &host, "run_external_turn", turn_req(sid, 1))
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(first.error, None);
     assert!(
         state.supervisor.get(sid).is_some(),
         "the first turn should leave a warm client"
@@ -271,7 +266,6 @@ async fn a_cancel_during_a_warm_prepare_leaves_the_client_alive() {
     );
     let res: ExternalTurnRes = decode(turn_res.unwrap()).unwrap();
     assert_eq!(res.answer, "Stopped.");
-    assert_eq!(res.error, None);
     assert_eq!(prompt_count(&log), 1, "the cancelled turn sent a prompt");
     assert_the_warm_client_serves_the_next_turn(&state, &host, &log, sid).await;
 }
@@ -288,7 +282,6 @@ async fn assert_the_warm_client_serves_the_next_turn(
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(third.error, None);
     assert_ne!(third.answer, "Stopped.");
     assert_eq!(
         prompt_count(log),

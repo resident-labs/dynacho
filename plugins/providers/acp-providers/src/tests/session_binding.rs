@@ -126,10 +126,9 @@ async fn ambiguous_resume_and_restriction_never_open_a_replacement_or_submit() {
         assert_eq!(
             turn(&state, &host, "a", "small", 4)
                 .await
-                .unwrap()
-                .error_code
-                .as_deref(),
-            Some(expected)
+                .unwrap_err()
+                .code,
+            expected
         );
         assert_eq!(log.params_for("session/resume")[0]["sessionId"], "prior");
         assert!(log.params_for("session/new").is_empty());
@@ -159,8 +158,8 @@ async fn restriction_is_reported_even_if_the_refusal_fact_cannot_be_saved() {
         ..Default::default()
     });
     let state = fake_state(&log);
-    let res = turn(&state, &host, "a", "small", 3).await.unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    let err = turn(&state, &host, "a", "small", 3).await.unwrap_err();
+    assert_eq!(err.code, "account_restricted");
     assert_eq!(
         facts(&state, &host).await.unwrap().last_prompt,
         delivery(3, PromptOutcome::Uncertain)
@@ -185,8 +184,8 @@ async fn cold_model_selection_refusal_never_sends_a_prompt_or_creates_an_owner()
             ..Default::default()
         });
         let state = fake_state(&log);
-        let res = turn(&state, &host, "a", "small", 1).await.unwrap();
-        assert_eq!(res.error_code.as_deref(), Some(expected));
+        let err = turn(&state, &host, "a", "small", 1).await.unwrap_err();
+        assert_eq!(err.code, expected);
         let binding = facts(&state, &host).await.unwrap();
         assert_eq!(binding.owner, prior.map(|native| owner("a", native)));
         assert_eq!(binding.abandoned_native, binding.owner);
@@ -218,10 +217,9 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
     assert_eq!(
         turn(&state, &host, "a", "small", 1)
             .await
-            .unwrap()
-            .error_code
-            .as_deref(),
-        Some("same_native_id_returned")
+            .unwrap_err()
+            .code,
+        "same_native_id_returned"
     );
     let same_id = facts(&state, &host).await.unwrap();
     assert_eq!(
@@ -259,10 +257,9 @@ async fn assert_failed_open_keeps_abandonment(
     assert_eq!(
         turn(&restarted, host, "a", "small", 1)
             .await
-            .unwrap()
-            .error_code
-            .as_deref(),
-        Some("acp_-32000")
+            .unwrap_err()
+            .code,
+        "acp_-32000"
     );
     assert_eq!(
         facts(&restarted, host).await.unwrap().abandoned_native,
@@ -355,11 +352,8 @@ async fn hold_loopback_call(
 
 async fn assert_warm_model_refusal(state: &AgentCliState, host: &FakeHost) {
     assert!(facts(state, host).await.unwrap().in_flight);
-    let refused = turn(state, host, "a", "large", 2).await.unwrap();
-    assert_eq!(
-        refused.error_code.as_deref(),
-        Some("model_switch_unsupported")
-    );
+    let refused = turn(state, host, "a", "large", 2).await.unwrap_err();
+    assert_eq!(refused.code, "model_switch_unsupported");
     let binding = facts(state, host).await.unwrap();
     assert_eq!(binding.owner, Some(owner("a", "acp_1")));
     assert_eq!(binding.abandoned_native, binding.owner);
@@ -419,8 +413,8 @@ async fn only_current_prompt_output_or_terminal_success_proves_acceptance() {
         });
         log.prompt_outcomes.lock().unwrap().push_back(Ok(updates));
         let state = fake_state(&log);
-        let result = turn(&state, &host, "a", "small", 17).await.unwrap();
-        assert_eq!(result.error.is_some(), fails);
+        let result = turn(&state, &host, "a", "small", 17).await;
+        assert_eq!(result.is_err(), fails);
         assert_eq!(
             facts(&state, &host).await.unwrap().last_prompt,
             delivery(17, expected)
@@ -480,8 +474,8 @@ async fn dropped_local_submission_records_a_positive_drop_without_a_second_wire_
         )
         .await
         .unwrap();
-    let dropped = turn(&state, &host, "a", "small", 2).await.unwrap();
-    assert!(dropped.error.is_some());
+    let dropped = turn(&state, &host, "a", "small", 2).await;
+    assert!(dropped.is_err());
     assert_eq!(
         facts(&state, &host).await.unwrap().last_prompt,
         delivery(2, PromptOutcome::PromptDropped)

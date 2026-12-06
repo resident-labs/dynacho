@@ -26,7 +26,7 @@ fn only_room_prompts_omit_the_nacho_project_section() {
         .unwrap();
         let output: SystemPromptPayload =
             decode(block_on(api::on_system_prompt(&host, payload)).unwrap()).unwrap();
-        let rendered = output.render();
+        let rendered = render_prompt(&output);
         assert_eq!(
             rendered
                 .lines()
@@ -41,4 +41,21 @@ fn only_room_prompts_omit_the_nacho_project_section() {
             );
         }
     }
+}
+
+fn render_prompt(payload: &SystemPromptPayload) -> String {
+    let mut sections: Vec<&SystemPromptSection> = payload.sections.iter().collect();
+    sections.sort_by_key(|section| section.priority);
+    let mut parts = Vec::new();
+    let base = payload.base.trim();
+    if !base.is_empty() {
+        parts.push(base);
+    }
+    for section in sections {
+        let text = section.content.trim();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join("\n\n")
 }

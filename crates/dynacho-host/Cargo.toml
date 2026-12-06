@@ -45,11 +45,11 @@ dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["n
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "18b9174965be8976c94b5b8356129648f5b7d11c" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -64,6 +64,7 @@ wreq = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
 p256 = "0.13"
+sandbox-binding = { workspace = true }
 tokio-tungstenite = "0.29"
 tempfile = "3"
 

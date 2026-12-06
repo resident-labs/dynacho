@@ -7,9 +7,9 @@ use dyna_session_contracts::{
     DeliverRes, InterruptPendingRes, JobWait, JobWaitTransition, METHOD_DELIVER, METHOD_GET_NODE,
     METHOD_INTERRUPT_PENDING, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
-use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
+use sandbox_binding::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 

@@ -1,7 +1,7 @@
 use dyna_accounts_contracts::ProviderCapability;
 use dyna_session_contracts::{AcpToolAdmission, AcpToolSelection, TOPIC_ACP_TOOL_ADMISSION};
 use nacho_contracts::agent::ExternalTurnReq;
-use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
+use sandbox_binding::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::RUNTIMES_SERVICE;

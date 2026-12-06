@@ -43,7 +43,7 @@ use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const REPLACED_NACHO_PLUGINS: [&str; 17] = [
+const REPLACED_NACHO_PLUGINS: [&str; 18] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
@@ -61,6 +61,7 @@ const REPLACED_NACHO_PLUGINS: [&str; 17] = [
     "nacho.providers",
     "nacho.plugin-repos",
     "nacho.host.browser-auth",
+    "nacho.compute.local",
 ];
 const STRIPPED_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);

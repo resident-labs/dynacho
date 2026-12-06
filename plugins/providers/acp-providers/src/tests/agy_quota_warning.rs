@@ -29,22 +29,25 @@ async fn standalone_warning_fails_even_when_the_acp_response_has_no_rpc_error() 
 async fn quoting_the_warning_does_not_fail_the_turn() {
     let host = FakeHost::new();
     let answer = format!("The log says: `{WARNING}`");
-    let turn = run_prompt(&host, "end_turn", vec![chunk(&answer)]).await;
+    let turn = run_prompt(&host, "end_turn", vec![chunk(&answer)])
+        .await
+        .unwrap();
     assert_eq!(turn.answer, answer);
-    assert_eq!(turn.error, None);
 }
 
 #[tokio::test]
 async fn cancellation_keeps_ordinary_partial_text_but_not_the_warning() {
     let host = FakeHost::new();
-    let turn = run_prompt(&host, "cancelled", vec![chunk(WARNING)]).await;
+    let turn = run_prompt(&host, "cancelled", vec![chunk(WARNING)])
+        .await
+        .unwrap();
     assert_eq!(turn.answer, "Stopped.");
-    assert_eq!(turn.error, None);
     assert!(host.session_events.lock().unwrap().is_empty());
 
-    let turn = run_prompt(&host, "cancelled", vec![chunk("Still working.")]).await;
+    let turn = run_prompt(&host, "cancelled", vec![chunk("Still working.")])
+        .await
+        .unwrap();
     assert_eq!(turn.answer, "Stopped.");
-    assert_eq!(turn.error, None);
     let events = host.session_events.lock().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["kind"], "assistant_message");
@@ -74,15 +77,16 @@ async fn quota_warning_after_a_tool_keeps_the_tool_events_but_is_not_an_answer()
 async fn an_invalid_countdown_does_not_match_the_warning() {
     let host = FakeHost::new();
     let answer = WARNING.replace("100h54m", "100h54m plus a day");
-    let turn = run_prompt(&host, "end_turn", vec![chunk(&answer)]).await;
+    let turn = run_prompt(&host, "end_turn", vec![chunk(&answer)])
+        .await
+        .unwrap();
     assert_eq!(turn.answer, answer);
-    assert_eq!(turn.error, None);
 }
 
-fn assert_quota_failure(turn: ExternalTurnRes) {
-    assert!(turn.answer.is_empty());
-    assert_eq!(turn.error.as_deref(), Some(REASON));
-    assert_eq!(turn.error_code.as_deref(), Some("rate_limited"));
+fn assert_quota_failure(turn: Result<ExternalTurnRes, HostError>) {
+    let err = turn.unwrap_err();
+    assert_eq!(err.message, REASON);
+    assert_eq!(err.code, "rate_limited");
 }
 
 fn chunk(text: &str) -> Value {
@@ -93,7 +97,7 @@ async fn run_prompt(
     host: &FakeHost,
     stop_reason: &'static str,
     updates: Vec<Value>,
-) -> ExternalTurnRes {
+) -> Result<ExternalTurnRes, HostError> {
     let log = Arc::new(FakeAcpLog {
         prompt_stop_reason: Some(stop_reason),
         ..FakeAcpLog::default()
@@ -107,9 +111,7 @@ async fn run_prompt(
         "model_config": { "provider": "antigravity", "model": "fake-model" },
         "prompt": "hello",
     });
-    let result = api::dispatch(&state, host, "run_external_turn", req)
-        .await
-        .unwrap();
+    let result = api::dispatch(&state, host, "run_external_turn", req).await;
     assert_eq!(log.params_for("session/prompt").len(), 1);
-    decode(result).unwrap()
+    result.map(|val| decode(val).unwrap())
 }

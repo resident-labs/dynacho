@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::runtime::SetThreadSandboxReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::KvPutReq;
 use nacho_contracts::tools::ListToolsRes;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use sandbox_binding::SetThreadSandboxReq;
 use serde_json::{Value, json};
 
 use super::*;

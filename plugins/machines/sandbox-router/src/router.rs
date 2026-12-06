@@ -1,9 +1,10 @@
-use nacho_contracts::runtime::{
-    ComputeSessionReq, ComputeState, ComputeStatus, ListRuntimesRes, METHOD_SANDBOX_CAPACITY,
-    METHOD_SANDBOX_ENSURE, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes, SandboxEnsureReq,
+use nacho_contracts::compute::{ComputeSessionReq, ComputeState, ComputeStatus};
+use nacho_contracts::runtime::{ListRuntimesRes, RuntimeReadiness, RuntimeTarget};
+use nacho_contracts::services;
+use sandbox_binding::{
+    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxCapacityRes, SandboxEnsureReq,
     SandboxEnsureRes,
 };
-use nacho_contracts::services;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_json, encode};

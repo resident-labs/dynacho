@@ -10,14 +10,14 @@ use dyna_accounts_contracts::{ACCOUNTS_SERVICE, REGISTER_PROVIDER, UPSERT_ACCOUN
 use dyna_jobs::manifest::{NAMESPACE, job_key};
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq,
-    SandboxEnsureRes,
-};
 use nacho_contracts::services;
 use nacho_contracts::storage::KvGetRes;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, PluginInstance};
+use sandbox_binding::{
+    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq,
+    SandboxEnsureRes,
+};
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -113,7 +113,6 @@ impl Fixture {
 
     async fn shell(&self, req: InvokeToolReq) -> Result<Payload, KernelError> {
         assert_eq!(req.tool_name, "run_command");
-        assert!(!req.host_only);
         let command = req.arguments["command"]
             .as_str()
             .ok_or_else(|| fixture_error("missing command"))?;

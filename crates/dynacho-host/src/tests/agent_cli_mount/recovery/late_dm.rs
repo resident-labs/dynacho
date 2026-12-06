@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dyna_accounts_contracts::{REGISTER_PROVIDER, REPORT_OUTCOME};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_contracts::runtime::{
+use sandbox_binding::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq, SandboxEnsureRes,
 };
 use tokio::sync::Notify;

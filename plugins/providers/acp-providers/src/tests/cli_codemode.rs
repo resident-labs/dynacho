@@ -435,8 +435,8 @@ async fn abandonment_write_failure_retires_the_bearer_and_prevents_live_reuse() 
     );
     assert_eq!(rpc(&local, "ping", Value::Null).await.0, 401);
     assert_eq!(
-        run(&state, &host, 2).await.unwrap().error_code.as_deref(),
-        Some("conversation_reset_required")
+        run(&state, &host, 2).await.unwrap_err().code,
+        "conversation_reset_required"
     );
     assert_eq!(rpc(&local, "ping", Value::Null).await.0, 401);
     assert_eq!(log.params_for("session/prompt").len(), 1);
@@ -453,7 +453,7 @@ async fn failed_cli_setup_drops_only_its_pending_credential() {
     let mut state = state(&log);
     let _server = start_bridge(&mut state, &host).await;
     selection(&host, Some("code_exec"));
-    assert!(run(&state, &host, 1).await.unwrap().error.is_some());
+    assert!(run(&state, &host, 1).await.is_err());
     let failed = descriptor(&log, 0);
     assert_eq!(rpc(&failed, "ping", Value::Null).await.0, 401);
     assert!(log.params_for("session/prompt").is_empty());

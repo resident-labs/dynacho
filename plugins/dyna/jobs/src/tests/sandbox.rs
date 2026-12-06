@@ -399,7 +399,7 @@ async fn a_sandbox_job_that_exits_during_the_fallback_wait_returns_inline() {
 async fn inline_collect_and_legacy_fallback_use_the_remaining_foreground_budget() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let pause = host.pause_next(nacho_contracts::runtime::METHOD_SANDBOX_ENSURE);
+    let pause = host.pause_next(sandbox_binding::METHOD_SANDBOX_ENSURE);
     let run = tool(
         (&state, &host),
         "s1",

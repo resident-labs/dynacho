@@ -57,6 +57,7 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.session-log",
     "nacho.llm",
     "nacho.codemode",
+    "nacho.compute.registry",
     "nacho.projects",
     "nacho.tools.core",
     "nacho.commands",
@@ -198,6 +199,24 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
     assert!(
         missing.is_empty() && unexpected.is_empty(),
         "missing plugins: {missing:?}, unexpected plugins: {unexpected:?}"
+    );
+    assert!(
+        !active_ids.contains("nacho.compute.local"),
+        "nacho.compute.local must stay unloaded"
+    );
+    let providers: nacho_contracts::compute::ListComputeProvidersRes = host
+        .kernel
+        .call_service(nacho_contracts::services::COMPUTE, "list", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        providers
+            .providers
+            .iter()
+            .all(|provider| provider.id != "local-host"),
+        "local-host compute provider must not be registered: {providers:?}"
     );
 
     host.shutdown().await;

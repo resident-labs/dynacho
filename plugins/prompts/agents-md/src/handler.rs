@@ -110,6 +110,7 @@ async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> O
     }
     let req = GetSessionProjectReq {
         session_id: session_id.to_owned(),
+        explicit_only: false,
     };
     let res: SessionProjectRes =
         call_json(host, services::PROJECTS, "get_session_project", &req)

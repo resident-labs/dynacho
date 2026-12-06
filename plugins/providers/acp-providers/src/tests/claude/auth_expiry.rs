@@ -28,23 +28,15 @@ async fn claude_oauth_expiry_is_reported_only_on_a_failed_result() {
     )
     .unwrap();
     assert_eq!(ordinary.answer, EXPIRED);
-    assert_eq!(ordinary.error_code, None);
 
-    let failed: ExternalTurnRes = decode(
-        api::dispatch(
-            &state,
-            &host,
-            "run_external_turn",
-            claude_turn_input("ses_expired", "sonnet", "try it"),
-        )
-        .await
-        .unwrap(),
+    let failed = api::dispatch(
+        &state,
+        &host,
+        "run_external_turn",
+        claude_turn_input("ses_expired", "sonnet", "try it"),
     )
-    .unwrap();
-    assert_eq!(
-        failed.error_code.as_deref(),
-        Some("auth_expired"),
-        "{failed:?}"
-    );
-    assert!(failed.error.as_deref().unwrap().contains(EXPIRED));
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, "auth_expired", "{failed:?}");
+    assert!(failed.message.contains(EXPIRED));
 }

@@ -6,7 +6,7 @@ use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, DeleteAccountCredentialsReq,
     NativeSessionOwner, REPORT_OUTCOME,
 };
-use nacho_contracts::runtime::{
+use sandbox_binding::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
 };
 use serde_json::{Value, json};
@@ -90,7 +90,6 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let list_calls = host.calls_to(TOOLS_SERVICE, "list_defs");
     assert_eq!(list_calls.len(), 1);
     assert_eq!(list_calls[0]["session_id"], "s_remote");
-    assert_eq!(list_calls[0]["host_only"], false);
 
     let (_, remote_call) = post_mcp(
         &remote_url,
@@ -117,9 +116,7 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let invokes = host.calls_to(TOOLS_SERVICE, "invoke");
     assert_eq!(invokes.len(), 2);
     assert_eq!(invokes[0]["session_id"], "s_remote");
-    assert_eq!(invokes[0]["host_only"], false);
     assert_eq!(invokes[1]["session_id"], "s_local");
-    assert_eq!(invokes[1]["host_only"], false);
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
     assert!(host.calls_to(TOOLS_SERVICE, "get_session_tool_mode").is_empty());
@@ -566,7 +563,6 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let payload = invokes.last().unwrap();
     assert_eq!(payload["session_id"], "s_box");
     assert_eq!(payload["tool_name"], "code_exec");
-    assert_eq!(payload["host_only"], false);
     assert_eq!(payload["arguments"]["language"], "js");
     assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
     assert!(payload["arguments"].get("toolSummary").is_none());
@@ -622,7 +618,6 @@ async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct
     assert_eq!(invokes.len(), 1);
     assert_eq!(invokes[0]["session_id"], "s_managed");
     assert_eq!(invokes[0]["tool_name"], "managed_shell");
-    assert_eq!(invokes[0]["host_only"], false);
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 }
@@ -740,13 +735,10 @@ async fn usage_limit_returns_structured_rate_limited_without_reporting() {
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "rate_limited");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
 }
@@ -761,13 +753,10 @@ async fn restricted_error_returns_account_restricted_without_reporting() {
         .push_back(Err("RESTRICTED_403".to_owned()));
     let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: nacho_contracts::agent::ExternalTurnRes = decode(
-        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
+    let err = api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "account_restricted");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 

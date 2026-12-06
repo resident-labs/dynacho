@@ -7,7 +7,7 @@ use dyna_jobs::manifest::{NAMESPACE, TOPIC_POLL, job_key};
 use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
-use nacho_contracts::runtime::{
+use sandbox_binding::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq,
     SandboxEnsureRes,
 };

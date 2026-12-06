@@ -391,8 +391,6 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
 
 #[tokio::test]
 async fn refused_vibe_agent_selection_never_submits_a_prompt() {
-    use nacho_contracts::agent::ExternalTurnRes;
-
     for (code, expected) in [(-32601, "acp_-32601"), (403, "account_restricted")] {
         let host = FakeHost::new();
         let log = Arc::new(FakeAcpLog {
@@ -401,7 +399,7 @@ async fn refused_vibe_agent_selection_never_submits_a_prompt() {
         });
         let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(PathBuf::from("vibe-acp")));
         let state = test_state("vibe-agent-refused", vec![vendor], Arc::clone(&log));
-        let res: ExternalTurnRes = decode(api::dispatch(
+        let err = api::dispatch(
             &state,
             &host,
             "run_external_turn",
@@ -412,8 +410,10 @@ async fn refused_vibe_agent_selection_never_submits_a_prompt() {
                 "system_prompt": "Required instructions",
                 "model_config": {"provider": "mistral-vibe", "model": "devstral-2", "account_id": "vibe_acct_1"}
             }),
-        ).await.unwrap()).unwrap();
-        assert_eq!(res.error_code.as_deref(), Some(expected));
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, expected);
         let config = log.params_for("session/set_config_option");
         assert_eq!(config.len(), 1);
         assert_eq!(config[0]["configId"], "agent");

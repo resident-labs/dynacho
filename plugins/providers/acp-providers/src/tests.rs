@@ -12,11 +12,11 @@ use dyna_accounts_contracts::{
     UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreModelMessage;
-use nacho_contracts::runtime::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
-};
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
+use sandbox_binding::{
+    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
