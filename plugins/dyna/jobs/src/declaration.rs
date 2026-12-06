@@ -18,7 +18,7 @@ pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclaratio
     let registered = definition();
     if tool.description != registered.description
         || tool.parameters != registered.parameters
-        || !crate::sandbox::is_bound(host, &declaration.session_id)
+        || !crate::sandbox::has_boxed_capabilities(host, &declaration.session_id)
             .await
             .unwrap_or(false)
     {

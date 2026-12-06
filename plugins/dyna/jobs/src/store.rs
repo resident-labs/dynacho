@@ -86,6 +86,13 @@ impl LaunchSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StreamTail {
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Job {
     pub id: String,
     pub session_id: String,
@@ -117,6 +124,8 @@ pub(crate) struct Job {
     pub launch_ms: Option<i64>,
     #[serde(default)]
     pub kind: JobKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_tail: Option<StreamTail>,
 }
 
 impl Job {
@@ -242,9 +251,6 @@ pub(crate) async fn begin_background(
         return Ok(None);
     }
     if !job.wake_on_completion {
-        if job.dir.is_none() {
-            crate::boxed_tools::revoke(host, &job);
-        }
         job.wake_on_completion = true;
         put_job(host, &job).await?;
         crate::activity::append(
@@ -266,6 +272,19 @@ pub(crate) struct End<'a> {
     pub stop_note: Option<StopNote>,
     pub ended_ms: Option<i64>,
     pub error: Option<&'a str>,
+}
+
+pub(crate) async fn persist_stream_tail(
+    host: &dyn Host,
+    id: &str,
+    tail: Option<StreamTail>,
+) -> Result<(), HostError> {
+    let _ = update(host, id, |job| {
+        job.stream_tail = tail;
+        Some(())
+    })
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn finish(

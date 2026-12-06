@@ -76,8 +76,16 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         );
     }
     let raw = if job.kind == crate::store::JobKind::BoxedScript {
-        host.boxed_runs()
-            .tail_output(&job.session_id, &job.id, tail_bytes + 1)
+        match host
+            .boxed_runs()
+            .tail_snapshot(&job.session_id, &job.id, tail_bytes + 1)
+        {
+            Some((bytes, _)) => bytes,
+            None => job
+                .stream_tail
+                .as_ref()
+                .map_or_else(Vec::new, |tail| tail.text.as_bytes().to_vec()),
+        }
     } else {
         match (&job.dir, job.place()) {
             (Some(dir), Some(place)) => shell::tail(host, place, dir, tail_bytes + 1).await,
@@ -117,20 +125,21 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
             "output for historical local jobs cannot be read from the host",
         ));
     }
-    let bytes = if job.kind == crate::store::JobKind::BoxedScript {
-        host.boxed_runs()
-            .read_output(&job.session_id, &job.id, job.read_offset)
+    let (bytes, actual_start, skipped_bytes) = if job.kind == crate::store::JobKind::BoxedScript {
+        read_stream_output(host, &job)?
     } else {
-        match (&job.dir, job.place()) {
+        let bytes = match (&job.dir, job.place()) {
             (Some(dir), Some(place)) => shell::read_from(host, place, dir, job.read_offset).await?,
             _ => Vec::new(),
-        }
+        };
+        (bytes, job.read_offset, 0)
     };
     let (fresh, consumed, has_more) = output_page(&bytes, OUTPUT_PAGE_BYTES, job.state.active());
     let from = job.read_offset;
+    let next_offset = actual_start.saturating_add(consumed);
     let advanced = update(host, &job.id, |row| {
         (row.read_offset == from).then(|| {
-            row.read_offset += consumed;
+            row.read_offset = next_offset;
         })
     })
     .await?;
@@ -143,15 +152,41 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
             "another read of this job ran at the same time; ask again{note}"
         ));
     }
+    let prefix = if skipped_bytes > 0 {
+        format!("[{skipped_bytes} bytes of earlier output were evicted from the retained buffer]\n")
+    } else {
+        String::new()
+    };
     if fresh.is_empty() {
-        return Ok(format!("no new output{note}"));
+        return Ok(format!("{prefix}no new output{note}"));
     }
     let more = if has_more {
         "\n[more output available; call job output again]"
     } else {
         ""
     };
-    Ok(format!("{fresh}{more}{note}"))
+    Ok(format!("{prefix}{fresh}{more}{note}"))
+}
+
+fn read_stream_output(host: &dyn Host, job: &Job) -> Result<(Vec<u8>, usize, usize), HostError> {
+    if let Some(read) = host
+        .boxed_runs()
+        .read_page(&job.session_id, &job.id, job.read_offset)
+    {
+        return Ok((read.bytes, read.actual_start, read.skipped_bytes));
+    }
+    if let Some(tail) = job.stream_tail.as_ref() {
+        let raw = tail.text.as_bytes();
+        let bytes = raw.get(job.read_offset..).unwrap_or(&[]).to_vec();
+        return Ok((bytes, job.read_offset, 0));
+    }
+    if job.dir.is_none() {
+        return Ok((Vec::new(), job.read_offset, 0));
+    }
+    Err(HostError::new(
+        "stream_output_unavailable",
+        "stream output is no longer available after host restart",
+    ))
 }
 
 pub(crate) async fn request_stop(

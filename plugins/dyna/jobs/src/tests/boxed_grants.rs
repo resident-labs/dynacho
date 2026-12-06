@@ -186,10 +186,7 @@ async fn cancelling_a_running_boxed_stream_sends_cancel_frame_and_blocks_new_cal
             method: "tools/call".to_owned(),
             params: json!({ "name": "post", "arguments": { "text": "late" } }),
         });
-        let _ = tx.send(SandboxFrame::Exit {
-            code: 130,
-            output_truncated: false,
-        });
+        let _ = tx.send(SandboxFrame::Cancelled);
     });
     let output = tool(
         (&state, &host),
@@ -211,4 +208,227 @@ async fn cancelling_a_running_boxed_stream_sends_cancel_frame_and_blocks_new_cal
         "no tool callback may be dispatched after cancellation"
     );
     host.assert_zero_legacy_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ancestor_message_during_ensure_detaches_without_dropping_owner() {
+    let (state, host) = rig();
+    let transport = MockStreamTransport::with_frames(vec![
+        SandboxFrame::Stdout {
+            chunk: "finished-after-ensure\n".to_owned(),
+        },
+        SandboxFrame::Exit {
+            code: 0,
+            output_truncated: false,
+        },
+    ]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+    let pause = host.pause_next("ensure");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 'ok';", "description": "ensure detach", "language": "js" }),
+    );
+    let interrupt = async {
+        pause.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (res, ()) = tokio::join!(run, interrupt);
+    assert!(res.ok);
+    assert!(res.output.contains("launching in the background"), "{}", res.output);
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    pause.resume.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.notices().len(), 1);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("finished-after-ensure")
+    );
+    host.assert_zero_legacy_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_settlement_write_failure_retries_from_retained_terminal() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = Arc::new(ChannelTransport {
+        rx: Mutex::new(Some(rx)),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    });
+    host.set_boxed_transport(transport);
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "await work();", "description": "retry settle", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok && res.output.contains("moved to the background"));
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    host.fail_kv_put(Some("transient disk error"));
+    tx.send(SandboxFrame::Stdout {
+        chunk: "settled-on-retry\n".to_owned(),
+    })
+    .unwrap();
+    tx.send(SandboxFrame::Exit {
+        code: 0,
+        output_truncated: false,
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["state"], "running");
+    assert!(!host.timers().is_empty());
+
+    host.fail_kv_put(None);
+    crate::poll::poll(host.as_ref(), &id).await.unwrap();
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.notices().len(), 1);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("settled-on-retry")
+    );
+}
+
+#[tokio::test]
+async fn output_over_256kib_advances_absolute_cursor_without_repeating_pages() {
+    let (state, host) = rig();
+    let evicted = "x".repeat(30_000);
+    let retained_head = "A".repeat(8192);
+    let retained_tail = "B".repeat(256 * 1024 - 8192);
+    let transport = MockStreamTransport::with_frames(vec![
+        SandboxFrame::Stdout {
+            chunk: format!("{evicted}{retained_head}{retained_tail}"),
+        },
+        SandboxFrame::Exit {
+            code: 0,
+            output_truncated: false,
+        },
+    ]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 'big';", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok);
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+
+    let first = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(first.ok);
+    assert!(first.output.contains("30000 bytes of earlier output were evicted"));
+    assert!(first.output.contains(&retained_head));
+
+    let second = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(second.ok);
+    assert!(!second.output.contains("evicted"));
+    assert!(!second.output.contains(&retained_head));
+    assert!(second.output.contains("BBBB"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_before_wake_retry_delivers_persisted_tail() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = Arc::new(ChannelTransport {
+        rx: Mutex::new(Some(rx)),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    });
+    host.set_boxed_transport(transport);
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "await work();", "description": "restart wake", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok);
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    host.fail_notices(1);
+    tx.send(SandboxFrame::Stdout {
+        chunk: "persisted-tail-line\n".to_owned(),
+    })
+    .unwrap();
+    tx.send(SandboxFrame::Exit {
+        code: 0,
+        output_truncated: false,
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.row(&id)["woken"], false);
+
+    crate::host::Host::boxed_runs(host.as_ref()).purge("s1", &id);
+    crate::poll::poll(host.as_ref(), &id).await.unwrap();
+    assert_eq!(host.row(&id)["woken"], true);
+    assert_eq!(host.notices().len(), 1);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("persisted-tail-line")
+    );
+}
+
+#[tokio::test]
+async fn restarted_stream_row_without_persisted_tail_reports_unavailable() {
+    let (state, host) = rig();
+    host.put_row(
+        "loststream",
+        json!({
+            "id": "loststream",
+            "session_id": "s1",
+            "command": "return 1;",
+            "description": "lost stream",
+            "started_ms": 990_000,
+            "state": "lost",
+            "exit_code": null,
+            "dir": "/tmp/dyna-jobs/loststream",
+            "background": true,
+            "woken": true,
+            "timeout_ms": null,
+            "cause": null,
+            "ended_ms": 995_000,
+            "read_offset": 0,
+            "polls": 0,
+            "sandbox_service": "service.fake.box-a",
+            "kind": "boxed_script"
+        }),
+    );
+    let missing = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": "loststream" }),
+    )
+    .await;
+    assert!(!missing.ok);
+    assert_eq!(missing.summary, "error [stream_output_unavailable]");
 }

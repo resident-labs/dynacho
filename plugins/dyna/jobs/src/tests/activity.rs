@@ -35,6 +35,7 @@ fn recovered_foreground_job() -> crate::store::Job {
         error: None,
         launch_ms: None,
         kind: JobKind::Workspace,
+        stream_tail: None,
     }
 }
 

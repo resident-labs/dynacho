@@ -70,6 +70,7 @@ pub(crate) async fn mounted(host: &dyn Host) {
 }
 
 pub(crate) async fn unmounted(host: &dyn Host) {
+    host.boxed_runs().revoke_all();
     let _ = call_void(
         host,
         services::TOOLS,

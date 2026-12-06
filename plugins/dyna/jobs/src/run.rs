@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::sync::Arc;
 
 use dyna_session_contracts::{
     InterruptPendingReq, InterruptPendingRes, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
@@ -8,7 +7,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::boxed_tools::{RunHandle, StreamLaunch, StreamTerminal};
+use crate::boxed_tools::{RunHandle, StreamTerminal};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
@@ -117,6 +116,10 @@ pub(crate) async fn run_job(
     };
     let mut job = new_job(state, session_id, started_ms, (args, spec.kind), &launch_spec);
     insert_job(host, &job).await?;
+    if spec.kind == JobKind::BoxedScript {
+        let handle = crate::boxed_tools::spawn_run(host, &job, launch_spec)?;
+        return wait_foreground_stream(host, &job, &handle).await;
+    }
     let id = job.id.clone();
     let target = WaitTarget {
         id: &id,
@@ -126,7 +129,6 @@ pub(crate) async fn run_job(
     let deadline = foreground_deadline(&job);
     let work = launch(host, &mut job, &launch_spec, false);
     let mut response = match wait_work(host, target, deadline, work).await {
-        Ok(Ok(Launch::Stream(handle))) => wait_foreground_stream(host, &job, &handle).await?,
         Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
         Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
         Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
@@ -171,11 +173,11 @@ fn new_job(
         error: None,
         launch_ms: None,
         kind,
+        stream_tail: None,
     }
 }
 
 pub(crate) enum Launch {
-    Stream(Arc<RunHandle>),
     Running(String),
     Completed(String, Completion),
     Unconfirmed,
@@ -189,7 +191,6 @@ pub(crate) async fn launch(
     spec: &LaunchSpec,
     resumed: bool,
 ) -> Result<Launch, HostError> {
-    let boxed_exclusions = spec.boxed_exclusions(job.kind)?;
     prune_finished(host, &job.session_id).await?;
     if !prepare_sandbox(host, job, resumed).await? {
         return Ok(Launch::TimedOut);
@@ -215,20 +216,6 @@ pub(crate) async fn launch(
     job.launch_ms = Some(claimed_ms);
     stored?;
     let script = spec.script.as_deref().unwrap_or(&job.command);
-    if let Some(exclusions) = boxed_exclusions {
-        let handle = crate::boxed_tools::start_run(
-            host,
-            job,
-            StreamLaunch {
-                service: place.service.to_owned(),
-                generation: job.sandbox_generation.clone(),
-                cwd: place.cwd.map(str::to_owned),
-                script: script.to_owned(),
-                exclusions: exclusions.to_vec(),
-            },
-        )?;
-        return Ok(Launch::Stream(handle));
-    }
     submit_launch(host, job, place, dir, script).await
 }
 
@@ -461,19 +448,75 @@ async fn wait_foreground_stream(
         started_ms: job.started_ms,
     };
     match wait_work(host, target, deadline, handle.wait_terminal()).await {
-        Ok(terminal) => Ok(stream_result(job, &terminal, &handle.snapshot_output())),
+        Ok(terminal) => terminal_to_response(job, &terminal, handle),
         Err(reason) => {
-            if let Some(terminal) = handle.terminal()
-                && matches!(reason, WaitEnd::Stopped)
-            {
-                return Ok(stream_result(job, &terminal, &handle.snapshot_output()));
+            if let Some(terminal) = handle.terminal() {
+                return terminal_to_response(job, &terminal, handle);
             }
-            step_aside(host, job, reason).await
+            step_aside_stream(host, job, handle, reason).await
         }
     }
 }
 
-fn stream_result(job: &Job, terminal: &StreamTerminal, raw: &[u8]) -> InvokeToolRes {
+async fn step_aside_stream(
+    host: &dyn Host,
+    job: &Job,
+    handle: &RunHandle,
+    reason: WaitEnd,
+) -> Result<InvokeToolRes, HostError> {
+    match reason {
+        WaitEnd::Stopped => match handle.terminal() {
+            Some(terminal) => terminal_to_response(job, &terminal, handle),
+            None => Ok(cancelled_result()),
+        },
+        WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
+            if !request_stop(host, &job.id, true, "timeout").await?
+                && let Some(terminal) = handle.terminal()
+            {
+                return terminal_to_response(job, &terminal, handle);
+            }
+            let lasted = format_duration(host.now_ms() - job.started_ms);
+            let summary = format!("Command stopped by its timeout after {lasted}");
+            Ok(result(false, summary.clone(), summary, None))
+        }
+        WaitEnd::Message(sender) => background_stream(host, job, handle, Some(&sender)).await,
+        WaitEnd::Deadline => background_stream(host, job, handle, None).await,
+    }
+}
+
+async fn background_stream(
+    host: &dyn Host,
+    job: &Job,
+    handle: &RunHandle,
+    sender: Option<&str>,
+) -> Result<InvokeToolRes, HostError> {
+    let Some(state) = begin_background(host, &job.id).await? else {
+        let terminal = handle.wait_terminal().await;
+        return terminal_to_response(job, &terminal, handle);
+    };
+    Ok(background_response(job, state, sender))
+}
+
+fn terminal_to_response(
+    job: &Job,
+    terminal: &StreamTerminal,
+    handle: &RunHandle,
+) -> Result<InvokeToolRes, HostError> {
+    if let StreamTerminal::LaunchFailed(err) = terminal {
+        return Err(err.clone());
+    }
+    let (raw, truncated) = handle.snapshot_output();
+    let mut response = stream_result(job, terminal, &raw, truncated);
+    response.backend_used = Some("sandbox".to_owned());
+    Ok(response)
+}
+
+fn stream_result(
+    job: &Job,
+    terminal: &StreamTerminal,
+    raw: &[u8],
+    buffer_truncated: bool,
+) -> InvokeToolRes {
     match terminal {
         StreamTerminal::Exit {
             code,
@@ -486,7 +529,7 @@ fn stream_result(job: &Job, terminal: &StreamTerminal, raw: &[u8]) -> InvokeTool
             result(
                 *code == 0,
                 summary,
-                format_stream_output(raw, *output_truncated),
+                format_stream_output(raw, *output_truncated || buffer_truncated),
                 Some(*code),
             )
         }
@@ -504,6 +547,9 @@ fn stream_result(job: &Job, terminal: &StreamTerminal, raw: &[u8]) -> InvokeTool
                 .to_owned(),
             None,
         ),
+        StreamTerminal::LaunchFailed(err) => {
+            result(false, format!("error [{}]", err.code), err.message.clone(), None)
+        }
     }
 }
 
@@ -620,6 +666,10 @@ async fn background(
     let Some(state) = moved? else {
         return Ok(cancelled_result());
     };
+    Ok(background_response(job, state, sender))
+}
+
+fn background_response(job: &Job, state: JobState, sender: Option<&str>) -> InvokeToolRes {
     let (summary, status) = if state == JobState::Launching {
         let prefix = sender.map_or_else(String::new, |who| format!("{who} sent you a message; "));
         (
@@ -639,10 +689,10 @@ async fn background(
             ),
         )
     };
-    Ok(result(
+    result(
         true,
         summary.to_owned(),
         format!("[job {}] {status}", job.id),
         None,
-    ))
+    )
 }

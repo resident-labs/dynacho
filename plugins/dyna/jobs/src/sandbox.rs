@@ -11,20 +11,6 @@ pub(crate) struct EnsuredSandbox {
 }
 
 #[cfg(feature = "native")]
-pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
-    let caps: SessionCapabilitiesRes = call_json(
-        host,
-        COMPUTE,
-        "capabilities",
-        &SessionComputeReq {
-            session_id: session_id.to_owned(),
-        },
-    )
-    .await?;
-    Ok(caps.capabilities.contains(&ComputeCapability::Shell))
-}
-
-#[cfg(feature = "native")]
 pub(crate) async fn has_boxed_capabilities(
     host: &dyn Host,
     session_id: &str,
