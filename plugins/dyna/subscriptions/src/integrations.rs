@@ -39,7 +39,10 @@ pub(crate) async fn cancel_next_timer<H: Host + ?Sized>(host: &H) {
         .await;
 }
 
-pub(crate) async fn schedule_github_poll_timer<H: Host + ?Sized>(host: &H, delay_ms: u64) {
+pub(crate) async fn try_schedule_github_poll_timer<H: Host + ?Sized>(
+    host: &H,
+    delay_ms: u64,
+) -> Result<(), HostError> {
     let req = ScheduleTimerReq {
         timer_id: Some(GITHUB_POLL_TIMER_ID.to_owned()),
         delay_ms,
@@ -47,9 +50,8 @@ pub(crate) async fn schedule_github_poll_timer<H: Host + ?Sized>(host: &H, delay
         payload: json!({}),
         owner_plugin_id: ID.to_owned(),
     };
-    let _ = host
-        .call(services::TIMER, "schedule", encode(&req).unwrap_or(Value::Null))
-        .await;
+    host.call(services::TIMER, "schedule", encode(&req)?).await?;
+    Ok(())
 }
 
 pub(crate) async fn cancel_github_poll_timer<H: Host + ?Sized>(host: &H) {

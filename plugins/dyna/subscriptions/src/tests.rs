@@ -46,6 +46,8 @@ struct MockHost {
     gh_error: Mutex<Option<String>>,
     repos_error: Mutex<Option<String>>,
     deliver_error: Mutex<Option<String>>,
+    fail_deliver_session: Mutex<Option<String>>,
+    tree_error: Mutex<Option<String>>,
     gh_calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -162,6 +164,9 @@ impl MockHost {
     }
 
     fn list_nodes(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(msg) = self.tree_error.lock().unwrap().clone() {
+            return Err(HostError::new("tree_unavailable", msg));
+        }
         let req: ListNodesReq = decode(input)?;
         let nodes = self
             .nodes
@@ -172,6 +177,42 @@ impl MockHost {
             .cloned()
             .collect();
         encode(&ListNodesRes { nodes })
+    }
+    fn mock_deliver(&self, input: Value) -> Result<Value, HostError> {
+        let req: DeliverReq = decode(input)?;
+        if let Some(msg) = self.deliver_error.lock().unwrap().clone() {
+            return Err(HostError::new("deliver_failed", msg));
+        }
+        if self.fail_deliver_session.lock().unwrap().as_deref() == Some(req.session_id.as_str()) {
+            return Err(HostError::new(
+                "deliver_failed",
+                format!("session {} down", req.session_id),
+            ));
+        }
+        self.notices
+            .lock()
+            .unwrap()
+            .push((String::new(), Some(req.session_id.clone()), req.text.clone()));
+        let woke = req.wake;
+        self.deliveries.lock().unwrap().push(req);
+        encode(&DeliverRes {
+            delivered: true,
+            woke,
+        })
+    }
+
+    fn mock_list_repos(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(msg) = self.repos_error.lock().unwrap().clone() {
+            return Err(HostError::new("rooms_unavailable", msg));
+        }
+        let room_id = input["room_id"].as_str().unwrap_or_default();
+        let map = self.room_repos.lock().unwrap();
+        let repos: Vec<Value> = if room_id.is_empty() {
+            map.values().flatten().cloned().collect()
+        } else {
+            map.get(room_id).cloned().unwrap_or_default()
+        };
+        Ok(json!({ "repos": repos }))
     }
 }
 
@@ -188,21 +229,7 @@ impl Host for MockHost {
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(input),
-            (SESSION_INBOX, METHOD_DELIVER) => decode::<DeliverReq>(input).and_then(|req| {
-                if let Some(msg) = self.deliver_error.lock().unwrap().clone() {
-                    return Err(HostError::new("deliver_failed", msg));
-                }
-                self.notices
-                    .lock()
-                    .unwrap()
-                    .push((String::new(), Some(req.session_id.clone()), req.text.clone()));
-                let woke = req.wake;
-                self.deliveries.lock().unwrap().push(req);
-                encode(&DeliverRes {
-                    delivered: true,
-                    woke,
-                })
-            }),
+            (SESSION_INBOX, METHOD_DELIVER) => self.mock_deliver(input),
             (services::TIMER, "schedule") => decode::<ScheduleTimerReq>(input).map(|req| {
                 let timer_id = req.timer_id.clone().unwrap_or_default();
                 let delay_ms = req.delay_ms;
@@ -227,20 +254,7 @@ impl Host for MockHost {
                     .push((svc.to_owned(), input));
                 Ok(json!({ "ok": true }))
             }
-            (crate::manifest::ROOMS_SERVICE, "list_repos") => {
-                if let Some(msg) = self.repos_error.lock().unwrap().clone() {
-                    Err(HostError::new("rooms_unavailable", msg))
-                } else {
-                    let room_id = input["room_id"].as_str().unwrap_or_default();
-                    let map = self.room_repos.lock().unwrap();
-                    let repos: Vec<Value> = if room_id.is_empty() {
-                        map.values().flatten().cloned().collect()
-                    } else {
-                        map.get(room_id).cloned().unwrap_or_default()
-                    };
-                    Ok(json!({ "repos": repos }))
-                }
-            }
+            (crate::manifest::ROOMS_SERVICE, "list_repos") => self.mock_list_repos(input),
             (services::GITHUB, "list_prs" | "list_issues" | "read_pr") => {
                 self.mock_github(method, input)
             }
@@ -290,16 +304,25 @@ fn setup_room(host: &MockHost) {
     ]);
 }
 
-fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
+fn call_with_gate(
+    host: &MockHost,
+    gate: &Gate,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
     block_on(api::dispatch(
         host,
-        &Gate::default(),
+        gate,
         CallMeta {
             service: SERVICE,
             method,
         },
         input,
     ))
+}
+
+fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
+    call_with_gate(host, &Gate::default(), method, input)
 }
 
 #[test]

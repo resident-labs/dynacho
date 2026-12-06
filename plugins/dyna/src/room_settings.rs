@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError};
-use crate::manifest::TOPIC_ROOM_PAUSED;
+use crate::manifest::{TOPIC_ROOM_PAUSED, TOPIC_ROOM_REPOS_UPDATED};
 use crate::models::{RoomMeta, RoomRepo};
 use crate::ops;
 use crate::redraw;
@@ -261,6 +261,21 @@ async fn merge_legacy_room_repos<H: Host + ?Sized>(
     if changed {
         meta.repos.sort_by(|a, b| a.repo.cmp(&b.repo));
         store::put_kv(host, NS_META, &room_key(room_id), &meta).await?;
+        let verified = store::get_meta(host, room_id).await?.ok_or_else(|| {
+            HostError::new("migration_verify", format!("room {room_id} missing after migration"))
+        })?;
+        for expected in &meta.repos {
+            let ok = verified.repos.iter().any(|actual| {
+                actual.repo.eq_ignore_ascii_case(&expected.repo)
+                    && (!expected.pr_events || actual.pr_events)
+            });
+            if !ok {
+                return Err(HostError::new(
+                    "migration_verify",
+                    format!("repo {} not persisted for room {room_id}", expected.repo),
+                ));
+            }
+        }
     }
     Ok(added)
 }
@@ -287,6 +302,9 @@ pub(crate) async fn register_repo<H: Host + ?Sized>(
     };
     if changed {
         redraw::emit_ui_updated(host, "room_updated").await;
+        let _ = host
+            .emit(TOPIC_ROOM_REPOS_UPDATED, json!({ "room_id": meta.id }))
+            .await;
     }
     Ok(meta)
 }
@@ -340,6 +358,9 @@ pub(crate) async fn set_repo_pr_events<H: Host + ?Sized>(
     };
     if changed {
         redraw::emit_ui_updated(host, "room_updated").await;
+        let _ = host
+            .emit(TOPIC_ROOM_REPOS_UPDATED, json!({ "room_id": meta.id }))
+            .await;
     }
     Ok(meta)
 }
@@ -366,6 +387,9 @@ pub(crate) async fn unregister_repo<H: Host + ?Sized>(
     };
     if changed {
         redraw::emit_ui_updated(host, "room_updated").await;
+        let _ = host
+            .emit(TOPIC_ROOM_REPOS_UPDATED, json!({ "room_id": meta.id }))
+            .await;
     }
     Ok(meta)
 }

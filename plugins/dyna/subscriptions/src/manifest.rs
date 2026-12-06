@@ -12,6 +12,7 @@ pub const TOPIC_TICK: &str = "dyna.subscriptions.tick";
 pub const TOPIC_GITHUB_POLL: &str = "dyna.subscriptions.github_poll";
 pub const TOPIC_FIRED: &str = "dyna.subscription.fired";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub const TOPIC_ROOM_REPOS_UPDATED: &str = "dyna.room.repos_updated";
 
 pub const TIMER_ID: &str = "dyna.subscriptions.next";
 pub const GITHUB_POLL_TIMER_ID: &str = "dyna.subscriptions.github_poll";

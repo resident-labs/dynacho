@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -29,18 +30,31 @@ impl HostError {
 
 #[cfg(feature = "native")]
 #[derive(Default)]
-pub(crate) struct Gate(tokio::sync::Mutex<()>);
+pub(crate) struct Gate {
+    lock: tokio::sync::Mutex<()>,
+    github_due_at: AtomicI64,
+}
 
 #[cfg(feature = "native")]
 impl Gate {
     pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.0.lock().await
+        self.lock.lock().await
+    }
+
+    pub(crate) fn github_poll_due_at(&self) -> i64 {
+        self.github_due_at.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_github_poll_due_at(&self, due_at_ms: i64) {
+        self.github_due_at.store(due_at_ms, Ordering::SeqCst);
     }
 }
 
 #[cfg(not(feature = "native"))]
 #[derive(Default)]
-pub(crate) struct Gate;
+pub(crate) struct Gate {
+    github_due_at: AtomicI64,
+}
 
 #[cfg(not(feature = "native"))]
 pub(crate) struct Held;
@@ -49,6 +63,14 @@ pub(crate) struct Held;
 impl Gate {
     pub(crate) async fn hold(&self) -> Held {
         Held
+    }
+
+    pub(crate) fn github_poll_due_at(&self) -> i64 {
+        self.github_due_at.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_github_poll_due_at(&self, due_at_ms: i64) {
+        self.github_due_at.store(due_at_ms, Ordering::SeqCst);
     }
 }
 

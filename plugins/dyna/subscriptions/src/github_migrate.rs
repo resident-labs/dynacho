@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::repo::valid_repo;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::domain::TreeSnapshot;
-use crate::host::{Gate, Host, HostError};
+use crate::github_observe::{GithubRepoSnapshot, IssueSnapshot, PrSnapshot};
+use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::load_tree;
+use crate::manifest::ROOMS_SERVICE;
 use crate::models::{SubStatus, SubscriptionRecord, SubscriptionScope};
 use crate::store::{self, NS_SUB_INDEX};
 
@@ -20,6 +23,18 @@ struct LegacyItemSummary {
     number: i64,
     #[serde(default)]
     state: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -40,11 +55,29 @@ struct LegacyTrackedIssue {
     room_id: String,
 }
 
+#[derive(Deserialize)]
+struct RoomReposRes {
+    #[serde(default)]
+    repos: Vec<RoomRepoItem>,
+}
+
+#[derive(Deserialize)]
+struct RoomRepoItem {
+    repo: String,
+    room_id: String,
+}
+
 struct LegacyWatch {
     room_id: String,
     session_id: String,
     repo: String,
     number: u64,
+    title: String,
+    url: String,
+    author: String,
+    draft: bool,
+    head: String,
+    labels: Vec<String>,
     is_pr: bool,
 }
 
@@ -69,7 +102,8 @@ pub(crate) async fn migrate_legacy_github_watches<H: Host + ?Sized>(
         .await?;
         return Ok(0);
     }
-    let created = create_watch_subscriptions(host, gate, watches).await?;
+    let (created, seeded_watches) = create_watch_subscriptions(host, gate, watches).await?;
+    seed_migrated_snapshots(host, &seeded_watches).await?;
     store::put_kv_raw(
         host,
         NS_SUB_INDEX,
@@ -132,6 +166,12 @@ fn push_legacy_watch(
         session_id,
         repo: summary.repo,
         number,
+        title: summary.title,
+        url: summary.url,
+        author: summary.author,
+        draft: summary.draft,
+        head: summary.head,
+        labels: summary.labels,
         is_pr,
     });
 }
@@ -140,15 +180,16 @@ async fn create_watch_subscriptions<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     watches: Vec<LegacyWatch>,
-) -> Result<usize, HostError> {
+) -> Result<(usize, Vec<LegacyWatch>), HostError> {
     let mut trees: BTreeMap<String, TreeSnapshot> = BTreeMap::new();
     let existing = store::list_subs(host).await?;
-    let mut created = 0usize;
+    let mut created_ids = Vec::new();
+    let mut active_watches = Vec::new();
     let now = host.now_ms();
     let _hold = gate.hold().await;
     let mut counter = store::get_counter(host).await?;
     for watch in watches {
-        if !session_exists(host, &mut trees, &watch.room_id, &watch.session_id).await {
+        if !session_exists(host, &mut trees, &watch.room_id, &watch.session_id).await? {
             continue;
         }
         let on = legacy_on(watch.is_pr);
@@ -156,18 +197,121 @@ async fn create_watch_subscriptions<H: Host + ?Sized>(
             format!("repo={}", watch.repo),
             format!("number={}", watch.number),
         ];
-        if existing.iter().any(|s| matches_existing(s, &watch, &on, &clauses)) {
-            continue;
+        if !existing.iter().any(|s| matches_existing(s, &watch, &on, &clauses)) {
+            let id = next_sub_id(host, &mut counter).await?;
+            let record = build_migrated_sub(id.clone(), &watch, on, clauses, now);
+            store::put_sub(host, &record).await?;
+            created_ids.push(id);
         }
-        let id = next_sub_id(host, &mut counter).await?;
-        let record = build_migrated_sub(id, &watch, on, clauses, now);
-        store::put_sub(host, &record).await?;
-        created += 1;
+        active_watches.push(watch);
     }
-    if created > 0 {
+    if !created_ids.is_empty() {
         store::put_counter(host, &counter).await?;
+        for id in &created_ids {
+            if store::get_sub(host, id).await?.is_none() {
+                return Err(HostError::new(
+                    "migration_verify",
+                    format!("migrated subscription {id} missing on read-back"),
+                ));
+            }
+        }
     }
-    Ok(created)
+    Ok((created_ids.len(), active_watches))
+}
+
+async fn seed_migrated_snapshots<H: Host + ?Sized>(
+    host: &H,
+    watches: &[LegacyWatch],
+) -> Result<(), HostError> {
+    if watches.is_empty() {
+        return Ok(());
+    }
+    let allowed = load_authorized_room_repos(host).await?;
+    let Some(allowed) = allowed else {
+        return Ok(());
+    };
+    let mut by_repo: BTreeMap<String, Vec<&LegacyWatch>> = BTreeMap::new();
+    for w in watches {
+        let canon = w.repo.to_ascii_lowercase();
+        if allowed.contains(&(w.room_id.clone(), canon.clone())) {
+            by_repo.entry(canon).or_default().push(w);
+        }
+    }
+    for (canon, group) in by_repo {
+        let mut snap = store::get_github_snap(host, &canon)
+            .await?
+            .unwrap_or_default();
+        let changed = merge_watches_into_snap(&mut snap, &group);
+        if changed {
+            store::put_github_snap(host, &canon, &snap).await?;
+            if store::get_github_snap(host, &canon).await?.is_none() {
+                return Err(HostError::new(
+                    "migration_verify",
+                    format!("migrated snapshot for {canon} missing on read-back"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn load_authorized_room_repos<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Option<BTreeSet<(String, String)>>, HostError> {
+    let req = json!({ "room_id": "" });
+    match call_json::<_, _, RoomReposRes>(host, ROOMS_SERVICE, "list_repos", &req).await {
+        Ok(res) => Ok(Some(
+            res.repos
+                .into_iter()
+                .map(|r| (r.room_id, r.repo.to_ascii_lowercase()))
+                .collect(),
+        )),
+        Err(err) if err.code == "service_not_found" => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn merge_watches_into_snap(snap: &mut GithubRepoSnapshot, group: &[&LegacyWatch]) -> bool {
+    let mut changed = false;
+    for w in group {
+        if w.is_pr {
+            if !snap.prs.contains_key(&w.number) {
+                snap.prs.insert(
+                    w.number,
+                    PrSnapshot {
+                        number: w.number,
+                        title: w.title.clone(),
+                        state: "open".to_owned(),
+                        draft: w.draft,
+                        merged: false,
+                        html_url: w.url.clone(),
+                        head: w.head.clone(),
+                        head_sha: String::new(),
+                        base: String::new(),
+                        author: w.author.clone(),
+                        labels: w.labels.clone(),
+                        updated_at: String::new(),
+                    },
+                );
+                changed = true;
+            }
+        } else if !snap.issues.contains_key(&w.number) {
+            snap.issues.insert(
+                w.number,
+                IssueSnapshot {
+                    number: w.number,
+                    title: w.title.clone(),
+                    state: "open".to_owned(),
+                    html_url: w.url.clone(),
+                    author: w.author.clone(),
+                    labels: w.labels.clone(),
+                    updated_at: String::new(),
+                },
+            );
+            changed = true;
+        }
+    }
+    changed
 }
 
 async fn session_exists<H: Host + ?Sized>(
@@ -175,16 +319,14 @@ async fn session_exists<H: Host + ?Sized>(
     trees: &mut BTreeMap<String, TreeSnapshot>,
     room_id: &str,
     session_id: &str,
-) -> bool {
+) -> Result<bool, HostError> {
     if !trees.contains_key(room_id) {
-        let Ok(tree) = load_tree(host, room_id).await else {
-            return false;
-        };
+        let tree = load_tree(host, room_id).await?;
         trees.insert(room_id.to_owned(), tree);
     }
-    trees
+    Ok(trees
         .get(room_id)
-        .is_some_and(|tree| tree.is_open(session_id))
+        .is_some_and(|tree| tree.is_open(session_id)))
 }
 
 fn legacy_on(is_pr: bool) -> Vec<String> {

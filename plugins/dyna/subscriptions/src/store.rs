@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::github_poll::GithubRepoSnapshot;
+use crate::github_observe::{GithubRepoSnapshot, ObservedTransition};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
     DigestBuffer, FeedDedupRecord, FeedRateWindow, KeyState, SubIndex, SubscriptionRecord,
@@ -19,11 +19,13 @@ pub(crate) const NS_DIGEST: &str = "dyna_subs_digest";
 pub(crate) const NS_FEED_DEDUP: &str = "dyna_subs_feed_dedup";
 pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
 pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
+pub(crate) const NS_GITHUB_TRANSITIONS: &str = "dyna_subs_github_tx";
+pub(crate) const NS_GITHUB_DELIVERED: &str = "dyna_subs_github_del";
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
 pub(crate) const GITHUB_SNAP_PREFIX: &str = "gh_repo:";
-pub(crate) const GITHUB_POLL_DUE_KEY: &str = "github_poll_due_at";
+pub(crate) const GITHUB_TX_PREFIX: &str = "tx:";
 
 pub(crate) fn sub_key(id: &str) -> String {
     format!("{SUB_PREFIX}{id}")
@@ -276,15 +278,59 @@ pub(crate) async fn put_github_snap<H: Host + ?Sized>(
     put_kv(host, NS_GITHUB_SNAP, github_snap_key(canon_repo), snap).await
 }
 
-pub(crate) async fn get_github_poll_due_at<H: Host + ?Sized>(host: &H) -> Result<i64, HostError> {
-    Ok(get_kv(host, NS_SUB_INDEX, GITHUB_POLL_DUE_KEY)
-        .await?
-        .unwrap_or(0))
+pub(crate) fn github_tx_key(tx_id: &str) -> String {
+    format!("{GITHUB_TX_PREFIX}{tx_id}")
 }
 
-pub(crate) async fn put_github_poll_due_at<H: Host + ?Sized>(
+pub(crate) fn github_del_key(tx_id: &str, dest_key: &str) -> String {
+    format!("del:{tx_id}:{dest_key}")
+}
+
+pub(crate) async fn put_github_transition<H: Host + ?Sized>(
     host: &H,
-    due_at_ms: i64,
+    tx: &ObservedTransition,
 ) -> Result<(), HostError> {
-    put_kv(host, NS_SUB_INDEX, GITHUB_POLL_DUE_KEY.to_owned(), &due_at_ms).await
+    put_kv(host, NS_GITHUB_TRANSITIONS, github_tx_key(&tx.id), tx).await
+}
+
+pub(crate) async fn list_github_transitions<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<ObservedTransition>, HostError> {
+    let res = list_kv(host, NS_GITHUB_TRANSITIONS, GITHUB_TX_PREFIX).await?;
+    let mut out = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        match decode(entry.value) {
+            Ok(tx) => out.push(tx),
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable github transition {}: {}", entry.key, err.message),
+            ),
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) async fn delete_github_transition<H: Host + ?Sized>(
+    host: &H,
+    tx_id: &str,
+) -> Result<(), HostError> {
+    delete_kv(host, NS_GITHUB_TRANSITIONS, github_tx_key(tx_id)).await
+}
+
+pub(crate) async fn is_github_delivered<H: Host + ?Sized>(
+    host: &H,
+    tx_id: &str,
+    dest_key: &str,
+) -> Result<bool, HostError> {
+    Ok(get_kv::<_, bool>(host, NS_GITHUB_DELIVERED, &github_del_key(tx_id, dest_key))
+        .await?
+        .unwrap_or(false))
+}
+
+pub(crate) async fn mark_github_delivered<H: Host + ?Sized>(
+    host: &H,
+    tx_id: &str,
+    dest_key: &str,
+) -> Result<(), HostError> {
+    put_kv(host, NS_GITHUB_DELIVERED, github_del_key(tx_id, dest_key), &true).await
 }
