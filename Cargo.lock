@@ -1093,31 +1093,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dyna-github"
-version = "0.1.0"
-dependencies = [
- "dyna-github-core",
- "dyna-session-contracts",
- "getrandom 0.3.4",
- "nacho-contracts",
- "nacho-kernel",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "dyna-github-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "dyna-goals"
 version = "0.1.0"
 dependencies = [
@@ -1408,6 +1383,7 @@ dependencies = [
 name = "dyna-subscriptions"
 version = "0.1.0"
 dependencies = [
+ "dyna-room",
  "dyna-session-adapter",
  "dyna-session-contracts",
  "nacho-contracts",
@@ -1422,8 +1398,8 @@ dependencies = [
 name = "dyna-ui"
 version = "0.1.0"
 dependencies = [
- "dyna-github-core",
  "dyna-marketplace",
+ "dyna-room",
  "dyna-ui-nodes",
  "nacho-contracts",
  "nacho-kernel",
@@ -1484,8 +1460,6 @@ dependencies = [
  "dyna-agents-md",
  "dyna-connect",
  "dyna-context",
- "dyna-github",
- "dyna-github-core",
  "dyna-goals",
  "dyna-jobs",
  "dyna-marketplace",
@@ -1509,6 +1483,7 @@ dependencies = [
  "http-body-util",
  "nacho-contracts",
  "nacho-file-store-local",
+ "nacho-github",
  "nacho-host-local",
  "nacho-kernel",
  "nacho-media-viewer",
