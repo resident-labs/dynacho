@@ -532,7 +532,6 @@ async fn step_aside_stream(
             }
         }
         WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-            handle.discard_images();
             let _ = request_stop(host, &job.id, true, "timeout").await?;
             let lasted = format_duration(host.now_ms() - job.started_ms);
             match tokio::time::timeout(

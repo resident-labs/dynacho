@@ -306,8 +306,11 @@ async fn cancel_and_dropped_waiter_discard_staged_images_even_on_late_exit_zero(
     tx2.send(exit_ok()).unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn done_before_handle_notify_preserves_inline_images() {
+async fn run_done_before_notify_race(
+    args: Value,
+    advance_ms: u64,
+    advance_host_clock: bool,
+) -> nacho_contracts::tools::InvokeToolRes {
     let (state, host) = rig();
     let (tx, rx) = mpsc::unbounded_channel();
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel();
@@ -317,7 +320,7 @@ async fn done_before_handle_notify_preserves_inline_images() {
     let state_run = Arc::clone(&state);
     let host_run = Arc::clone(&host);
     let run_task = tokio::spawn(async move {
-        tool((&state_run, &host_run), "s1", "code_exec", json!({ "code": "ok()", "language": "js" })).await
+        tool((&state_run, &host_run), "s1", "code_exec", args).await
     });
 
     tx.send(return_image_frame("1", "image/png", PNG_1X1_B64, "done_race.png")).unwrap();
@@ -334,13 +337,39 @@ async fn done_before_handle_notify_preserves_inline_images() {
         .unwrap();
     assert!(handle.outcome().is_none(), "handle outcome must still be pending during pause");
 
-    tokio::time::advance(std::time::Duration::from_millis(500)).await;
-    tokio::task::yield_now().await;
+    if advance_host_clock {
+        host.advance(i64::try_from(advance_ms).unwrap());
+    }
+    tokio::time::advance(std::time::Duration::from_millis(advance_ms)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
     pause.resume.notify_one();
 
-    let res = run_task.await.unwrap();
-    assert!(res.ok);
-    assert_eq!(res.images.len(), 1, "inline image must survive Done-before-notify race");
-    assert_eq!(res.images[0].data_base64, PNG_1X1_B64);
-    assert_eq!(res.images[0].name, "done_race.png");
+    run_task.await.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn done_before_handle_notify_preserves_inline_images() {
+    let poll_res = run_done_before_notify_race(
+        json!({ "code": "ok()", "language": "js" }),
+        2_100,
+        false,
+    )
+    .await;
+    assert!(poll_res.ok);
+    assert_eq!(poll_res.images.len(), 1, "inline image must survive WaitEnd::Stopped after Done");
+    assert_eq!(poll_res.images[0].data_base64, PNG_1X1_B64);
+    assert_eq!(poll_res.images[0].name, "done_race.png");
+
+    let timeout_res = run_done_before_notify_race(
+        json!({ "code": "ok()", "language": "js", "timeout_ms": 500 }),
+        600,
+        true,
+    )
+    .await;
+    assert!(timeout_res.ok);
+    assert_eq!(timeout_res.images.len(), 1, "inline image must survive refused timeout stop after Done");
+    assert_eq!(timeout_res.images[0].data_base64, PNG_1X1_B64);
+    assert_eq!(timeout_res.images[0].name, "done_race.png");
 }
