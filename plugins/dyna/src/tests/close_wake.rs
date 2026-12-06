@@ -9,7 +9,7 @@ async fn room_with_a_waiting_worker(state: &RoomsState, host: &FakeHost) -> (Str
             state,
             host,
             "create_room",
-            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+            json!({ "name": "demo", "root_profile": "haiku" }),
         )
         .await
         .unwrap(),

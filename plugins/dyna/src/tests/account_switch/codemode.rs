@@ -126,7 +126,6 @@ async fn failed_api_turn(
             step_budget: None,
             provenance: None,
         },
-        has_box,
     )
     .await;
     assert!(!prepared.deferred_pre_dispatch);

@@ -36,7 +36,6 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     action: WakeAction,
-    has_box: bool,
 ) -> PreparedTurn {
     match action {
         WakeAction::Start {
@@ -57,7 +56,6 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
                     images,
                     attachments,
                     step_budget,
-                    has_box,
                     provenance,
                 },
             )
@@ -107,7 +105,6 @@ struct TurnInput {
     images: Vec<ImageAttachment>,
     attachments: Vec<AttachmentRef>,
     step_budget: Option<u32>,
-    has_box: bool,
     provenance: Option<InitialProvenance>,
 }
 
@@ -118,10 +115,7 @@ async fn prepare_input<H: Host + ?Sized>(
     input: TurnInput,
 ) -> Result<(RunTurnReq, Option<ExpectedInput>), HostError> {
     handoff_log::reconcile(host, session_id).await?;
-    let mut model = profile::turn_model(host, session_id).await?;
-    if let Some(binding) = model.api_binding.as_mut() {
-        binding.codemode_only &= input.has_box;
-    }
+    let model = profile::turn_model(host, session_id).await?;
     let mut request = RunTurnReq {
         session_id: session_id.to_owned(),
         prompt: input.prompt,

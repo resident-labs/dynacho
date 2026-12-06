@@ -86,18 +86,15 @@ async fn run_claimed_turn<H: Host + ?Sized>(
         WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
         WakeAction::Resume { .. } => Vec::new(),
     };
-    let has_box = match crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
+    if let Err(error) = crate::workspace::ensure_workspace_ready(state, host, room_id, session_id)
         .await
     {
-        Ok(has_box) => has_box,
-        Err(error) => {
-            let mut pending = PendingSettlement::failed(error.message);
-            pending.input_recorded = resumed;
-            pending.deferred_pre_dispatch = !resumed;
-            return turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending)
-                .await;
-        }
-    };
+        let mut pending = PendingSettlement::failed(error.message);
+        pending.input_recorded = resumed;
+        pending.deferred_pre_dispatch = !resumed;
+        return turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending)
+            .await;
+    }
     let ids = (room_id, session_id);
     let claim = ClaimCheck {
         ids,
@@ -107,7 +104,7 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
-    let prepared = prepare_turn(host, session_id, action, has_box).await;
+    let prepared = prepare_turn(host, session_id, action).await;
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }

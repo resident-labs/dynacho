@@ -122,7 +122,7 @@ async fn workspace_failure_keeps_a_start_brief_for_the_next_turn() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let (room, root) = (&created.room.id, &created.root_session.id);
-    let sid = start_briefed_child(&state, &host, room, root, Some("incus-a")).await;
+    let sid = start_briefed_child(&state, &host, room, root, None).await;
     *host.sandbox_not_ready.lock().unwrap() = true;
     host.wakes.lock().unwrap().clear();
 
@@ -166,14 +166,14 @@ async fn a_transient_claim_read_error_settles_the_unsent_start_brief() {
             &state,
             &host,
             "create_room",
-            json!({ "name": "claim_read", "root_profile": "test", "runtime": "incus-a" }),
+            json!({ "name": "claim_read", "root_profile": "test" }),
         )
         .await
         .unwrap(),
     )
     .unwrap();
     let (room, root) = (&created.room.id, &created.root_session.id);
-    let sid = start_briefed_child(&state, &host, room, root, Some("incus-a")).await;
+    let sid = start_briefed_child(&state, &host, room, root, None).await;
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let barrier = host.barrier(&format!(
         "topic:{}",
@@ -212,7 +212,7 @@ async fn a_transient_claim_read_error_on_a_resumed_turn_propagates() {
             &state,
             &host,
             "create_room",
-            json!({ "name": "claim_read_resume", "root_profile": "test", "runtime": "incus-a" }),
+            json!({ "name": "claim_read_resume", "root_profile": "test" }),
         )
         .await
         .unwrap(),
@@ -447,7 +447,7 @@ async fn a_positive_checkpoint_from_an_earlier_turn_does_not_consume_a_woken_chi
             &state,
             &host,
             "create_room",
-            json!({"name": "checkpoint", "root_profile": "test", "runtime": "incus-a"}),
+            json!({"name": "checkpoint", "root_profile": "test"}),
         )
         .await
         .unwrap(),
@@ -500,7 +500,7 @@ async fn a_resumed_turn_whose_workspace_fails_keeps_its_input_consumed() {
             &state,
             &host,
             "create_room",
-            json!({"name": "resume", "root_profile": "test", "runtime": "incus-a"}),
+            json!({"name": "resume", "root_profile": "test"}),
         )
         .await
         .unwrap(),

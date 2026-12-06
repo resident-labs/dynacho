@@ -172,7 +172,7 @@ async fn workspace_failure_on_a_parked_turn_pays_its_dm_without_replaying_it() {
             &host,
             "create_room",
             json!({
-                "name":"workspace parked", "root_profile":"test", "runtime":"incus-a"
+                "name":"workspace parked", "root_profile":"test"
             }),
         )
         .await

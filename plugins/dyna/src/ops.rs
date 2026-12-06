@@ -61,9 +61,9 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         _ => generate_id("room")?,
     };
     let root_id = generate_id("ses")?;
+    let room_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
+    runtime_route::bind_session_runtime(host, &root_id, None, room_runtime.as_deref()).await?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
-    runtime_route::bind_session_runtime(host, &res.root_session, res.room.runtime.as_deref())
-        .await?;
     redraw::emit_ui_updated(host, "room_created").await;
     Ok(res)
 }

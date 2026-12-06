@@ -8,6 +8,7 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::TOPIC_WORKSPACE_PREPARE;
+use crate::runtime_route::{LOCAL_LOOP_RUNTIME, effective_loop_runtime};
 use crate::store;
 
 pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
@@ -16,6 +17,9 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<bool, HostError> {
+    if effective_loop_runtime(host, session_id).await? != LOCAL_LOOP_RUNTIME {
+        return Ok(true);
+    }
     let ensure_req = ComputeEnsureReq {
         session_id: session_id.to_owned(),
         min_tier: None,
@@ -31,7 +35,7 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
             }
         })?;
     let provider_id = ensured.provider_id.trim();
-    if provider_id.is_empty() || provider_id.eq_ignore_ascii_case("local") {
+    if provider_id.is_empty() || provider_id.eq_ignore_ascii_case(LOCAL_LOOP_RUNTIME) {
         return Err(HostError::new(
             "compute_unavailable",
             "session requires a remote compute provider",
@@ -76,6 +80,9 @@ pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<(), HostError> {
+    if effective_loop_runtime(host, session_id).await? != LOCAL_LOOP_RUNTIME {
+        return Ok(());
+    }
     let request = ComputeSessionReq {
         session_id: session_id.to_owned(),
     };

@@ -226,7 +226,7 @@ async fn switch_test_room(state: &RoomsState, host: &FakeHost) -> CreateRoomRes 
             state,
             host,
             "create_room",
-            json!({"name":"account switch", "root_profile":"test", "runtime":"incus-a"}),
+            json!({"name":"account switch", "root_profile":"test"}),
         )
         .await
         .unwrap(),

@@ -39,7 +39,7 @@ async fn workspace_prepare_tracks_compute_generation_and_reruns_when_recreated()
             &state,
             &host,
             "create_room",
-            json!({ "name": "demo", "root_profile": "haiku", "runtime": "cf-container" }),
+            json!({ "name": "demo", "root_profile": "haiku" }),
         )
         .await
         .unwrap(),
@@ -74,7 +74,7 @@ async fn workspace_prepare_without_generation_prepares_once_per_provider() {
             &state,
             &host,
             "create_room",
-            json!({ "name": "demo", "root_profile": "haiku", "runtime": "cf-container" }),
+            json!({ "name": "demo", "root_profile": "haiku" }),
         )
         .await
         .unwrap(),
@@ -135,7 +135,7 @@ async fn workspace_prepare_fails_closed_without_compute_and_fails_turn_on_prepar
             &state,
             &host,
             "create_room",
-            json!({ "name": "boxed", "root_profile": "haiku", "runtime": "cf-container" }),
+            json!({ "name": "boxed", "root_profile": "haiku" }),
         )
         .await
         .unwrap(),

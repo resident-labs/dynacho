@@ -77,13 +77,20 @@ pub(crate) async fn start_session_inner<H: Host + ?Sized>(
     let handler = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
+    let sess_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
+    runtime_route::bind_session_runtime(
+        host,
+        &session_id,
+        sess_runtime.as_deref(),
+        initial_meta.runtime.as_deref(),
+    )
+    .await?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
-    let (res, room_runtime, should_wake) =
+    let (res, _, should_wake) =
         commit_start(state, host, &caller.principal, &req, start_ids).await?;
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
-    runtime_route::bind_session_runtime(host, &res.session, room_runtime.as_deref()).await?;
     if should_wake {
         host.spawn_wake(req.room_id, res.session.id.clone());
     }

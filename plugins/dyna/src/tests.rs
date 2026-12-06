@@ -79,7 +79,9 @@ struct FakeHost {
     profile_providers: Mutex<BTreeMap<String, String>>,
     profile_api_bindings: Mutex<BTreeMap<String, ApiProfileBinding>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
+    default_runtime_id: Mutex<Option<String>>,
     session_computes: Mutex<Vec<(String, Option<String>)>>,
+    native_compute_pins: Mutex<BTreeMap<String, String>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -217,10 +219,19 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
-            (services::RUNTIMES, "list") => Ok(Self::list_test_runtimes()),
+            (services::RUNTIMES, "get_thread_runtime") => Ok(self.get_thread_runtime(&input)),
+            (services::RUNTIMES, "list") => Ok(self.list_test_runtimes()),
             (services::COMPUTE, "set_session_compute") => Ok(self.record_session_compute(&input)),
             (services::COMPUTE, "ensure") => self.record_compute_ensure(&input),
-            (services::COMPUTE, "clear") => Ok(Value::Null),
+            (services::COMPUTE, "clear") => {
+                if let Some(sid) = input["session_id"].as_str() {
+                    self.native_compute_pins
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(sid);
+                }
+                Ok(Value::Null)
+            }
             (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
@@ -492,6 +503,28 @@ impl FakeHost {
         Value::Null
     }
 
+    fn effective_runtime_id(&self, sid: &str) -> String {
+        self.thread_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(s, _)| s == sid)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_else(|| {
+                self.default_runtime_id
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or_else(|| "local".to_owned())
+            })
+    }
+
+    fn get_thread_runtime(&self, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        json!({ "session_id": sid, "runtime_id": self.effective_runtime_id(sid) })
+    }
+
     fn record_session_compute(&self, input: &Value) -> Value {
         let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
         let pid = input["provider_id"].as_str().map(str::to_owned);
@@ -515,12 +548,16 @@ impl FakeHost {
             .rev()
             .find(|(s, _)| s == &sid)
             .and_then(|(_, p)| p.clone())
-            .unwrap_or_else(|| "cloudflare".to_owned());
+            .unwrap_or_else(|| "cf-container".to_owned());
         let service = format!("service.compute.{}", provider_id.replace('-', "_"));
         self.sandbox_ensures
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((provider_id.clone(), sid.clone()));
+        self.native_compute_pins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid.clone(), provider_id.clone());
         let generation = self
             .sandbox_instance_id
             .lock()
@@ -536,7 +573,13 @@ impl FakeHost {
         }))
     }
 
-    fn list_test_runtimes() -> Value {
+    fn list_test_runtimes(&self) -> Value {
+        let default_id = self
+            .default_runtime_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| "local".to_owned());
         json!({
             "runtimes": [
                 {
@@ -547,9 +590,18 @@ impl FakeHost {
                     "icon": "laptop",
                     "description": "test",
                     "readiness": "ready"
+                },
+                {
+                    "id": "cloudflare",
+                    "plugin_id": "nacho.runtime.cloudflare",
+                    "service": "service.runtime.cloudflare",
+                    "label": "Cloudflare",
+                    "icon": "cloud",
+                    "description": "test",
+                    "readiness": "ready"
                 }
             ],
-            "default_runtime_id": "local"
+            "default_runtime_id": default_id
         })
     }
 
@@ -705,6 +757,18 @@ impl FakeHost {
 
     fn run_turn(&self, input: Value) -> Result<Value, HostError> {
         let req: RunTurnReq = decode(input)?;
+        if self.effective_runtime_id(&req.session_id) == "cloudflare"
+            && self
+                .native_compute_pins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&req.session_id)
+        {
+            return Err(HostError::new(
+                "incompatible_compute_pin",
+                "cloudflare loop cannot run with a native compute pin",
+            ));
+        }
         self.turn_reqs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
