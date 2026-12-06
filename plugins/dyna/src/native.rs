@@ -262,7 +262,10 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     }
                 }
                 TOPIC_SESSION_CLOSED => {
-                    if let Ok(value) = data.parse_json() {
+                    if let Ok(value) = data.parse_json::<Value>() {
+                        if let Some(sid) = value["session_id"].as_str() {
+                            state.drop_gates_with_prefix(&format!("hydrate:{sid}:"));
+                        }
                         let _ = account_switch::on_session_closed(&host, value).await;
                     }
                 }

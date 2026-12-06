@@ -71,6 +71,13 @@ impl RoomsState {
             .unwrap_or_else(|err| err.into_inner())
             .remove(key);
     }
+
+    pub(crate) fn drop_gates_with_prefix(&self, prefix: &str) {
+        self.gates
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|key, _| !key.starts_with(prefix));
+    }
 }
 
 #[derive(Deserialize)]

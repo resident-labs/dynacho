@@ -1,5 +1,7 @@
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -33,6 +35,13 @@ type BoxedByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, io::Error>> + Sen
 
 pub(crate) struct BoundedArchiveReader {
     inner: StreamReader<BoxedByteStream, Bytes>,
+    exceeded_cap: Arc<AtomicBool>,
+}
+
+impl BoundedArchiveReader {
+    pub(crate) fn exceeded_cap_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.exceeded_cap)
+    }
 }
 
 impl AsyncRead for BoundedArchiveReader {
@@ -50,6 +59,7 @@ struct BoundedStream<S> {
     max_bytes: usize,
     total_bytes: usize,
     done: bool,
+    exceeded_cap: Arc<AtomicBool>,
 }
 
 impl<S> Stream for BoundedStream<S>
@@ -79,6 +89,7 @@ where
                 this.total_bytes = this.total_bytes.saturating_add(chunk.len());
                 if this.total_bytes > this.max_bytes {
                     this.done = true;
+                    this.exceeded_cap.store(true, Ordering::Relaxed);
                     return Poll::Ready(Some(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "GitHub archive exceeds 32 MiB limit",
@@ -94,6 +105,7 @@ pub(crate) async fn open_tarball_stream(
     req: &TarballFetchReq<'_>,
 ) -> Result<BoundedArchiveReader, ComputeHydrateError> {
     let initial_url = build_tarball_url(req)?;
+    let allow_loopback_http = initial_url.scheme() == "http" && is_loopback_host(&initial_url);
     let client = reqwest::Client::builder()
         .redirect(Policy::none())
         .timeout(HTTP_TIMEOUT)
@@ -111,7 +123,7 @@ pub(crate) async fn open_tarball_stream(
                     "GitHub archive download exceeded maximum redirects",
                 ));
             }
-            current_url = next_redirect_url(&current_url, &resp)?;
+            current_url = next_redirect_url(&current_url, &resp, allow_loopback_http)?;
             continue;
         }
         if !status.is_success() {
@@ -121,15 +133,18 @@ pub(crate) async fn open_tarball_stream(
             ));
         }
         check_content_length(&resp)?;
+        let exceeded_cap = Arc::new(AtomicBool::new(false));
         let bounded = BoundedStream {
             inner: resp.bytes_stream(),
             max_bytes: MAX_HYDRATE_ARCHIVE_BYTES,
             total_bytes: 0,
             done: false,
+            exceeded_cap: Arc::clone(&exceeded_cap),
         };
         let boxed: BoxedByteStream = Box::pin(bounded);
         return Ok(BoundedArchiveReader {
             inner: StreamReader::new(boxed),
+            exceeded_cap,
         });
     }
     Err(ComputeHydrateError::new(
@@ -167,6 +182,7 @@ async fn send_hop(
 fn next_redirect_url(
     current: &Url,
     resp: &reqwest::Response,
+    allow_loopback_http: bool,
 ) -> Result<Url, ComputeHydrateError> {
     let location = resp
         .headers()
@@ -183,7 +199,7 @@ fn next_redirect_url(
     let next = current.join(location).map_err(|_| {
         ComputeHydrateError::new("github_redirect", "GitHub archive redirect URL is invalid")
     })?;
-    validate_transport_url(&next)?;
+    validate_redirect_url(&next, allow_loopback_http)?;
     Ok(next)
 }
 
@@ -233,9 +249,16 @@ fn build_tarball_url(req: &TarballFetchReq<'_>) -> Result<Url, ComputeHydrateErr
 }
 
 fn validate_transport_url(url: &Url) -> Result<(), ComputeHydrateError> {
+    validate_redirect_url(url, true)
+}
+
+pub(crate) fn validate_redirect_url(
+    url: &Url,
+    allow_loopback_http: bool,
+) -> Result<(), ComputeHydrateError> {
     match url.scheme() {
         "https" => Ok(()),
-        "http" if is_loopback_host(url) => Ok(()),
+        "http" if allow_loopback_http && is_loopback_host(url) => Ok(()),
         _ => Err(ComputeHydrateError::new(
             "insecure_redirect",
             "GitHub archive transport requires HTTPS",

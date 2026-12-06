@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -305,6 +306,7 @@ impl ComputeHydrateTransfer for CloudflareComputeHydrate {
                 token: &req.github_token,
             };
             let stream = open_tarball_stream(&fetch_req).await?;
+            let exceeded_cap = stream.exceeded_cap_flag();
             let cf_req = HydrateRepoReq {
                 session_id: req.session_id,
                 repo_subpath: req.repo_subpath,
@@ -320,7 +322,16 @@ impl ComputeHydrateTransfer for CloudflareComputeHydrate {
                 .plugin
                 .hydrate_workspace_repo(&cf_req, stream)
                 .await
-                .map_err(kernel_to_hydrate_err)?;
+                .map_err(|err| {
+                    if exceeded_cap.load(Ordering::Relaxed) {
+                        ComputeHydrateError::new(
+                            "payload_too_large",
+                            "GitHub archive exceeds 32 MiB limit",
+                        )
+                    } else {
+                        kernel_to_hydrate_err(err)
+                    }
+                })?;
             Ok(HydrateComputeRepoRes {
                 status: match res.status {
                     HydrateRepoStatus::Hydrated => ComputeHydrateStatus::Hydrated,

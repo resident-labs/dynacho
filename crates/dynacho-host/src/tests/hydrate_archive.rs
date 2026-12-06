@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use dyna_jobs::DynaJobsNativePlugin;
 use dyna_rooms::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
@@ -16,13 +17,16 @@ use nacho_contracts::accounts::AccountCredentialRes;
 use nacho_contracts::compute::{ComputeCapability, ComputeEnsureRes, ComputeTier};
 use nacho_contracts::github::{GithubAuthMode, GithubStatusRes};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
+use url::Url;
 
-use crate::github_archive::{TarballFetchReq, open_tarball_stream};
+use crate::compute_adapters::CloudflareComputeHydrate;
+use crate::github_archive::{TarballFetchReq, open_tarball_stream, validate_redirect_url};
 
 const COMMIT_1: &str = "1111111111111111111111111111111111111111";
 const TREE_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -560,4 +564,194 @@ async fn run_command_triggers_hydration_and_mid_turn_restore_rebind() {
     assert_eq!(transfer.hydrate_reqs.lock().unwrap().len(), 1);
     assert_eq!(transfer.probe_reqs.lock().unwrap().len(), 2);
     let _ = (COMMIT_2, TREE_2);
+}
+
+#[test]
+fn https_origin_redirect_to_http_loopback_is_rejected() {
+    let loopback = Url::parse("http://127.0.0.1:8080/archive.tar.gz").unwrap();
+    let err = validate_redirect_url(&loopback, false).unwrap_err();
+    assert_eq!(err.code, "insecure_redirect");
+    assert!(validate_redirect_url(&loopback, true).is_ok());
+}
+
+#[derive(Default)]
+struct WorkerCapture {
+    body: Mutex<Vec<u8>>,
+    auth: Mutex<Option<String>>,
+}
+
+async fn mount_cf_hydrate_adapter(worker_url: &str) -> (Kernel, CloudflareComputeHydrate) {
+    let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(None, false)
+        .await
+        .unwrap();
+    let _ = kernel.unload("nacho.runtime.cloudflare").await;
+    let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
+    kernel
+        .register_plugin(Arc::clone(&cf) as Arc<dyn PluginInstance>, Payload::empty())
+        .await
+        .unwrap();
+    kernel
+        .call_service(
+            services::STORAGE,
+            "kv_put",
+            Payload::json(&KvPutReq {
+                namespace: "runtime_cf".to_owned(),
+                key: "config".to_owned(),
+                value: json!({
+                    "account": "acct-test",
+                    "worker_url": worker_url,
+                    "api_token": "cf-worker-token",
+                }),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let adapter = CloudflareComputeHydrate::new(cf);
+    (kernel, adapter)
+}
+
+fn sample_cf_hydrate_req(api_base: &str, token: &str) -> HydrateComputeRepoReq {
+    HydrateComputeRepoReq {
+        session_id: "ses-loopback".to_owned(),
+        provider_id: "cf-container".to_owned(),
+        service: "service.compute.cloudflare".to_owned(),
+        owner: "resident-labs".to_owned(),
+        repo: "dynacho".to_owned(),
+        repo_subpath: "resident-labs/dynacho".to_owned(),
+        branch: "feature".to_owned(),
+        base_commit: COMMIT_1.to_owned(),
+        expected_tree_sha: TREE_1.to_owned(),
+        expected_generation: "gen-1".to_owned(),
+        expected_workspace_id: "ws-1".to_owned(),
+        github_api_base: api_base.to_owned(),
+        github_auth_scheme: "Bearer".to_owned(),
+        github_token: token.to_owned(),
+        git_user_name: None,
+        git_user_email: None,
+    }
+}
+
+async fn spawn_mock_cf_worker() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Arc<WorkerCapture>,
+) {
+    let capture = Arc::new(WorkerCapture::default());
+    let cap = Arc::clone(&capture);
+    let worker_app = Router::new().route(
+        "/compute/sessions/{sid}/hydrate/repo",
+        post(move |headers: HeaderMap, body: Body| {
+            let slot = Arc::clone(&cap);
+            async move {
+                use futures_util::StreamExt as _;
+                *slot.auth.lock().unwrap() = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let mut collected = Vec::new();
+                let mut stream = body.into_data_stream();
+                while let Some(Ok(chunk)) = stream.next().await {
+                    collected.extend_from_slice(&chunk);
+                }
+                *slot.body.lock().unwrap() = collected;
+                axum::Json(json!({
+                    "status": "hydrated",
+                    "generation": "gen-1",
+                    "workspace_id": "ws-1",
+                    "repo_subpath": "resident-labs/dynacho",
+                    "branch": "feature",
+                    "head_sha": HEAD_1,
+                    "tree_sha": TREE_1,
+                }))
+            }
+        }),
+    );
+    let (addr, task) = spawn_test_server(worker_app).await;
+    (addr, task, capture)
+}
+
+#[tokio::test]
+async fn cloudflare_hydrate_adapter_streams_cross_origin_redirect_without_github_auth() {
+    let fixture = b"\x1f\x8b\x08\x00test-tarball-payload-bytes".to_vec();
+    let fixture_resp = fixture.clone();
+    let archive_app = Router::new().route(
+        "/tarball",
+        get(move |headers: HeaderMap| {
+            let bytes = fixture_resp.clone();
+            async move {
+                assert!(headers.get(header::AUTHORIZATION).is_none());
+                (StatusCode::OK, bytes)
+            }
+        }),
+    );
+    let (archive_addr, archive_task) = spawn_test_server(archive_app).await;
+
+    let target = format!("http://{archive_addr}/tarball");
+    let gh_app = Router::new().route(
+        "/repos/{owner}/{repo}/tarball/{sha}",
+        get(move |headers: HeaderMap| {
+            let loc = target.clone();
+            async move {
+                assert_eq!(
+                    headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer ghp_github_only")
+                );
+                (StatusCode::FOUND, [(header::LOCATION, loc)]).into_response()
+            }
+        }),
+    );
+    let (gh_addr, gh_task) = spawn_test_server(gh_app).await;
+    let (worker_addr, worker_task, capture) = spawn_mock_cf_worker().await;
+
+    let (_kernel, adapter) = mount_cf_hydrate_adapter(&format!("http://{worker_addr}")).await;
+    let res = adapter
+        .hydrate_repo(sample_cf_hydrate_req(
+            &format!("http://{gh_addr}"),
+            "ghp_github_only",
+        ))
+        .await
+        .unwrap();
+
+    gh_task.abort();
+    archive_task.abort();
+    worker_task.abort();
+
+    assert_eq!(res.status, ComputeHydrateStatus::Hydrated);
+    assert_eq!(*capture.body.lock().unwrap(), fixture);
+    assert_eq!(
+        *capture.auth.lock().unwrap(),
+        Some("Bearer cf-worker-token".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn cloudflare_hydrate_adapter_rejects_chunked_overrun_as_payload_too_large() {
+    let gh_app = Router::new().route(
+        "/repos/{owner}/{repo}/tarball/{sha}",
+        get(|| async {
+            let stream = futures_util::stream::iter((0..33).map(|_| {
+                Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'x'; 1024 * 1024]))
+            }));
+            (StatusCode::OK, Body::from_stream(stream)).into_response()
+        }),
+    );
+    let (gh_addr, gh_task) = spawn_test_server(gh_app).await;
+    let (worker_addr, worker_task, _capture) = spawn_mock_cf_worker().await;
+
+    let (_kernel, adapter) = mount_cf_hydrate_adapter(&format!("http://{worker_addr}")).await;
+    let err = adapter
+        .hydrate_repo(sample_cf_hydrate_req(
+            &format!("http://{gh_addr}"),
+            "ghp_github_only",
+        ))
+        .await
+        .unwrap_err();
+
+    gh_task.abort();
+    worker_task.abort();
+
+    assert_eq!(err.code, "payload_too_large");
 }

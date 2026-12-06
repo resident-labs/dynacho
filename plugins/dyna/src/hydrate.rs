@@ -244,12 +244,8 @@ pub(crate) fn derive_target_branch(
     format!("dyna/{session_id}-work")
 }
 
-struct RoomSessionTarget<'a> {
+struct HydrateExecution<'a> {
     room_id: &'a str,
-    session_name: &'a str,
-}
-
-struct HydrateExecution {
     binding: CheckoutBinding,
     plan: PlannedRepo,
     allow_already_present: bool,
@@ -269,21 +265,10 @@ pub(crate) async fn on_compute_ready<H: Host + ?Sized>(
     if meta.repos.is_empty() {
         return Ok(());
     }
-    let tree = store::get_tree_for_room(host, &meta)
-        .await?
-        .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
-    let session = tree
-        .sessions
-        .get(&ready.session_id)
-        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
     let mut repos: Vec<String> = meta.repos.into_iter().map(|entry| entry.repo).collect();
     repos.sort_by_key(|repo| repo.to_ascii_lowercase());
-    let target = RoomSessionTarget {
-        room_id: &room_id,
-        session_name: &session.name,
-    };
     for repo in repos {
-        hydrate_room_repo(state, host, ready, &target, &repo).await?;
+        hydrate_room_repo(state, host, ready, &room_id, &repo).await?;
     }
     Ok(())
 }
@@ -292,14 +277,14 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     ready: &ComputeReady,
-    target: &RoomSessionTarget<'_>,
+    room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
     let _guard = state
         .gate(&hydrate_gate_key(&ready.session_id, repo))
         .hold_owned()
         .await;
-    if !room_authorizes_repo(host, target.room_id, repo).await? {
+    if !room_authorizes_repo(host, room_id, repo).await? {
         return Ok(());
     }
     let key = push_binding_key(&ready.session_id, repo);
@@ -317,10 +302,10 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
             ..
         }) if workspace_id == ready.workspace_id => Ok(()),
         Some(binding) if matches!(binding.state, CheckoutBindingState::Ready { .. }) => {
-            reconcile_ready_restore(transfer, host, ready, binding, target.session_name).await
+            reconcile_ready_restore(transfer, host, ready, room_id, binding).await
         }
-        Some(binding) => retry_hydrating(transfer, host, ready, binding).await,
-        None => first_hydrate(transfer, host, ready, target.session_name, repo).await,
+        Some(binding) => retry_hydrating(transfer, host, ready, room_id, binding).await,
+        None => first_hydrate(transfer, host, ready, room_id, repo).await,
     }
 }
 
@@ -338,12 +323,43 @@ async fn room_authorizes_repo<H: Host + ?Sized>(
         .any(|entry| entry.repo.eq_ignore_ascii_case(repo)))
 }
 
+async fn ensure_room_authorizes_repo<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    repo: &str,
+    binding_key: &str,
+) -> Result<(), HostError> {
+    if room_authorizes_repo(host, room_id, repo).await? {
+        return Ok(());
+    }
+    let _ = store::del_kv(host, NS_PUSH_BINDING, binding_key).await;
+    Err(HostError::new(
+        "repo_not_authorized",
+        format!("repository {repo} is no longer authorized for room {room_id}"),
+    ))
+}
+
+async fn load_session_name<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<String, HostError> {
+    let stored = store::get_stored_tree(host, room_id)
+        .await?
+        .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
+    stored
+        .sessions
+        .get(session_id)
+        .map(|session| session.name.clone())
+        .ok_or_else(|| HostError::new("not_found", "session not found"))
+}
+
 async fn reconcile_ready_restore<H: Host + ?Sized>(
     transfer: &dyn ComputeHydrateTransfer,
     host: &H,
     ready: &ComputeReady,
+    room_id: &str,
     mut binding: CheckoutBinding,
-    session_name: &str,
 ) -> Result<(), HostError> {
     let expected_base_tree_sha = match &binding.state {
         CheckoutBindingState::Ready {
@@ -374,7 +390,7 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
         }
         ComputeCheckoutProbeState::Absent => {
-            first_hydrate(transfer, host, ready, session_name, &binding.repo).await
+            first_hydrate(transfer, host, ready, room_id, &binding.repo).await
         }
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: false,
@@ -397,6 +413,7 @@ async fn retry_hydrating<H: Host + ?Sized>(
     transfer: &dyn ComputeHydrateTransfer,
     host: &H,
     ready: &ComputeReady,
+    room_id: &str,
     mut binding: CheckoutBinding,
 ) -> Result<(), HostError> {
     let (planned_commit, planned_tree) = match &binding.state {
@@ -406,17 +423,9 @@ async fn retry_hydrating<H: Host + ?Sized>(
         } => (planned_commit.clone(), planned_tree.clone()),
         CheckoutBindingState::Ready { .. } => return Ok(()),
     };
-    if binding.workspace_id != ready.workspace_id
-        && reconcile_hydrating_workspace_change(
-            transfer,
-            host,
-            ready,
-            &mut binding,
-            (&planned_commit, &planned_tree),
-        )
-        .await?
-    {
-        return Ok(());
+    if binding.workspace_id != ready.workspace_id {
+        reconcile_hydrating_workspace_change(transfer, host, ready, &mut binding, &planned_tree)
+            .await?;
     }
     let (owner, name) = parse_repo_owner_name(&binding.repo)?;
     let plan = PlannedRepo {
@@ -427,6 +436,7 @@ async fn retry_hydrating<H: Host + ?Sized>(
         tree_sha: planned_tree,
     };
     let exec = HydrateExecution {
+        room_id,
         binding,
         plan,
         allow_already_present: true,
@@ -439,30 +449,29 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
     host: &H,
     ready: &ComputeReady,
     binding: &mut CheckoutBinding,
-    planned: (&str, &str),
-) -> Result<bool, HostError> {
-    let (planned_commit, planned_tree) = planned;
+    planned_tree: &str,
+) -> Result<(), HostError> {
     let key = push_binding_key(&ready.session_id, &binding.repo);
     let probe = probe_checked(transfer, ready, &binding.repo_subpath, planned_tree).await?;
     match probe.state {
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: true,
-            head_sha,
-        } => {
-            binding.workspace_id = ready.workspace_id.clone();
-            binding.state = CheckoutBindingState::Ready {
-                github_parent_sha: planned_commit.to_owned(),
-                expected_base_tree_sha: planned_tree.to_owned(),
-                last_head_sha: head_sha,
-            };
-            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
-            Ok(true)
+            head_sha: Some(_),
         }
-        ComputeCheckoutProbeState::Absent => {
+        | ComputeCheckoutProbeState::Absent => {
             binding.workspace_id = ready.workspace_id.clone();
-            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await?;
-            Ok(false)
+            store::put_kv(host, NS_PUSH_BINDING, &key, binding).await
         }
+        ComputeCheckoutProbeState::PlainCheckout {
+            has_expected_tree: true,
+            head_sha: None,
+        } => Err(HostError::new(
+            "checkout_conflict",
+            format!(
+                "existing checkout at {} has an unresolvable HEAD",
+                binding.repo_subpath
+            ),
+        )),
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: false,
             ..
@@ -484,10 +493,11 @@ async fn first_hydrate<H: Host + ?Sized>(
     transfer: &dyn ComputeHydrateTransfer,
     host: &H,
     ready: &ComputeReady,
-    session_name: &str,
+    room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let plan = resolve_planned_repo(host, ready, session_name, repo).await?;
+    let session_name = load_session_name(host, room_id, &ready.session_id).await?;
+    let plan = resolve_planned_repo(host, ready, &session_name, repo).await?;
     let probe = probe_checked(transfer, ready, repo, &plan.tree_sha).await?;
     match probe.state {
         ComputeCheckoutProbeState::Absent => {}
@@ -504,6 +514,8 @@ async fn first_hydrate<H: Host + ?Sized>(
             ));
         }
     }
+    let key = push_binding_key(&ready.session_id, repo);
+    ensure_room_authorizes_repo(host, room_id, repo, &key).await?;
     let binding = CheckoutBinding {
         session_id: ready.session_id.clone(),
         workspace_id: ready.workspace_id.clone(),
@@ -515,9 +527,9 @@ async fn first_hydrate<H: Host + ?Sized>(
             planned_tree: plan.tree_sha.clone(),
         },
     };
-    let key = push_binding_key(&ready.session_id, repo);
     store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await?;
     let exec = HydrateExecution {
+        room_id,
         binding,
         plan,
         allow_already_present: false,
@@ -529,14 +541,17 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
     transfer: &dyn ComputeHydrateTransfer,
     host: &H,
     ready: &ComputeReady,
-    exec: HydrateExecution,
+    exec: HydrateExecution<'_>,
 ) -> Result<(), HostError> {
     let HydrateExecution {
+        room_id,
         mut binding,
         plan,
         allow_already_present,
     } = exec;
+    let key = push_binding_key(&ready.session_id, &binding.repo);
     let auth = fetch_github_archive_auth(host).await?;
+    ensure_room_authorizes_repo(host, room_id, &binding.repo, &key).await?;
     let req = HydrateComputeRepoReq {
         session_id: ready.session_id.clone(),
         provider_id: ready.provider_id.clone(),
@@ -556,28 +571,28 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
         git_user_email: None,
     };
     let res = transfer.hydrate_repo(req).await?;
-    verify_hydrate_receipt(
-        &res,
-        ready,
-        &binding.repo_subpath,
-        &plan.tree_sha,
-        allow_already_present,
-    )?;
+    if !allow_already_present && res.status == ComputeHydrateStatus::AlreadyPresent {
+        let _ = store::del_kv(host, NS_PUSH_BINDING, &key).await;
+        return Err(HostError::new(
+            "checkout_conflict",
+            "unexpected pre-existing checkout during fresh hydration",
+        ));
+    }
+    verify_hydrate_receipt(&res, ready, &binding, &plan.tree_sha)?;
+    ensure_room_authorizes_repo(host, room_id, &binding.repo, &key).await?;
     binding.state = CheckoutBindingState::Ready {
         github_parent_sha: plan.commit_sha,
         expected_base_tree_sha: plan.tree_sha,
         last_head_sha: Some(res.head_sha),
     };
-    let key = push_binding_key(&ready.session_id, &binding.repo);
     store::put_kv(host, NS_PUSH_BINDING, &key, &binding).await
 }
 
 fn verify_hydrate_receipt(
     res: &HydrateComputeRepoRes,
     ready: &ComputeReady,
-    repo_subpath: &str,
+    binding: &CheckoutBinding,
     planned_tree: &str,
-    allow_already_present: bool,
 ) -> Result<(), HostError> {
     if res.generation != ready.generation {
         return Err(HostError::new(
@@ -591,28 +606,26 @@ fn verify_hydrate_receipt(
             "hydrate response workspace_id did not match live workspace_id",
         ));
     }
-    if res.repo_subpath != repo_subpath {
+    if res.repo_subpath != binding.repo_subpath {
         return Err(HostError::new(
             "hydrate_mismatch",
             "hydrate response repo_subpath did not match requested subpath",
         ));
     }
-    match res.status {
-        ComputeHydrateStatus::Hydrated => {
-            if res.tree_sha != planned_tree {
-                return Err(HostError::new(
-                    "tree_mismatch",
-                    "hydrate response tree_sha did not match planned GitHub tree",
-                ));
-            }
-        }
-        ComputeHydrateStatus::AlreadyPresent if !allow_already_present => {
-            return Err(HostError::new(
-                "checkout_conflict",
-                "unexpected pre-existing checkout during fresh hydration",
-            ));
-        }
-        ComputeHydrateStatus::AlreadyPresent => {}
+    if res.branch != binding.branch {
+        return Err(HostError::new(
+            "checkout_conflict",
+            format!(
+                "hydrate response branch `{}` did not match planned branch `{}`",
+                res.branch, binding.branch
+            ),
+        ));
+    }
+    if res.status == ComputeHydrateStatus::Hydrated && res.tree_sha != planned_tree {
+        return Err(HostError::new(
+            "tree_mismatch",
+            "hydrate response tree_sha did not match planned GitHub tree",
+        ));
     }
     Ok(())
 }

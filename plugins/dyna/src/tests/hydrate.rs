@@ -30,6 +30,7 @@ struct BranchTip {
 }
 
 type HydrateHook = Box<dyn Fn(&HydrateComputeRepoReq) + Send + Sync>;
+type ProbeHook = Box<dyn Fn(&ProbeComputeRepoReq) + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHydrateTransfer {
@@ -38,6 +39,7 @@ struct FakeHydrateTransfer {
     hydrate_calls: Mutex<Vec<HydrateComputeRepoReq>>,
     hydrate_replies: Mutex<VecDeque<Result<HydrateComputeRepoRes, ComputeHydrateError>>>,
     on_hydrate: Mutex<Option<HydrateHook>>,
+    on_probe: Mutex<Option<ProbeHook>>,
 }
 
 impl FakeHydrateTransfer {
@@ -67,6 +69,9 @@ impl ComputeHydrateTransfer for FakeHydrateTransfer {
 
     fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a> {
         Box::pin(async move {
+            if let Some(hook) = self.on_probe.lock().unwrap().as_ref() {
+                hook(&req);
+            }
             self.probe_calls.lock().unwrap().push(req);
             self.probe_replies
                 .lock()
@@ -632,4 +637,151 @@ async fn tree_mismatch_and_unrecognized_existing_checkout_fail_closed() {
         host.binding(&sid, "owner/repo").unwrap().state,
         CheckoutBindingState::Hydrating { .. }
     ));
+}
+
+#[tokio::test]
+async fn fresh_install_already_present_conflict_stays_closed_on_retry() {
+    let host = HydrateHost::default();
+    host.set_default_branch("owner/repo", "main", COMMIT_A, TREE_A);
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, _, sid) = setup_room_with_repos(&host, Arc::clone(&transfer), &["owner/repo"]).await;
+
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+    transfer.queue_hydrate(HydrateComputeRepoRes {
+        status: ComputeHydrateStatus::AlreadyPresent,
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        repo_subpath: "owner/repo".to_owned(),
+        branch: "root".to_owned(),
+        head_sha: HEAD_A.to_owned(),
+        tree_sha: TREE_A.to_owned(),
+    });
+    let err1 = on_compute_ready(&state, &host, &ready_event(&sid, "gen-1", "ws-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(err1.code, "checkout_conflict");
+    assert!(host.binding(&sid, "owner/repo").is_none());
+
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::PlainCheckout {
+            head_sha: Some(HEAD_A.to_owned()),
+            has_expected_tree: true,
+        },
+    });
+    let err2 = on_compute_ready(&state, &host, &ready_event(&sid, "gen-1", "ws-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(err2.code, "checkout_conflict");
+    assert!(host.binding(&sid, "owner/repo").is_none());
+    assert_eq!(transfer.hydrate_calls.lock().unwrap().len(), 1);
+}
+
+async fn seed_unconfirmed_hydrating(
+    host: &HydrateHost,
+    transfer: &Arc<FakeHydrateTransfer>,
+) -> (RoomsState, String) {
+    host.set_default_branch("owner/repo", "main", COMMIT_A, TREE_A);
+    *host.fail_next_ready_put.lock().unwrap() = true;
+    let (state, _, sid) = setup_room_with_repos(host, Arc::clone(transfer), &["owner/repo"]).await;
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+    transfer.queue_hydrate(HydrateComputeRepoRes {
+        status: ComputeHydrateStatus::Hydrated,
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        repo_subpath: "owner/repo".to_owned(),
+        branch: "root".to_owned(),
+        head_sha: HEAD_A.to_owned(),
+        tree_sha: TREE_A.to_owned(),
+    });
+    assert!(
+        on_compute_ready(&state, host, &ready_event(&sid, "gen-1", "ws-1"))
+            .await
+            .is_err()
+    );
+    (state, sid)
+}
+
+#[tokio::test]
+async fn unconfirmed_hydrating_workspace_change_rejects_unresolvable_head_and_wrong_branch() {
+    let host = HydrateHost::default();
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_unconfirmed_hydrating(&host, &transfer).await;
+
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::PlainCheckout {
+            head_sha: None,
+            has_expected_tree: true,
+        },
+    });
+    let err = on_compute_ready(&state, &host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "checkout_conflict");
+
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::PlainCheckout {
+            head_sha: Some(HEAD_A.to_owned()),
+            has_expected_tree: true,
+        },
+    });
+    transfer.queue_hydrate(HydrateComputeRepoRes {
+        status: ComputeHydrateStatus::AlreadyPresent,
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        repo_subpath: "owner/repo".to_owned(),
+        branch: "wrong-branch".to_owned(),
+        head_sha: HEAD_A.to_owned(),
+        tree_sha: TREE_A.to_owned(),
+    });
+    let err = on_compute_ready(&state, &host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "checkout_conflict");
+    assert!(matches!(
+        host.binding(&sid, "owner/repo").unwrap().state,
+        CheckoutBindingState::Hydrating { .. }
+    ));
+}
+
+#[tokio::test]
+async fn revoking_repo_during_probe_aborts_before_any_archive_transfer() {
+    let host = Arc::new(HydrateHost::default());
+    host.set_default_branch("owner/repo", "main", COMMIT_A, TREE_A);
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, room_id, sid) =
+        setup_room_with_repos(&host, Arc::clone(&transfer), &["owner/repo"]).await;
+    let host_revoke = Arc::clone(&host);
+    *transfer.on_probe.lock().unwrap() = Some(Box::new(move |_| {
+        let mut kv = host_revoke.inner.kv.lock().unwrap();
+        let entry = kv
+            .get_mut(&(store::NS_META.to_owned(), store::room_key(&room_id)))
+            .unwrap();
+        entry["repos"] = json!([]);
+    }));
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+
+    let err = on_compute_ready(&state, &*host, &ready_event(&sid, "gen-1", "ws-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "repo_not_authorized");
+    assert!(transfer.hydrate_calls.lock().unwrap().is_empty());
+    assert!(host.binding(&sid, "owner/repo").is_none());
 }
