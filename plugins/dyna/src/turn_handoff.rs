@@ -1,4 +1,5 @@
 use dyna_room::types::AttachmentRef;
+use dyna_session_contracts::{METHOD_VERIFY_STAGED_TURN, PROFILES_SERVICE, VerifyStagedTurnReq};
 use nacho_contracts::agent::{ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
@@ -84,6 +85,7 @@ impl PreparedTurn {
         session_id: &str,
     ) -> Result<TurnRes, HostError> {
         let Some(request) = self.request else {
+            verify_parked_staged_turn(host, session_id).await?;
             let req = ResumeReq {
                 session_id: session_id.to_owned(),
                 step_budget: self.step_budget,
@@ -156,6 +158,30 @@ async fn execute_run_turn<H: Host + ?Sized>(
     let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
     req.expected_runtime_id = Some(assignment.runtime_id);
     call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", &req).await
+}
+
+async fn verify_parked_staged_turn<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let Some(cp) = crate::handoff_admission::checkpoint(host, session_id).await? else {
+        return Ok(());
+    };
+    if cp.model_config.provider.trim() == PROFILES_SERVICE
+        && cp.model_config.model.trim().starts_with("turn:")
+    {
+        call_void(
+            host,
+            PROFILES_SERVICE,
+            METHOD_VERIFY_STAGED_TURN,
+            &VerifyStagedTurnReq {
+                session_id: session_id.to_owned(),
+                model_config: cp.model_config,
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn execute_resume_turn<H: Host + ?Sized>(

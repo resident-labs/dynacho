@@ -4,12 +4,44 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
-use crate::boxed_tools::{HostFrame, SandboxFrame};
-use crate::host::Host;
+use crate::boxed_tools::{
+    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostFrame, SandboxFrame,
+};
+use crate::host::{HostError, HostFuture};
 use crate::tests::mock_host::{MockStreamTransport, SharedMockTransport, rig, tool};
 
 #[cfg(feature = "native")]
 mod declaration;
+
+struct UnavailableTransport;
+
+impl BoxedStreamTransport for UnavailableTransport {
+    fn available(&self) -> bool {
+        false
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        _: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        Box::pin(async { panic!("unavailable transport must not be opened") })
+    }
+}
+
+struct FailingOpenTransport {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl BoxedStreamTransport for FailingOpenTransport {
+    fn open_stream<'a>(
+        &'a self,
+        _: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        let err = HostError::new(self.code, self.message);
+        Box::pin(async move { Err(err) })
+    }
+}
 
 fn decoded_source(script: &str) -> String {
     let encoded = script
@@ -23,26 +55,52 @@ fn decoded_source(script: &str) -> String {
 }
 
 #[tokio::test]
-async fn sandbox_codemode_launches_node_with_workspace_helpers_and_backgrounds_as_a_job() {
+async fn js_code_exec_fails_closed_when_boxed_transport_is_missing_or_unavailable() {
+    for install_unavailable in [false, true] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        if install_unavailable {
+            host.set_boxed_transport(Arc::new(UnavailableTransport));
+        }
+        let res = tool(
+            (&state, &host),
+            "s1",
+            "code_exec",
+            json!({ "code": "return 1;", "description": "no transport", "language": "js" }),
+        )
+        .await;
+        assert!(!res.ok, "install_unavailable={install_unavailable}");
+        assert_eq!(res.summary, "error [boxed_tools_unavailable]");
+        assert!(host.shells().is_empty(), "JS must never downgrade to Workspace");
+        assert!(host.started().is_empty());
+        assert!(
+            crate::store::session_jobs(host.as_ref(), "s1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        host.assert_zero_legacy_calls();
+    }
+}
+
+#[tokio::test]
+async fn stale_generation_on_open_stream_fails_closed_without_workspace_downgrade() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    let code = "return run_command('sleep 90; echo done').stdout;";
-    let start = host.now_ms();
+    host.set_boxed_transport(Arc::new(FailingOpenTransport {
+        code: "stale_generation",
+        message: "sandbox generation mismatch",
+    }));
     let res = tool(
         (&state, &host),
         "s1",
         "code_exec",
-        json!({ "code": code, "description": "wait for work" }),
+        json!({ "code": "return 1;", "description": "stale gen", "language": "js" }),
     )
     .await;
-    assert!(res.ok);
-    assert_eq!(host.now_ms() - start, 30_000);
-    let id = &host.started()[0];
-    assert_eq!(host.row(id)["background"], true);
-    assert_eq!(host.row(id)["command"], code);
-    let shell = decoded_source(&host.shells()[0]);
-    assert!(shell.contains("exec node \"$d/code.cjs\""));
-    assert_eq!(decoded_source(&shell), sandbox_codemode::node_source(code));
+    assert!(!res.ok);
+    assert!(res.output.contains("sandbox generation mismatch"), "{}", res.output);
+    assert!(host.shells().is_empty(), "JS must never downgrade to Workspace");
     host.assert_zero_legacy_calls();
 }
 
@@ -156,19 +214,40 @@ async fn sandbox_invocation_accepts_explicit_languages_and_legacy_aliases() {
     ] {
         let (state, host) = rig();
         host.set_sandbox("box-a");
-        host.finish_on_start(0, "ok");
-        let res = tool(
-            (&state, &host),
-            "s1",
-            "code_exec",
-            json!({"code": code, "language": language}),
-        )
-        .await;
-        assert!(res.ok, "{language}: {}", res.output);
-        let script = decoded_source(&host.shells()[0]);
         if matches!(language, "js" | "javascript") {
-            assert_eq!(decoded_source(&script), sandbox_codemode::node_source(code));
+            let transport = MockStreamTransport::with_frames(vec![
+                SandboxFrame::Stdout {
+                    chunk: "ok\n".to_owned(),
+                },
+                SandboxFrame::Exit {
+                    code: 0,
+                    output_truncated: false,
+                },
+            ]);
+            host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+            let res = tool(
+                (&state, &host),
+                "s1",
+                "code_exec",
+                json!({"code": code, "language": language}),
+            )
+            .await;
+            assert!(res.ok, "{language}: {}", res.output);
+            assert!(host.shells().is_empty());
+            let opened = transport.opened();
+            assert_eq!(opened.len(), 1);
+            assert_eq!(opened[0].2, sandbox_codemode::node_source_with_tools(code));
         } else {
+            host.finish_on_start(0, "ok");
+            let res = tool(
+                (&state, &host),
+                "s1",
+                "code_exec",
+                json!({"code": code, "language": language}),
+            )
+            .await;
+            assert!(res.ok, "{language}: {}", res.output);
+            let script = decoded_source(&host.shells()[0]);
             assert_eq!(script, code);
         }
     }
@@ -182,6 +261,11 @@ async fn unbound_and_local_codemode_fail_closed_with_zero_legacy_calls() {
             None => host.clear_sandbox(),
             Some(id) => host.set_sandbox(id),
         }
+        let transport = MockStreamTransport::with_frames(vec![SandboxFrame::Exit {
+            code: 0,
+            output_truncated: false,
+        }]);
+        host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
         let res = tool(
             (&state, &host),
             "s1",
@@ -192,6 +276,7 @@ async fn unbound_and_local_codemode_fail_closed_with_zero_legacy_calls() {
         assert!(!res.ok, "binding={binding:?}");
         assert_eq!(res.summary, "error [compute_unavailable]");
         assert!(res.backend_used.is_none());
+        assert!(transport.opened().is_empty());
         assert!(host.started().is_empty());
         assert!(host.shells().is_empty());
         let jobs = crate::store::session_jobs(host.as_ref(), "s1")

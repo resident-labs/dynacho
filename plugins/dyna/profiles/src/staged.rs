@@ -1,6 +1,6 @@
 use dyna_session_contracts::{
     ApiProfileBinding, CodemodeAdmission, StageApiTurnReq, StageApiTurnRes,
-    TOPIC_CODEMODE_ADMISSION,
+    TOPIC_CODEMODE_ADMISSION, VerifyStagedTurnReq,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::providers::non_default_account_id;
@@ -61,18 +61,13 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         )
     })?;
     let alias = format!("{ALIAS_PREFIX}{}:{}", req.session_id, req.turn_id);
-    let direct_tool = if req.binding.codemode_only {
-        let admission = CodemodeAdmission {
-            session_id: req.session_id.clone(),
-            direct_tool: None,
-        };
-        let result = host
-            .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
-            .await?;
-        decode::<CodemodeAdmission>(result)?.direct_tool
-    } else {
-        None
-    };
+    let direct_tool = resolve_direct_tool(
+        host,
+        &req.session_id,
+        req.binding.codemode_only,
+        req.direct_tool,
+    )
+    .await?;
     let turn = StagedApiTurn {
         alias,
         direct_tool,
@@ -87,6 +82,70 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         ..turn.concrete_config()
     };
     Ok(StageApiTurnRes { model_config })
+}
+
+async fn resolve_direct_tool<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    codemode_only: bool,
+    carried: Option<String>,
+) -> Result<Option<String>, HostError> {
+    if !codemode_only {
+        if carried.is_some() {
+            return Err(HostError::new(
+                "invalid_staged_turn",
+                "an ordinary API turn cannot stage a codemode direct tool",
+            ));
+        }
+        return Ok(None);
+    }
+    if let Some(tool) = carried {
+        let tool = tool.trim();
+        if tool.is_empty() {
+            return Err(HostError::new(
+                "invalid_staged_turn",
+                "staging a codemode-only API turn requires a non-empty direct tool",
+            ));
+        }
+        return Ok(Some(tool.to_owned()));
+    }
+    let admission = CodemodeAdmission {
+        session_id: session_id.to_owned(),
+        direct_tool: None,
+    };
+    let result = host
+        .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
+        .await?;
+    let declared = decode::<CodemodeAdmission>(result)?;
+    declared.validated_tool(session_id).map(Some).ok_or_else(|| {
+        HostError::new(
+            "codemode_unavailable",
+            "This profile requires codemode-only mode, but no working boxed tool bridge is available for this session.",
+        )
+    })
+}
+
+fn ensure_direct_tool_valid(turn: &StagedApiTurn) -> Result<(), HostError> {
+    if turn.binding.codemode_only
+        && turn
+            .direct_tool
+            .as_deref()
+            .is_none_or(|tool| tool.trim().is_empty())
+    {
+        return Err(HostError::new(
+            "codemode_unavailable",
+            "The staged codemode-only turn has no admitted direct tool.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify<H: Host + ?Sized>(
+    host: &H,
+    req: VerifyStagedTurnReq,
+) -> Result<(), HostError> {
+    load(host, Some(&req.session_id), &req.model_config).await?;
+    Ok(())
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(
@@ -114,6 +173,7 @@ pub(crate) async fn load<H: Host + ?Sized>(
             "completion does not match the staged API turn provider and account",
         ));
     }
+    ensure_direct_tool_valid(&turn)?;
     Ok(turn)
 }
 

@@ -103,12 +103,17 @@ pub(crate) async fn run_job(
 ) -> Result<InvokeToolRes, HostError> {
     let session_id = spec.session_id;
     let args = spec.args;
+    let boxed_transport = if spec.kind == JobKind::BoxedScript {
+        Some(crate::boxed_tools::require_transport(host)?)
+    } else {
+        None
+    };
     check_capacity(host, session_id).await?;
     let started_ms = host.now_ms();
     let launch_spec = LaunchSpec {
         cwd: args.cwd.clone(),
         script: spec.script,
-        boxed_tool_exclusions: if spec.kind == JobKind::BoxedScript {
+        boxed_tool_exclusions: if boxed_transport.is_some() {
             Some(crate::boxed_tools::tool_exclusions(host, session_id).await?)
         } else {
             None
@@ -116,8 +121,8 @@ pub(crate) async fn run_job(
     };
     let mut job = new_job(state, session_id, started_ms, (args, spec.kind), &launch_spec);
     insert_job(host, &job).await?;
-    if spec.kind == JobKind::BoxedScript {
-        let handle = crate::boxed_tools::spawn_run(host, &job, launch_spec)?;
+    if let Some(transport) = boxed_transport {
+        let handle = crate::boxed_tools::spawn_run(host, transport, &job, launch_spec);
         return wait_foreground_stream(host, &job, &handle).await;
     }
     let id = job.id.clone();

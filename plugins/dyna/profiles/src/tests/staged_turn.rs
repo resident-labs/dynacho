@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
-use dyna_session_contracts::{METHOD_STAGE_API_TURN, TOPIC_CODEMODE_ADMISSION};
+use dyna_session_contracts::{
+    METHOD_STAGE_API_TURN, METHOD_VERIFY_STAGED_TURN, TOPIC_CODEMODE_ADMISSION,
+};
 use serde_json::{Value, json};
 
 use super::calls::complete_req;
@@ -239,4 +241,235 @@ fn stage_requires_an_admitted_account_and_registered_api_provider() {
         call(&host, METHOD_STAGE_API_TURN, req).unwrap_err().code,
         "provider_not_found"
     );
+}
+
+#[test]
+fn legacy_codemode_staged_turn_without_direct_tool_fails_closed_while_ordinary_turn_resumes() {
+    let host = FakeHost::new();
+    seed(&host);
+    let alias = format!("turn:{SESSION}:legacy");
+    host.kv.lock().unwrap().insert(
+        (
+            crate::manifest::NAMESPACE.to_owned(),
+            format!("staged_api_turn:{SESSION}"),
+        ),
+        json!({
+            "alias": alias,
+            "binding": {
+                "provider_id": "openai", "model": "gpt-5-codex",
+                "reasoning_effort": "high", "codemode_only": true
+            },
+            "account_id": "o1", "target_service": TEST_POOL_SERVICE
+        }),
+    );
+    let config = json!({
+        "provider": SERVICE, "model": alias, "account_id": "o1", "max_tokens": 512,
+    });
+    let mut req = complete_req(Some(SESSION));
+    req["config"] = config.clone();
+    assert_eq!(call(&host, "complete", req).unwrap_err().code, "codemode_unavailable");
+    let verify_err = |cfg: &Value| {
+        call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION, "model_config": cfg }))
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(verify_err(&config), "codemode_unavailable");
+    let pre = block_on(route::on_pre_turn(
+        &host,
+        &Mutex::default(),
+        json!({ "session_id": SESSION, "turn_id": 1, "model_config": config }),
+    ))
+    .unwrap();
+    assert!(pre["abort_reason"].as_str().unwrap_or_default().contains("codemode_unavailable"));
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
+
+    let ordinary = staged_config(&host, "sol", "turn_ord", "o1");
+    call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION, "model_config": ordinary })).unwrap();
+    assert_eq!(verify_err(&config), "staged_turn_not_found");
+    let mut ord_req = complete_req(Some(SESSION));
+    ord_req["config"] = ordinary;
+    ord_req["tools"] = json!([{"name": "post", "description": "Message", "parameters": {}}]);
+    call(&host, "complete", ord_req.clone()).unwrap();
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["tools"], ord_req["tools"]);
+}
+
+#[test]
+fn codemode_non_streaming_allows_zero_tool_compaction_and_rejects_tools_or_tool_calls() {
+    let mut host = FakeHost::new();
+    host.codemode_tool = Some("code_exec");
+    seed(&host);
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+    let alias = staged_config(&host, "sol", "turn_a", "o1");
+
+    let mut summary = complete_req(None);
+    summary["config"] = alias.clone();
+    call(&host, "complete", summary.clone()).unwrap();
+    assert_eq!(host.calls_to(TEST_POOL_SERVICE, "complete").len(), 1);
+
+    *host.completion_tool_calls.lock().unwrap() = json!([
+        {"id": "call_1", "name": "code_exec", "arguments": "{}"}
+    ])
+    .as_array()
+    .unwrap()
+    .clone();
+    assert_eq!(
+        call(&host, "complete", summary).unwrap_err().code,
+        "tool_not_declared"
+    );
+    host.completion_tool_calls.lock().unwrap().clear();
+
+    let before = host.calls_to(TEST_POOL_SERVICE, "complete").len();
+    let mut with_tools = complete_req(None);
+    with_tools["config"] = alias;
+    with_tools["tools"] = json!([
+        {"name": "code_exec", "description": "JavaScript", "parameters": {}},
+    ]);
+    assert_eq!(
+        call(&host, "complete", with_tools).unwrap_err().code,
+        "tool_not_declared"
+    );
+    assert_eq!(host.calls_to(TEST_POOL_SERVICE, "complete").len(), before);
+}
+
+#[test]
+fn codemode_streaming_rejects_bad_declarations_and_undeclared_tool_call_batches() {
+    let mut host = FakeHost::new();
+    host.codemode_tool = Some("code_exec");
+    seed(&host);
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+    let alias = staged_config(&host, "sol", "turn_a", "o1");
+
+    let mut req = complete_req(Some(SESSION));
+    req["config"] = alias;
+    req["tools"] = json!([
+        {"name": "code_exec", "description": "JavaScript", "parameters": {}},
+        {"name": "post", "description": "Message", "parameters": {}},
+    ]);
+
+    *host.tool_declarations_override.lock().unwrap() = Some(json!({
+        "session_id": "ses_other",
+        "tools": [{"name": "code_exec", "description": "JavaScript", "parameters": {}}],
+        "boxed_tool": "code_exec",
+    }));
+    assert_eq!(
+        call(&host, "complete", req.clone()).unwrap_err().code,
+        "tool_unavailable"
+    );
+
+    *host.tool_declarations_override.lock().unwrap() = Some(json!({
+        "session_id": SESSION,
+        "tools": [{"name": "code_exec", "description": "JavaScript", "parameters": {}}],
+        "boxed_tool": null,
+    }));
+    assert_eq!(
+        call(&host, "complete", req.clone()).unwrap_err().code,
+        "tool_unavailable"
+    );
+
+    *host.tool_declarations_override.lock().unwrap() = Some(json!({
+        "session_id": SESSION,
+        "tools": [
+            {"name": "code_exec", "description": "JavaScript", "parameters": {}},
+            {"name": "code_exec", "description": "Duplicate", "parameters": {}},
+        ],
+        "boxed_tool": "code_exec",
+    }));
+    assert_eq!(
+        call(&host, "complete", req.clone()).unwrap_err().code,
+        "tool_unavailable"
+    );
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
+
+    *host.tool_declarations_override.lock().unwrap() = None;
+    *host.completion_tool_calls.lock().unwrap() = json!([
+        {"id": "call_1", "name": "code_exec", "arguments": "{}"},
+        {"id": "call_2", "name": "post", "arguments": "{}"},
+    ])
+    .as_array()
+    .unwrap()
+    .clone();
+    assert_eq!(
+        call(&host, "complete", req).unwrap_err().code,
+        "tool_not_declared"
+    );
+}
+
+#[test]
+fn unstaged_complete_and_link_complete_refuse_codemode_only_profiles() {
+    let host = FakeHost::new();
+    seed(&host);
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+    host.add_session(SESSION, "room_1", "sol");
+
+    let err = call(&host, "complete", complete_req(Some(SESSION))).unwrap_err();
+    assert_eq!(err.code, "codemode_requires_staged_turn");
+
+    let env = json!({
+        "session_id": SESSION,
+        "room_id": "room_1",
+        "payload": complete_req(Some(SESSION)),
+    });
+    let link_err = call(&host, "link_complete", env).unwrap_err();
+    assert_eq!(link_err.code, "codemode_requires_staged_turn");
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
+}
+
+#[test]
+fn stage_accepts_carried_direct_tool_without_reprobing_and_validates_combinations() {
+    let mut host = FakeHost::new();
+    seed(&host);
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+
+    let mut carried = stage_req(&host, "sol", "turn_carried", "o1");
+    carried["direct_tool"] = json!("code_exec");
+    let res = call(&host, METHOD_STAGE_API_TURN, carried).unwrap();
+    assert_eq!(res["model_config"]["provider"], SERVICE);
+    assert!(host.emits_to(TOPIC_CODEMODE_ADMISSION).is_empty());
+
+    let mut empty_carried = stage_req(&host, "sol", "turn_empty", "o1");
+    empty_carried["direct_tool"] = json!("   ");
+    assert_eq!(
+        call(&host, METHOD_STAGE_API_TURN, empty_carried)
+            .unwrap_err()
+            .code,
+        "invalid_staged_turn"
+    );
+
+    let mut ordinary_with_tool = stage_req(&host, "opus", "turn_bad_ord", "c1");
+    ordinary_with_tool["direct_tool"] = json!("code_exec");
+    assert_eq!(
+        call(&host, METHOD_STAGE_API_TURN, ordinary_with_tool)
+            .unwrap_err()
+            .code,
+        "invalid_staged_turn"
+    );
+
+    let no_carried = stage_req(&host, "sol", "turn_probe_none", "o1");
+    assert_eq!(
+        call(&host, METHOD_STAGE_API_TURN, no_carried.clone())
+            .unwrap_err()
+            .code,
+        "codemode_unavailable"
+    );
+    assert_eq!(host.emits_to(TOPIC_CODEMODE_ADMISSION).len(), 1);
+
+    host.codemode_tool = Some("code_exec");
+    host.codemode_admission_session = Some("ses_other");
+    assert_eq!(
+        call(&host, METHOD_STAGE_API_TURN, no_carried)
+            .unwrap_err()
+            .code,
+        "codemode_unavailable"
+    );
+    assert_eq!(host.emits_to(TOPIC_CODEMODE_ADMISSION).len(), 2);
 }

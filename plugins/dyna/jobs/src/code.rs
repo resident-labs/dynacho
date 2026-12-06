@@ -1,5 +1,3 @@
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use nacho_contracts::exec::ExecBackendHint;
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::InvokeToolRes;
@@ -64,19 +62,10 @@ pub(crate) async fn invoke(
         ));
     }
     let (script, kind) = match args.language.as_deref().unwrap_or("js") {
-        "js" | "javascript" => {
-            if crate::boxed_tools::available(host) {
-                (
-                    Some(sandbox_codemode::node_source_with_tools(&args.code)),
-                    JobKind::BoxedScript,
-                )
-            } else {
-                (
-                    Some(node_script(&sandbox_codemode::node_source(&args.code))),
-                    JobKind::Workspace,
-                )
-            }
-        }
+        "js" | "javascript" => (
+            Some(sandbox_codemode::node_source_with_tools(&args.code)),
+            JobKind::BoxedScript,
+        ),
         "sh" | "shell" | "bash" => (None, JobKind::Workspace),
         language => {
             return Err(HostError::new(
@@ -103,11 +92,4 @@ pub(crate) async fn invoke(
         },
     )
     .await
-}
-
-fn node_script(source: &str) -> String {
-    let source = STANDARD.encode(source);
-    format!(
-        "command -v node >/dev/null || {{ echo 'Sandbox JavaScript requires Node.js'; exit 127; }}; printf %s {source} | base64 -d >\"$d/code.cjs\" && exec node \"$d/code.cjs\""
-    )
 }
