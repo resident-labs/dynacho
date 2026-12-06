@@ -961,3 +961,50 @@ async fn close_during_first_probe_aborts_without_writing_binding_or_starting_tra
     assert!(host.binding(&sid, "owner/repo").is_none());
     assert!(transfer.hydrate_calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn binding_write_serializes_with_room_close_gate() {
+    let host = Arc::new(HydrateHost::default());
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, room_id, sid) =
+        setup_room_with_repos(&host, Arc::clone(&transfer), &["owner/repo"]).await;
+    let state = Arc::new(state);
+    host.set_branch("owner/repo", "main", COMMIT_A, TREE_A);
+    let probed = Arc::new(tokio::sync::Notify::new());
+    let probed_cb = Arc::clone(&probed);
+    *transfer.on_probe.lock().unwrap() = Some(Box::new(move |_| {
+        probed_cb.notify_one();
+    }));
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
+
+    let room_guard = state.gate(&store::room_key(&room_id)).hold_owned().await;
+    let task_state = Arc::clone(&state);
+    let task_host = Arc::clone(&host);
+    let task_sid = sid.clone();
+    let hydrate_task = tokio::spawn(async move {
+        on_compute_ready(&task_state, &*task_host, &ready_event(&task_sid, "gen-1", "ws-1")).await
+    });
+
+    probed.notified().await;
+    tokio::task::yield_now().await;
+    assert!(!hydrate_task.is_finished());
+    assert!(host.binding(&sid, "owner/repo").is_none());
+
+    {
+        let mut kv = host.inner.kv.lock().unwrap();
+        let entry = kv
+            .get_mut(&(store::NS_TREE.to_owned(), store::room_key(&room_id)))
+            .unwrap();
+        entry["sessions"][&sid]["state"] = json!("closed");
+    }
+    drop(room_guard);
+
+    let err = hydrate_task.await.unwrap().unwrap_err();
+    assert_eq!(err.code, "session_closed");
+    assert!(host.binding(&sid, "owner/repo").is_none());
+    assert!(transfer.hydrate_calls.lock().unwrap().is_empty());
+}

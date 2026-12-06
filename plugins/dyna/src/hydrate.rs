@@ -247,8 +247,14 @@ pub(crate) fn derive_target_branch(
     format!("dyna/{session_id}-work")
 }
 
-struct HydrateExecution<'a> {
+struct HydrateEnv<'a> {
+    state: &'a RoomsState,
+    transfer: &'a dyn ComputeHydrateTransfer,
+    ready: &'a ComputeReady,
     room_id: &'a str,
+}
+
+struct HydrateExecution {
     binding: CheckoutBinding,
     plan: PlannedRepo,
     allow_already_present: bool,
@@ -317,12 +323,13 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
 }
 
 async fn write_binding_if_open<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
-    room_id: &str,
-    session_id: &str,
+    (room_id, session_id): (&str, &str),
     key: &str,
     binding: &CheckoutBinding,
 ) -> Result<(), HostError> {
+    let _room = state.gate(&store::room_key(room_id)).hold_owned().await;
     require_session_open(host, room_id, session_id).await?;
     store::put_kv(host, NS_PUSH_BINDING, key, binding).await
 }
@@ -381,6 +388,12 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
             "workspace repository hydration is not configured on this host",
         )
     })?;
+    let env = HydrateEnv {
+        state,
+        transfer,
+        ready,
+        room_id,
+    };
     match existing {
         Some(CheckoutBinding {
             workspace_id,
@@ -388,10 +401,10 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
             ..
         }) if workspace_id == ready.workspace_id => Ok(()),
         Some(binding) if matches!(binding.state, CheckoutBindingState::Ready { .. }) => {
-            reconcile_ready_restore(transfer, host, ready, room_id, binding).await
+            reconcile_ready_restore(&env, host, binding).await
         }
-        Some(binding) => retry_hydrating(transfer, host, ready, room_id, binding).await,
-        None => first_hydrate(transfer, host, ready, room_id, repo).await,
+        Some(binding) => retry_hydrating(&env, host, binding).await,
+        None => first_hydrate(&env, host, repo).await,
     }
 }
 
@@ -455,10 +468,8 @@ async fn load_session_name<H: Host + ?Sized>(
 }
 
 async fn reconcile_ready_restore<H: Host + ?Sized>(
-    transfer: &dyn ComputeHydrateTransfer,
+    env: &HydrateEnv<'_>,
     host: &H,
-    ready: &ComputeReady,
-    room_id: &str,
     mut binding: CheckoutBinding,
 ) -> Result<(), HostError> {
     let expected_base_tree_sha = match &binding.state {
@@ -474,8 +485,8 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
         }
     };
     let probe = probe_checked(
-        transfer,
-        ready,
+        env.transfer,
+        env.ready,
         &binding.repo_subpath,
         &expected_base_tree_sha,
     )
@@ -485,14 +496,21 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             has_expected_tree: true,
             ..
         } => {
-            require_room_authorizes_repo(host, room_id, &binding.repo).await?;
-            binding.workspace_id = ready.workspace_id.clone();
-            let key = push_binding_key(&ready.session_id, &binding.repo);
-            write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await
+            require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
+            binding.workspace_id = env.ready.workspace_id.clone();
+            let key = push_binding_key(&env.ready.session_id, &binding.repo);
+            write_binding_if_open(
+                env.state,
+                host,
+                (env.room_id, &env.ready.session_id),
+                &key,
+                &binding,
+            )
+            .await
         }
         ComputeCheckoutProbeState::Absent => {
-            require_room_authorizes_repo(host, room_id, &binding.repo).await?;
-            first_hydrate(transfer, host, ready, room_id, &binding.repo).await
+            require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
+            first_hydrate(env, host, &binding.repo).await
         }
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: false,
@@ -512,10 +530,8 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
 }
 
 async fn retry_hydrating<H: Host + ?Sized>(
-    transfer: &dyn ComputeHydrateTransfer,
+    env: &HydrateEnv<'_>,
     host: &H,
-    ready: &ComputeReady,
-    room_id: &str,
     mut binding: CheckoutBinding,
 ) -> Result<(), HostError> {
     let (planned_commit, planned_tree) = match &binding.state {
@@ -525,15 +541,8 @@ async fn retry_hydrating<H: Host + ?Sized>(
         } => (planned_commit.clone(), planned_tree.clone()),
         CheckoutBindingState::Ready { .. } => return Ok(()),
     };
-    let allow_already_present = if binding.workspace_id != ready.workspace_id {
-        reconcile_hydrating_workspace_change(
-            transfer,
-            host,
-            ready,
-            &mut binding,
-            (room_id, &planned_tree),
-        )
-        .await?
+    let allow_already_present = if binding.workspace_id != env.ready.workspace_id {
+        reconcile_hydrating_workspace_change(env, host, &mut binding, &planned_tree).await?
     } else {
         true
     };
@@ -546,35 +555,47 @@ async fn retry_hydrating<H: Host + ?Sized>(
         tree_sha: planned_tree,
     };
     let exec = HydrateExecution {
-        room_id,
         binding,
         plan,
         allow_already_present,
     };
-    execute_hydrate_and_finalize(transfer, host, ready, exec).await
+    execute_hydrate_and_finalize(env, host, exec).await
 }
 
 async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
-    transfer: &dyn ComputeHydrateTransfer,
+    env: &HydrateEnv<'_>,
     host: &H,
-    ready: &ComputeReady,
     binding: &mut CheckoutBinding,
-    (room_id, planned_tree): (&str, &str),
+    planned_tree: &str,
 ) -> Result<bool, HostError> {
-    let key = push_binding_key(&ready.session_id, &binding.repo);
-    let probe = probe_checked(transfer, ready, &binding.repo_subpath, planned_tree).await?;
+    let key = push_binding_key(&env.ready.session_id, &binding.repo);
+    let probe = probe_checked(env.transfer, env.ready, &binding.repo_subpath, planned_tree).await?;
     match probe.state {
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: true,
             head_sha: Some(_),
         } => {
-            binding.workspace_id = ready.workspace_id.clone();
-            write_binding_if_open(host, room_id, &ready.session_id, &key, binding).await?;
+            binding.workspace_id = env.ready.workspace_id.clone();
+            write_binding_if_open(
+                env.state,
+                host,
+                (env.room_id, &env.ready.session_id),
+                &key,
+                binding,
+            )
+            .await?;
             Ok(true)
         }
         ComputeCheckoutProbeState::Absent => {
-            binding.workspace_id = ready.workspace_id.clone();
-            write_binding_if_open(host, room_id, &ready.session_id, &key, binding).await?;
+            binding.workspace_id = env.ready.workspace_id.clone();
+            write_binding_if_open(
+                env.state,
+                host,
+                (env.room_id, &env.ready.session_id),
+                &key,
+                binding,
+            )
+            .await?;
             Ok(false)
         }
         ComputeCheckoutProbeState::PlainCheckout {
@@ -605,15 +626,13 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
 }
 
 async fn first_hydrate<H: Host + ?Sized>(
-    transfer: &dyn ComputeHydrateTransfer,
+    env: &HydrateEnv<'_>,
     host: &H,
-    ready: &ComputeReady,
-    room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let session_name = load_session_name(host, room_id, &ready.session_id).await?;
-    let plan = resolve_planned_repo(host, ready, &session_name, repo).await?;
-    let probe = probe_checked(transfer, ready, repo, &plan.tree_sha).await?;
+    let session_name = load_session_name(host, env.room_id, &env.ready.session_id).await?;
+    let plan = resolve_planned_repo(host, env.ready, &session_name, repo).await?;
+    let probe = probe_checked(env.transfer, env.ready, repo, &plan.tree_sha).await?;
     match probe.state {
         ComputeCheckoutProbeState::Absent => {}
         ComputeCheckoutProbeState::PlainCheckout { .. } => {
@@ -629,11 +648,11 @@ async fn first_hydrate<H: Host + ?Sized>(
             ));
         }
     }
-    let key = push_binding_key(&ready.session_id, repo);
-    require_room_authorizes_repo(host, room_id, repo).await?;
+    let key = push_binding_key(&env.ready.session_id, repo);
+    require_room_authorizes_repo(host, env.room_id, repo).await?;
     let binding = CheckoutBinding {
-        session_id: ready.session_id.clone(),
-        workspace_id: ready.workspace_id.clone(),
+        session_id: env.ready.session_id.clone(),
+        workspace_id: env.ready.workspace_id.clone(),
         repo_subpath: repo.to_owned(),
         repo: repo.to_owned(),
         branch: plan.branch.clone(),
@@ -642,50 +661,54 @@ async fn first_hydrate<H: Host + ?Sized>(
             planned_tree: plan.tree_sha.clone(),
         },
     };
-    write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await?;
+    write_binding_if_open(
+        env.state,
+        host,
+        (env.room_id, &env.ready.session_id),
+        &key,
+        &binding,
+    )
+    .await?;
     let exec = HydrateExecution {
-        room_id,
         binding,
         plan,
         allow_already_present: false,
     };
-    execute_hydrate_and_finalize(transfer, host, ready, exec).await
+    execute_hydrate_and_finalize(env, host, exec).await
 }
 
 async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
-    transfer: &dyn ComputeHydrateTransfer,
+    env: &HydrateEnv<'_>,
     host: &H,
-    ready: &ComputeReady,
-    exec: HydrateExecution<'_>,
+    exec: HydrateExecution,
 ) -> Result<(), HostError> {
     let HydrateExecution {
-        room_id,
         mut binding,
         plan,
         allow_already_present,
     } = exec;
-    let key = push_binding_key(&ready.session_id, &binding.repo);
+    let key = push_binding_key(&env.ready.session_id, &binding.repo);
     let auth = fetch_github_archive_auth(host).await?;
-    require_authorized_or_clear_unconfirmed(host, room_id, &binding.repo, &key).await?;
+    require_authorized_or_clear_unconfirmed(host, env.room_id, &binding.repo, &key).await?;
     let req = HydrateComputeRepoReq {
-        session_id: ready.session_id.clone(),
-        provider_id: ready.provider_id.clone(),
-        service: ready.service.clone(),
+        session_id: env.ready.session_id.clone(),
+        provider_id: env.ready.provider_id.clone(),
+        service: env.ready.service.clone(),
         owner: plan.owner,
         repo: plan.name,
         repo_subpath: binding.repo_subpath.clone(),
         branch: plan.branch,
         base_commit: plan.commit_sha.clone(),
         expected_tree_sha: plan.tree_sha.clone(),
-        expected_generation: ready.generation.clone(),
-        expected_workspace_id: ready.workspace_id.clone(),
+        expected_generation: env.ready.generation.clone(),
+        expected_workspace_id: env.ready.workspace_id.clone(),
         github_api_base: auth.api_base,
         github_auth_scheme: auth.scheme,
         github_token: auth.token,
         git_user_name: None,
         git_user_email: None,
     };
-    let res = transfer.hydrate_repo(req).await?;
+    let res = env.transfer.hydrate_repo(req).await?;
     if !allow_already_present && res.status == ComputeHydrateStatus::AlreadyPresent {
         store::del_kv(host, NS_PUSH_BINDING, &key).await?;
         return Err(HostError::new(
@@ -693,14 +716,21 @@ async fn execute_hydrate_and_finalize<H: Host + ?Sized>(
             "unexpected pre-existing checkout during fresh hydration",
         ));
     }
-    verify_hydrate_receipt(&res, ready, &binding, &plan.tree_sha)?;
-    require_authorized_or_clear_unconfirmed(host, room_id, &binding.repo, &key).await?;
+    verify_hydrate_receipt(&res, env.ready, &binding, &plan.tree_sha)?;
+    require_authorized_or_clear_unconfirmed(host, env.room_id, &binding.repo, &key).await?;
     binding.state = CheckoutBindingState::Ready {
         github_parent_sha: plan.commit_sha,
         expected_base_tree_sha: plan.tree_sha,
         last_head_sha: Some(res.head_sha),
     };
-    write_binding_if_open(host, room_id, &ready.session_id, &key, &binding).await
+    write_binding_if_open(
+        env.state,
+        host,
+        (env.room_id, &env.ready.session_id),
+        &key,
+        &binding,
+    )
+    .await
 }
 
 fn verify_hydrate_receipt(
