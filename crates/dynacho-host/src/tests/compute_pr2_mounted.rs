@@ -754,6 +754,10 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
     let http = Arc::new(MockCfExportHttp::default());
     configure_cf_compute_provider(&host, http).await;
     host.kernel
+        .unload("nacho.host.workspace-local")
+        .await
+        .unwrap();
+    host.kernel
         .reload_plugin(
             "nacho.runtime.cloudflare",
             Arc::new(nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin::new())
@@ -772,6 +776,71 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
         .parse_json()
         .unwrap();
     assert_only_local_runtime(&host).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn boot_enforces_local_allowlist_even_when_local_runtime_plugin_is_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ServeArgs {
+        data_dir: Some(dir.path().to_path_buf()),
+        no_tunnel: true,
+        ..ServeArgs::default()
+    };
+    let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
+    {
+        let first = DynachoHost::boot(&config).await.unwrap();
+        first
+            .kernel
+            .call_service(
+                services::STORAGE,
+                "kv_put",
+                Payload::json(&KvPutReq {
+                    namespace: "kernel".to_owned(),
+                    key: "disabled_plugins".to_owned(),
+                    value: json!(["nacho.runtime.local"]),
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        first.shutdown().await;
+    }
+
+    let host = DynachoHost::boot(&config).await.unwrap();
+    let http = Arc::new(MockCfExportHttp::default());
+    configure_cf_compute_provider(&host, http).await;
+    host.kernel
+        .unload("nacho.host.workspace-local")
+        .await
+        .unwrap();
+    host.kernel
+        .reload_plugin(
+            "nacho.runtime.cloudflare",
+            Arc::new(nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin::new())
+                as Arc<dyn PluginInstance>,
+            None,
+        )
+        .await
+        .unwrap();
+    let _: Value = host
+        .kernel
+        .call_service("service.runtime.cloudflare", "refresh_deployments", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let listed: ListRuntimesRes = host
+        .kernel
+        .call_service(services::RUNTIMES, "list", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        listed.runtimes.is_empty(),
+        "expected empty runtimes list when local runtime is disabled, got {listed:?}"
+    );
     host.shutdown().await;
 }
 

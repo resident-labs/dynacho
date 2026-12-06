@@ -30,7 +30,7 @@ use dyna_runtime_incus::RuntimeIncusNativePlugin;
 use dyna_skills::DynaSkillsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
-use nacho_contracts::runtime::{ListRuntimesRes, SetDefaultRuntimeReq};
+use nacho_contracts::runtime::SetDefaultRuntimeReq;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
@@ -375,7 +375,11 @@ async fn mount_runtimes(
     kernel: &Kernel,
     mounted: &mut Vec<String>,
 ) -> Result<Arc<RuntimeCloudflareNativePlugin>, BootError> {
-    let local_id = install_local_only_runtime_registry(kernel).await?;
+    let local_id = LOCAL_RUNTIME_PLUGIN_ID
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
+    install_local_only_runtime_registry(kernel, local_id).await?;
     let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
     register(
         kernel,
@@ -398,34 +402,23 @@ async fn mount_runtimes(
         mounted,
     )
     .await?;
-    if let Some(local_id) = local_id {
-        migrate_runtime_storage_to_local(kernel, &local_id).await?;
-    }
+    migrate_runtime_storage_to_local(kernel, local_id).await?;
     Ok(cf)
 }
 
-async fn install_local_only_runtime_registry(kernel: &Kernel) -> Result<Option<String>, BootError> {
-    let listed: ListRuntimesRes = kernel
-        .call_service("service.runtimes", "list", Payload::empty())
-        .await?
-        .parse_json()?;
-    let local_id = listed
-        .runtimes
-        .iter()
-        .find(|target| target.plugin_id == LOCAL_RUNTIME_PLUGIN_ID)
-        .map(|target| target.id.clone());
-    if let Some(ref allowed_id) = local_id {
-        let registry =
-            RuntimeRegistryNativePlugin::new().with_allowed_runtime_ids([allowed_id.clone()]);
-        kernel
-            .reload_plugin(
-                RUNTIME_REGISTRY_PLUGIN_ID,
-                Arc::new(registry) as Arc<dyn PluginInstance>,
-                None,
-            )
-            .await?;
-    }
-    Ok(local_id)
+async fn install_local_only_runtime_registry(
+    kernel: &Kernel,
+    local_id: &str,
+) -> Result<(), BootError> {
+    let registry = RuntimeRegistryNativePlugin::new().with_allowed_runtime_ids([local_id]);
+    kernel
+        .reload_plugin(
+            RUNTIME_REGISTRY_PLUGIN_ID,
+            Arc::new(registry) as Arc<dyn PluginInstance>,
+            None,
+        )
+        .await?;
+    Ok(())
 }
 
 async fn migrate_runtime_storage_to_local(
