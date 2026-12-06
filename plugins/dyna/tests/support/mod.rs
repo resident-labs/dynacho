@@ -489,6 +489,87 @@ impl PluginInstance for MockComputePlugin {
     }
 }
 
+#[derive(Default)]
+pub struct MockRuntimesPlugin {
+    ctx: Mutex<Option<Context>>,
+    threads: Mutex<BTreeMap<String, String>>,
+}
+
+impl PluginInstance for MockRuntimesPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.runtimes".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::RUNTIMES.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::RUNTIMES)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            match method {
+                "list" => Payload::json(&json!({
+                    "default_runtime_id": "local",
+                    "runtimes": [{
+                        "id": "local",
+                        "plugin_id": "nacho.runtime.local",
+                        "service": "service.runtime.local",
+                        "label": "Local",
+                        "icon": "laptop",
+                        "description": "test",
+                        "readiness": "ready"
+                    }],
+                })),
+                "get_thread_runtime" => {
+                    let value: Value = input.parse_json().unwrap_or(Value::Null);
+                    let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let rt = self
+                        .threads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&sid)
+                        .cloned()
+                        .unwrap_or_else(|| "local".to_owned());
+                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt }))
+                }
+                "set_thread_runtime" => {
+                    let value: Value = input.parse_json().unwrap_or(Value::Null);
+                    let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+                    let rt = value["runtime_id"].as_str().unwrap_or("local").to_owned();
+                    self.threads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(sid, rt);
+                    Payload::json(&Value::Null)
+                }
+                "run_turn" | "resume" | "steer" | "cancel_turn" | "turn_status" => {
+                    let ctx = self
+                        .ctx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                        .ok_or_else(|| KernelError::plugin("not_mounted", "runtimes not mounted"))?;
+                    ctx.call_service(services::LOOP, method, input).await
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
 pub async fn mount_base_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -504,6 +585,9 @@ pub async fn mount_base_kernel(
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
     let _ = kernel
         .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockRuntimesPlugin::default()), Payload::empty())
         .await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())

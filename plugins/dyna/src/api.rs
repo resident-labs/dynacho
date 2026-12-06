@@ -111,7 +111,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_paused"
         | "owner_set_profile"
         | "owner_set_session_runtime"
-        | "owner_set_session_compute"
         | "set_room_runtime"
         | "update_room"
         | "read_feed"
@@ -233,7 +232,6 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "owner_set_paused"
         | "owner_set_profile"
         | "owner_set_session_runtime"
-        | "owner_set_session_compute"
         | "set_room_runtime"
         | "update_room" => dispatch_owner_settings(state, host, method, input).await,
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
@@ -266,10 +264,6 @@ async fn dispatch_owner_settings<H: Host + ?Sized>(
         }
         "owner_set_session_runtime" => {
             encode(&room_settings::set_session_runtime(state, host, decode(input)?).await?)
-        }
-        "owner_set_session_compute" => {
-            room_settings::set_session_compute(state, host, decode(input)?).await?;
-            Ok(Value::Null)
         }
         "set_room_runtime" => {
             encode(&room_settings::set_room_runtime(state, host, decode(input)?).await?)

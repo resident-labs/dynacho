@@ -61,8 +61,6 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         _ => generate_id("room")?,
     };
     let root_id = generate_id("ses")?;
-    let room_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
-    runtime_route::bind_session_runtime(host, &root_id, None, room_runtime.as_deref()).await?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
     redraw::emit_ui_updated(host, "room_created").await;
     Ok(res)
@@ -79,6 +77,8 @@ async fn write_room<H: Host + ?Sized>(
     if get_stored_tree(host, room_id).await?.is_some() {
         return Err(HostError::new("room_exists", format!("room {room_id} already exists")));
     }
+    let room_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
+    runtime_route::bind_session_runtime(host, root_id, None, room_runtime.as_deref()).await?;
     let now = host.now_ms();
     let meta = RoomMeta {
         id: room_id.to_owned(),
@@ -90,7 +90,7 @@ async fn write_room<H: Host + ?Sized>(
             .map(str::trim)
             .filter(|f| !f.is_empty())
             .map_or_else(|| Some(room_id.to_owned()), |f| Some(f.to_owned())),
-        runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
+        runtime: room_runtime,
         paused: false,
         approval_required: req.approval_required,
         created_at_ms: now,

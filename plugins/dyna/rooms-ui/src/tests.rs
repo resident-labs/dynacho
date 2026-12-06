@@ -154,6 +154,105 @@ impl PluginInstance for ProfilesStub {
     }
 }
 
+struct RuntimesStub {
+    default_id: Mutex<String>,
+    threads: Mutex<BTreeMap<String, String>>,
+}
+
+impl Default for RuntimesStub {
+    fn default() -> Self {
+        Self {
+            default_id: Mutex::new("local".to_owned()),
+            threads: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl PluginInstance for RuntimesStub {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.runtimes".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::RUNTIMES.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::RUNTIMES)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let val: Value = if input.body.is_empty() {
+                Value::Null
+            } else {
+                input.parse_json()?
+            };
+            match method {
+                "list" => {
+                    let default_id = self.default_id.lock().unwrap().clone();
+                    Payload::json(&json!({
+                        "default_runtime_id": default_id,
+                        "runtimes": [
+                            {
+                                "id": "local",
+                                "plugin_id": "nacho.runtime.local",
+                                "service": "service.runtime.local",
+                                "label": "Local",
+                                "icon": "laptop",
+                                "description": "test",
+                                "readiness": "ready"
+                            },
+                            {
+                                "id": "cloudflare",
+                                "plugin_id": "nacho.runtime.cloudflare",
+                                "service": "service.runtime.cloudflare",
+                                "label": "Cloudflare",
+                                "icon": "cloud",
+                                "description": "test",
+                                "readiness": "ready"
+                            }
+                        ]
+                    }))
+                }
+                "set_default" => {
+                    if let Some(id) = val["runtime_id"].as_str() {
+                        *self.default_id.lock().unwrap() = id.to_owned();
+                    }
+                    Payload::json(&Value::Null)
+                }
+                "get_thread_runtime" => {
+                    let sid = val["session_id"].as_str().unwrap_or_default().to_owned();
+                    let rt = self
+                        .threads
+                        .lock()
+                        .unwrap()
+                        .get(&sid)
+                        .cloned()
+                        .unwrap_or_else(|| self.default_id.lock().unwrap().clone());
+                    Payload::json(&json!({ "session_id": sid, "runtime_id": rt }))
+                }
+                "set_thread_runtime" => {
+                    let sid = val["session_id"].as_str().unwrap_or_default().to_owned();
+                    let rt = val["runtime_id"].as_str().unwrap_or("local").to_owned();
+                    self.threads.lock().unwrap().insert(sid, rt);
+                    Payload::json(&Value::Null)
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 struct FakeHost {
     ui_state: UiState,
@@ -199,6 +298,10 @@ impl FakeHost {
                     .unwrap();
                 kernel
                     .register_plugin(Arc::new(ProfilesStub), Payload::empty())
+                    .await
+                    .unwrap();
+                kernel
+                    .register_plugin(Arc::new(RuntimesStub::default()), Payload::empty())
                     .await
                     .unwrap();
                 let rooms = Arc::new(DynaRoomsNativePlugin::new());
@@ -350,7 +453,13 @@ impl Host for FakeHost {
         {
             return Box::pin(async move { res });
         }
-        if service == ROOMS_SERVICE {
+        if service == ROOMS_SERVICE
+            || (service == services::RUNTIMES
+                && matches!(
+                    method,
+                    "list" | "set_default" | "get_thread_runtime" | "set_thread_runtime"
+                ))
+        {
             return Box::pin(self.kernel_call(service, method, input));
         }
         let res = self.handle(service, method, input);

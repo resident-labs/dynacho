@@ -53,15 +53,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     .await;
     let mut transcript = history.nodes;
     transcript.extend(queued);
-    let bottom_left = if session.state == SessionState::Closed {
-        Vec::new()
-    } else {
-        let (profiles, runtimes) = join2(load_profiles(host), load_runtimes(host)).await;
-        vec![
-            profile_picker(session, &profiles),
-            runtime_picker(session, input.room_runtime, &runtimes),
-        ]
-    };
+    let bottom_left = stage_bottom_left(host, session, input.room_runtime).await;
     let composer = ComposerData {
         field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
         name: session.name.clone(),
@@ -83,6 +75,25 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         dock(composer, None),
     ];
     stage_body(main, input.panel)
+}
+
+async fn stage_bottom_left<H: Host + ?Sized>(
+    host: &H,
+    session: &dyna_room::api::SessionRecord,
+    room_runtime: Option<&str>,
+) -> Vec<UiNode> {
+    if session.state == SessionState::Closed {
+        return Vec::new();
+    }
+    let (profiles, (runtimes, active_runtime)) = join2(
+        load_profiles(host),
+        join2(load_runtimes(host), load_thread_runtime(host, &session.id)),
+    )
+    .await;
+    vec![
+        profile_picker(session, &profiles),
+        runtime_picker(session, room_runtime, &runtimes, active_runtime.as_deref()),
+    ]
 }
 
 fn stage_body(main: Vec<UiNode>, panel: Option<UiNode>) -> UiNode {
@@ -195,6 +206,22 @@ async fn load_runtimes<H: Host + ?Sized>(host: &H) -> nacho_contracts::runtime::
         runtimes: Vec::new(),
         default_runtime_id: "local".to_owned(),
     })
+}
+
+async fn load_thread_runtime<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+    let req = nacho_contracts::runtime::GetThreadRuntimeReq {
+        session_id: session_id.to_owned(),
+    };
+    call_json::<_, _, nacho_contracts::runtime::ThreadRuntimeRes>(
+        host,
+        services::RUNTIMES,
+        "get_thread_runtime",
+        &req,
+    )
+    .await
+    .ok()
+    .map(|res| res.runtime_id.trim().to_owned())
+    .filter(|id| !id.is_empty())
 }
 
 pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> bool {

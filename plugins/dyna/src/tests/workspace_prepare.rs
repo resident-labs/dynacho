@@ -86,14 +86,10 @@ async fn workspace_prepare_without_generation_prepares_once_per_provider() {
     post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
 
-    owner_call(
-        &state,
-        &host,
-        "owner_set_session_compute",
-        json!({ "room_id": room_id, "session_id": root_id, "provider_id": "podman-a" }),
-    )
-    .await
-    .unwrap();
+    host.session_computes
+        .lock()
+        .unwrap()
+        .push((root_id.clone(), Some("podman-a".to_owned())));
     post_and_wake(&state, &host, room_id, root_id, "turn 3").await;
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
 }

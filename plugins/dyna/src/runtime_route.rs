@@ -1,8 +1,6 @@
-use nacho_contracts::compute::SetSessionComputeReq;
 use nacho_contracts::runtime::{
     GetThreadRuntimeReq, ListRuntimesRes, SetThreadRuntimeReq, ThreadRuntimeRes,
 };
-use nacho_contracts::services;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, call_void};
@@ -24,54 +22,63 @@ pub(crate) async fn effective_loop_runtime<H: Host + ?Sized>(
     let req = GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    match call_json::<_, _, ThreadRuntimeRes>(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
-        .await
-    {
-        Ok(res) => {
-            let id = res.runtime_id.trim();
-            Ok(if id.is_empty() {
-                LOCAL_LOOP_RUNTIME.to_owned()
-            } else {
-                id.to_owned()
-            })
-        }
-        Err(err) if err.code == "service_not_found" => Ok(LOCAL_LOOP_RUNTIME.to_owned()),
-        Err(err) => Err(err),
+    let res: ThreadRuntimeRes =
+        call_json(host, RUNTIMES_SERVICE, "get_thread_runtime", &req)
+            .await
+            .map_err(|err| {
+                if err.code == "service_not_found" {
+                    HostError::new(
+                        "runtime_unavailable",
+                        format!("{RUNTIMES_SERVICE} is unavailable"),
+                    )
+                } else {
+                    err
+                }
+            })?;
+    let id = res.runtime_id.trim();
+    if id.is_empty() {
+        return Err(HostError::new(
+            "runtime_unavailable",
+            "session has no resolved loop runtime",
+        ));
     }
+    Ok(id.to_owned())
 }
 
 pub(crate) async fn resolve_target_runtime<H: Host + ?Sized>(
     host: &H,
     explicit: Option<&str>,
-) -> Result<Option<String>, HostError> {
+) -> Result<String, HostError> {
     let explicit = normalize_runtime(explicit);
-    match call_json::<_, _, ListRuntimesRes>(host, RUNTIMES_SERVICE, "list", &Value::Null).await {
-        Ok(listed) => {
-            if let Some(rt) = explicit {
-                if !listed.runtimes.iter().any(|target| target.id == rt) {
-                    return Err(HostError::new(
-                        "unknown_runtime",
-                        format!("runtime '{rt}' is not registered"),
-                    ));
-                }
-                return Ok(Some(rt));
-            }
-            let default_id = listed.default_runtime_id.trim();
-            Ok(Some(if default_id.is_empty() {
-                LOCAL_LOOP_RUNTIME.to_owned()
+    let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
+        .await
+        .map_err(|err| {
+            if err.code == "service_not_found" {
+                HostError::new(
+                    "runtime_unavailable",
+                    format!("{RUNTIMES_SERVICE} is unavailable"),
+                )
             } else {
-                default_id.to_owned()
-            }))
+                err
+            }
+        })?;
+    if let Some(rt) = explicit {
+        if !listed.runtimes.iter().any(|target| target.id == rt) {
+            return Err(HostError::new(
+                "unknown_runtime",
+                format!("runtime '{rt}' is not registered"),
+            ));
         }
-        Err(err) if err.code == "service_not_found" => match explicit {
-            Some(rt) if rt != LOCAL_LOOP_RUNTIME => Err(HostError::new(
-                "runtime_unavailable",
-                format!("runtime '{rt}' requires {RUNTIMES_SERVICE}"),
-            )),
-            _ => Ok(None),
-        },
-        Err(err) => Err(err),
+        return Ok(rt);
     }
+    let default_id = listed.default_runtime_id.trim();
+    if default_id.is_empty() {
+        return Err(HostError::new(
+            "runtime_unavailable",
+            "no default loop runtime is registered",
+        ));
+    }
+    Ok(default_id.to_owned())
 }
 
 pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
@@ -81,25 +88,8 @@ pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
 ) -> Result<(), HostError> {
     let explicit = normalize_runtime(session_runtime).or_else(|| normalize_runtime(room_runtime));
-    let Some(target) = resolve_target_runtime(host, explicit.as_deref()).await? else {
-        return Ok(());
-    };
+    let target = resolve_target_runtime(host, explicit.as_deref()).await?;
     set_thread_runtime(host, session_id, &target).await
-}
-
-pub(crate) async fn set_session_compute<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    provider_id: Option<String>,
-) -> Result<(), HostError> {
-    let provider_id = provider_id
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty());
-    let req = SetSessionComputeReq {
-        session_id: session_id.to_owned(),
-        provider_id,
-    };
-    call_void(host, services::COMPUTE, "set_session_compute", &req).await
 }
 
 pub(crate) async fn set_thread_runtime<H: Host + ?Sized>(
@@ -111,9 +101,16 @@ pub(crate) async fn set_thread_runtime<H: Host + ?Sized>(
         session_id: session_id.to_owned(),
         runtime_id: runtime_id.to_owned(),
     };
-    match call_void(host, RUNTIMES_SERVICE, "set_thread_runtime", &req).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.code == "service_not_found" && runtime_id == LOCAL_LOOP_RUNTIME => Ok(()),
-        Err(err) => Err(err),
-    }
+    call_void(host, RUNTIMES_SERVICE, "set_thread_runtime", &req)
+        .await
+        .map_err(|err| {
+            if err.code == "service_not_found" {
+                HostError::new(
+                    "runtime_unavailable",
+                    format!("{RUNTIMES_SERVICE} is unavailable"),
+                )
+            } else {
+                err
+            }
+        })
 }

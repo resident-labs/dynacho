@@ -151,24 +151,12 @@ async fn execute_run_turn<H: Host + ?Sized>(
     host: &H,
     req: &RunTurnReq,
 ) -> Result<TurnRes, HostError> {
-    match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await {
-        Ok(res) => Ok(res),
-        Err(err) if err.code == "service_not_found" => {
-            call_json::<_, _, TurnRes>(host, services::LOOP, "run_turn", req).await
-        }
-        Err(err) => Err(err),
-    }
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await
 }
 
 pub(crate) async fn execute_resume_turn<H: Host + ?Sized>(
     host: &H,
     req: &ResumeReq,
 ) -> Result<TurnRes, HostError> {
-    match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", req).await {
-        Ok(res) => Ok(res),
-        Err(err) if err.code == "service_not_found" => {
-            call_json::<_, _, TurnRes>(host, services::LOOP, "resume", req).await
-        }
-        Err(err) => Err(err),
-    }
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "resume", req).await
 }

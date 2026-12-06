@@ -85,18 +85,10 @@ pub(crate) async fn set_room_runtime<H: Host + ?Sized>(
     req: SetRoomRuntimeReq,
 ) -> Result<RoomMeta, HostError> {
     let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
-    let resolved = crate::runtime_route::resolve_target_runtime(host, runtime.as_deref()).await?;
+    let _ = crate::runtime_route::resolve_target_runtime(host, runtime.as_deref()).await?;
     let meta = {
         let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
         let mut meta = ops::get_room(host, &req.room_id).await?;
-        let tree = ops::load_tree(host, &req.room_id).await?;
-        if let Some(target) = resolved.as_deref() {
-            for sess in tree.sessions.values() {
-                if sess.state == SessionState::Open && sess.runtime.is_none() {
-                    crate::runtime_route::set_thread_runtime(host, &sess.id, target).await?;
-                }
-            }
-        }
         meta.runtime = runtime;
         store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
         meta
@@ -146,33 +138,4 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
     };
     redraw::emit_ui_updated(host, "session_runtime_changed").await;
     Ok(updated)
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SetSessionComputeOverrideReq {
-    pub room_id: String,
-    pub session_id: String,
-    #[serde(default)]
-    pub provider_id: Option<String>,
-}
-
-pub(crate) async fn set_session_compute<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: SetSessionComputeOverrideReq,
-) -> Result<(), HostError> {
-    let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
-    let tree = ops::load_tree(host, &req.room_id).await?;
-    let Some(sess) = tree.sessions.get(&req.session_id) else {
-        return Err(HostError::new("not_found", "session not found"));
-    };
-    if sess.state == SessionState::Closed {
-        return Err(HostError::new(
-            "session_closed",
-            "cannot change compute provider on a closed session",
-        ));
-    }
-    crate::runtime_route::set_session_compute(host, &req.session_id, req.provider_id).await?;
-    redraw::emit_ui_updated(host, "session_compute_changed").await;
-    Ok(())
 }

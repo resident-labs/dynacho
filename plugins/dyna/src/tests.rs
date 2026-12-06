@@ -82,6 +82,7 @@ struct FakeHost {
     default_runtime_id: Mutex<Option<String>>,
     session_computes: Mutex<Vec<(String, Option<String>)>>,
     native_compute_pins: Mutex<BTreeMap<String, String>>,
+    compute_clears: Mutex<Vec<String>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -225,6 +226,10 @@ impl FakeHost {
             (services::COMPUTE, "ensure") => self.record_compute_ensure(&input),
             (services::COMPUTE, "clear") => {
                 if let Some(sid) = input["session_id"].as_str() {
+                    self.compute_clears
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(sid.to_owned());
                     self.native_compute_pins
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
