@@ -107,7 +107,6 @@ impl PluginInstance for DynaOpsNativePlugin {
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
-            let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_indexes(&host).await;

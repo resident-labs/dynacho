@@ -8,7 +8,9 @@ use dyna_session_contracts::{
     SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
@@ -70,15 +72,6 @@ impl FakeHost {
         *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    fn select_room(&self, room_id: Option<&str>) {
-        block_on(api::on_event(
-            self,
-            &Gate::default(),
-            nacho_contracts::topics::UI_UPDATED,
-            json!({ "kind": "selection", "active_room_id": room_id }),
-        ));
-    }
-
     fn entry_to_node(entry: &Value) -> SessionTreeNode {
         let s = &entry["session"];
         SessionTreeNode {
@@ -129,6 +122,7 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(&input),
             (SESSION_INBOX, METHOD_DELIVER) => {
@@ -181,6 +175,13 @@ impl FakeHost {
         }
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&(req.namespace, req.key));
         Ok(Value::Null)
     }
 

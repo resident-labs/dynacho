@@ -776,9 +776,6 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
                 let _ = handle_session_closed(host, gate, event).await;
             }
         }
-        nacho_contracts::topics::UI_UPDATED => {
-            ui::record_selection(host, &data).await;
-        }
         _ => {}
     }
 }

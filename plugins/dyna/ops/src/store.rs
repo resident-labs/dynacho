@@ -15,8 +15,6 @@ pub(crate) const NS_OP_INDEX: &str = "dyna_ops_index";
 pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
-pub(crate) const NS_UI_SELECTION: &str = "dyna_ops_ui_selection";
-const ACTIVE_ROOM_KEY: &str = "active_room_id";
 const ROOM_PREFIX: &str = "room:";
 
 pub(crate) fn bucket_location(room_id: &str) -> (&'static str, String) {
@@ -256,18 +254,4 @@ pub(crate) async fn list_authority<H: Host + ?Sized>(
         }
     }
     Ok(records)
-}
-
-pub(crate) async fn get_active_room<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Option<String>, HostError> {
-    get_kv(host, NS_UI_SELECTION, ACTIVE_ROOM_KEY).await
-}
-
-pub(crate) async fn set_active_room<H: Host + ?Sized>(
-    host: &H,
-    room_id: Option<&str>,
-) -> Result<(), HostError> {
-    let value = room_id.unwrap_or_default().to_owned();
-    put_kv(host, NS_UI_SELECTION, ACTIVE_ROOM_KEY.to_owned(), &value).await
 }

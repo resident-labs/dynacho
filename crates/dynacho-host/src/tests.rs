@@ -846,6 +846,7 @@ mod allowed_tools;
 mod codemode_tools_callback;
 mod compute_pr2_mounted;
 mod connect_page;
+mod details_panel_requests;
 mod durable_context_events;
 mod foreground_stop;
 mod hydrate_archive;

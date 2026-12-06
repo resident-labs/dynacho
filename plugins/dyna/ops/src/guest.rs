@@ -73,7 +73,6 @@ impl NachoPlugin for DynaOpsPlugin {
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
-        let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
         let _ = block_on(api::recover_interrupted(&host, &Gate));

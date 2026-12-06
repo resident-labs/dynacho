@@ -388,19 +388,34 @@ pub(crate) fn count_entries(entries: &[ExportedChangeEntry]) -> (usize, usize) {
     (files, deletes)
 }
 
-pub(crate) fn summarize_paths(entries: &[ExportedChangeEntry]) -> Vec<String> {
-    let mut out: Vec<String> = entries
-        .iter()
-        .take(MAX_CARD_PATHS)
-        .map(|entry| match entry {
-            ExportedChangeEntry::File { path, .. } => path.clone(),
-            ExportedChangeEntry::Delete { path } => format!("- {path}"),
-        })
-        .collect();
-    if entries.len() > MAX_CARD_PATHS {
-        out.push(format!("... (+{} more)", entries.len() - MAX_CARD_PATHS));
+pub(crate) struct PushPathSummary {
+    pub paths: Vec<String>,
+    pub deleted: Vec<String>,
+    pub omitted: usize,
+}
+
+fn cap_paths(all: Vec<String>) -> (Vec<String>, usize) {
+    let omitted = all.len().saturating_sub(MAX_CARD_PATHS);
+    let out: Vec<String> = all.into_iter().take(MAX_CARD_PATHS).collect();
+    (out, omitted)
+}
+
+pub(crate) fn summarize_paths(entries: &[ExportedChangeEntry]) -> PushPathSummary {
+    let mut paths = Vec::new();
+    let mut deleted = Vec::new();
+    for entry in entries {
+        match entry {
+            ExportedChangeEntry::File { path, .. } => paths.push(path.clone()),
+            ExportedChangeEntry::Delete { path } => deleted.push(path.clone()),
+        }
     }
-    out
+    let (paths, omitted_paths) = cap_paths(paths);
+    let (deleted, omitted_deleted) = cap_paths(deleted);
+    PushPathSummary {
+        paths,
+        deleted,
+        omitted: omitted_paths + omitted_deleted,
+    }
 }
 
 pub(crate) fn resolve_commit_message(explicit: Option<&str>, subjects: &[String]) -> String {
