@@ -38,6 +38,18 @@ struct MockHost {
     deliver_events: Mutex<Vec<(String, Value)>>,
     deliver_lifecycle: Mutex<Vec<(String, Value)>>,
     logs: Mutex<Vec<String>>,
+    room_repos: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_prs: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_issues: Mutex<BTreeMap<String, Vec<Value>>>,
+    gh_page_size: Mutex<Option<usize>>,
+    gh_force_truncated: Mutex<bool>,
+    clear_repos_on_gh_call: Mutex<bool>,
+    gh_error: Mutex<Option<String>>,
+    repos_error: Mutex<Option<String>>,
+    deliver_error: Mutex<Option<String>>,
+    fail_deliver_session: Mutex<Option<String>>,
+    tree_error: Mutex<Option<String>>,
+    gh_calls: Mutex<Vec<(String, Value)>>,
 }
 
 impl MockHost {
@@ -103,7 +115,65 @@ impl MockHost {
 }
 
 impl MockHost {
+    fn mock_github(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        self.gh_calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), input.clone()));
+        if *self.clear_repos_on_gh_call.lock().unwrap() {
+            self.room_repos.lock().unwrap().clear();
+        }
+        if let Some(msg) = self.gh_error.lock().unwrap().clone() {
+            return Err(HostError::new("github_error", msg));
+        }
+        let key = format!(
+            "{}/{}",
+            input["owner"].as_str().unwrap_or_default(),
+            input["repo"].as_str().unwrap_or_default()
+        );
+        if method == "read_pr" || method == "read_issue" {
+            let number = input["number"].as_u64().unwrap_or(0);
+            let map = if method == "read_pr" { &self.gh_prs } else { &self.gh_issues };
+            return map
+                .lock()
+                .unwrap()
+                .get(&key)
+                .and_then(|list| list.iter().find(|i| i["number"].as_u64() == Some(number)).cloned())
+                .ok_or_else(|| HostError::new("not_found", format!("{method} not found")));
+        }
+        let state = input["state"].as_str().unwrap_or("open");
+        let page = usize::try_from(input["page"].as_u64().unwrap_or(1)).unwrap_or(1).max(1);
+        let forced_trunc = *self.gh_force_truncated.lock().unwrap();
+        let page_size = self.gh_page_size.lock().unwrap().unwrap_or(100);
+        let source = if method == "list_prs" {
+            self.gh_prs.lock().unwrap().get(&key).cloned().unwrap_or_default()
+        } else {
+            self.gh_issues.lock().unwrap().get(&key).cloned().unwrap_or_default()
+        };
+        let filtered: Vec<Value> = source
+            .into_iter()
+            .filter(|item| state == "all" || item["state"].as_str() == Some(state))
+            .collect();
+        let start = (page - 1).saturating_mul(page_size);
+        let slice: Vec<Value> = if forced_trunc && page > 1 {
+            Vec::new()
+        } else {
+            filtered.iter().skip(start).take(page_size).cloned().collect()
+        };
+        let has_more = forced_trunc || start.saturating_add(slice.len()) < filtered.len();
+        let field = if method == "list_prs" { "pull_requests" } else { "issues" };
+        Ok(json!({
+            field: slice,
+            "page": page,
+            "per_page": page_size,
+            "has_more": has_more,
+        }))
+    }
+
     fn list_nodes(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(msg) = self.tree_error.lock().unwrap().clone() {
+            return Err(HostError::new("tree_unavailable", msg));
+        }
         let req: ListNodesReq = decode(input)?;
         let nodes = self
             .nodes
@@ -114,6 +184,55 @@ impl MockHost {
             .cloned()
             .collect();
         encode(&ListNodesRes { nodes })
+    }
+    fn mock_deliver(&self, input: Value) -> Result<Value, HostError> {
+        let req: DeliverReq = decode(input)?;
+        if let Some(msg) = self.deliver_error.lock().unwrap().clone() {
+            return Err(HostError::new("deliver_failed", msg));
+        }
+        if self.fail_deliver_session.lock().unwrap().as_deref() == Some(req.session_id.as_str()) {
+            return Err(HostError::new(
+                "deliver_failed",
+                format!("session {} down", req.session_id),
+            ));
+        }
+        if let Some(dk) = req.dedupe_key.as_deref().filter(|s| !s.is_empty())
+            && self
+                .deliveries
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.session_id == req.session_id && d.dedupe_key.as_deref() == Some(dk))
+        {
+            return encode(&DeliverRes {
+                delivered: false,
+                woke: false,
+            });
+        }
+        self.notices
+            .lock()
+            .unwrap()
+            .push((String::new(), Some(req.session_id.clone()), req.text.clone()));
+        let woke = req.wake;
+        self.deliveries.lock().unwrap().push(req);
+        encode(&DeliverRes {
+            delivered: true,
+            woke,
+        })
+    }
+
+    fn mock_list_repos(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(msg) = self.repos_error.lock().unwrap().clone() {
+            return Err(HostError::new("rooms_unavailable", msg));
+        }
+        let room_id = input["room_id"].as_str().unwrap_or_default();
+        let map = self.room_repos.lock().unwrap();
+        let repos: Vec<Value> = if room_id.is_empty() {
+            map.values().flatten().cloned().collect()
+        } else {
+            map.get(room_id).cloned().unwrap_or_default()
+        };
+        Ok(json!({ "repos": repos }))
     }
 }
 
@@ -130,18 +249,7 @@ impl Host for MockHost {
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(input),
-            (SESSION_INBOX, METHOD_DELIVER) => decode::<DeliverReq>(input).and_then(|req| {
-                self.notices
-                    .lock()
-                    .unwrap()
-                    .push((String::new(), Some(req.session_id.clone()), req.text.clone()));
-                let woke = req.wake;
-                self.deliveries.lock().unwrap().push(req);
-                encode(&DeliverRes {
-                    delivered: true,
-                    woke,
-                })
-            }),
+            (SESSION_INBOX, METHOD_DELIVER) => self.mock_deliver(input),
             (services::TIMER, "schedule") => decode::<ScheduleTimerReq>(input).map(|req| {
                 let timer_id = req.timer_id.clone().unwrap_or_default();
                 let delay_ms = req.delay_ms;
@@ -165,6 +273,10 @@ impl Host for MockHost {
                     .unwrap()
                     .push((svc.to_owned(), input));
                 Ok(json!({ "ok": true }))
+            }
+            (crate::manifest::ROOMS_SERVICE, "list_repos") => self.mock_list_repos(input),
+            (services::GITHUB, "list_prs" | "list_issues" | "read_pr" | "read_issue") => {
+                self.mock_github(method, input)
             }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         };
@@ -212,16 +324,25 @@ fn setup_room(host: &MockHost) {
     ]);
 }
 
-fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
+fn call_with_gate(
+    host: &MockHost,
+    gate: &Gate,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
     block_on(api::dispatch(
         host,
-        &Gate::default(),
+        gate,
         CallMeta {
             service: SERVICE,
             method,
         },
         input,
     ))
+}
+
+fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
+    call_with_gate(host, &Gate::default(), method, input)
 }
 
 #[test]
@@ -736,3 +857,5 @@ fn immediate_flag_set_only_for_hook_wakes() {
     let flags: Vec<bool> = host.deliveries.lock().unwrap().iter().map(|d| d.immediate).collect();
     assert_eq!(flags, vec![true, true, false, false]);
 }
+
+mod github_poll;

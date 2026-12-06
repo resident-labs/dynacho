@@ -113,6 +113,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_session_runtime"
         | "set_room_runtime"
         | "update_room"
+        | "register_repo"
+        | "set_repo_pr_events"
+        | "unregister_repo"
         | "read_feed"
         | "read_feed_tail" => dispatch_owner(state, host, meta.method, input).await,
         "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
@@ -122,8 +125,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "link_tool" | "link_tool_defs" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
-        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session"
-        | "get_handoff_markers" | "get_input_provenance" => {
+        "get_room" | "list_rooms" | "list_repos" | "list_sessions" | "get_session_room"
+        | "get_session" | "get_handoff_markers" | "get_input_provenance" => {
             dispatch_satellite(host, meta.method, input).await
         }
         "interrupt_pending" => encode(&interrupt::interrupt_pending(host, decode(input)?).await?),
@@ -233,7 +236,10 @@ async fn dispatch_owner<H: Host + ?Sized>(
         | "owner_set_profile"
         | "owner_set_session_runtime"
         | "set_room_runtime"
-        | "update_room" => dispatch_owner_settings(state, host, method, input).await,
+        | "update_room"
+        | "register_repo"
+        | "set_repo_pr_events"
+        | "unregister_repo" => dispatch_owner_settings(state, host, method, input).await,
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
         "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
         "read_feed" => {
@@ -269,6 +275,15 @@ async fn dispatch_owner_settings<H: Host + ?Sized>(
             encode(&room_settings::set_room_runtime(state, host, decode(input)?).await?)
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
+        "register_repo" => {
+            encode(&room_settings::register_repo(state, host, decode(input)?).await?)
+        }
+        "set_repo_pr_events" => {
+            encode(&room_settings::set_repo_pr_events(state, host, decode(input)?).await?)
+        }
+        "unregister_repo" => {
+            encode(&room_settings::unregister_repo(state, host, decode(input)?).await?)
+        }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }
@@ -399,6 +414,7 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             encode(&ops::get_room(host, &req.room_id).await?)
         }
         "list_rooms" => encode(&ops::list_rooms(host).await?),
+        "list_repos" => encode(&room_settings::list_repos(host, decode(input)?).await?),
         "list_sessions" => {
             let req: RoomIdReq = decode(input)?;
             encode(&ops::list_sessions(host, &req.room_id).await?)

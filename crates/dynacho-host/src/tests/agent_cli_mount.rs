@@ -249,10 +249,9 @@ done
 "#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn host_owned_sandbox_mcp_listener_serves_without_git_bind() {
+async fn host_owned_sandbox_mcp_listener_serves_on_loopback() {
     let dir = tempfile::tempdir().unwrap();
     let host = boot_with_fake_cli(dir.path(), SANDBOX_MCP_PING_CLI).await;
-    assert!(host.git_bind.is_none());
     upsert_account(&host, "agy-mcp-fixture", "antigravity").await;
 
     let turn_req = json!({
