@@ -653,8 +653,6 @@ async fn submit_push_approval<H: Host + ?Sized>(
                 "create_branch": sub.create_branch,
                 "parent_sha": sub.parent_sha,
                 "snapshot_tree_sha": sub.tree_sha,
-                "file_count": file_count,
-                "delete_count": delete_count,
                 "paths": paths,
                 "message": sub.commit_message,
             }

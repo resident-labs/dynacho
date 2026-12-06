@@ -181,7 +181,7 @@ fn inline_op_card_uses_code_node_preserving_whitespace() {
 }
 
 #[test]
-fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
+fn inline_op_card_renders_github_push_humanized_keys_booleans_and_paths() {
     let host = FakeHost::default();
     call(
         &host,
@@ -201,8 +201,6 @@ fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
                     "repo": "resident-labs/dynacho",
                     "branch": "main",
                     "create_branch": false,
-                    "file_count": 1,
-                    "delete_count": 1,
                     "paths": ["src/a.rs", "deleted: old.rs"]
                 }
             }
@@ -211,16 +209,17 @@ fn inline_op_card_renders_github_push_booleans_counts_and_paths() {
     .unwrap();
     let panel = encode(&render_details(&host, "r1").unwrap()).unwrap();
     for expected in [
-        "create_branch:",
-        "false",
-        "file_count:",
-        "delete_count:",
-        "paths:",
-        "src/a.rs",
-        "deleted: old.rs",
+        "Repo:",
+        "Branch:",
+        "Create branch:",
+        "No",
+        "Paths:",
+        "src/\u{200B}a.rs",
+        "old.rs",
     ] {
         assert!(find(&panel, "value", expected).is_some(), "missing {expected}");
     }
+    assert!(find(&panel, "label", "Deleted").is_some());
 }
 
 #[test]

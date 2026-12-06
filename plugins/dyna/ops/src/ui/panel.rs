@@ -155,10 +155,27 @@ fn append_detail_entry(key: &str, value: &Value, children: &mut Vec<UiNode>) {
         Value::Null => {}
         Value::String(s) if s.is_empty() => {}
         Value::String(s) => children.push(detail_kv_row(key, s)),
-        Value::Bool(b) => children.push(detail_kv_row(key, if *b { "true" } else { "false" })),
+        Value::Bool(b) => children.push(detail_kv_row(key, if *b { "Yes" } else { "No" })),
         Value::Number(n) => children.push(detail_kv_row(key, &n.to_string())),
         Value::Array(items) => append_detail_array(key, items, children),
         Value::Object(_) => children.push(detail_kv_row(key, &value.to_string())),
+    }
+}
+
+fn humanize_key(key: &str) -> String {
+    let spaced = key.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn breakable_path(text: &str) -> String {
+    if text.contains('/') {
+        text.replace('/', "/\u{200B}")
+    } else {
+        text.to_owned()
     }
 }
 
@@ -166,8 +183,8 @@ fn detail_kv_row(key: &str, value: &str) -> UiNode {
     nodes::row(
         6,
         vec![
-            nodes::text(format!("{key}:"), TextSize::Xs, UiTone::Muted),
-            nodes::mono(value, TextSize::Xs, UiTone::Default),
+            nodes::text(format!("{}:", humanize_key(key)), TextSize::Xs, UiTone::Muted),
+            nodes::mono(breakable_path(value), TextSize::Xs, UiTone::Default),
         ],
     )
 }
@@ -177,18 +194,34 @@ fn append_detail_array(key: &str, items: &[Value], children: &mut Vec<UiNode>) {
         children.push(detail_kv_row(key, "[]"));
         return;
     }
-    let mut list = vec![nodes::text(format!("{key}:"), TextSize::Xs, UiTone::Muted)];
+    let mut list = vec![nodes::text(
+        format!("{}:", humanize_key(key)),
+        TextSize::Xs,
+        UiTone::Muted,
+    )];
     for item in items {
-        let rendered = match item {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
+        let row_node = match item {
+            Value::String(s) => match s.strip_prefix("deleted: ") {
+                Some(path) => nodes::row(
+                    6,
+                    vec![
+                        nodes::mono(breakable_path(path), TextSize::Xs, UiTone::Default),
+                        UiNode::Badge {
+                            label: "Deleted".to_owned(),
+                            tone: UiTone::Muted,
+                        },
+                    ],
+                ),
+                None => nodes::mono(breakable_path(s), TextSize::Xs, UiTone::Default),
+            },
+            other => nodes::mono(other.to_string(), TextSize::Xs, UiTone::Default),
         };
         list.push(nodes::boxed(
             NodeStyle {
                 padding_x: Some(8),
                 ..NodeStyle::default()
             },
-            vec![nodes::mono(rendered, TextSize::Xs, UiTone::Default)],
+            vec![row_node],
         ));
     }
     children.push(nodes::boxed(
