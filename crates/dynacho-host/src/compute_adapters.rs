@@ -10,13 +10,17 @@ use dyna_jobs::{
 };
 use dyna_rooms::{
     ComputeCheckoutProbeState, ComputeExportError, ComputeExportTransfer, ComputeHydrateError,
-    ComputeHydrateStatus, ComputeHydrateTransfer, ExportFuture, ExportWorkspaceFileReq,
-    ExportWorkspaceFileRes, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
-    ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
+    ComputeHydrateStatus, ComputeHydrateTransfer, ExportChangesFuture, ExportFuture,
+    ExportWorkspaceChangesReq, ExportWorkspaceChangesRes, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes, ExportedChangeEntry, HydrateComputeRepoReq, HydrateComputeRepoRes,
+    HydrateFuture, MarkPublishedFuture, MarkWorkspacePublishedReq, MarkWorkspacePublishedRes,
+    ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, WorkspaceIdentity,
+    WorkspaceIdentityFuture, WorkspaceIdentityReq,
 };
 use nacho_kernel::{KernelError, PluginInstance};
 use nacho_runtime_cloudflare::{
-    CheckoutProbeState, ExportFileReq, HydrateRepoReq, HydrateRepoStatus, ProbeRepoReq,
+    CheckoutProbeState, ExportChangeEntry, ExportChangesReq, ExportFileReq, HydrateRepoReq,
+    HydrateRepoStatus, MarkPublishedReq, ProbeRepoReq,
     RuntimeCloudflareNativePlugin, SandboxExecStream, SandboxStreamEvent, StreamExecOpenReq,
     StreamExecStart, StreamTerminal as CfStreamTerminal,
 };
@@ -264,6 +268,124 @@ impl ComputeExportTransfer for CloudflareComputeExport {
                 size_bytes: res.size_bytes,
                 generation: res.generation,
                 workspace_id: res.workspace_id,
+            })
+        })
+    }
+
+    fn resolve_workspace_identity<'a>(
+        &'a self,
+        req: WorkspaceIdentityReq,
+    ) -> WorkspaceIdentityFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeExportError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace identity lookup",
+                        req.service
+                    ),
+                ));
+            }
+            let (generation, workspace_id) = self
+                .resolve_identity(&req.session_id, req.expected_generation.as_deref(), None)
+                .await?;
+            Ok(WorkspaceIdentity {
+                generation,
+                workspace_id,
+            })
+        })
+    }
+
+    fn export_workspace_changes<'a>(
+        &'a self,
+        req: ExportWorkspaceChangesReq,
+    ) -> ExportChangesFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeExportError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace changeset export",
+                        req.service
+                    ),
+                ));
+            }
+            let cf_req = ExportChangesReq {
+                session_id: req.session_id,
+                repo_subpath: req.repo_subpath,
+                base_tree_sha: req.base_tree_sha,
+                base_commit_sha: req.base_commit_sha,
+                expected_generation: req.expected_generation,
+                expected_workspace_id: req.expected_workspace_id,
+                max_entries: req.max_entries,
+                max_file_bytes: req.max_file_bytes,
+                max_total_bytes: req.max_total_bytes,
+            };
+            let res = self
+                .plugin
+                .export_workspace_changes(&cf_req)
+                .await
+                .map_err(kernel_to_export_err)?;
+            let entries = res
+                .entries
+                .into_iter()
+                .map(|entry| match entry {
+                    ExportChangeEntry::File {
+                        path,
+                        mode,
+                        bytes_base64,
+                        size_bytes,
+                    } => ExportedChangeEntry::File {
+                        path,
+                        mode,
+                        bytes_base64,
+                        size_bytes,
+                    },
+                    ExportChangeEntry::Delete { path } => ExportedChangeEntry::Delete { path },
+                })
+                .collect();
+            Ok(ExportWorkspaceChangesRes {
+                generation: res.generation,
+                workspace_id: res.workspace_id,
+                base_tree_sha: res.base_tree_sha,
+                snapshot_tree_sha: res.snapshot_tree_sha,
+                head_sha: res.head_sha,
+                commit_subjects: res.commit_subjects,
+                entries,
+            })
+        })
+    }
+
+    fn mark_workspace_published<'a>(
+        &'a self,
+        req: MarkWorkspacePublishedReq,
+    ) -> MarkPublishedFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeExportError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace publication checkpoints",
+                        req.service
+                    ),
+                ));
+            }
+            let cf_req = MarkPublishedReq {
+                session_id: req.session_id,
+                repo_subpath: req.repo_subpath,
+                snapshot_tree_sha: req.snapshot_tree_sha,
+                expected_generation: req.expected_generation,
+                expected_workspace_id: req.expected_workspace_id,
+            };
+            let res = self
+                .plugin
+                .mark_workspace_published(&cf_req)
+                .await
+                .map_err(kernel_to_export_err)?;
+            Ok(MarkWorkspacePublishedRes {
+                generation: res.generation,
+                workspace_id: res.workspace_id,
+                published_tree_sha: res.published_tree_sha,
             })
         })
     }

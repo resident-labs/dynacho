@@ -57,6 +57,18 @@ impl DynaRoomsNativePlugin {
         self
     }
 
+    pub async fn bind_checkout(
+        &self,
+        session_id: &str,
+        binding: crate::push::CheckoutBinding,
+    ) -> Result<(), KernelError> {
+        let (ctx, state) = self.mounted_pair()?;
+        let host = ContextHost { ctx, state };
+        crate::push::bind_checkout(&host, session_id, binding)
+            .await
+            .map_err(kernel_error)
+    }
+
     fn mounted_pair(&self) -> Result<(Context, Arc<RoomsState>), KernelError> {
         self.mounted
             .lock()

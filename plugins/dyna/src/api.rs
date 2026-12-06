@@ -329,7 +329,10 @@ async fn dispatch_tool<H: Host + ?Sized>(
                 format!("session '{}' is not registered in any room", req.session_id),
             )
         })?;
-    if req.tool_name == dyna_room::tools::HISTORY_TOOL {
+    if matches!(
+        req.tool_name.as_str(),
+        dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
+    ) {
         verify_open_session(host, &room_id, &req.session_id).await?;
     }
     let target = ToolTarget {
@@ -426,6 +429,9 @@ async fn dispatch_execute_approved<H: Host + ?Sized>(
     let req: ExecuteApprovedReq = decode(input)?;
     if req.kind == profile::SET_PROFILE_KIND {
         return profile::execute_approved(state, host, req).await;
+    }
+    if req.kind == crate::push::PUSH_OP_KIND {
+        return crate::push::execute_approved(state, host, req).await;
     }
     ops::execute_approved(state, host, req).await
 }

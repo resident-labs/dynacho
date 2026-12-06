@@ -8,8 +8,11 @@ consistent. Check `AGENTS.md` for repository merge rules before merging or appro
 
 ## Open or track the PR
 
-Push to a branch named `<your-session-name>` or `<your-session-name>-<topic>` on a room repository,
-then open and auto-track it with `pr` (never `github` `api`, which refuses PR creation):
+Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional
+`message` and `create_branch`); the host exports your changes and commits them through GitHub
+without placing credentials in the sandbox. Push to a branch named `<your-session-name>` or
+`<your-session-name>-<topic>` on a room repository, then open and auto-track it with `pr` (never
+`github` `api`, which refuses PR creation):
 
 ```json
 {

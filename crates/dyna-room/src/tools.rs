@@ -8,9 +8,33 @@ pub struct ToolSpec {
 }
 
 pub const HISTORY_TOOL: &str = "history";
+pub const PUSH_TOOL: &str = "push";
 
 pub fn tool_specs() -> Vec<ToolSpec> {
-    vec![post_tool_spec(), session_tool_spec(), history_tool_spec()]
+    vec![
+        post_tool_spec(),
+        session_tool_spec(),
+        history_tool_spec(),
+        push_tool_spec(),
+    ]
+}
+
+fn push_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: PUSH_TOOL,
+        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch; optionally pass message and create_branch (true to create a new branch ref). Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists. May return pending_approval with an op_id while awaiting approval.",
+        parameters: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "repo": { "type": "string" },
+                "branch": { "type": "string" },
+                "message": { "type": "string" },
+                "create_branch": { "type": "boolean" }
+            },
+            "required": ["repo", "branch"]
+        }),
+    }
 }
 
 fn history_tool_spec() -> ToolSpec {

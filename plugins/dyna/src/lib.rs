@@ -33,6 +33,7 @@ mod ops_sessions;
 mod pending;
 mod pre_model;
 mod profile;
+mod push;
 mod redraw;
 mod replies;
 mod resp;
@@ -53,8 +54,10 @@ mod workspace;
 mod tests;
 
 pub use attachments::{
-    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
-    ExportWorkspaceFileRes,
+    ComputeExportError, ComputeExportTransfer, ExportChangesFuture, ExportFuture,
+    ExportWorkspaceChangesReq, ExportWorkspaceChangesRes, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes, ExportedChangeEntry, MarkPublishedFuture, MarkWorkspacePublishedReq,
+    MarkWorkspacePublishedRes, WorkspaceIdentity, WorkspaceIdentityFuture, WorkspaceIdentityReq,
 };
 pub use hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
@@ -64,3 +67,4 @@ pub use hydrate::{
 };
 pub use manifest::{TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 pub use native::DynaRoomsNativePlugin;
+pub use push::CheckoutBinding;
