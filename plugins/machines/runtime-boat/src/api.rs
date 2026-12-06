@@ -1,9 +1,4 @@
 use nacho_contracts::compute::ComputeState;
-use nacho_contracts::runtime::{
-    RegisterRuntimeReq, RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget,
-    UnregisterRuntimeReq,
-};
-use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
@@ -48,10 +43,10 @@ pub(crate) struct SandboxCapacityRes {
 
 use crate::client;
 use crate::compute;
-use crate::host::{Gate, Host, HostError, call_void, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{
     CONFIG_KEY, DEFAULT_BASE_URL, DEFAULT_ENVIRONMENT, DEFAULT_IDLE_SLEEP_SECS,
-    DEFAULT_INSTANCE_TYPE, DEFAULT_MAX_CONCURRENT, DEFAULT_TTL_SECS, DEFAULT_WORKSPACE_DIR, ID,
+    DEFAULT_INSTANCE_TYPE, DEFAULT_MAX_CONCURRENT, DEFAULT_TTL_SECS, DEFAULT_WORKSPACE_DIR,
     NAMESPACE, RUNTIME_ID, SERVICE, VM_KEY_PREFIX,
 };
 use crate::store;
@@ -127,18 +122,13 @@ pub(crate) struct VmRecord {
 }
 
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
-    let config = load_config(host).await?;
-    register_target(host, &config).await?;
+    let _ = load_config(host).await?;
     sweep::schedule_sweep(host).await;
     Ok(())
 }
 
 pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     sweep::cancel_sweep(host).await;
-    let req = UnregisterRuntimeReq {
-        id: RUNTIME_ID.to_owned(),
-    };
-    let _ = call_void(host, services::RUNTIMES, "unregister", &req).await;
     Ok(())
 }
 
@@ -218,7 +208,6 @@ async fn configure<H: Host>(host: &H, config: BoatRuntimeConfig) -> Result<Value
         ));
     }
     store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
-    register_target(host, &config).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
         ok: true,
@@ -232,8 +221,6 @@ async fn configure<H: Host>(host: &H, config: BoatRuntimeConfig) -> Result<Value
 
 async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
     let _ = store::delete(host, NAMESPACE, CONFIG_KEY).await;
-    let defaults = BoatRuntimeConfig::default();
-    register_target(host, &defaults).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
         ok: true,
@@ -244,8 +231,6 @@ async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
 
 async fn sleep_all_action<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> {
     let stopped = compute::sleep_all(host, gate).await?;
-    let config = load_config(host).await?;
-    register_target(host, &config).await?;
     encode(&UiActionRes {
         ok: true,
         message: Some(format!("Stopped {stopped} boat VM(s)")),
@@ -364,53 +349,6 @@ pub(crate) fn vm_key(session_id: &str) -> String {
 pub(crate) async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
     host.emit(topics::UI_UPDATED, json!({ "kind": "runtime", "id": RUNTIME_ID }))
         .await
-}
-
-async fn register_target<H: Host>(
-    host: &H,
-    config: &BoatRuntimeConfig,
-) -> Result<(), HostError> {
-    let configured = !config.api_key.trim().is_empty();
-    let records: Vec<(String, VmRecord)> = store::list(host, NAMESPACE, VM_KEY_PREFIX)
-        .await
-        .unwrap_or_default();
-    let active = u32::try_from(records.iter().filter(|(_, r)| r.awake).count()).unwrap_or(u32::MAX);
-    let total = u32::try_from(records.len()).unwrap_or(u32::MAX);
-    let inventory = configured.then(|| RuntimeDeploymentInventory {
-        runtime_id: RUNTIME_ID.to_owned(),
-        endpoint: Some(config.base_url.clone()),
-        active_instances: active,
-        standby_instances: total.saturating_sub(active),
-        total_instances: total,
-        sleep_all_action: Some("sleep_all".to_owned()),
-        ..RuntimeDeploymentInventory::default()
-    });
-    let target = RuntimeTarget {
-        id: RUNTIME_ID.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SERVICE.to_owned(),
-        label: "boat.dev".to_owned(),
-        icon: "cloud".to_owned(),
-        description: "Persistent Ubuntu VM sandboxes on boat.dev with idle auto-stop".to_owned(),
-        priority: 60,
-        readiness: if configured {
-            RuntimeReadiness::Ready
-        } else {
-            RuntimeReadiness::NeedsAuth
-        },
-        status_detail: Some(if configured {
-            format!("Connected ({})", config.instance_type)
-        } else {
-            "Set boat.dev API key to enable".to_owned()
-        }),
-        connect_action: Some("configure".to_owned()),
-        connect_label: Some("Configure boat.dev".to_owned()),
-        disconnect_action: Some("disconnect".to_owned()),
-        deploy_plan: None,
-        auth_prompt: None,
-        inventory,
-    };
-    call_void(host, services::RUNTIMES, "register", &RegisterRuntimeReq { target }).await
 }
 
 fn validate_session_id(session_id: &str) -> Result<(), HostError> {

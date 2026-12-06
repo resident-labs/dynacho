@@ -682,15 +682,7 @@ async fn boot_registers_all_expected_runtimes() {
         .iter()
         .filter_map(|rt| rt["id"].as_str().map(str::to_owned))
         .collect();
-    for expected in ["local", "boat", "incus"] {
-        assert!(ids.contains(expected), "missing runtime {expected} in {ids:?}");
-    }
-    for forbidden in ["cloudflare", "sandbox-router"] {
-        assert!(
-            !ids.contains(forbidden),
-            "forbidden turn runtime {forbidden} in {ids:?}"
-        );
-    }
+    assert_eq!(ids, BTreeSet::from(["local".to_owned()]));
     let active_plugins: BTreeSet<String> = host
         .kernel
         .status()

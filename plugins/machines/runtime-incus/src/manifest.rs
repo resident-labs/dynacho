@@ -6,9 +6,8 @@ pub(crate) const SERVICE: &str = "service.runtime.incus";
 pub(crate) const RUNTIME_ID: &str = "incus";
 pub(crate) const UI_SHELL: &str = "service.ui.shell";
 pub(crate) const PROVIDES: [&str; 1] = [SERVICE];
-pub(crate) const REQUIRES: [&str; 5] = [
+pub(crate) const REQUIRES: [&str; 4] = [
     services::STORAGE,
-    services::RUNTIMES,
     services::HTTP,
     services::TIMER,
     UI_SHELL,

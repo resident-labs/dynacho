@@ -54,6 +54,7 @@ impl PluginInstance for MockComputeProvider {
                         ComputeCapability::WorkspaceFiles,
                         ComputeCapability::Shell,
                         ComputeCapability::CodeExec,
+                        ComputeCapability::ExecStream,
                     ],
                     status_detail: None,
                 },
@@ -89,6 +90,7 @@ impl PluginInstance for MockComputeProvider {
                             ComputeCapability::WorkspaceFiles,
                             ComputeCapability::Shell,
                             ComputeCapability::CodeExec,
+                            ComputeCapability::ExecStream,
                         ],
                         detail: None,
                     })

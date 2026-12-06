@@ -643,3 +643,54 @@ async fn a_definite_sandbox_refusal_fails_immediately_without_a_timer() {
     assert!(host.kills().is_empty());
     assert!(host.notices().is_empty());
 }
+
+#[tokio::test]
+async fn housekeeping_commands_omit_cwd_while_user_launch_keeps_explicit_cwd() {
+    let (state, host) = rig();
+    host.set_sandbox("router");
+    let launched = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90", "cwd": "/work/repo" }),
+    )
+    .await;
+    assert!(launched.ok);
+    let id = host.started()[0].clone();
+    host.write_out(&id, "still running\n");
+
+    let output = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(output.ok);
+
+    poll(host.as_ref(), &id).await;
+
+    let stopped = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "cancel", "id": id }),
+    )
+    .await;
+    assert!(stopped.ok);
+    poll(host.as_ref(), &id).await;
+
+    let calls = host.sandbox_exec_args();
+    assert!(
+        calls.len() >= 5,
+        "expected launch + wait + output + probe + stop, got {}",
+        calls.len()
+    );
+    assert_eq!(calls[0]["cwd"], "/work/repo");
+    for (idx, arguments) in calls.iter().enumerate().skip(1) {
+        assert!(
+            arguments.get("cwd").is_none(),
+            "housekeeping call #{idx} unexpectedly sent cwd: {arguments}"
+        );
+    }
+}

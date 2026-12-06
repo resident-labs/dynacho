@@ -25,7 +25,8 @@ pub(crate) async fn has_boxed_capabilities(
     )
     .await?;
     Ok(caps.capabilities.contains(&ComputeCapability::Shell)
-        && caps.capabilities.contains(&ComputeCapability::CodeExec))
+        && caps.capabilities.contains(&ComputeCapability::CodeExec)
+        && caps.capabilities.contains(&ComputeCapability::ExecStream))
 }
 
 pub(crate) async fn ensure(
@@ -34,7 +35,11 @@ pub(crate) async fn ensure(
     require_box: bool,
 ) -> Result<EnsuredSandbox, HostError> {
     let required_capabilities = if require_box {
-        vec![ComputeCapability::Shell, ComputeCapability::CodeExec]
+        vec![
+            ComputeCapability::Shell,
+            ComputeCapability::CodeExec,
+            ComputeCapability::ExecStream,
+        ]
     } else {
         vec![ComputeCapability::Shell]
     };

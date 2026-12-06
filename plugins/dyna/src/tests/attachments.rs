@@ -338,11 +338,11 @@ async fn post_paths_requires_awake_live_identity_and_rejects_omitted_or_changed_
 
     *host.compute_state.lock().unwrap() = ComputeState::Awake;
     host.pin.lock().unwrap().as_mut().unwrap().generation = None;
+    transfer.queue_file(b"first", "", "ws-1");
     let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["a.bin"] })).await;
     assert!(!res.ok);
-    assert!(res.summary.contains("compute_unavailable"));
+    assert!(res.summary.contains("sandbox_generation_changed"));
 
-    host.pin.lock().unwrap().as_mut().unwrap().generation = Some("gen-1".to_owned());
     transfer.queue_file(b"first", "gen-1", "");
     let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["a.bin"] })).await;
     assert!(!res.ok);

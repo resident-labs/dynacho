@@ -147,14 +147,19 @@ pub(crate) async fn probe(
 }
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
+    let mut arguments = json!({
+        "command": command,
+        "backend": "container",
+    });
+    if let Some(cwd) = place.cwd
+        && let Some(map) = arguments.as_object_mut()
+    {
+        map.insert("cwd".to_owned(), json!(cwd));
+    }
     let req = InvokeToolReq {
         session_id: place.session_id.to_owned(),
         tool_name: RUN_COMMAND.to_owned(),
-        arguments: json!({
-            "cwd": place.cwd,
-            "command": command,
-            "backend": "container",
-        }),
+        arguments,
         parent_call_id: None,
     };
     let res: InvokeToolRes = call_json(host, place.service, "invoke_tool", &req).await?;

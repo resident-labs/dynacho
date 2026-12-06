@@ -49,18 +49,30 @@ impl BoxedStreamTransport for CloudflareBoxedTransport {
                     ),
                 ));
             }
-            let expected_generation = req
+            let expected_generation = match req
                 .generation
                 .as_deref()
                 .map(str::trim)
                 .filter(|g| !g.is_empty())
-                .ok_or_else(|| {
-                    JobsHostError::new(
-                        "sandbox_generation_changed",
-                        "sandbox generation is required to open exec stream",
-                    )
-                })?
-                .to_owned();
+            {
+                Some(gen_id) => gen_id.to_owned(),
+                None => self
+                    .plugin
+                    .session_identity(&req.session_id)
+                    .await
+                    .map_err(kernel_to_jobs_err)?
+                    .generation
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .ok_or_else(|| {
+                        JobsHostError::new(
+                            "sandbox_generation_changed",
+                            "sandbox generation is required to open exec stream",
+                        )
+                    })?
+                    .to_owned(),
+            };
             let timeout_ms = u64::try_from(req.ttl_ms).ok().filter(|&ms| ms > 0);
             let open_req = StreamExecOpenReq {
                 session_id: req.session_id,
@@ -172,38 +184,53 @@ impl CloudflareComputeExport {
         self.services.iter().any(|provided| provided == service)
     }
 
-    async fn resolve_workspace_id(
+    async fn resolve_identity(
         &self,
         session_id: &str,
-        expected_generation: &str,
-        provided: Option<String>,
-    ) -> Result<String, ComputeExportError> {
-        if let Some(ws) = provided.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return Ok(ws.to_owned());
+        expected_generation: Option<&str>,
+        expected_workspace_id: Option<&str>,
+    ) -> Result<(String, String), ComputeExportError> {
+        let pinned_gen = expected_generation.map(str::trim).filter(|s| !s.is_empty());
+        let pinned_ws = expected_workspace_id.map(str::trim).filter(|s| !s.is_empty());
+        if let (Some(generation), Some(ws)) = (pinned_gen, pinned_ws) {
+            return Ok((generation.to_owned(), ws.to_owned()));
         }
         let identity = self
             .plugin
             .session_identity(session_id)
             .await
             .map_err(kernel_to_export_err)?;
-        if identity.generation.as_deref().map(str::trim) != Some(expected_generation) {
-            return Err(ComputeExportError::new(
-                "sandbox_generation_changed",
-                "sandbox generation did not match expected generation",
-            ));
-        }
-        identity
+        let live_gen = identity
+            .generation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ComputeExportError::new(
+                    "compute_unavailable",
+                    "sandbox generation is unavailable",
+                )
+            })?;
+        let live_ws = identity
             .workspace_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
             .ok_or_else(|| {
                 ComputeExportError::new(
                     "compute_unavailable",
                     "sandbox workspace identity is unavailable",
                 )
-            })
+            })?;
+        if pinned_gen.is_some_and(|expected| expected != live_gen)
+            || pinned_ws.is_some_and(|expected| expected != live_ws)
+        {
+            return Err(ComputeExportError::new(
+                "sandbox_generation_changed",
+                "sandbox identity did not match expected batch identity",
+            ));
+        }
+        Ok((live_gen.to_owned(), live_ws.to_owned()))
     }
 }
 
@@ -219,12 +246,11 @@ impl ComputeExportTransfer for CloudflareComputeExport {
                     ),
                 ));
             }
-            let expected_generation = req.expected_generation.trim().to_owned();
-            let expected_workspace_id = self
-                .resolve_workspace_id(
+            let (expected_generation, expected_workspace_id) = self
+                .resolve_identity(
                     &req.session_id,
-                    &expected_generation,
-                    req.expected_workspace_id,
+                    req.expected_generation.as_deref(),
+                    req.expected_workspace_id.as_deref(),
                 )
                 .await?;
             let export_req = ExportFileReq {

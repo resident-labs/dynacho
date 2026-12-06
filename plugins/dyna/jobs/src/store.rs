@@ -167,7 +167,7 @@ impl Job {
         Some(Place {
             service,
             session_id: &self.session_id,
-            cwd: Some("/"),
+            cwd: None,
         })
     }
 

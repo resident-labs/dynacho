@@ -98,7 +98,8 @@ pub struct ExportWorkspaceFileReq {
     pub service: String,
     pub path: String,
     pub max_bytes: usize,
-    pub expected_generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_workspace_id: Option<String>,
 }
@@ -116,7 +117,7 @@ struct LiveExportSession<'a> {
     session_id: String,
     provider_id: String,
     service: String,
-    expected_generation: String,
+    expected_generation: Option<String>,
     expected_workspace_id: Option<String>,
 }
 
@@ -142,12 +143,6 @@ impl<'a> LiveExportSession<'a> {
         let pin = binding.pin.ok_or_else(sandbox_required_error)?;
         let provider_id = pin.provider_id.trim();
         let service = pin.service.trim();
-        let generation = pin
-            .generation
-            .as_deref()
-            .map(str::trim)
-            .filter(|g| !g.is_empty())
-            .ok_or_else(compute_unavailable_error)?;
         if provider_id.is_empty() || service.is_empty() {
             return Err(sandbox_required_error());
         }
@@ -165,7 +160,7 @@ impl<'a> LiveExportSession<'a> {
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
             service: service.to_owned(),
-            expected_generation: generation.to_owned(),
+            expected_generation: None,
             expected_workspace_id: None,
         })
     }
@@ -187,11 +182,21 @@ impl<'a> LiveExportSession<'a> {
         let res = self.transfer.export_workspace_file(req).await?;
         let generation = res.generation.trim();
         let workspace_id = res.workspace_id.trim();
-        if generation.is_empty() || generation != self.expected_generation {
+        if generation.is_empty() {
             return Err(HostError::new(
                 "sandbox_generation_changed",
-                "sandbox generation was missing or changed while attaching files",
+                "sandbox generation was missing while attaching files",
             ));
+        }
+        match self.expected_generation.as_deref() {
+            Some(expected) if expected != generation => {
+                return Err(HostError::new(
+                    "sandbox_generation_changed",
+                    "sandbox generation changed while attaching files",
+                ));
+            }
+            None => self.expected_generation = Some(generation.to_owned()),
+            Some(_) => {}
         }
         if workspace_id.is_empty() {
             return Err(HostError::new(

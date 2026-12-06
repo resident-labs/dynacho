@@ -191,6 +191,7 @@ struct MockState {
     sandbox_tier: ComputeTier,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
+    sandbox_exec_args: Vec<Value>,
     boxed_tool_exclusions: Vec<String>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
     spy: LegacySpy,
@@ -277,6 +278,7 @@ impl MockHost {
                 sandbox_tier: ComputeTier::Container,
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
+                sandbox_exec_args: Vec::new(),
                 boxed_tool_exclusions: Vec::new(),
                 boxed_transport: None,
                 spy: LegacySpy::default(),
@@ -462,6 +464,10 @@ impl MockHost {
 
     pub(crate) fn cwds(&self) -> Vec<String> {
         self.state.lock().unwrap().cwds.clone()
+    }
+
+    pub(crate) fn sandbox_exec_args(&self) -> Vec<Value> {
+        self.state.lock().unwrap().sandbox_exec_args.clone()
     }
 
     pub(crate) fn row_count(&self) -> usize {
@@ -784,6 +790,7 @@ impl MockHost {
         {
             let mut s = self.state.lock().unwrap();
             s.sandbox_calls.push((service.to_owned(), session_id));
+            s.sandbox_exec_args.push(input["arguments"].clone());
             if s.unavailable_sandbox.as_deref() == Some(service) {
                 return Err(HostError::new("unavailable", "sandbox is down"));
             }
@@ -835,6 +842,7 @@ impl MockHost {
                         ComputeCapability::WorkspaceFiles,
                         ComputeCapability::Shell,
                         ComputeCapability::CodeExec,
+                        ComputeCapability::ExecStream,
                     ],
                     _ => Vec::new(),
                 };
@@ -866,6 +874,7 @@ impl MockHost {
                         ComputeCapability::WorkspaceFiles,
                         ComputeCapability::Shell,
                         ComputeCapability::CodeExec,
+                        ComputeCapability::ExecStream,
                     ],
                     detail: None,
                 })

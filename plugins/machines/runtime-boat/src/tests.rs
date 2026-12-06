@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use nacho_contracts::compute::{ComputeState, ComputeStatus};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{RegisterRuntimeReq, RuntimeReadiness};
+use nacho_contracts::runtime::RegisterRuntimeReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
@@ -152,18 +152,12 @@ fn configure_host(host: &FakeHost) {
 }
 
 #[test]
-fn mount_unconfigured_registers_needs_auth_and_configure_marks_ready() {
+fn mount_unconfigured_does_not_register_turn_runtime_target() {
     let host = FakeHost::default();
     run(api::mount(&host)).unwrap();
-    assert_eq!(
-        host.registered.lock().unwrap().last().unwrap().target.readiness,
-        RuntimeReadiness::NeedsAuth
-    );
+    assert!(host.registered.lock().unwrap().is_empty());
     configure_host(&host);
-    assert_eq!(
-        host.registered.lock().unwrap().last().unwrap().target.readiness,
-        RuntimeReadiness::Ready
-    );
+    assert!(host.registered.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -30,7 +30,8 @@ use dyna_runtime_incus::RuntimeIncusNativePlugin;
 use dyna_skills::DynaSkillsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
-use nacho_contracts::runtime::{ListRuntimesRes, UnregisterRuntimeReq};
+use nacho_contracts::runtime::{ListRuntimesRes, SetDefaultRuntimeReq, UnregisterRuntimeReq};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use nacho_media_viewer::MediaViewerNativePlugin;
@@ -42,7 +43,7 @@ use thiserror::Error;
 
 use crate::compute_adapters::{CloudflareBoxedTransport, CloudflareComputeExport};
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
-use crate::owner_bridge::OwnerBridgePlugin;
+use crate::owner_bridge::{LOCAL_RUNTIME_PLUGIN_ID, OwnerBridgePlugin};
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
 const REPLACED_NACHO_PLUGINS: [&str; 19] = [
@@ -371,7 +372,6 @@ async fn mount_runtimes(
     mounted: &mut Vec<String>,
 ) -> Result<Arc<RuntimeCloudflareNativePlugin>, BootError> {
     let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
-    let cf_plugin_id = cf.describe().id;
     register(
         kernel,
         Arc::clone(&cf) as Arc<dyn PluginInstance>,
@@ -379,7 +379,6 @@ async fn mount_runtimes(
         mounted,
     )
     .await?;
-    unregister_plugin_turn_runtimes(kernel, &cf_plugin_id).await?;
     register(
         kernel,
         Arc::new(RuntimeBoatNativePlugin::new()),
@@ -394,24 +393,90 @@ async fn mount_runtimes(
         mounted,
     )
     .await?;
+    migrate_turn_runtimes_to_local(kernel).await?;
     Ok(cf)
 }
 
-async fn unregister_plugin_turn_runtimes(
-    kernel: &Kernel,
-    plugin_id: &str,
-) -> Result<(), BootError> {
+async fn migrate_turn_runtimes_to_local(kernel: &Kernel) -> Result<(), BootError> {
     let listed: ListRuntimesRes = kernel
         .call_service("service.runtimes", "list", Payload::empty())
         .await?
         .parse_json()?;
+    let local_id = listed
+        .runtimes
+        .iter()
+        .find(|target| target.plugin_id == LOCAL_RUNTIME_PLUGIN_ID)
+        .map(|target| target.id.clone());
     for target in listed.runtimes {
-        if target.plugin_id == plugin_id {
+        if target.plugin_id != LOCAL_RUNTIME_PLUGIN_ID {
             kernel
                 .call_service(
                     "service.runtimes",
                     "unregister",
                     json_payload(&UnregisterRuntimeReq { id: target.id })?,
+                )
+                .await?;
+        }
+    }
+    let Some(local_id) = local_id else {
+        return Ok(());
+    };
+    migrate_runtime_storage_to_local(kernel, &local_id).await
+}
+
+async fn migrate_runtime_storage_to_local(
+    kernel: &Kernel,
+    local_id: &str,
+) -> Result<(), BootError> {
+    let default_entry: KvGetRes = kernel
+        .call_service(
+            "service.storage",
+            "kv_get",
+            json_payload(&KvGetReq {
+                namespace: "runtimes".to_owned(),
+                key: "default".to_owned(),
+            })?,
+        )
+        .await?
+        .parse_json()?;
+    if default_entry
+        .value
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .is_some_and(|id| id != local_id)
+    {
+        kernel
+            .call_service(
+                "service.runtimes",
+                "set_default",
+                json_payload(&SetDefaultRuntimeReq {
+                    runtime_id: local_id.to_owned(),
+                })?,
+            )
+            .await?;
+    }
+    let threads: KvListRes = kernel
+        .call_service(
+            "service.storage",
+            "kv_list",
+            json_payload(&KvListReq {
+                namespace: "runtime_threads".to_owned(),
+                prefix: String::new(),
+            })?,
+        )
+        .await?
+        .parse_json()?;
+    for entry in threads.entries {
+        if entry.value.as_str() != Some(local_id) {
+            kernel
+                .call_service(
+                    "service.storage",
+                    "kv_put",
+                    json_payload(&KvPutReq {
+                        namespace: "runtime_threads".to_owned(),
+                        key: entry.key,
+                        value: serde_json::Value::String(local_id.to_owned()),
+                    })?,
                 )
                 .await?;
         }

@@ -1,9 +1,3 @@
-use nacho_contracts::compute::ComputeState;
-use nacho_contracts::runtime::{
-    RegisterRuntimeReq, RuntimeDeployedResource, RuntimeDeploymentInventory, RuntimeReadiness,
-    RuntimeTarget, UnregisterRuntimeReq,
-};
-use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
@@ -46,15 +40,15 @@ pub(crate) struct SandboxCapacityRes {
     pub healthy: bool,
 }
 
-use crate::client::{self, IncusInstance};
+use crate::client;
 use crate::cluster;
 use crate::compute;
 use crate::home;
-use crate::host::{Gate, Host, HostError, call_void, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{
     CONFIG_KEY, DEFAULT_CPU_MILLI, DEFAULT_IDLE_STOP_SECS, DEFAULT_IMAGE, DEFAULT_IMAGE_SERVER,
     DEFAULT_MAX_CONCURRENT, DEFAULT_MEMORY_MB, DEFAULT_PIDS, DEFAULT_PROFILE, DEFAULT_PROJECT,
-    DEFAULT_WORKSPACE_DIR, ID, INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
+    DEFAULT_WORKSPACE_DIR, INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
 };
 use crate::{readiness, store};
 use crate::sweep;
@@ -190,8 +184,7 @@ struct CreateSnapshotReq {
 }
 
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
-    let config = load_config(host).await?;
-    register_target(host, &config, None).await?;
+    let _ = load_config(host).await?;
     home::register(host).await;
     sweep::schedule_sweep(host).await;
     Ok(())
@@ -200,10 +193,6 @@ pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
 pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     sweep::cancel_sweep(host).await;
     home::unregister(host).await;
-    let req = UnregisterRuntimeReq {
-        id: RUNTIME_ID.to_owned(),
-    };
-    let _ = call_void(host, services::RUNTIMES, "unregister", &req).await;
     Ok(())
 }
 
@@ -311,7 +300,6 @@ async fn configure<H: Host>(
     }
     save_config(host, gate, &config).await?;
     cluster::clear_snapshot(host).await;
-    register_target(host, &config, None).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
         ok: true,
@@ -352,8 +340,6 @@ async fn disconnect<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> 
         store::delete(host, NAMESPACE, CONFIG_KEY).await?;
     }
     cluster::clear_snapshot(host).await;
-    let defaults = IncusRuntimeConfig::default();
-    register_target(host, &defaults, None).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
         ok: true,
@@ -364,8 +350,6 @@ async fn disconnect<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> 
 
 async fn sleep_all_action<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> {
     let stopped = compute::sleep_all(host, gate).await?;
-    let config = load_config(host).await?;
-    register_target(host, &config, None).await?;
     encode(&UiActionRes {
         ok: true,
         message: Some(format!("Stopped {stopped} Incus instance(s)")),
@@ -381,7 +365,6 @@ async fn refresh_inventory_action<H: Host>(host: &H) -> Result<Value, HostError>
         None
     };
     let count = remote.as_ref().map_or(0, Vec::len);
-    register_target(host, &config, remote.as_deref()).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
         ok: true,
@@ -546,119 +529,6 @@ pub(crate) async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
         json!({ "kind": "runtime", "id": RUNTIME_ID }),
     )
     .await
-}
-
-async fn register_target<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    remote_instances: Option<&[IncusInstance]>,
-) -> Result<(), HostError> {
-    let configured = config.is_configured();
-    let inventory = build_inventory(host, config, remote_instances).await;
-    let status_detail = if configured {
-        let source = config
-            .base_snapshot
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(config.image.as_str());
-        format!(
-            "Connected ({}, {}, {})",
-            config.kind_label(),
-            source,
-            config.auth_mode_label()
-        )
-    } else {
-        "Set Incus endpoint and bearer token or local proxy URL to enable".to_owned()
-    };
-    let target = RuntimeTarget {
-        id: RUNTIME_ID.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SERVICE.to_owned(),
-        label: "Incus".to_owned(),
-        icon: "server".to_owned(),
-        description: "OCI containers and VMs on Incus with CoW snapshot clones and idle stop"
-            .to_owned(),
-        priority: 70,
-        readiness: if configured {
-            RuntimeReadiness::Ready
-        } else {
-            RuntimeReadiness::NeedsAuth
-        },
-        status_detail: Some(status_detail),
-        connect_action: Some("configure".to_owned()),
-        connect_label: Some("Configure Incus".to_owned()),
-        disconnect_action: Some("disconnect".to_owned()),
-        deploy_plan: None,
-        auth_prompt: None,
-        inventory,
-    };
-    call_void(
-        host,
-        services::RUNTIMES,
-        "register",
-        &RegisterRuntimeReq { target },
-    )
-    .await
-}
-
-async fn build_inventory<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    remote_instances: Option<&[IncusInstance]>,
-) -> Option<RuntimeDeploymentInventory> {
-    if !config.is_configured() {
-        return None;
-    }
-    let (active, total, resources) = if let Some(instances) = remote_instances {
-        let active = u32::try_from(
-            instances
-                .iter()
-                .filter(|inst| compute::map_incus_status(&inst.status) == ComputeState::Awake)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        let total = u32::try_from(instances.len()).unwrap_or(u32::MAX);
-        let rows = instances
-            .iter()
-            .map(|inst| RuntimeDeployedResource {
-                kind: inst.instance_type.clone(),
-                name: inst.name.clone(),
-                status: inst.status.clone(),
-                detail: (!inst.location.is_empty()).then(|| inst.location.clone()),
-                tone: if compute::map_incus_status(&inst.status) == ComputeState::Awake {
-                    "success".to_owned()
-                } else {
-                    "muted".to_owned()
-                },
-            })
-            .collect();
-        (active, total, rows)
-    } else {
-        let records: Vec<(String, InstanceRecord)> =
-            store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX)
-                .await
-                .unwrap_or_default();
-        let active = u32::try_from(records.iter().filter(|(_, r)| r.awake).count())
-            .unwrap_or(u32::MAX);
-        let total = u32::try_from(records.len()).unwrap_or(u32::MAX);
-        (active, total, Vec::new())
-    };
-    Some(RuntimeDeploymentInventory {
-        runtime_id: RUNTIME_ID.to_owned(),
-        account: Some(config.project.clone()),
-        endpoint: Some(config.endpoint.clone()),
-        active_instances: active,
-        standby_instances: total.saturating_sub(active),
-        total_instances: total,
-        resources,
-        refresh_action: Some("refresh_inventory".to_owned()),
-        sleep_all_action: Some("sleep_all".to_owned()),
-        note: Some(format!(
-            "{} - {}",
-            config.auth_mode_label(),
-            config.kind_label()
-        )),
-    })
 }
 
 fn validate_session_id(session_id: &str) -> Result<(), HostError> {

@@ -169,6 +169,7 @@ impl PluginInstance for StopFixture {
                             ComputeCapability::WorkspaceFiles,
                             ComputeCapability::Shell,
                             ComputeCapability::CodeExec,
+                            ComputeCapability::ExecStream,
                         ],
                         detail: None,
                     })
@@ -208,6 +209,26 @@ async fn call<T: DeserializeOwned>(kernel: &Kernel, service: &str, method: &str,
         .unwrap_or_else(|err| panic!("{service}/{method} response: {err}"))
 }
 
+fn test_sandbox_provider() -> ComputeProvider {
+    ComputeProvider {
+        id: RUNTIME.to_owned(),
+        plugin_id: MOCK_ID.to_owned(),
+        service: SANDBOX.to_owned(),
+        label: "Test sandbox".to_owned(),
+        description: "Held sandbox".to_owned(),
+        tier: ComputeTier::Container,
+        priority: 100,
+        admission: ProviderAdmission::Open,
+        capabilities: vec![
+            ComputeCapability::WorkspaceFiles,
+            ComputeCapability::Shell,
+            ComputeCapability::CodeExec,
+            ComputeCapability::ExecStream,
+        ],
+        status_detail: None,
+    }
+}
+
 async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
     let kernel = &host.kernel;
     kernel
@@ -219,22 +240,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
         services::COMPUTE,
         "register",
         json!(RegisterComputeProviderReq {
-            provider: ComputeProvider {
-                id: RUNTIME.to_owned(),
-                plugin_id: MOCK_ID.to_owned(),
-                service: SANDBOX.to_owned(),
-                label: "Test sandbox".to_owned(),
-                description: "Held sandbox".to_owned(),
-                tier: ComputeTier::Container,
-                priority: 100,
-                admission: ProviderAdmission::Open,
-                capabilities: vec![
-                    ComputeCapability::WorkspaceFiles,
-                    ComputeCapability::Shell,
-                    ComputeCapability::CodeExec,
-                ],
-                status_detail: None,
-            }
+            provider: test_sandbox_provider(),
         }),
     )
     .await;
