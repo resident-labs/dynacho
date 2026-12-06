@@ -13,6 +13,7 @@ use crate::models::{EventFields, SubscriptionRecord};
 use crate::store;
 
 const MAX_OPEN_PAGES: u32 = 20;
+const MAX_TRUNCATED_POINT_READS: usize = 20;
 const PER_PAGE: u32 = 100;
 
 fn default_true() -> bool {
@@ -120,16 +121,18 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
     let mut fetched = fetch_open_state(host, owner, name).await?;
     let prev = store::get_github_snap(host, canon).await?;
     let Some(prev) = prev else {
+        let durable_seq = store::get_github_seq(host, canon).await?;
         let seed = GithubRepoSnapshot {
             seeded: true,
-            seq: 0,
+            seq: durable_seq,
             prs: fetched.prs,
             issues: fetched.issues,
         };
         store::put_github_snap(host, canon, &seed).await?;
         return Ok(ObserveOutcome { seeded: true });
     };
-    let mut seq = prev.seq;
+    let start_seq = store::get_github_seq(host, canon).await?.max(prev.seq);
+    let mut seq = start_seq;
     let mut transitions = compute_transitions(
         host,
         (owner, name, display_repo),
@@ -141,6 +144,9 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
     let mut roots = BTreeMap::new();
     for tx in &mut transitions {
         tx.destinations = plan_destinations_for_tx(host, tx, watch, subs, &mut roots).await?;
+    }
+    if seq > start_seq {
+        store::put_github_seq(host, canon, seq).await?;
     }
     for tx in &transitions {
         if !tx.destinations.is_empty() {
@@ -302,30 +308,33 @@ async fn resolve_missing_prs<H: Host + ?Sized>(
     if missing.is_empty() {
         return Ok(Vec::new());
     }
-    if truncated {
-        for old in missing {
-            next.insert(old.number, old);
-        }
-        return Ok(Vec::new());
-    }
-    let closed_req = json!({
-        "owner": owner,
-        "repo": name,
-        "state": "closed",
-        "per_page": PER_PAGE,
-        "page": 1,
-    });
-    let closed_raw: Value = call_json(host, services::GITHUB, "list_prs", &closed_req).await?;
     let mut closed = BTreeMap::new();
-    parse_prs_into(&closed_raw, &mut closed);
+    let to_check = if truncated {
+        let split = missing.len().min(MAX_TRUNCATED_POINT_READS);
+        for old in &missing[split..] {
+            next.insert(old.number, old.clone());
+        }
+        &missing[..split]
+    } else {
+        let closed_req = json!({
+            "owner": owner,
+            "repo": name,
+            "state": "closed",
+            "per_page": PER_PAGE,
+            "page": 1,
+        });
+        let closed_raw: Value = call_json(host, services::GITHUB, "list_prs", &closed_req).await?;
+        parse_prs_into(&closed_raw, &mut closed);
+        &missing[..]
+    };
     let mut events = Vec::new();
-    for old in missing {
+    for old in to_check {
         let resolved = match closed.get(&old.number) {
             Some(found) => found.clone(),
             None => {
                 let req = json!({ "owner": owner, "repo": name, "number": old.number });
                 let raw: Value = call_json(host, services::GITHUB, "read_pr", &req).await?;
-                parse_single_pr(&raw).unwrap_or(old.clone())
+                parse_single_pr(&raw).unwrap_or_else(|| old.clone())
             }
         };
         if resolved.state == "open" {
@@ -378,17 +387,20 @@ async fn resolve_missing_issues<H: Host + ?Sized>(
     if missing.is_empty() {
         return Ok(Vec::new());
     }
-    if truncated {
-        for old in missing {
-            next.insert(old.number, old);
+    let to_check = if truncated {
+        let split = missing.len().min(MAX_TRUNCATED_POINT_READS);
+        for old in &missing[split..] {
+            next.insert(old.number, old.clone());
         }
-        return Ok(Vec::new());
-    }
+        &missing[..split]
+    } else {
+        &missing[..]
+    };
     let mut events = Vec::new();
-    for old in missing {
+    for old in to_check {
         let req = json!({ "owner": owner, "repo": name, "number": old.number });
         let raw: Value = call_json(host, services::GITHUB, "read_issue", &req).await?;
-        let resolved = parse_single_issue(&raw).unwrap_or(old.clone());
+        let resolved = parse_single_issue(&raw).unwrap_or_else(|| old.clone());
         if resolved.state == "open" {
             next.insert(resolved.number, resolved);
         } else {
@@ -528,7 +540,7 @@ fn pr_transition(
 ) -> ObservedTransition {
     *seq = seq.saturating_add(1);
     let canon = repo.to_ascii_lowercase();
-    let id = format!("{canon}:{event_type}:{}:s{:012}", pr.number, *seq);
+    let id = format!("s{:012}:{canon}:{event_type}:{}", *seq, pr.number);
     let quoted = wrap_outside("github", &pr.author, &pr.title);
     ObservedTransition {
         id,
@@ -574,7 +586,7 @@ fn issue_transition(
 ) -> ObservedTransition {
     *seq = seq.saturating_add(1);
     let canon = repo.to_ascii_lowercase();
-    let id = format!("{canon}:{event_type}:{}:s{:012}", issue.number, *seq);
+    let id = format!("s{:012}:{canon}:{event_type}:{}", *seq, issue.number);
     let quoted = wrap_outside("github", &issue.author, &issue.title);
     ObservedTransition {
         id,

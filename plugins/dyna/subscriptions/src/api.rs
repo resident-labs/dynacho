@@ -786,10 +786,10 @@ async fn advance_due<H: Host + ?Sized>(
     let (missed_slots, late_by_ms, next_due) =
         compute_missed_catchup(sub.due_at_ms, sub.every_ms, now_ms);
     let is_digest = !sub.on.is_empty();
-    let entries = if is_digest {
-        store::get_digest(host, sub_id).await?.entries
+    let (entries, had_legacy_buffer) = if is_digest {
+        store::drain_digest_entries(host, sub_id, now_ms).await?
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     let notify = !is_digest || !entries.is_empty();
     sub.due_at_ms = next_due;
@@ -801,7 +801,7 @@ async fn advance_due<H: Host + ?Sized>(
             .saturating_add(missed_slots.saturating_sub(1));
     }
     store::put_sub(host, &sub).await?;
-    if !entries.is_empty() {
+    if had_legacy_buffer {
         store::put_digest(host, sub_id, &DigestBuffer::default()).await?;
     }
     Ok(Advance::Fired(Box::new(DueFire {

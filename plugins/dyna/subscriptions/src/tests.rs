@@ -127,27 +127,15 @@ impl MockHost {
             input["owner"].as_str().unwrap_or_default(),
             input["repo"].as_str().unwrap_or_default()
         );
-        if method == "read_pr" {
+        if method == "read_pr" || method == "read_issue" {
             let number = input["number"].as_u64().unwrap_or(0);
-            let found = self
-                .gh_prs
-                .lock()
-                .unwrap()
-                .get(&key)
-                .and_then(|list| list.iter().find(|p| p["number"].as_u64() == Some(number)).cloned())
-                .ok_or_else(|| HostError::new("not_found", "pr not found"))?;
-            return Ok(found);
-        }
-        if method == "read_issue" {
-            let number = input["number"].as_u64().unwrap_or(0);
-            let found = self
-                .gh_issues
+            let map = if method == "read_pr" { &self.gh_prs } else { &self.gh_issues };
+            return map
                 .lock()
                 .unwrap()
                 .get(&key)
                 .and_then(|list| list.iter().find(|i| i["number"].as_u64() == Some(number)).cloned())
-                .ok_or_else(|| HostError::new("not_found", "issue not found"))?;
-            return Ok(found);
+                .ok_or_else(|| HostError::new("not_found", format!("{method} not found")));
         }
         let state = input["state"].as_str().unwrap_or("open");
         let page = usize::try_from(input["page"].as_u64().unwrap_or(1)).unwrap_or(1).max(1);
@@ -163,7 +151,11 @@ impl MockHost {
             .filter(|item| state == "all" || item["state"].as_str() == Some(state))
             .collect();
         let start = (page - 1).saturating_mul(page_size);
-        let slice: Vec<Value> = filtered.iter().skip(start).take(page_size).cloned().collect();
+        let slice: Vec<Value> = if forced_trunc && page > 1 {
+            Vec::new()
+        } else {
+            filtered.iter().skip(start).take(page_size).cloned().collect()
+        };
         let has_more = forced_trunc || start.saturating_add(slice.len()) < filtered.len();
         let field = if method == "list_prs" { "pull_requests" } else { "issues" };
         Ok(json!({

@@ -19,9 +19,12 @@ pub(crate) const NS_DIGEST: &str = "dyna_subs_digest";
 pub(crate) const NS_FEED_DEDUP: &str = "dyna_subs_feed_dedup";
 pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
 pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
+pub(crate) const NS_GITHUB_SEQ: &str = "dyna_subs_github_seq";
 pub(crate) const NS_GITHUB_TRANSITIONS: &str = "dyna_subs_github_tx";
 pub(crate) const NS_GITHUB_DELIVERED: &str = "dyna_subs_github_del";
-pub(crate) const NS_DIGEST_ACCEPTED: &str = "dyna_subs_digest_acc";
+pub(crate) const NS_DIGEST_EVENTS: &str = "dyna_subs_digest_events";
+pub(crate) const NS_DIGEST_CONSUMED: &str = "dyna_subs_digest_consumed";
+pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
@@ -279,6 +282,27 @@ pub(crate) async fn put_github_snap<H: Host + ?Sized>(
     put_kv(host, NS_GITHUB_SNAP, github_snap_key(canon_repo), snap).await
 }
 
+pub(crate) fn github_seq_key(canon_repo: &str) -> String {
+    format!("seq:{canon_repo}")
+}
+
+pub(crate) async fn get_github_seq<H: Host + ?Sized>(
+    host: &H,
+    canon_repo: &str,
+) -> Result<u64, HostError> {
+    Ok(get_kv::<_, u64>(host, NS_GITHUB_SEQ, &github_seq_key(canon_repo))
+        .await?
+        .unwrap_or(0))
+}
+
+pub(crate) async fn put_github_seq<H: Host + ?Sized>(
+    host: &H,
+    canon_repo: &str,
+    seq: u64,
+) -> Result<(), HostError> {
+    put_kv(host, NS_GITHUB_SEQ, github_seq_key(canon_repo), &seq).await
+}
+
 pub(crate) fn github_tx_key(tx_id: &str) -> String {
     format!("{GITHUB_TX_PREFIX}{tx_id}")
 }
@@ -336,24 +360,87 @@ pub(crate) async fn mark_github_delivered<H: Host + ?Sized>(
     put_kv(host, NS_GITHUB_DELIVERED, github_del_key(tx_id, dest_key), &true).await
 }
 
-pub(crate) fn digest_accepted_key(sub_id: &str, tx_id: &str) -> String {
-    format!("acc:{sub_id}:{tx_id}")
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DigestEventRecord {
+    pub entry: crate::models::DigestEntry,
+    pub expires_at_ms: i64,
 }
 
-pub(crate) async fn is_digest_accepted<H: Host + ?Sized>(
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ConsumedMarker {
+    expires_at_ms: i64,
+}
+
+pub(crate) fn digest_event_key(sub_id: &str, tx_id: &str) -> String {
+    format!("digest/{sub_id}/{tx_id}")
+}
+
+pub(crate) fn digest_consumed_key(sub_id: &str, tx_id: &str) -> String {
+    format!("consumed/{sub_id}/{tx_id}")
+}
+
+pub(crate) async fn put_digest_event<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
     tx_id: &str,
-) -> Result<bool, HostError> {
-    Ok(get_kv::<_, bool>(host, NS_DIGEST_ACCEPTED, &digest_accepted_key(sub_id, tx_id))
-        .await?
-        .unwrap_or(false))
-}
-
-pub(crate) async fn mark_digest_accepted<H: Host + ?Sized>(
-    host: &H,
-    sub_id: &str,
-    tx_id: &str,
+    record: &DigestEventRecord,
 ) -> Result<(), HostError> {
-    put_kv(host, NS_DIGEST_ACCEPTED, digest_accepted_key(sub_id, tx_id), &true).await
+    put_kv(host, NS_DIGEST_EVENTS, digest_event_key(sub_id, tx_id), record).await
+}
+
+pub(crate) async fn list_digest_events<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+) -> Result<Vec<(String, DigestEventRecord)>, HostError> {
+    let prefix = format!("digest/{sub_id}/");
+    let res = list_kv(host, NS_DIGEST_EVENTS, &prefix).await?;
+    let mut out = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        let Some(tx_id) = entry.key.strip_prefix(&prefix) else {
+            continue;
+        };
+        if let Ok(rec) = decode::<DigestEventRecord>(entry.value) {
+            out.push((tx_id.to_owned(), rec));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) async fn is_digest_consumed<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+    now_ms: i64,
+) -> Result<bool, HostError> {
+    let marker: Option<ConsumedMarker> =
+        get_kv(host, NS_DIGEST_CONSUMED, &digest_consumed_key(sub_id, tx_id)).await?;
+    Ok(marker.is_some_and(|m| m.expires_at_ms > now_ms))
+}
+
+pub(crate) async fn mark_digest_consumed<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+    expires_at_ms: i64,
+) -> Result<(), HostError> {
+    let marker = ConsumedMarker { expires_at_ms };
+    put_kv(host, NS_DIGEST_CONSUMED, digest_consumed_key(sub_id, tx_id), &marker).await
+}
+
+pub(crate) async fn drain_digest_entries<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    now_ms: i64,
+) -> Result<(Vec<crate::models::DigestEntry>, bool), HostError> {
+    let mut entries = get_digest(host, sub_id).await?.entries;
+    let had_legacy = !entries.is_empty();
+    let expires_at_ms = now_ms.saturating_add(SINK_TTL_MS);
+    for (tx_id, item) in list_digest_events(host, sub_id).await? {
+        if item.expires_at_ms <= now_ms || is_digest_consumed(host, sub_id, &tx_id, now_ms).await? {
+            continue;
+        }
+        mark_digest_consumed(host, sub_id, &tx_id, expires_at_ms).await?;
+        entries.push(item.entry);
+    }
+    Ok((entries, had_legacy))
 }

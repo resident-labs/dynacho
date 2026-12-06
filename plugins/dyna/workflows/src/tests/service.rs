@@ -250,28 +250,44 @@ async fn late_handler_cannot_ack_a_row_another_owner_took_over() {
 }
 
 #[tokio::test]
-async fn on_subscription_event_deduplicates_by_event_id() {
+async fn wfq_two_puts_before_consume_and_consume_then_retry_act_once() {
     let host = MockHost::new();
     let engine = Arc::new(WorkflowEngine::new());
-    let payload = json!({
-        "subscription_id": "sub_1",
-        "room_id": "room_1",
-        "key": "pr",
-        "event": { "event_id": "org/repo:pr.opened:7:s000000000001", "type": "pr.opened" },
-        "latest": false,
-        "deliver_owner": "dyna.workflows"
-    });
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    let tx_id = "s000000000001:org/repo:pr.opened:7";
+    let rec = store::WfqEventRecord {
+        key: "pr".to_owned(),
+        event: json!({ "event_id": tx_id, "type": "pr.opened" }),
+        latest: false,
+        created_at_ms: 1_000,
+        expires_at_ms: 1_000 + store::SINK_TTL_MS,
+    };
 
-    let first = call_api(&engine, &host, "on_subscription_event", payload.clone())
+    store::put_wfq_event(&*host_dyn, "sub_1", tx_id, &rec)
         .await
         .unwrap();
-    assert_eq!(first["enqueued"], json!(true));
+    store::put_wfq_event(&*host_dyn, "sub_1", tx_id, &rec)
+        .await
+        .unwrap();
+    assert!(store::ingest_wfq_events(&*host_dyn, "sub_1", 1_000).await.unwrap().is_some());
     assert_eq!(queue_rows(&host).await.len(), 1);
 
-    let second = call_api(&engine, &host, "on_subscription_event", payload)
-        .await
-        .unwrap();
-    assert_eq!(second["enqueued"], json!(false));
-    assert_eq!(second["duplicate"], json!(true));
+    let retry = call_api(
+        &engine,
+        &host,
+        "on_subscription_event",
+        json!({
+            "subscription_id": "sub_1",
+            "room_id": "room_1",
+            "key": "pr",
+            "event": { "event_id": tx_id, "type": "pr.opened" },
+            "latest": false,
+            "deliver_owner": "dyna.workflows"
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry["enqueued"], json!(false));
+    assert_eq!(retry["duplicate"], json!(true));
     assert_eq!(queue_rows(&host).await.len(), 1);
 }

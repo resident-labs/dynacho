@@ -154,7 +154,7 @@ pub(crate) async fn poll_github<H: Host + ?Sized>(
             }
         }
     }
-    let delivered = deliver_pending_transitions(host, &subs).await;
+    let delivered = deliver_pending_transitions(host, &watched, &subs).await;
     res.events_emitted += delivered.delivered;
     res.errors += delivered.errors;
     schedule_next_cycle(host, gate).await;

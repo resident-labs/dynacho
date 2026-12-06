@@ -52,7 +52,7 @@ fn poll_with_gate(host: &MockHost, gate: &Gate) -> PollGithubRes {
 }
 
 fn digest_len(host: &MockHost, sub_id: &str) -> usize {
-    block_on(store::get_digest(host, sub_id)).unwrap().entries.len()
+    block_on(store::list_digest_events(host, sub_id)).unwrap().len()
 }
 
 fn watch_all_github_events(host: &MockHost, gate: &Gate, wake: &str) {
@@ -161,9 +161,9 @@ fn a_b_a_b_title_changes_at_same_sha_get_distinct_seq_ids_and_deliver() {
         .collect();
     assert_eq!(ids.len(), 3);
     assert_ne!(ids[0], ids[2]);
-    assert!(ids[0].ends_with(":s000000000001"));
-    assert!(ids[1].ends_with(":s000000000002"));
-    assert!(ids[2].ends_with(":s000000000003"));
+    assert!(ids[0].starts_with("s000000000001:"));
+    assert!(ids[1].starts_with("s000000000002:"));
+    assert!(ids[2].starts_with("s000000000003:"));
 }
 
 #[test]
@@ -240,10 +240,7 @@ fn retry_after_crash_without_poller_marker_dedupes_digest_and_skips_new_subs() {
     assert_eq!(poll_with_gate(&host, &gate).errors, 1);
     assert_eq!(digest_len(&host, &digest_res.subscription.id), 1);
 
-    host.kv
-        .lock()
-        .unwrap()
-        .retain(|(ns, _), _| ns != NS_GITHUB_DELIVERED);
+    host.kv.lock().unwrap().retain(|(ns, _), _| ns != NS_GITHUB_DELIVERED);
     call_with_gate(
         &host,
         &gate,
@@ -257,6 +254,23 @@ fn retry_after_crash_without_poller_marker_dedupes_digest_and_skips_new_subs() {
     assert_eq!(digest_len(&host, &digest_res.subscription.id), 1);
     let recipients: Vec<Option<String>> = host.notices().into_iter().map(|n| n.1).collect();
     assert_eq!(recipients, vec![Some("worker".to_owned())]);
+
+    host.set_now(1_000 + 300_000);
+    let first_tick: TickRes =
+        decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
+    assert_eq!(first_tick.fired, 1);
+    assert_eq!(
+        host.notices().into_iter().filter(|(_, s, _)| s.as_deref() == Some("peer")).count(),
+        1
+    );
+
+    let events = block_on(store::list_digest_events(&host, &digest_res.subscription.id)).unwrap();
+    block_on(store::put_digest_event(&host, &digest_res.subscription.id, &events[0].0, &events[0].1))
+        .unwrap();
+    host.set_now(1_000 + 600_000);
+    let second_tick: TickRes =
+        decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
+    assert_eq!(second_tick.fired, 0);
 }
 
 #[test]
@@ -307,10 +321,6 @@ fn pagination_and_truncation_prevent_false_closures_and_detect_merges() {
     assert!(host.notices().is_empty());
 
     *host.gh_force_truncated.lock().unwrap() = true;
-    host.gh_prs.lock().unwrap().insert(
-        "org/repo".to_owned(),
-        vec![pr_json(1, "Page 1 PR", "open", (false, false, "s1"))],
-    );
     assert_eq!(poll_with_gate(&host, &gate).events_emitted, 0);
     assert!(host.notices().is_empty());
 
@@ -452,4 +462,133 @@ fn timer_liveness_across_unrelated_changes_unmount_remount_and_repo_updates() {
 
     seed_room_repo(&host, "r1", "org/repo", true);
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+}
+
+#[test]
+fn disable_reenable_reseed_keeps_strictly_higher_seq_id() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    watch_all_github_events(&host, &gate, "worker");
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(1, "First", "open", (false, false, "s1"))],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
+    let first_id = host.deliveries.lock().unwrap()[0].dedupe_key.clone().unwrap();
+    assert!(first_id.starts_with("s000000000001:"));
+
+    host.room_repos.lock().unwrap().clear();
+    block_on(api::on_event(&host, &gate, TOPIC_ROOM_REPOS_UPDATED, json!({})));
+    seed_room_repo(&host, "r1", "org/repo", false);
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(1, "Renamed", "open", (false, false, "s1"))],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
+    let second_id = host.deliveries.lock().unwrap()[1].dedupe_key.clone().unwrap();
+    assert!(second_id.starts_with("s000000000002:"));
+}
+
+#[test]
+fn tx_delivery_order_delivers_open_before_merge() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    watch_all_github_events(&host, &gate, "worker");
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    *host.fail_deliver_session.lock().unwrap() = Some("worker".to_owned());
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(7, "Ordered PR", "open", (false, false, "s7"))],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).errors, 1);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(7, "Ordered PR", "closed", (false, true, "s7"))],
+    );
+    *host.fail_deliver_session.lock().unwrap() = None;
+    let res = poll_with_gate(&host, &gate);
+    assert_eq!((res.errors, res.events_emitted), (0, 2));
+    let notices = host.notices();
+    assert!(notices[0].2.contains("pr.opened"));
+    assert!(notices[1].2.contains("pr.merged"));
+}
+
+#[test]
+fn target_update_honors_revocation_without_redirecting() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    let added: AddRes = decode(
+        call_with_gate(
+            &host,
+            &gate,
+            "add",
+            json!({ "scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "worker" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    *host.fail_deliver_session.lock().unwrap() = Some("worker".to_owned());
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(9, "Revoked target", "open", (false, false, "s9"))],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).errors, 1);
+
+    call_with_gate(
+        &host,
+        &gate,
+        "update",
+        json!({ "id": added.subscription.id, "wake": "peer" }),
+    )
+    .unwrap();
+    *host.fail_deliver_session.lock().unwrap() = None;
+    let res = poll_with_gate(&host, &gate);
+    assert_eq!((res.errors, res.events_emitted), (0, 0));
+    assert!(host.notices().is_empty());
+    assert!(block_on(store::list_github_transitions(&host)).unwrap().is_empty());
+}
+
+#[test]
+fn truncated_open_scan_still_point_reads_tracked_issue() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+    watch_all_github_events(&host, &gate, "worker");
+    *host.gh_page_size.lock().unwrap() = Some(1);
+
+    host.gh_issues.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![
+            issue_json(1, "Page 1 issue", "open", &[]),
+            issue_json(42, "Tracked issue", "open", &["bug"]),
+        ],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    *host.gh_force_truncated.lock().unwrap() = true;
+    host.gh_issues.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![
+            issue_json(1, "Page 1 issue", "open", &[]),
+            issue_json(42, "Tracked issue", "closed", &["bug"]),
+        ],
+    );
+    let res = poll_with_gate(&host, &gate);
+    assert_eq!((res.errors, res.events_emitted), (0, 1));
+    assert!(host.notices().iter().any(|(_, _, t)| t.contains("issue.closed")));
 }

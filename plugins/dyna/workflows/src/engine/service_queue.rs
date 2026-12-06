@@ -36,6 +36,7 @@ impl WorkflowEngine {
             return;
         }
         let now = host.now_ms();
+        let _ = store::ingest_wfq_events(&*host, sub_id, now).await;
         let req = ClaimRequest {
             owner: &self.owner,
             now_ms: now,

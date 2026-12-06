@@ -20,7 +20,9 @@ pub(crate) const NS_MERGES: &str = "dyna.workflows.merges";
 pub(crate) const NS_INDEX: &str = "dyna.workflows.index";
 pub(crate) const NS_SETTINGS: &str = "dyna.workflows.settings";
 pub(crate) const NS_SERVICE_QUEUE: &str = "dyna.workflows.service_queue";
-pub(crate) const NS_WORKFLOW_ACCEPTED: &str = "dyna.workflows.accepted";
+pub(crate) const NS_WFQ_EVENTS: &str = "dyna.workflows.wfq";
+pub(crate) const NS_WFQ_CONSUMED: &str = "dyna.workflows.wfq_consumed";
+pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 pub(crate) const MAX_ROOM_RUN_LIST: usize = 100;
 const RUN_PREFIX: &str = "run:";
@@ -496,32 +498,94 @@ async fn sweep_dead_worker_bindings<H: Host + ?Sized>(host: &H) -> Result<(), Ho
     Ok(())
 }
 
-pub(crate) fn sub_event_accepted_key(sub_id: &str, event_id: &str) -> String {
-    format!("acc:{sub_id}:{event_id}")
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct WfqEventRecord {
+    pub key: String,
+    pub event: Value,
+    pub latest: bool,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
 }
 
-pub(crate) async fn is_sub_event_accepted<H: Host + ?Sized>(
-    host: &H,
-    sub_id: &str,
-    event_id: &str,
-) -> Result<bool, HostError> {
-    Ok(
-        get_kv::<_, bool>(host, NS_WORKFLOW_ACCEPTED, &sub_event_accepted_key(sub_id, event_id))
-            .await?
-            .unwrap_or(false),
-    )
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConsumedMarker {
+    expires_at_ms: i64,
 }
 
-pub(crate) async fn mark_sub_event_accepted<H: Host + ?Sized>(
+pub(crate) fn wfq_event_key(sub_id: &str, tx_id: &str) -> String {
+    format!("wfq/{sub_id}/{tx_id}")
+}
+
+pub(crate) fn wfq_consumed_key(sub_id: &str, tx_id: &str) -> String {
+    format!("consumed/{sub_id}/{tx_id}")
+}
+
+pub(crate) async fn put_wfq_event<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
-    event_id: &str,
+    tx_id: &str,
+    record: &WfqEventRecord,
 ) -> Result<(), HostError> {
-    put_kv(
-        host,
-        NS_WORKFLOW_ACCEPTED,
-        sub_event_accepted_key(sub_id, event_id),
-        &true,
-    )
-    .await
+    put_kv(host, NS_WFQ_EVENTS, wfq_event_key(sub_id, tx_id), record).await
+}
+
+pub(crate) async fn is_wfq_consumed<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+    now_ms: i64,
+) -> Result<bool, HostError> {
+    let marker: Option<ConsumedMarker> =
+        get_kv(host, NS_WFQ_CONSUMED, &wfq_consumed_key(sub_id, tx_id)).await?;
+    Ok(marker.is_some_and(|m| m.expires_at_ms > now_ms))
+}
+
+pub(crate) async fn mark_wfq_consumed<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    tx_id: &str,
+    expires_at_ms: i64,
+) -> Result<(), HostError> {
+    let marker = ConsumedMarker { expires_at_ms };
+    put_kv(host, NS_WFQ_CONSUMED, wfq_consumed_key(sub_id, tx_id), &marker).await
+}
+
+pub(crate) async fn ingest_wfq_events<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    now_ms: i64,
+) -> Result<Option<i64>, HostError> {
+    let prefix = format!("wfq/{sub_id}/");
+    let entries = list_kv(host, NS_WFQ_EVENTS, &prefix).await?;
+    let mut last_row_id = None;
+    let expires_at_ms = now_ms.saturating_add(SINK_TTL_MS);
+    for entry in entries {
+        let Some(tx_id) = entry.key.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Ok(rec) = decode::<WfqEventRecord>(entry.value) else {
+            continue;
+        };
+        if rec.expires_at_ms <= now_ms || is_wfq_consumed(host, sub_id, tx_id, now_ms).await? {
+            continue;
+        }
+        mark_wfq_consumed(host, sub_id, tx_id, expires_at_ms).await?;
+        let row_id = update_service_queue(host, sub_id, |q| {
+            q.next_row_id = q.next_row_id.saturating_add(1);
+            let id = q.next_row_id;
+            let row = ServiceEventRow {
+                row_id: id,
+                key: rec.key.clone(),
+                event: rec.event.clone(),
+                attempts: 0,
+                lease: dyna_workflows_core::Lease::default(),
+                created_at_ms: rec.created_at_ms,
+            };
+            let _ = dyna_workflows_core::enqueue_service_event(&mut q.rows, row, rec.latest);
+            id
+        })
+        .await?;
+        last_row_id = Some(row_id);
+    }
+    Ok(last_row_id)
 }

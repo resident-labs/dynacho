@@ -795,18 +795,28 @@ async fn handle_sub_event(
             "on_subscription_event requires deliver_owner == 'dyna.workflows'",
         ));
     }
-    let event_id = sub_event_id(&req.event);
-    if let Some(id) = event_id
-        && store::is_sub_event_accepted(&*host, &req.subscription_id, id).await?
-    {
-        return Ok(json!({ "enqueued": false, "duplicate": true }));
-    }
     let now = host.now_ms();
     let key = if req.key.is_empty() {
         "default".to_owned()
     } else {
         req.key
     };
+    if let Some(tx_id) = sub_event_id(&req.event) {
+        let record = store::WfqEventRecord {
+            key,
+            event: req.event.clone(),
+            latest: req.latest,
+            created_at_ms: now,
+            expires_at_ms: now.saturating_add(store::SINK_TTL_MS),
+        };
+        store::put_wfq_event(&*host, &req.subscription_id, tx_id, &record).await?;
+        let ingested = store::ingest_wfq_events(&*host, &req.subscription_id, now).await?;
+        engine.pump_service_queue(host, &req.subscription_id).await;
+        return match ingested {
+            Some(row_id) => Ok(json!({ "enqueued": true, "row_id": row_id })),
+            None => Ok(json!({ "enqueued": false, "duplicate": true })),
+        };
+    }
     let row_id = store::update_service_queue(&*host, &req.subscription_id, |q| {
         q.next_row_id = q.next_row_id.saturating_add(1);
         let id = q.next_row_id;
@@ -822,9 +832,6 @@ async fn handle_sub_event(
         id
     })
     .await?;
-    if let Some(id) = event_id {
-        store::mark_sub_event_accepted(&*host, &req.subscription_id, id).await?;
-    }
     engine.pump_service_queue(host, &req.subscription_id).await;
     Ok(json!({ "enqueued": true, "row_id": row_id }))
 }

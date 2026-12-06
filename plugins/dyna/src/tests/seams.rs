@@ -86,13 +86,50 @@ async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails(
         "dedupe_key": "j_fail"
     });
     assert!(inbox_call(&state, &host, METHOD_DELIVER, missing).await.is_err());
-    let key = "inbox_dedupe:scope:room_missing:j_fail";
     assert!(
-        store::get_kv::<_, Value>(&host, store::NS_INDEX, key)
+        !store::is_inbox_consumed(&host, "scope:room_missing", "j_fail", 0)
             .await
             .unwrap()
-            .is_none()
     );
+}
+
+#[tokio::test]
+async fn rooms_session_inbox_two_puts_before_consume_and_consume_then_retry() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let rec = store::InboxEventRecord {
+        text: "pr opened".to_owned(),
+        wake: true,
+        immediate: true,
+        expires_at_ms: 1_700_000_000_000 + store::SINK_TTL_MS,
+    };
+    store::put_inbox_event(&host, &lead.session.id, "tx1", &rec)
+        .await
+        .unwrap();
+    store::put_inbox_event(&host, &lead.session.id, "tx1", &rec)
+        .await
+        .unwrap();
+
+    let req = json!({
+        "session_id": lead.session.id,
+        "text": "pr opened",
+        "kind": "github",
+        "wake": true,
+        "dedupe_key": "tx1"
+    });
+    let first: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req.clone()).await.unwrap()).unwrap();
+    assert_eq!(first, DeliverRes { delivered: true, woke: true });
+
+    let retry: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
+    assert_eq!(retry, DeliverRes { delivered: false, woke: false });
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(feed.iter().filter(|e| e.post.text == "pr opened").count(), 1);
 }
 
 #[tokio::test]

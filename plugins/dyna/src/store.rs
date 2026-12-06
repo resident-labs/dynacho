@@ -19,6 +19,9 @@ pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
 pub(crate) const NS_SESS: &str = "dyna_rooms_sess";
 pub(crate) const NS_INDEX: &str = "dyna_rooms_index";
 pub(crate) const NS_CLIENT_POST: &str = "dyna_rooms_client_post";
+pub(crate) const NS_INBOX_EVENTS: &str = "dyna_rooms_inbox_events";
+pub(crate) const NS_INBOX_CONSUMED: &str = "dyna_rooms_inbox_consumed";
+pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 pub(crate) fn client_post_key(room_id: &str, from: &Principal, client_id: &str) -> String {
     let from_key = match from {
@@ -341,4 +344,54 @@ fn push_tail(kept: &mut VecDeque<FeedEntry>, page: Vec<FeedEntry>, spec: TailSpe
         }
         kept.push_back(entry);
     }
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InboxEventRecord {
+    pub text: String,
+    pub wake: bool,
+    pub immediate: bool,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ConsumedMarker {
+    expires_at_ms: i64,
+}
+
+pub(crate) fn inbox_event_key(scope: &str, tx_id: &str) -> String {
+    format!("inbox/{scope}/{tx_id}")
+}
+
+pub(crate) fn inbox_consumed_key(scope: &str, tx_id: &str) -> String {
+    format!("consumed/{scope}/{tx_id}")
+}
+
+pub(crate) async fn put_inbox_event<H: Host + ?Sized>(
+    host: &H,
+    scope: &str,
+    tx_id: &str,
+    record: &InboxEventRecord,
+) -> Result<(), HostError> {
+    put_kv(host, NS_INBOX_EVENTS, &inbox_event_key(scope, tx_id), record).await
+}
+
+pub(crate) async fn is_inbox_consumed<H: Host + ?Sized>(
+    host: &H,
+    scope: &str,
+    tx_id: &str,
+    now_ms: i64,
+) -> Result<bool, HostError> {
+    let marker: Option<ConsumedMarker> =
+        get_kv(host, NS_INBOX_CONSUMED, &inbox_consumed_key(scope, tx_id)).await?;
+    Ok(marker.is_some_and(|m| m.expires_at_ms > now_ms))
+}
+
+pub(crate) async fn mark_inbox_consumed<H: Host + ?Sized>(
+    host: &H,
+    scope: &str,
+    tx_id: &str,
+    expires_at_ms: i64,
+) -> Result<(), HostError> {
+    let marker = ConsumedMarker { expires_at_ms };
+    put_kv(host, NS_INBOX_CONSUMED, &inbox_consumed_key(scope, tx_id), &marker).await
 }
