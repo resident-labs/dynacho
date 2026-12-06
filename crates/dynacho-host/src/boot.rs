@@ -71,6 +71,7 @@ const REPLACED_NACHO_PLUGINS: [&str; 19] = [
     "nacho.runtime.cloudflare",
 ];
 const HIDDEN_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
+const RETIRED_DYNA_TOOL_PLUGINS: [&str; 1] = ["dyna.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 static EPHEMERAL_FILES_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -162,6 +163,15 @@ impl DynachoHost {
                 .call_service(
                     "service.tools",
                     "hide_plugin_tools",
+                    Payload::json(&json!({ "plugin_id": plugin_id }))?,
+                )
+                .await?;
+        }
+        for plugin_id in RETIRED_DYNA_TOOL_PLUGINS {
+            kernel
+                .call_service(
+                    "service.tools",
+                    "unregister_plugin",
                     Payload::json(&json!({ "plugin_id": plugin_id }))?,
                 )
                 .await?;
