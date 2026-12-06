@@ -392,8 +392,17 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     room_id: &str,
     op_id: &str,
 ) -> Result<(Operation, bool), HostError> {
-    let running =
-        transition_op(host, gate, (room_id, op_id), (OpState::Running, None)).await?;
+    let (running, started) = transition_op_if(
+        host,
+        gate,
+        (room_id, op_id),
+        OpState::Approved,
+        (OpState::Running, None),
+    )
+    .await?;
+    if !started {
+        return Ok((running, false));
+    }
     let (final_state, result) = if running.execute_service.is_empty() {
         (
             OpState::Done,
@@ -416,8 +425,14 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
         let res = invoke_execute_approved(host, &running.execute_service, &exec_req).await;
         op_result_from_exec(res)
     };
-    let (finished, committed) =
-        finish_running_op(host, gate, (room_id, op_id), (final_state, result)).await?;
+    let (finished, committed) = transition_op_if(
+        host,
+        gate,
+        (room_id, op_id),
+        OpState::Running,
+        (final_state, Some(result)),
+    )
+    .await?;
     if committed {
         emit_event(
             host,
@@ -474,34 +489,12 @@ fn op_result_from_exec(outcome: Result<Value, HostError>) -> (OpState, OpResult)
     }
 }
 
-async fn transition_op<H: Host + ?Sized>(
+async fn transition_op_if<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     target: (&str, &str),
+    expected: OpState,
     next: (OpState, Option<OpResult>),
-) -> Result<Operation, HostError> {
-    let (room_id, op_id) = target;
-    let (next_state, result) = next;
-    let _hold = gate.hold().await;
-    let mut bucket = get_op_bucket(host, room_id).await?;
-    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == op_id) else {
-        return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
-    };
-    op.state = next_state;
-    op.updated_at_ms = host.now_ms();
-    if let Some(res) = result {
-        op.result = Some(res);
-    }
-    let snapshot = op.clone();
-    put_op_bucket(host, room_id, &bucket).await?;
-    Ok(snapshot)
-}
-
-async fn finish_running_op<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    target: (&str, &str),
-    next: (OpState, OpResult),
 ) -> Result<(Operation, bool), HostError> {
     let (room_id, op_id) = target;
     let (next_state, result) = next;
@@ -510,12 +503,14 @@ async fn finish_running_op<H: Host + ?Sized>(
     let Some(op) = bucket.ops.iter_mut().find(|o| o.id == op_id) else {
         return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
     };
-    if op.state != OpState::Running {
+    if op.state != expected {
         return Ok((op.clone(), false));
     }
     op.state = next_state;
     op.updated_at_ms = host.now_ms();
-    op.result = Some(result);
+    if let Some(res) = result {
+        op.result = Some(res);
+    }
     let snapshot = op.clone();
     put_op_bucket(host, room_id, &bucket).await?;
     Ok((snapshot, true))

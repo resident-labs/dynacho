@@ -754,6 +754,66 @@ fn late_completion_after_recovery_does_not_overwrite_terminal_op_or_renotify() {
 }
 
 #[test]
+fn recovery_before_dispatch_prevents_run_approved_op_from_executing() {
+    let host = FakeHost::default();
+    let mut sub: OpSubmitRes = decode(
+        call(
+            &host,
+            "op_submit",
+            json!({
+                "plugin_id": "dyna.machine-tools",
+                "kind": "machine.exec.mch_1",
+                "room_id": "r1",
+                "actor": {"kind": "session", "session": "lead"},
+                "class": "owner",
+                "execute_service": "service.dyna_machine_tools"
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    sub.operation.state = OpState::Approved;
+    let bucket = OpBucket {
+        next_num: 1,
+        ops: vec![sub.operation.clone()],
+    };
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), encode(&bucket).unwrap());
+
+    *host.executor.lock().unwrap() = Some(Box::new(|_, _| panic!("recovered op must never execute")));
+    let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
+    assert_eq!(recovered, vec![sub.operation.id.clone()]);
+
+    let (ran, committed) =
+        block_on(api::run_approved_op(&host, &Gate::default(), "r1", &sub.operation.id)).unwrap();
+    assert!(!committed);
+    assert_eq!(ran.state, OpState::Failed);
+    assert_eq!(ran.result.unwrap().cause, "unknown_interrupted");
+
+    let got: OpGetRes = decode(call(&host, "op_get", json!({ "id": &sub.operation.id })).unwrap()).unwrap();
+    assert_eq!(got.operation.state, OpState::Failed);
+    assert_eq!(got.operation.result.unwrap().cause, "unknown_interrupted");
+    let ran_count = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| t == crate::manifest::TOPIC_OP_RAN)
+        .count();
+    assert_eq!(ran_count, 1);
+    let notice_count = host
+        .notices
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n["session_id"] == "lead")
+        .count();
+    assert_eq!(notice_count, 1);
+}
+
+#[test]
 fn question_ask_validates_limits_and_replays() {
     let host = FakeHost::default();
     let root_q: QuestionAskRes = decode(
