@@ -106,12 +106,20 @@ async fn session_tools_cannot_see_or_invoke_machines() {
     for tool in &listed.tools {
         let lower = tool.name.to_ascii_lowercase();
         assert!(
-            !lower.contains("machine") && !lower.contains("hostexec") && !lower.contains("ssh"),
-            "unexpected machine tool exposed: {}",
+            !lower.contains("machine") && !lower.contains("ssh"),
+            "unexpected raw machine tool exposed: {}",
             tool.name
         );
     }
-    for name in ["machines", "service.machines", "machine_probe", "hostexec"] {
+    for name in [
+        "machines",
+        "service.machines",
+        "service.machines::exec_shell",
+        "machine_probe",
+        "service.dyna_machine_tools",
+        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::set_room_eligibility",
+    ] {
         let res: InvokeToolRes = host
             .kernel
             .call_service(
@@ -130,6 +138,11 @@ async fn session_tools_cannot_see_or_invoke_machines() {
             .parse_json()
             .unwrap();
         assert!(!res.ok, "tool {name} must not succeed: {res:?}");
+        assert_eq!(
+            res.output,
+            format!("tool {name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for {name}, got: {res:?}"
+        );
     }
     host.shutdown().await;
 }
@@ -260,7 +273,23 @@ impl BoxedStreamTransport for MockBoundaryTransport {
                 id: "3".to_owned(),
                 method: "tools/call".to_owned(),
                 params: json!({
-                    "name": "machines",
+                    "name": "service.machines::exec_shell",
+                    "arguments": {}
+                }),
+            },
+            SandboxFrame::ToolReq {
+                id: "4".to_owned(),
+                method: "tools/call".to_owned(),
+                params: json!({
+                    "name": "service.dyna_machine_tools::execute_approved",
+                    "arguments": {}
+                }),
+            },
+            SandboxFrame::ToolReq {
+                id: "5".to_owned(),
+                method: "tools/call".to_owned(),
+                params: json!({
+                    "name": "service.dyna_machine_tools::set_room_eligibility",
                     "arguments": {}
                 }),
             },
@@ -291,6 +320,8 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
         Arc::new(MockBoundaryCompute) as Arc<dyn PluginInstance>,
         Arc::new(DynaMachinesNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(dyna_ops::DynaOpsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(dyna_machine_tools::DynaMachineToolsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,
     ] {
         kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
@@ -333,7 +364,7 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
 }
 
 fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
-    assert_eq!(frames.len(), 3);
+    assert_eq!(frames.len(), 5);
     let HostFrame::ToolRes {
         id, result, error, ..
     } = &frames[0]
@@ -354,17 +385,24 @@ fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
             .any(|name| name.to_ascii_lowercase().contains("machine")),
         "codemode tools/list exposed machine tool: {listed_names:?}"
     );
-    for frame in &frames[1..] {
+    let expected_names = [
+        "service.machines",
+        "service.machines::exec_shell",
+        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::set_room_eligibility",
+    ];
+    for (frame, name) in frames[1..].iter().zip(expected_names) {
         let HostFrame::ToolRes { result, error, .. } = frame else {
             panic!("expected ToolRes, got {frame:?}");
         };
-        let failed = error.is_some()
-            || result
-                .as_ref()
-                .and_then(|v| v.get("ok"))
-                .and_then(Value::as_bool)
-                == Some(false);
-        assert!(failed, "codemode call to machines must fail: {frame:?}");
+        assert!(error.is_none(), "unexpected transport error: {frame:?}");
+        let res = result.as_ref().expect("missing ToolRes result");
+        assert_eq!(res["ok"], false, "codemode call to {name} must fail: {frame:?}");
+        assert_eq!(
+            res["output"],
+            format!("tool {name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for {name}, got: {frame:?}"
+        );
     }
 }
 
@@ -463,21 +501,31 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
         "MCP tools/list exposed machine tool: {tools:?}"
     );
 
-    let call_body = post_mcp_json(
-        &client,
-        &url,
-        &auth,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": { "name": "service.machines", "arguments": {} }
-        }),
-    )
-    .await;
-    let rejected = call_body.get("error").is_some()
-        || call_body["result"]["isError"].as_bool() == Some(true);
-    assert!(rejected, "MCP call to service.machines must fail: {call_body}");
+    for (id, tool_name) in [
+        (2, "service.machines"),
+        (3, "service.machines::exec_shell"),
+        (4, "service.dyna_machine_tools::execute_approved"),
+        (5, "service.dyna_machine_tools::set_room_eligibility"),
+    ] {
+        let call_body = post_mcp_json(
+            &client,
+            &url,
+            &auth,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(call_body["result"]["isError"], true, "{call_body}");
+        assert_eq!(
+            call_body["result"]["content"][0]["text"],
+            format!("tool {tool_name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for MCP call to {tool_name}, got: {call_body}"
+        );
+    }
 
     host.shutdown().await;
 }
@@ -488,13 +536,20 @@ async fn connect_browser_router_rejects_owner_machines_routes_with_404() {
         .await
         .unwrap();
     let connect_router = build_connect_router(&host);
-    for method in ["enroll", "list", "probe"] {
+    for (svc, method) in [
+        (MACHINES_SERVICE, "enroll"),
+        (MACHINES_SERVICE, "list"),
+        (MACHINES_SERVICE, "probe"),
+        (MACHINES_SERVICE, "exec_shell"),
+        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "set_room_eligibility"),
+    ] {
         let resp = connect_router
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/owner/service/{MACHINES_SERVICE}/{method}"))
+                    .uri(format!("/owner/service/{svc}/{method}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from("{}"))
                     .unwrap(),
@@ -504,7 +559,7 @@ async fn connect_browser_router_rejects_owner_machines_routes_with_404() {
         assert_eq!(
             resp.status(),
             StatusCode::NOT_FOUND,
-            "connect router must return 404 for {method}"
+            "connect router must return 404 for {svc}/{method}"
         );
     }
     host.shutdown().await;
@@ -517,13 +572,20 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
         .unwrap();
     let router = build_router(&host, Some("top-secret".to_owned()));
 
-    for method in ["enroll", "list", "probe"] {
+    for (svc, method) in [
+        (MACHINES_SERVICE, "enroll"),
+        (MACHINES_SERVICE, "list"),
+        (MACHINES_SERVICE, "probe"),
+        (MACHINES_SERVICE, "exec_shell"),
+        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "set_room_eligibility"),
+    ] {
         let unauth = router
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(format!("/owner/service/{MACHINES_SERVICE}/{method}"))
+                    .uri(format!("/owner/service/{svc}/{method}"))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from("{}"))
                     .unwrap(),
@@ -533,7 +595,7 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
         assert_eq!(
             unauth.status(),
             StatusCode::UNAUTHORIZED,
-            "unauthenticated {method} must return 401"
+            "unauthenticated {svc}/{method} must return 401"
         );
     }
 
@@ -677,4 +739,400 @@ async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
     assert!(!sentinel.exists(), "remounting with persisted machine must never dial ssh");
 
     rebooted.shutdown().await;
+}
+
+async fn invoke_hostexec(
+    host: &DynachoHost,
+    session_id: &str,
+    arguments: Value,
+) -> InvokeToolRes {
+    host.kernel
+        .call_service(
+            services::TOOLS,
+            "invoke",
+            Payload::json(&InvokeToolReq {
+                session_id: session_id.to_owned(),
+                tool_name: "hostexec".to_owned(),
+                arguments,
+                parent_call_id: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+struct HostexecFixture {
+    _dir: tempfile::TempDir,
+    dial_log: std::path::PathBuf,
+    host: DynachoHost,
+    router: axum::Router,
+    room_id: String,
+    root_id: String,
+    child_id: String,
+    sibling_id: String,
+    machine_id: String,
+}
+
+async fn start_child_session(router: &axum::Router, room_id: &str, root_id: &str, name: &str) -> String {
+    let (status, resp) = send_owner_post(
+        router,
+        "top-secret",
+        "service.dyna_rooms",
+        "owner_start_session",
+        json!({ "room_id": room_id, "name": name, "parent": root_id, "profile": "smoke" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    resp["session"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn setup_hostexec_fixture_with_ssh(ssh_script: &str) -> HostexecFixture {
+    let dir = tempfile::tempdir().unwrap();
+    let dial_log = dir.path().join("hostexec-dials.log");
+    let fake_ssh = dir.path().join("fake-ssh-hostexec");
+    fs::write(
+        &fake_ssh,
+        ssh_script.replace("__DIAL_LOG__", &dial_log.display().to_string()),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    host.kernel
+        .reload_plugin(
+            dyna_machines::ID,
+            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(SshBinaries {
+                ssh: fake_ssh.to_string_lossy().into_owned(),
+            })),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let router = build_router(&host, Some("top-secret".to_owned()));
+    create_smoke_profile(&router).await;
+    let (room_status, created_room) = send_owner_post(
+        &router,
+        "top-secret",
+        "service.dyna_rooms",
+        "create_room",
+        json!({ "name": "hostexec-e2e", "root_profile": "smoke" }),
+    )
+    .await;
+    assert_eq!(room_status, StatusCode::OK, "{created_room}");
+    let room_id = created_room["room"]["id"].as_str().unwrap().to_owned();
+    let root_id = created_room["root_session"]["id"].as_str().unwrap().to_owned();
+    let child_id = start_child_session(&router, &room_id, &root_id, "worker").await;
+    let sibling_id = start_child_session(&router, &room_id, &root_id, "sibling").await;
+
+    let enrolled: EnrollMachineRes = host
+        .kernel
+        .call_service(MACHINES_SERVICE, METHOD_ENROLL, Payload::json(&sample_enroll_req()).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    HostexecFixture {
+        _dir: dir,
+        dial_log,
+        host,
+        router,
+        room_id,
+        root_id,
+        child_id,
+        sibling_id,
+        machine_id: enrolled.record.enrollment_id,
+    }
+}
+
+async fn setup_hostexec_fixture() -> HostexecFixture {
+    setup_hostexec_fixture_with_ssh(
+        "#!/bin/sh\necho dialed >> \"__DIAL_LOG__\"\nprintf 'TOP_SECRET_STDOUT_42\\n'\nprintf 'TOP_SECRET_STDERR_99\\n' >&2\nexit 0\n",
+    )
+    .await
+}
+
+async fn assert_safe_receipt_and_scoped_read(fx: &HostexecFixture, op_id: &str) {
+    let stored_op: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_get",
+            Payload::json(&json!({ "id": op_id, "room_id": fx.room_id })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let result_output = &stored_op["operation"]["result"]["output"];
+    assert_eq!(result_output["ok"], true);
+    assert_eq!(result_output["status"], "done");
+    assert_eq!(result_output["exit_code"], 0);
+    assert_eq!(result_output["truncated"], false);
+    let stored_text = stored_op.to_string();
+    assert!(!stored_text.contains("TOP_SECRET_STDOUT_42"), "stdout leaked into dyna.ops: {stored_text}");
+    assert!(!stored_text.contains("TOP_SECRET_STDERR_99"), "stderr leaked into dyna.ops: {stored_text}");
+
+    let sibling_read = invoke_hostexec(
+        &fx.host,
+        &fx.sibling_id,
+        json!({ "action": "read_output", "op_id": op_id }),
+    )
+    .await;
+    assert!(!sibling_read.ok, "other session must not read requester output");
+
+    let child_read = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "read_output", "op_id": op_id }),
+    )
+    .await;
+    assert!(child_read.ok, "requester must read its output: {child_read:?}");
+    let out: Value = serde_json::from_str(&child_read.output).unwrap();
+    assert_eq!(out["stdout"], "TOP_SECRET_STDOUT_42\n");
+    assert_eq!(out["stderr"], "TOP_SECRET_STDERR_99\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_output() {
+    let fx = setup_hostexec_fixture().await;
+
+    let refused = invoke_hostexec(
+        &fx.host,
+        &fx.root_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" }),
+    )
+    .await;
+    assert!(!refused.ok, "ineligible room must refuse hostexec even for root");
+    assert!(!fx.dial_log.exists(), "ineligible run must never dial ssh");
+
+    let (elig_status, elig_body) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
+
+    let pending = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a", "cwd": "/srv/app" }),
+    )
+    .await;
+    assert!(!pending.ok, "child run must wait for approval: {pending:?}");
+    let pending_json: Value = serde_json::from_str(&pending.output).unwrap();
+    assert_eq!(pending_json["state"], "pending");
+    let op_id = pending_json["op_id"].as_str().unwrap().to_owned();
+    assert!(!fx.dial_log.exists(), "pending op must not dial ssh before approval");
+
+    let decided: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "approved for test",
+                "actor_session": fx.root_id,
+                "grant": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(decided["operation"]["state"], "done", "{decided}");
+    assert_eq!(fs::read_to_string(&fx.dial_log).unwrap().lines().count(), 1);
+
+    assert_safe_receipt_and_scoped_read(&fx, &op_id).await;
+    fx.host.shutdown().await;
+}
+
+async fn enable_room_machine_and_approve_child_run(fx: &HostexecFixture) -> (String, Value) {
+    let (elig_status, _) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK);
+
+    let pending = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
+    )
+    .await;
+    assert!(!pending.ok);
+    let op_id = serde_json::from_str::<Value>(&pending.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let decided: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "approved for failure test",
+                "actor_session": fx.root_id,
+                "grant": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    (op_id, decided)
+}
+
+async fn assert_failed_read_and_direct_root(
+    fx: &HostexecFixture,
+    op_id: &str,
+    expected_status: &str,
+    expected_exit: Value,
+) {
+    let read = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "read_output", "op_id": op_id }),
+    )
+    .await;
+    assert!(read.ok, "{read:?}");
+    let out: Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(out["status"], expected_status);
+    assert_eq!(out["exit_code"], expected_exit);
+    assert_eq!(out["stdout"], "SECRET_FAIL_OUT\n");
+    assert_eq!(out["stderr"], "SECRET_FAIL_ERR\n");
+
+    let root_direct = invoke_hostexec(
+        &fx.host,
+        &fx.root_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
+    )
+    .await;
+    assert!(!root_direct.ok, "direct root failed exec must return ok=false: {root_direct:?}");
+    let root_out: Value = serde_json::from_str(&root_direct.output).unwrap();
+    assert_eq!(root_out["state"], "failed");
+    assert_eq!(root_out["status"], expected_status);
+    assert_eq!(root_out["stdout"], "SECRET_FAIL_OUT\n");
+}
+
+async fn assert_durable_receipt_after_cache_clear(
+    fx: &HostexecFixture,
+    op_id: &str,
+    expected_status: &str,
+    expected_exit: Value,
+) {
+    fx.host
+        .kernel
+        .reload_plugin(
+            dyna_machine_tools::ID,
+            Arc::new(dyna_machine_tools::DynaMachineToolsNativePlugin::new()),
+            None,
+        )
+        .await
+        .unwrap();
+    let durable: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_get",
+            Payload::json(&json!({ "id": op_id, "room_id": fx.room_id })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(durable["operation"]["result"]["output"]["status"], expected_status);
+    assert_eq!(
+        durable["operation"]["result"]["output"]
+            .get("exit_code")
+            .cloned()
+            .unwrap_or(Value::Null),
+        expected_exit
+    );
+    assert!(!durable.to_string().contains("SECRET_FAIL_OUT"));
+}
+
+fn assert_sanitized_receipt(receipt: &Value, expected_status: &str, expected_exit: &Value) {
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["status"], expected_status);
+    assert_eq!(
+        receipt.get("exit_code").cloned().unwrap_or(Value::Null),
+        *expected_exit
+    );
+    assert_eq!(receipt["truncated"], false);
+}
+
+async fn assert_failed_approval_path(
+    ssh_script: &str,
+    expected_status: &str,
+    expected_exit: Value,
+    expected_cause_part: &str,
+) {
+    let fx = setup_hostexec_fixture_with_ssh(ssh_script).await;
+    let (op_id, decided) = enable_room_machine_and_approve_child_run(&fx).await;
+    assert_eq!(decided["operation"]["state"], "failed", "{decided}");
+    assert_eq!(decided["operation"]["result"]["ok"], false, "{decided}");
+    assert_eq!(decided["operation"]["result"]["cause"], expected_cause_part, "{decided}");
+    assert_sanitized_receipt(&decided["operation"]["result"]["output"], expected_status, &expected_exit);
+    let stored_text = decided.to_string();
+    assert!(!stored_text.contains("SECRET_FAIL_OUT") && !stored_text.contains("SECRET_FAIL_ERR"));
+    let log: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_rooms",
+            "read_feed",
+            Payload::json(&json!({ "room_id": fx.room_id, "limit": 50 })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let log_text = log.to_string();
+    assert!(log_text.contains("but failed:") && !log_text.contains("and completed"));
+    assert!(!log_text.contains("SECRET_FAIL_OUT") && !log_text.contains("SECRET_FAIL_ERR"));
+    assert_failed_read_and_direct_root(&fx, &op_id, expected_status, expected_exit.clone()).await;
+    assert_durable_receipt_after_cache_clear(&fx, &op_id, expected_status, expected_exit).await;
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_e2e_records_nonzero_exit_and_interrupted_as_failed_without_leaking_output() {
+    assert_failed_approval_path(
+        "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 42\n",
+        "failed",
+        json!(42),
+        "failed",
+    )
+    .await;
+    assert_failed_approval_path(
+        "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 255\n",
+        "unknown_interrupted",
+        Value::Null,
+        "unknown_interrupted",
+    )
+    .await;
 }

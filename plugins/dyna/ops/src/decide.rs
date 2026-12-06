@@ -222,8 +222,10 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     maybe_grant(host, gate, &req, &decided, &view).await?;
     let operation = match req.decision {
         Decision::Allow => {
-            let ran = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
-            notify_op_outcome(host, &ran).await;
+            let (ran, committed) = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
+            if committed {
+                notify_op_outcome(host, &ran).await;
+            }
             ran
         }
         Decision::Deny => {
@@ -243,8 +245,7 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
                     kind: "activity".to_owned(),
                     payload: json!({"text": format!("{name} forwarded your request")}),
                 };
-                let _ =
-                    call_json::<_, _, Value>(host, services::SESSION, "append_event", &event).await;
+                let _ = call_json::<_, _, Value>(host, services::SESSION, "append_event", &event).await;
             }
             decided
         }

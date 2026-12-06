@@ -226,6 +226,38 @@ fn inline_op_card_renders_github_push_paths_and_deleted_as_code_blocks() {
 }
 
 #[test]
+fn inline_op_card_renders_scalar_detail_with_repeated_spaces_as_verbatim_code() {
+    let host = FakeHost::default();
+    let spaced_cwd = "/srv/my  spaced  dir";
+    call(
+        &host,
+        "op_submit",
+        json!({
+            "plugin_id": "dyna.machine-tools",
+            "kind": "machine.exec.mch_1",
+            "room_id": "r1",
+            "actor": {"kind": "session", "session": "worker"},
+            "summary": "Run command on ovh-rise5",
+            "class": "owner",
+            "execute_service": "service.dyna_machine_tools",
+            "card": {
+                "title": "Run command on ovh-rise5",
+                "body": "",
+                "details": {
+                    "target": "pip@100.64.0.10:22",
+                    "cwd": spaced_cwd,
+                    "command": "pwd"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let panel = encode(&render_details(&host, "r1").unwrap()).unwrap();
+    let cwd_node = find(&panel, "value", spaced_cwd).unwrap();
+    assert_eq!(cwd_node["type"], json!("code"));
+}
+
+#[test]
 fn render_details_scopes_strictly_to_requested_room_without_selection_events() {
     let host = FakeHost::default();
     let op_a = submit_owner_op(&host, "r1", "room-a-op");

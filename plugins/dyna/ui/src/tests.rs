@@ -32,6 +32,8 @@ struct FakeHost {
     kernel_status: Mutex<Option<Value>>,
     marketplace: Mutex<Option<Value>>,
     marketplace_calls: Mutex<usize>,
+    slot_providers: Mutex<Vec<Value>>,
+    slot_provider_surfaces: Mutex<BTreeMap<String, Value>>,
     failing: Mutex<BTreeMap<String, String>>,
 }
 
@@ -105,7 +107,8 @@ impl FakeHost {
             }
             "list_extensions" => {
                 let sections = self.settings_sections.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(json!({ "settings_sections": *sections }))
+                let providers = self.slot_providers.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({ "settings_sections": *sections, "slot_providers": *providers }))
             }
             "get_state" => {
                 let studio = self.studio.lock().unwrap_or_else(|e| e.into_inner());
@@ -280,6 +283,16 @@ impl FakeHost {
             .unwrap_or_else(|| json!({ "plugins": [], "bundles": [] })))
     }
 
+    fn render_slot_provider(&self, svc: &str, input: Value) -> Result<Value, HostError> {
+        self.record(svc, "render_ui", input)?;
+        self.slot_provider_surfaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(svc)
+            .cloned()
+            .ok_or_else(|| HostError::new("service_not_found", format!("{svc}.render_ui")))
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             ("service.dyna_profiles", "list") => {
@@ -317,6 +330,7 @@ impl FakeHost {
             (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
             (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
             (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
+            (svc, "render_ui") => self.render_slot_provider(svc, input),
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },
@@ -503,5 +517,6 @@ mod paused_rooms;
 mod plugins;
 mod rail;
 mod settings;
+mod settings_room_machines;
 mod settings_room_repos;
 mod settings_rooms;

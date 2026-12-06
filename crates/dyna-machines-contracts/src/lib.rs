@@ -14,6 +14,7 @@ pub const METHOD_GET: &str = "get";
 pub const METHOD_SET_STATE: &str = "set_state";
 pub const METHOD_REMOVE: &str = "remove";
 pub const METHOD_PROBE: &str = "probe";
+pub const METHOD_EXEC_SHELL: &str = "exec_shell";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshProfile {
@@ -22,6 +23,24 @@ pub struct SshProfile {
     pub user: String,
     pub identity_file: String,
     pub host_key: String,
+}
+
+impl SshProfile {
+    pub fn expected_peer(&self) -> ExpectedPeer {
+        ExpectedPeer {
+            destination: self.destination.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            host_key: self.host_key.clone(),
+        }
+    }
+
+    pub fn matches_peer(&self, peer: &ExpectedPeer) -> bool {
+        self.destination == peer.destination
+            && self.port == peer.port
+            && self.user == peer.user
+            && self.host_key == peer.host_key
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -115,4 +134,44 @@ pub struct ProbeMachineReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeMachineRes {
     pub probe: MachineProbe,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpectedPeer {
+    pub destination: String,
+    pub port: u16,
+    pub user: String,
+    pub host_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecStatus {
+    Done,
+    Failed,
+    UnknownInterrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecShellReq {
+    pub enrollment_id: String,
+    pub expected_peer: ExpectedPeer,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecShellRes {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub status: ExecStatus,
 }

@@ -378,7 +378,7 @@ async fn finish_submit<H: Host + ?Sized>(
             deduplicated: false,
         });
     }
-    let ran = run_approved_op(host, gate, &created.room_id, &created.id).await?;
+    let (ran, _) = run_approved_op(host, gate, &created.room_id, &created.id).await?;
     ui::emit_ui_updated(host, "op_submitted").await;
     Ok(OpSubmitRes {
         operation: ran,
@@ -391,9 +391,18 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     op_id: &str,
-) -> Result<Operation, HostError> {
-    let running =
-        transition_op(host, gate, (room_id, op_id), (OpState::Running, None)).await?;
+) -> Result<(Operation, bool), HostError> {
+    let (running, started) = transition_op_if(
+        host,
+        gate,
+        (room_id, op_id),
+        OpState::Approved,
+        (OpState::Running, None),
+    )
+    .await?;
+    if !started {
+        return Ok((running, false));
+    }
     let (final_state, result) = if running.execute_service.is_empty() {
         (
             OpState::Done,
@@ -413,49 +422,80 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
             args: running.args.clone(),
             requested_by: running.requested_by.clone(),
         };
-        match invoke_execute_approved(host, &running.execute_service, &exec_req).await {
-            Ok(output) => (
-                OpState::Done,
-                OpResult {
-                    ok: true,
-                    summary: "ok".to_owned(),
-                    cause: String::new(),
-                    output,
-                },
-            ),
-            Err(err) => (
+        let res = invoke_execute_approved(host, &running.execute_service, &exec_req).await;
+        op_result_from_exec(res)
+    };
+    let (finished, committed) = transition_op_if(
+        host,
+        gate,
+        (room_id, op_id),
+        OpState::Running,
+        (final_state, Some(result)),
+    )
+    .await?;
+    if committed {
+        emit_event(
+            host,
+            TOPIC_OP_RAN,
+            json!({
+                "op_id": &finished.id,
+                "room_id": &finished.room_id,
+                "state": finished.state,
+                "result": &finished.result
+            }),
+        )
+        .await;
+    }
+    Ok((finished, committed))
+}
+
+fn op_result_from_exec(outcome: Result<Value, HostError>) -> (OpState, OpResult) {
+    match outcome {
+        Ok(output) if output.get("ok").and_then(Value::as_bool) == Some(false) => {
+            let cause = output
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_owned();
+            let summary = format!("operation {cause}");
+            (
                 OpState::Failed,
                 OpResult {
                     ok: false,
-                    summary: err.message,
-                    cause: err.code,
-                    output: Value::Null,
+                    summary,
+                    cause,
+                    output,
                 },
-            ),
+            )
         }
-    };
-    let finished =
-        transition_op(host, gate, (room_id, op_id), (final_state, Some(result))).await?;
-    emit_event(
-        host,
-        TOPIC_OP_RAN,
-        json!({
-            "op_id": &finished.id,
-            "room_id": &finished.room_id,
-            "state": finished.state,
-            "result": &finished.result
-        }),
-    )
-    .await;
-    Ok(finished)
+        Ok(output) => (
+            OpState::Done,
+            OpResult {
+                ok: true,
+                summary: "ok".to_owned(),
+                cause: String::new(),
+                output,
+            },
+        ),
+        Err(err) => (
+            OpState::Failed,
+            OpResult {
+                ok: false,
+                summary: err.message,
+                cause: err.code,
+                output: Value::Null,
+            },
+        ),
+    }
 }
 
-async fn transition_op<H: Host + ?Sized>(
+async fn transition_op_if<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     target: (&str, &str),
+    expected: OpState,
     next: (OpState, Option<OpResult>),
-) -> Result<Operation, HostError> {
+) -> Result<(Operation, bool), HostError> {
     let (room_id, op_id) = target;
     let (next_state, result) = next;
     let _hold = gate.hold().await;
@@ -463,6 +503,9 @@ async fn transition_op<H: Host + ?Sized>(
     let Some(op) = bucket.ops.iter_mut().find(|o| o.id == op_id) else {
         return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
     };
+    if op.state != expected {
+        return Ok((op.clone(), false));
+    }
     op.state = next_state;
     op.updated_at_ms = host.now_ms();
     if let Some(res) = result {
@@ -470,7 +513,7 @@ async fn transition_op<H: Host + ?Sized>(
     }
     let snapshot = op.clone();
     put_op_bucket(host, room_id, &bucket).await?;
-    Ok(snapshot)
+    Ok((snapshot, true))
 }
 
 pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
@@ -614,12 +657,29 @@ pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
     let now = host.now_ms();
     let mut recovered = Vec::new();
     for (room_id, _) in list_op_buckets(host).await? {
-        let _hold = gate.hold().await;
-        let mut bucket = get_op_bucket(host, &room_id).await?;
-        let mut ids = recover_interrupted_in_bucket(&mut bucket, now);
-        if !ids.is_empty() {
-            put_op_bucket(host, &room_id, &bucket).await?;
-            recovered.append(&mut ids);
+        let recovered_ops = {
+            let _hold = gate.hold().await;
+            let mut bucket = get_op_bucket(host, &room_id).await?;
+            let ops = recover_interrupted_in_bucket(&mut bucket, now);
+            if !ops.is_empty() {
+                put_op_bucket(host, &room_id, &bucket).await?;
+            }
+            ops
+        };
+        for op in recovered_ops {
+            emit_event(
+                host,
+                TOPIC_OP_RAN,
+                json!({
+                    "op_id": &op.id,
+                    "room_id": &op.room_id,
+                    "state": op.state,
+                    "result": &op.result
+                }),
+            )
+            .await;
+            crate::decide::notify_op_outcome(host, &op).await;
+            recovered.push(op.id);
         }
     }
     Ok(recovered)
