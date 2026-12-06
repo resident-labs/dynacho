@@ -12,6 +12,7 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "code_exec",
     "job",
     "post",
+    "push",
     "session",
     "history",
     "op",

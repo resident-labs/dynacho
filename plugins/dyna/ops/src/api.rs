@@ -70,6 +70,28 @@ pub(crate) async fn on_approval_check<H: Host + ?Sized>(
     encode(&handle_op_submit(host, gate, decode(input)?).await?)
 }
 
+pub(crate) async fn on_approval_status<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    input: Value,
+) -> Result<Value, HostError> {
+    match input.get("action").and_then(Value::as_str) {
+        Some("get") => match handle_op_get(host, decode(input)?).await {
+            Ok(res) => Ok(json!({ "found": true, "operation": res.operation })),
+            Err(err) if err.code == "not_found" => Ok(json!({ "found": false })),
+            Err(err) => Err(err),
+        },
+        Some("withdraw") => {
+            let _ = handle_op_withdraw(host, gate, decode(input)?).await;
+            Ok(json!({ "ok": true }))
+        }
+        _ => Err(HostError::new(
+            "invalid_argument",
+            "approval status action must be 'get' or 'withdraw'",
+        )),
+    }
+}
+
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,

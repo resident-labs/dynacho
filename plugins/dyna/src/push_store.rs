@@ -1,0 +1,489 @@
+use std::collections::BTreeSet;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use dyna_room::repo::split_repo;
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvListReq, KvListRes};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
+use crate::host::{Host, HostError, call_json, decode};
+pub(crate) use crate::hydrate::NS_PUSH_INFLIGHT;
+use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
+use crate::store;
+
+pub(crate) const NS_PUSH_SLOT: &str = "dyna_rooms_push_slot";
+pub(crate) const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
+pub(crate) const PUSH_OP_KIND: &str = "github.push";
+pub(crate) const SLOT_RESERVE_LEASE_MS: i64 = 120_000;
+pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
+pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_PUSH_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CARD_PATHS: usize = 20;
+
+pub(crate) struct ReadyBinding {
+    pub binding: CheckoutBinding,
+    pub github_parent_sha: String,
+    pub expected_base_tree_sha: String,
+    pub last_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PushSlot {
+    pub nonce: String,
+    pub room_id: String,
+    pub session_id: String,
+    pub repo: String,
+    pub branch: String,
+    pub reserved_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SlotOpStatus {
+    Live(String),
+    Terminal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum InFlightState {
+    InFlight,
+    VerifiedReceipt { commit_sha: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PushInFlight {
+    pub nonce: String,
+    pub room_id: String,
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    pub workspace_id: String,
+    pub generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_subpath: Option<String>,
+    pub repo: String,
+    pub branch: String,
+    #[serde(default)]
+    pub create_branch: bool,
+    pub parent_sha: String,
+    pub expected_tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    pub files_committed: usize,
+    pub files_deleted: usize,
+    #[serde(flatten)]
+    pub state: InFlightState,
+}
+
+pub(crate) fn push_slot_key(session_id: &str, repo: &str, branch: &str) -> String {
+    format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
+}
+
+pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    workspace_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<ReadyBinding, HostError> {
+    let key = push_binding_key(session_id, repo);
+    let Some(binding) = store::get_kv::<_, CheckoutBinding>(host, NS_PUSH_BINDING, &key).await?
+    else {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!("no host checkout binding for '{repo}' in this session"),
+        ));
+    };
+    let (github_parent_sha, expected_base_tree_sha, last_head_sha) = match &binding.state {
+        CheckoutBindingState::Ready {
+            github_parent_sha,
+            expected_base_tree_sha,
+            last_head_sha,
+        } => (
+            github_parent_sha.clone(),
+            expected_base_tree_sha.clone(),
+            last_head_sha.clone(),
+        ),
+        CheckoutBindingState::Hydrating { .. } => {
+            return Err(HostError::new(
+                "checkout_not_ready",
+                format!("checkout for '{repo}' is still hydrating"),
+            ));
+        }
+    };
+    if binding.session_id != session_id
+        || binding.workspace_id != workspace_id
+        || binding.branch != branch
+    {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!(
+                "host checkout binding for '{repo}' did not match live workspace or branch '{branch}'"
+            ),
+        ));
+    }
+    Ok(ReadyBinding {
+        binding,
+        github_parent_sha,
+        expected_base_tree_sha,
+        last_head_sha,
+    })
+}
+
+pub(crate) async fn fetch_op_record<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    op_id: &str,
+) -> Result<Option<Value>, HostError> {
+    let req = json!({ "action": "get", "id": op_id, "room_id": room_id });
+    let val = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await?;
+    match val.get("found").and_then(Value::as_bool) {
+        Some(false) => Ok(None),
+        Some(true) => Ok(Some(val["operation"].clone())),
+        None => Err(HostError::new(
+            "ops_unavailable",
+            "approval status get was not handled by dyna.ops",
+        )),
+    }
+}
+
+async fn inspect_known_op<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    op_id: &str,
+) -> Result<SlotOpStatus, HostError> {
+    let Some(op) = fetch_op_record(host, room_id, op_id).await? else {
+        return Ok(SlotOpStatus::Terminal);
+    };
+    match op.get("state").and_then(Value::as_str) {
+        Some("pending" | "approved" | "running") => Ok(SlotOpStatus::Live(op_id.to_owned())),
+        Some("done" | "failed" | "denied" | "withdrawn" | "expired") => Ok(SlotOpStatus::Terminal),
+        _ => Err(HostError::new(
+            "ops_unavailable",
+            "approval status get returned an unknown operation state",
+        )),
+    }
+}
+
+pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
+    host: &H,
+    candidate: &mut PushSlot,
+) -> Result<(), HostError> {
+    let key = push_slot_key(&candidate.session_id, &candidate.repo, &candidate.branch);
+    let now = host.now_ms();
+    if let Some(existing) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? {
+        if let Some(op_id) = existing.op_id.as_deref() {
+            match inspect_known_op(host, &existing.room_id, op_id).await? {
+                SlotOpStatus::Live(id) => {
+                    return Err(HostError::new(
+                        "push_pending",
+                        format!(
+                            "a push approval ({id}) is already pending for {}:{}",
+                            candidate.repo, candidate.branch
+                        ),
+                    ));
+                }
+                SlotOpStatus::Terminal => {
+                    store::del_kv(host, NS_PUSH_SLOT, &key).await?;
+                }
+            }
+        } else if now.saturating_sub(existing.reserved_at_ms) < SLOT_RESERVE_LEASE_MS {
+            return Err(HostError::new(
+                "push_pending",
+                format!(
+                    "a push submission ({}) is already in progress for {}:{}",
+                    existing.nonce, candidate.repo, candidate.branch
+                ),
+            ));
+        }
+    }
+    candidate.reserved_at_ms = now;
+    store::put_kv(host, NS_PUSH_SLOT, &key, candidate).await
+}
+
+pub(crate) async fn stamp_slot_op_under_gate<H: Host + ?Sized>(
+    host: &H,
+    slot: &PushSlot,
+    op_id: &str,
+) -> Result<bool, HostError> {
+    let key = push_slot_key(&slot.session_id, &slot.repo, &slot.branch);
+    let Some(mut current) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? else {
+        return Ok(false);
+    };
+    if current.nonce != slot.nonce {
+        return Ok(false);
+    }
+    current.op_id = Some(op_id.to_owned());
+    store::put_kv(host, NS_PUSH_SLOT, &key, &current).await?;
+    Ok(true)
+}
+
+pub(crate) async fn withdraw_displaced_op<H: Host + ?Sized>(
+    host: &H,
+    op_id: &str,
+    session_id: &str,
+) {
+    let req = json!({
+        "action": "withdraw",
+        "id": op_id,
+        "actor_session": session_id,
+    });
+    let _ = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await;
+}
+
+pub(crate) async fn release_slot_if_owner<H: Host + ?Sized>(host: &H, key: &str, nonce: &str) {
+    let Ok(Some(current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, key).await else {
+        return;
+    };
+    if current.nonce == nonce {
+        let _ = store::del_kv(host, NS_PUSH_SLOT, key).await;
+    }
+}
+
+pub(crate) async fn list_slots<H: Host + ?Sized>(
+    host: &H,
+    prefix: &str,
+) -> Result<Vec<(String, PushSlot)>, HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_SLOT.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut out = Vec::new();
+    for entry in res.entries {
+        if let Ok(slot) = decode::<PushSlot>(entry.value) {
+            out.push((entry.key, slot));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn validate_repo(repo: &str) -> Result<(), HostError> {
+    if split_repo(repo).is_none() {
+        return Err(HostError::new("invalid_argument", "repo must be owner/name"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_branch(branch: &str) -> Result<(), HostError> {
+    let invalid = branch.is_empty()
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.contains("..")
+        || branch.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || branch.split('/').any(|seg| seg.is_empty() || seg == ".");
+    if invalid {
+        return Err(HostError::new(
+            "invalid_branch",
+            format!("invalid branch '{branch}'"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn is_hex_sha(sha: &str) -> bool {
+    sha.len() == 40
+        && sha
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn validate_hex_sha(sha: &str, field: &str) -> Result<(), HostError> {
+    if !is_hex_sha(sha) {
+        return Err(HostError::new(
+            "invalid_argument",
+            format!("{field} must be a 40-character lowercase hex SHA"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_exported_entries(entries: &[ExportedChangeEntry]) -> Result<(), HostError> {
+    if entries.len() > MAX_PUSH_ENTRIES {
+        return Err(HostError::new(
+            "too_many_files",
+            format!(
+                "changeset has {} entries, exceeding cap of {MAX_PUSH_ENTRIES}",
+                entries.len()
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut total_bytes = 0usize;
+    for entry in entries {
+        let path = match entry {
+            ExportedChangeEntry::File { path, .. } | ExportedChangeEntry::Delete { path } => path,
+        };
+        let _ = WorkspaceRelPath::parse(path)?;
+        if path.split('/').any(|seg| seg == ".git") {
+            return Err(HostError::new("invalid_path", "path must not target .git"));
+        }
+        if !seen.insert(path.as_str()) {
+            return Err(HostError::new(
+                "duplicate_path",
+                format!("duplicate path '{path}' in exported changeset"),
+            ));
+        }
+        if let ExportedChangeEntry::File {
+            mode,
+            bytes_base64,
+            size_bytes,
+            ..
+        } = entry
+        {
+            validate_file_entry(mode, bytes_base64, *size_bytes, &mut total_bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_file_entry(
+    mode: &str,
+    bytes_base64: &str,
+    size_bytes: usize,
+    total_bytes: &mut usize,
+) -> Result<(), HostError> {
+    if !matches!(mode, "100644" | "100755" | "120000") {
+        return Err(HostError::new(
+            "invalid_export_payload",
+            format!("unsupported git file mode '{mode}'"),
+        ));
+    }
+    let decoded = STANDARD.decode(bytes_base64.as_bytes()).map_err(|_| {
+        HostError::new(
+            "invalid_export_payload",
+            "exported file payload is not valid base64",
+        )
+    })?;
+    if decoded.len() != size_bytes || decoded.len() > MAX_PUSH_FILE_BYTES {
+        return Err(HostError::new(
+            "file_too_large",
+            "exported file size did not match declared size or exceeded cap",
+        ));
+    }
+    *total_bytes = total_bytes.saturating_add(decoded.len());
+    if *total_bytes > MAX_PUSH_TOTAL_BYTES {
+        return Err(HostError::new(
+            "batch_too_large",
+            format!("exported changeset exceeds {MAX_PUSH_TOTAL_BYTES} byte cap"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn count_entries(entries: &[ExportedChangeEntry]) -> (usize, usize) {
+    let mut files = 0usize;
+    let mut deletes = 0usize;
+    for entry in entries {
+        match entry {
+            ExportedChangeEntry::File { .. } => files += 1,
+            ExportedChangeEntry::Delete { .. } => deletes += 1,
+        }
+    }
+    (files, deletes)
+}
+
+pub(crate) fn summarize_paths(entries: &[ExportedChangeEntry]) -> Vec<String> {
+    let mut out: Vec<String> = entries
+        .iter()
+        .take(MAX_CARD_PATHS)
+        .map(|entry| match entry {
+            ExportedChangeEntry::File { path, .. } => path.clone(),
+            ExportedChangeEntry::Delete { path } => format!("- {path}"),
+        })
+        .collect();
+    if entries.len() > MAX_CARD_PATHS {
+        out.push(format!("... (+{} more)", entries.len() - MAX_CARD_PATHS));
+    }
+    out
+}
+
+pub(crate) fn resolve_commit_message(explicit: Option<&str>, subjects: &[String]) -> String {
+    if let Some(msg) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return msg.to_owned();
+    }
+    let joined: Vec<&str> = subjects
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !joined.is_empty() {
+        return joined.join("\n\n");
+    }
+    "Update workspace files".to_owned()
+}
+
+pub(crate) fn denied_op_error(op: &Value) -> HostError {
+    let reason = op
+        .get("decision_reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("push approval was denied");
+    HostError::new("approval_denied", reason)
+}
+
+pub(crate) fn failed_op_error(op: &Value) -> HostError {
+    let result = op.get("result");
+    let code = result
+        .and_then(|r| r.get("cause"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("approval_failed");
+    let msg = result
+        .and_then(|r| r.get("summary"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("approved push failed");
+    HostError::new(code, msg)
+}
+
+pub(crate) fn sandbox_required_error() -> HostError {
+    HostError::new(
+        "sandbox_required",
+        "an active remote compute sandbox is required to push changes",
+    )
+}
+
+pub(crate) fn compute_unavailable_error() -> HostError {
+    HostError::new(
+        "compute_unavailable",
+        "the session's bound compute sandbox is not awake with a live identity",
+    )
+}
+
+pub(crate) fn approval_unavailable_error() -> HostError {
+    HostError::new(
+        "approval_unavailable",
+        "push requires the dyna.ops approval gate",
+    )
+}
+
+pub(crate) fn is_pre_publish_error(code: &str) -> bool {
+    matches!(
+        code,
+        "tree_mismatch"
+            | "invalid_argument"
+            | "invalid_branch"
+            | "invalid_parent_sha"
+            | "invalid_expected_tree_sha"
+            | "invalid_message"
+            | "empty_commit"
+            | "too_many_files"
+            | "invalid_path"
+            | "duplicate_path"
+            | "batch_too_large"
+            | "file_too_large"
+            | "invalid_base64"
+            | "missing_tree_sha"
+            | "missing_blob_sha"
+            | "missing_commit_sha"
+            | "github_unconfigured"
+            | "service_not_found"
+    )
+}

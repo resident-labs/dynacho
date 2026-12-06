@@ -33,6 +33,8 @@ mod ops_sessions;
 mod pending;
 mod pre_model;
 mod profile;
+mod push;
+mod push_store;
 mod redraw;
 mod replies;
 mod resp;
@@ -53,8 +55,10 @@ mod workspace;
 mod tests;
 
 pub use attachments::{
-    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
-    ExportWorkspaceFileRes,
+    ComputeExportError, ComputeExportTransfer, ExportChangesFuture, ExportFuture,
+    ExportWorkspaceChangesReq, ExportWorkspaceChangesRes, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes, ExportedChangeEntry, MarkPublishedFuture, MarkWorkspacePublishedReq,
+    MarkWorkspacePublishedRes, WorkspaceIdentity, WorkspaceIdentityFuture, WorkspaceIdentityReq,
 };
 pub use hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,

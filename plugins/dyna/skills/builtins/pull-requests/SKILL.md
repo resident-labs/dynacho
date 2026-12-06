@@ -8,15 +8,19 @@ consistent. Check `AGENTS.md` for repository merge rules before merging or appro
 
 ## Open or track the PR
 
-Push to a branch named `<your-session-name>` or `<your-session-name>-<topic>` on a room repository,
-then open and auto-track it with `pr` (never `github` `api`, which refuses PR creation):
+Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional
+`message` and `create_branch`); the host exports your changes and commits them through GitHub
+without placing credentials in the sandbox. Push to your session's hydrated bound branch (usually
+`<your-session-name>`, or `dyna/<session-id>` if the session name is not a valid non-default
+branch name; pass `"create_branch": true` on the first push when that remote branch does not exist
+yet), then open and auto-track it with `pr` (never `github` `api`, which refuses PR creation):
 
 ```json
 {
   "action": "open",
   "repo": "owner/repo",
   "base": "main",
-  "head": "worker-1-fix",
+  "head": "worker-1",
   "title": "fix(auth): refresh expired tokens before retry",
   "body": "Tokens expired mid-request caused 401 loops. Refresh before retry and cap retries at 1. Tested with cargo test auth.",
   "draft": false

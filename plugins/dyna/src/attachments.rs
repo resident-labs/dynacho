@@ -44,8 +44,142 @@ impl From<ComputeExportError> for HostError {
 pub type ExportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ExportWorkspaceFileRes, ComputeExportError>> + Send + 'a>>;
 
+pub type WorkspaceIdentityFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<WorkspaceIdentity, ComputeExportError>> + Send + 'a>>;
+
+pub type ExportChangesFuture<'a> = Pin<
+    Box<dyn Future<Output = Result<ExportWorkspaceChangesRes, ComputeExportError>> + Send + 'a>,
+>;
+
+pub type MarkPublishedFuture<'a> = Pin<
+    Box<dyn Future<Output = Result<MarkWorkspacePublishedRes, ComputeExportError>> + Send + 'a>,
+>;
+
 pub trait ComputeExportTransfer: Send + Sync {
     fn export_workspace_file<'a>(&'a self, req: ExportWorkspaceFileReq) -> ExportFuture<'a>;
+
+    fn resolve_workspace_identity<'a>(
+        &'a self,
+        req: WorkspaceIdentityReq,
+    ) -> WorkspaceIdentityFuture<'a> {
+        Box::pin(async move {
+            Err(ComputeExportError::new(
+                "unsupported_provider",
+                format!(
+                    "compute service '{}' does not support workspace identity lookup",
+                    req.service
+                ),
+            ))
+        })
+    }
+
+    fn export_workspace_changes<'a>(
+        &'a self,
+        req: ExportWorkspaceChangesReq,
+    ) -> ExportChangesFuture<'a> {
+        Box::pin(async move {
+            Err(ComputeExportError::new(
+                "unsupported_provider",
+                format!(
+                    "compute service '{}' does not support workspace changeset export",
+                    req.service
+                ),
+            ))
+        })
+    }
+
+    fn mark_workspace_published<'a>(
+        &'a self,
+        req: MarkWorkspacePublishedReq,
+    ) -> MarkPublishedFuture<'a> {
+        Box::pin(async move {
+            Err(ComputeExportError::new(
+                "unsupported_provider",
+                format!(
+                    "compute service '{}' does not support workspace publication checkpoints",
+                    req.service
+                ),
+            ))
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceIdentityReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceIdentity {
+    pub generation: String,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportWorkspaceChangesReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_subpath: Option<String>,
+    pub base_tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit_sha: Option<String>,
+    pub expected_generation: String,
+    pub expected_workspace_id: String,
+    pub max_entries: usize,
+    pub max_file_bytes: usize,
+    pub max_total_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExportedChangeEntry {
+    File {
+        path: String,
+        mode: String,
+        bytes_base64: String,
+        size_bytes: usize,
+    },
+    Delete {
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportWorkspaceChangesRes {
+    pub generation: String,
+    pub workspace_id: String,
+    pub base_tree_sha: String,
+    pub snapshot_tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_subjects: Vec<String>,
+    pub entries: Vec<ExportedChangeEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkWorkspacePublishedReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_subpath: Option<String>,
+    pub snapshot_tree_sha: String,
+    pub expected_generation: String,
+    pub expected_workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkWorkspacePublishedRes {
+    pub generation: String,
+    pub workspace_id: String,
+    pub published_tree_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

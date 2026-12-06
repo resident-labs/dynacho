@@ -10,7 +10,7 @@ use nacho_contracts::github::GithubStatusRes;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json};
@@ -173,13 +173,15 @@ pub struct CheckoutBinding {
 }
 
 #[derive(Debug, Deserialize)]
-struct ReadBranchRes {
-    exists: bool,
-    branch: String,
+pub(crate) struct ReadBranchRes {
+    pub exists: bool,
+    pub branch: String,
     #[serde(default)]
-    commit_sha: Option<String>,
+    pub commit_sha: Option<String>,
     #[serde(default)]
-    tree_sha: Option<String>,
+    pub tree_sha: Option<String>,
+    #[serde(default)]
+    pub parents: Vec<String>,
 }
 
 struct PlannedRepo {
@@ -200,7 +202,7 @@ pub fn push_binding_key(session_id: &str, repo: &str) -> String {
     format!("{session_id}:{}", repo.to_ascii_lowercase())
 }
 
-fn hydrate_gate_key(session_id: &str, repo: &str) -> String {
+pub(crate) fn checkout_gate_key(session_id: &str, repo: &str) -> String {
     format!("hydrate:{session_id}:{}", repo.to_ascii_lowercase())
 }
 
@@ -297,13 +299,16 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
         match call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await {
             Ok(list) => {
                 for entry in list.entries {
-                    match store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key).await {
-                        Ok(None) => {
+                    let gate_key = format!("hydrate:{}", entry.key);
+                    let _guard = state.gate(&gate_key).hold_owned().await;
+                    match crate::push::reconcile_inflight_under_gate(state, host, &entry.key).await
+                    {
+                        Ok(crate::push::IntentSettlement::None) => {
                             if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
                                 sid_failed = true;
                             }
                         }
-                        Ok(Some(_)) => {}
+                        Ok(crate::push::IntentSettlement::Settled) => {}
                         Err(_) => {
                             sid_failed = true;
                         }
@@ -322,7 +327,7 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
     failed
 }
 
-async fn write_binding_if_open<H: Host + ?Sized>(
+pub(crate) async fn write_binding_if_open<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     (room_id, session_id): (&str, &str),
@@ -334,7 +339,7 @@ async fn write_binding_if_open<H: Host + ?Sized>(
     store::put_kv(host, NS_PUSH_BINDING, key, binding).await
 }
 
-async fn session_is_open<H: Host + ?Sized>(
+pub(crate) async fn session_is_open<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
@@ -369,7 +374,7 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
     room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let gate_key = hydrate_gate_key(&ready.session_id, repo);
+    let gate_key = checkout_gate_key(&ready.session_id, repo);
     let guard = state.gate(&gate_key).hold_owned().await;
     if !session_is_open(host, room_id, &ready.session_id).await? {
         drop(guard);
@@ -509,6 +514,8 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             .await
         }
         ComputeCheckoutProbeState::Absent => {
+            let key = push_binding_key(&env.ready.session_id, &binding.repo);
+            crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
             require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
             first_hydrate(env, host, &binding.repo).await
         }
@@ -843,7 +850,7 @@ async fn resolve_planned_repo<H: Host + ?Sized>(
     })
 }
 
-async fn read_branch<H: Host + ?Sized>(
+pub(crate) async fn read_branch<H: Host + ?Sized>(
     host: &H,
     owner: &str,
     repo: &str,
