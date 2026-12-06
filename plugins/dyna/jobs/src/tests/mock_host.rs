@@ -189,6 +189,9 @@ struct MockState {
     timers: Vec<Value>,
     sandbox: Option<String>,
     sandbox_tier: ComputeTier,
+    sandbox_workspace_id: Option<String>,
+    compute_ready_events: Vec<Value>,
+    compute_ready_error: Option<HostError>,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
     sandbox_exec_args: Vec<Value>,
@@ -276,6 +279,9 @@ impl MockHost {
                 timers: Vec::new(),
                 sandbox: Some("box-a".to_owned()),
                 sandbox_tier: ComputeTier::Container,
+                sandbox_workspace_id: Some("ws-1".to_owned()),
+                compute_ready_events: Vec::new(),
+                compute_ready_error: None,
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
                 sandbox_exec_args: Vec::new(),
@@ -294,6 +300,18 @@ impl MockHost {
         let mut s = self.state.lock().unwrap();
         s.sandbox = Some(id.to_owned());
         s.sandbox_tier = ComputeTier::Container;
+    }
+
+    pub(crate) fn set_sandbox_workspace_id(&self, workspace_id: Option<&str>) {
+        self.state.lock().unwrap().sandbox_workspace_id = workspace_id.map(str::to_owned);
+    }
+
+    pub(crate) fn fail_compute_ready(&self, code: &str, message: &str) {
+        self.state.lock().unwrap().compute_ready_error = Some(HostError::new(code, message));
+    }
+
+    pub(crate) fn compute_ready_events(&self) -> Vec<Value> {
+        self.state.lock().unwrap().compute_ready_events.clone()
     }
 
     pub(crate) fn set_isolate_only(&self, id: &str) {
@@ -870,7 +888,7 @@ impl MockHost {
                     service,
                     tier: s.sandbox_tier,
                     generation: Some("gen-1".to_owned()),
-                    workspace_id: Some("ws-1".to_owned()),
+                    workspace_id: s.sandbox_workspace_id.clone(),
                     capabilities: vec![
                         ComputeCapability::WorkspaceFiles,
                         ComputeCapability::Shell,
@@ -1031,6 +1049,14 @@ impl Host for MockHost {
                 session_id,
                 excluded_tools: exclusions,
             })
+        } else if topic == dyna_session_contracts::TOPIC_COMPUTE_READY {
+            let mut s = self.state.lock().unwrap();
+            s.compute_ready_events.push(payload.clone());
+            if let Some(err) = s.compute_ready_error.clone() {
+                Err(err)
+            } else {
+                Ok(payload)
+            }
         } else {
             Ok(payload)
         };

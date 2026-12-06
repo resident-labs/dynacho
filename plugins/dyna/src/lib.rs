@@ -19,6 +19,7 @@ mod handoff_state;
 mod handoff_transition;
 mod history;
 mod host;
+mod hydrate;
 mod input_provenance;
 mod interrupt;
 mod job_wait;
@@ -54,6 +55,12 @@ mod tests;
 pub use attachments::{
     ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
     ExportWorkspaceFileRes,
+};
+pub use hydrate::{
+    CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
+    ComputeHydrateStatus, ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes,
+    HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
+    push_binding_key,
 };
 pub use manifest::{TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 pub use native::DynaRoomsNativePlugin;

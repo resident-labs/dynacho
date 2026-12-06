@@ -38,6 +38,7 @@ mod activity;
 mod attachments;
 mod handoff_boundary;
 mod handoff_log;
+mod hydrate;
 mod input_provenance;
 mod job_replies;
 mod pre_model_tests;

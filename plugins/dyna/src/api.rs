@@ -11,6 +11,7 @@ use crate::attachments::ComputeExportTransfer;
 use crate::commands;
 use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
+use crate::hydrate::ComputeHydrateTransfer;
 use crate::interrupt;
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
@@ -29,6 +30,7 @@ use crate::tools::{self, ToolTarget};
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
+    pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
     gates: Mutex<HashMap<String, Gate>>,
 }
 
@@ -37,6 +39,7 @@ impl RoomsState {
         Self {
             config,
             compute_export: None,
+            compute_hydrate: None,
             gates: Mutex::new(HashMap::new()),
         }
     }
@@ -46,6 +49,14 @@ impl RoomsState {
         compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     ) -> Self {
         self.compute_export = compute_export;
+        self
+    }
+
+    pub(crate) fn with_compute_hydrate(
+        mut self,
+        compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    ) -> Self {
+        self.compute_hydrate = compute_hydrate;
         self
     }
 
@@ -59,6 +70,22 @@ impl RoomsState {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .remove(key);
+    }
+
+    pub(crate) fn drop_gates_with_prefix(&self, prefix: &str) {
+        self.gates
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|key, _| !key.starts_with(prefix));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_gate_with_prefix(&self, prefix: &str) -> bool {
+        self.gates
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .keys()
+            .any(|key| key.starts_with(prefix))
     }
 }
 

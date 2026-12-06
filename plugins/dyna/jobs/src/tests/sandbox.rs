@@ -694,3 +694,51 @@ async fn housekeeping_commands_omit_cwd_while_user_launch_keeps_explicit_cwd() {
         );
     }
 }
+
+#[tokio::test]
+async fn ensure_emits_compute_ready_for_container_and_skips_isolate() {
+    let (_state, host) = rig();
+    host.set_sandbox("box-a");
+    let _ = crate::sandbox::ensure(host.as_ref(), "s1", false)
+        .await
+        .unwrap();
+    let events = host.compute_ready_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["session_id"], "s1");
+    assert_eq!(events[0]["provider_id"], "box-a");
+    assert_eq!(events[0]["service"], "service.fake.box-a");
+    assert_eq!(events[0]["generation"], "gen-1");
+    assert_eq!(events[0]["workspace_id"], "ws-1");
+
+    host.set_isolate_only("iso-a");
+    let _ = crate::sandbox::ensure(host.as_ref(), "s2", false)
+        .await
+        .unwrap();
+    assert_eq!(host.compute_ready_events().len(), 1);
+}
+
+#[tokio::test]
+async fn ensure_fails_closed_when_container_identity_missing_or_ready_intercept_fails() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.set_sandbox_workspace_id(None);
+    let err = crate::sandbox::ensure(host.as_ref(), "s1", false)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "compute_unavailable");
+    assert!(host.compute_ready_events().is_empty());
+
+    host.set_sandbox_workspace_id(Some("ws-1"));
+    host.fail_compute_ready("checkout_conflict", "repo checkout conflict");
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo should-not-run" }),
+    )
+    .await;
+    assert!(!res.ok);
+    assert!(res.output.contains("repo checkout conflict"));
+    assert!(host.sandbox_calls().is_empty());
+}

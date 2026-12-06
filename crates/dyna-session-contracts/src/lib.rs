@@ -15,6 +15,16 @@ pub const TOPIC_CODEMODE_ADMISSION: &str = "dyna.tools.codemode_admission";
 pub const TOPIC_TOOL_DECLARATIONS: &str = "dyna.tools.declarations";
 pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
+pub const TOPIC_COMPUTE_READY: &str = "dyna.compute.ready";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputeReady {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    pub generation: String,
+    pub workspace_id: String,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BoxedRequestStatus {
