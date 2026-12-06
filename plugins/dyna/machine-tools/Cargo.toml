@@ -1,0 +1,22 @@
+[package]
+name = "dyna-machine-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Room-eligible, ops-gated hostexec tool and bounded output cache for enrolled machines."
+
+[dependencies]
+dyna-machines-contracts = { workspace = true }
+dyna-room = { workspace = true }
+dyna-session-contracts = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

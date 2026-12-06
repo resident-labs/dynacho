@@ -3,9 +3,10 @@
 use serde_json::json;
 
 use crate::{
-    EnrollMachineReq, EnrollMachineRes, GetMachineReq, GetMachineRes, ListMachinesRes,
-    MachineProbe, MachineRecord, MachineState, MachineView, ProbeMachineReq, ProbeMachineRes,
-    RemoveMachineReq, SetMachineStateReq, SshProfile,
+    EnrollMachineReq, EnrollMachineRes, ExecShellReq, ExecShellRes, ExecStatus, ExpectedPeer,
+    GetMachineReq, GetMachineRes, ListMachinesRes, MachineProbe, MachineRecord, MachineState,
+    MachineView, ProbeMachineReq, ProbeMachineRes, RemoveMachineReq, SetMachineStateReq,
+    SshProfile,
 };
 
 fn sample_ssh() -> SshProfile {
@@ -124,5 +125,46 @@ fn lifecycle_and_probe_wire_types_roundtrip() {
         serde_json::from_value::<ProbeMachineRes>(serde_json::to_value(&probe_res).unwrap())
             .unwrap(),
         probe_res
+    );
+}
+
+#[test]
+fn exec_shell_wire_types_roundtrip() {
+    assert_eq!(serde_json::to_value(ExecStatus::Done).unwrap(), json!("done"));
+    assert_eq!(serde_json::to_value(ExecStatus::Failed).unwrap(), json!("failed"));
+    assert_eq!(
+        serde_json::to_value(ExecStatus::UnknownInterrupted).unwrap(),
+        json!("unknown_interrupted")
+    );
+
+    let req = ExecShellReq {
+        enrollment_id: "mch_1".to_owned(),
+        expected_peer: ExpectedPeer {
+            destination: "100.64.0.10".to_owned(),
+            port: 22,
+            user: "dyna".to_owned(),
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER".to_owned(),
+        },
+        command: "uname -a".to_owned(),
+        cwd: Some("/srv/app".to_owned()),
+        timeout_ms: Some(10_000),
+        max_output_bytes: Some(4096),
+    };
+    assert_eq!(
+        serde_json::from_value::<ExecShellReq>(serde_json::to_value(&req).unwrap()).unwrap(),
+        req
+    );
+
+    let res = ExecShellRes {
+        ok: true,
+        exit_code: Some(0),
+        stdout: "Linux\n".to_owned(),
+        stderr: String::new(),
+        truncated: false,
+        status: ExecStatus::Done,
+    };
+    assert_eq!(
+        serde_json::from_value::<ExecShellRes>(serde_json::to_value(&res).unwrap()).unwrap(),
+        res
     );
 }

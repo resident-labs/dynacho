@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_machines_contracts::{
-    EnrollMachineReq, EnrollMachineRes, GetMachineReq, GetMachineRes, ListMachinesRes,
-    MACHINES_SERVICE, METHOD_ENROLL, METHOD_GET, METHOD_LIST, METHOD_PROBE, METHOD_REMOVE,
-    METHOD_SET_STATE, MachineState, ProbeMachineReq, ProbeMachineRes, RemoveMachineReq,
-    SetMachineStateReq, SshProfile,
+    EnrollMachineReq, EnrollMachineRes, ExecShellReq, ExecShellRes, ExecStatus, ExpectedPeer,
+    GetMachineReq, GetMachineRes, ListMachinesRes, MACHINES_SERVICE, METHOD_ENROLL,
+    METHOD_EXEC_SHELL, METHOD_GET, METHOD_LIST, METHOD_PROBE, METHOD_REMOVE, METHOD_SET_STATE,
+    MachineState, ProbeMachineReq, ProbeMachineRes, RemoveMachineReq, SetMachineStateReq,
+    SshProfile,
 };
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
@@ -25,7 +26,10 @@ use crate::settings::{
     ACTION_ENROLL_OPEN, ACTION_ENROLL_SUBMIT, ACTION_PROBE, ACTION_REMOVE, ACTION_REMOVE_ASK,
     ACTION_SET_STATE, SLOT_SETTINGS, field_id,
 };
-use crate::ssh::{SshBinaries, build_probe_args, validate_known_hosts_option_path};
+use crate::ssh::{
+    SshBinaries, build_probe_args, build_remote_command, posix_single_quote,
+    validate_known_hosts_option_path,
+};
 use crate::validate::{host_key_fingerprint, validate_enrollment};
 use crate::{DynaMachinesNativePlugin, SERVICE};
 
@@ -859,4 +863,223 @@ async fn send_ui_action(kernel: &Kernel, action_id: &str, payload: Value) -> UiA
         .unwrap()
         .parse_json()
         .unwrap()
+}
+
+fn peer_from_profile(profile: &SshProfile) -> ExpectedPeer {
+    ExpectedPeer {
+        destination: profile.destination.clone(),
+        port: profile.port,
+        user: profile.user.clone(),
+        host_key: profile.host_key.clone(),
+    }
+}
+
+#[test]
+fn posix_cwd_quoting_escapes_single_quotes_and_metacharacters() {
+    assert_eq!(posix_single_quote("/srv/app"), "'/srv/app'");
+    assert_eq!(
+        posix_single_quote("/srv/aria's dir/$(rm -rf /)"),
+        "'/srv/aria'\\''s dir/$(rm -rf /)'"
+    );
+    assert_eq!(build_remote_command("uname -a", None), "uname -a");
+    assert_eq!(
+        build_remote_command("pwd", Some("/tmp/a'b c")),
+        "cd '/tmp/a'\\''b c' && pwd"
+    );
+}
+
+#[tokio::test]
+async fn exec_shell_refuses_peer_mismatch_and_non_active_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let dial_log = dir.path().join("dial.log");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-exec-refuse",
+        &format!("#!/bin/sh\necho dialed >> \"{}\"\n", dial_log.display()),
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+    let good_peer = peer_from_profile(&enrolled.record.exec_ssh);
+
+    let mut wrong_host_key = good_peer.clone();
+    wrong_host_key.host_key = SAMPLE_KEY_B.to_owned();
+    let mut wrong_dest = good_peer.clone();
+    wrong_dest.destination = "100.64.0.99".to_owned();
+    let mut wrong_port = good_peer.clone();
+    wrong_port.port = 2222;
+    let mut wrong_user = good_peer.clone();
+    wrong_user.user = "other".to_owned();
+
+    for peer in [wrong_host_key, wrong_dest, wrong_port, wrong_user] {
+        let err = kernel
+            .call_service(
+                MACHINES_SERVICE,
+                METHOD_EXEC_SHELL,
+                Payload::json(&ExecShellReq {
+                    enrollment_id: id.clone(),
+                    expected_peer: peer,
+                    command: "echo hi".to_owned(),
+                    cwd: None,
+                    timeout_ms: None,
+                    max_output_bytes: None,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, KernelError::Plugin { ref code, .. } if code == "peer_mismatch"));
+    }
+
+    set_machine_state(&kernel, &id, MachineState::Draining).await;
+    let draining = kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_EXEC_SHELL,
+            Payload::json(&ExecShellReq {
+                enrollment_id: id.clone(),
+                expected_peer: good_peer.clone(),
+                command: "echo hi".to_owned(),
+                cwd: None,
+                timeout_ms: None,
+                max_output_bytes: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(draining, KernelError::Plugin { ref code, .. } if code == "machine_draining"));
+
+    set_machine_state(&kernel, &id, MachineState::Disabled).await;
+    let disabled = kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_EXEC_SHELL,
+            Payload::json(&ExecShellReq {
+                enrollment_id: id,
+                expected_peer: good_peer,
+                command: "echo hi".to_owned(),
+                cwd: None,
+                timeout_ms: None,
+                max_output_bytes: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(disabled, KernelError::Plugin { ref code, .. } if code == "machine_disabled"));
+    assert!(!dial_log.exists(), "refused exec_shell must never dial ssh");
+}
+
+#[tokio::test]
+async fn exec_shell_maps_exit_codes_timeout_and_output_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let captured_cmd = dir.path().join("cmd.txt");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-exec",
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\nprintf '%s' \"$last\" > \"{}\"\ncase \"$last\" in\n  *EXIT_OK*) printf 'hello\\n'; printf 'warn\\n' >&2; exit 0 ;;\n  *EXIT_FAIL*) printf 'boom\\n' >&2; exit 7 ;;\n  *EXIT_255*) printf 'Connection closed\\n' >&2; exit 255 ;;\n  *SLEEP_LONG*) sleep 5; exit 0 ;;\n  *BIG_OUT*) printf '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'; exit 0 ;;\nesac\nexit 0\n",
+            captured_cmd.display()
+        ),
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+    let peer = peer_from_profile(&enrolled.record.exec_ssh);
+
+    let ok_res: ExecShellRes = call_machines(
+        &kernel,
+        METHOD_EXEC_SHELL,
+        &ExecShellReq {
+            enrollment_id: id.clone(),
+            expected_peer: peer.clone(),
+            command: "EXIT_OK".to_owned(),
+            cwd: Some("/srv/my'dir".to_owned()),
+            timeout_ms: None,
+            max_output_bytes: None,
+        },
+    )
+    .await;
+    assert!(ok_res.ok);
+    assert_eq!(ok_res.status, ExecStatus::Done);
+    assert_eq!(ok_res.exit_code, Some(0));
+    assert_eq!(ok_res.stdout, "hello\n");
+    assert_eq!(ok_res.stderr, "warn\n");
+    assert!(!ok_res.truncated);
+    assert_eq!(
+        fs::read_to_string(&captured_cmd).unwrap(),
+        "cd '/srv/my'\\''dir' && EXIT_OK"
+    );
+
+    let fail_res: ExecShellRes = call_machines(
+        &kernel,
+        METHOD_EXEC_SHELL,
+        &ExecShellReq {
+            enrollment_id: id.clone(),
+            expected_peer: peer.clone(),
+            command: "EXIT_FAIL".to_owned(),
+            cwd: None,
+            timeout_ms: None,
+            max_output_bytes: None,
+        },
+    )
+    .await;
+    assert!(!fail_res.ok);
+    assert_eq!(fail_res.status, ExecStatus::Failed);
+    assert_eq!(fail_res.exit_code, Some(7));
+    assert_eq!(fail_res.stderr, "boom\n");
+
+    let ssh_drop: ExecShellRes = call_machines(
+        &kernel,
+        METHOD_EXEC_SHELL,
+        &ExecShellReq {
+            enrollment_id: id.clone(),
+            expected_peer: peer.clone(),
+            command: "EXIT_255".to_owned(),
+            cwd: None,
+            timeout_ms: None,
+            max_output_bytes: None,
+        },
+    )
+    .await;
+    assert!(!ssh_drop.ok);
+    assert_eq!(ssh_drop.status, ExecStatus::UnknownInterrupted);
+    assert_eq!(ssh_drop.exit_code, None);
+
+    let timed_out: ExecShellRes = call_machines(
+        &kernel,
+        METHOD_EXEC_SHELL,
+        &ExecShellReq {
+            enrollment_id: id.clone(),
+            expected_peer: peer.clone(),
+            command: "SLEEP_LONG".to_owned(),
+            cwd: None,
+            timeout_ms: Some(1_000),
+            max_output_bytes: None,
+        },
+    )
+    .await;
+    assert!(!timed_out.ok);
+    assert_eq!(timed_out.status, ExecStatus::UnknownInterrupted);
+    assert_eq!(timed_out.exit_code, None);
+
+    let capped: ExecShellRes = call_machines(
+        &kernel,
+        METHOD_EXEC_SHELL,
+        &ExecShellReq {
+            enrollment_id: id,
+            expected_peer: peer,
+            command: "BIG_OUT".to_owned(),
+            cwd: None,
+            timeout_ms: None,
+            max_output_bytes: Some(16),
+        },
+    )
+    .await;
+    assert!(capped.ok);
+    assert_eq!(capped.status, ExecStatus::Done);
+    assert!(capped.truncated);
+    assert_eq!(capped.stdout.len(), 16);
+    assert_eq!(capped.stdout, "0123456789abcdef");
 }
