@@ -148,11 +148,11 @@ async fn handle_run(
 ) -> InvokeToolRes {
     let (machine_ref, command, cwd) = match validate_run_args(&args) {
         Ok(valid) => valid,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let record = match resolve_eligible_machine(ctx, room_id, &machine_ref).await {
         Ok(record) => record,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let submit_res = match submit_exec_op(
         ctx,
@@ -173,33 +173,49 @@ async fn handle_run(
     format_submit_outcome(cache, session_id, &record.enrollment_id, submit_res)
 }
 
-fn validate_run_args(args: &ToolArgs) -> Result<(String, String, Option<String>), InvokeToolRes> {
+fn validate_run_args(
+    args: &ToolArgs,
+) -> Result<(String, String, Option<String>), Box<InvokeToolRes>> {
     let machine = args
         .machine
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| tool_err("invalid_args", "run requires machine (enrollment_id or slug)"))?;
+        .ok_or_else(|| {
+            Box::new(tool_err(
+                "invalid_args",
+                "run requires machine (enrollment_id or slug)",
+            ))
+        })?;
     let command = args
         .command
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| tool_err("invalid_args", "run requires non-empty command"))?;
+        .ok_or_else(|| Box::new(tool_err("invalid_args", "run requires non-empty command")))?;
     if command.len() > MAX_COMMAND_BYTES {
-        return Err(tool_err("invalid_args", "command exceeds 16384 bytes"));
+        return Err(Box::new(tool_err(
+            "invalid_args",
+            "command exceeds 16384 bytes",
+        )));
     }
     if command.contains('\0') {
-        return Err(tool_err("invalid_args", "command must not contain NUL bytes"));
+        return Err(Box::new(tool_err(
+            "invalid_args",
+            "command must not contain NUL bytes",
+        )));
     }
     let cwd = match args.cwd.as_deref() {
         Some(dir) if !dir.starts_with('/') => {
-            return Err(tool_err("invalid_args", "cwd must be an absolute path"));
+            return Err(Box::new(tool_err(
+                "invalid_args",
+                "cwd must be an absolute path",
+            )));
         }
         Some(dir) if dir.chars().any(char::is_control) => {
-            return Err(tool_err(
+            return Err(Box::new(tool_err(
                 "invalid_args",
                 "cwd must not contain control characters",
-            ));
+            )));
         }
         Some(dir) => Some(dir.to_owned()),
         None => None,
@@ -211,17 +227,17 @@ async fn resolve_eligible_machine(
     ctx: &Context,
     room_id: &str,
     machine_ref: &str,
-) -> Result<MachineRecord, InvokeToolRes> {
+) -> Result<MachineRecord, Box<InvokeToolRes>> {
     let eligible: BTreeSet<String> = store::list_eligible(ctx, room_id)
         .await
-        .map_err(kernel_to_tool_err)?
+        .map_err(|err| Box::new(kernel_to_tool_err(err)))?
         .into_iter()
         .collect();
     let listed: ListMachinesRes = ctx
         .call_service(MACHINES_SERVICE, METHOD_LIST, Payload::empty())
         .await
         .and_then(|p| p.parse_json())
-        .map_err(kernel_to_tool_err)?;
+        .map_err(|err| Box::new(kernel_to_tool_err(err)))?;
     if let Some(view) = listed
         .machines
         .iter()
@@ -240,33 +256,33 @@ async fn resolve_eligible_machine(
         .map(|v| v.record)
         .collect();
     match matches.len() {
-        0 => Err(tool_err(
+        0 => Err(Box::new(tool_err(
             "not_eligible",
             format!("machine '{machine_ref}' is not active and eligible for this room"),
-        )),
+        ))),
         1 => Ok(matches.remove(0)),
-        _ => Err(tool_err(
+        _ => Err(Box::new(tool_err(
             "ambiguous_machine",
             format!("multiple eligible machines match slug '{machine_ref}'; specify enrollment_id"),
-        )),
+        ))),
     }
 }
 
 fn ensure_active_and_eligible(
     record: &MachineRecord,
     eligible: &BTreeSet<String>,
-) -> Result<MachineRecord, InvokeToolRes> {
+) -> Result<MachineRecord, Box<InvokeToolRes>> {
     if record.state != MachineState::Active {
-        return Err(tool_err(
+        return Err(Box::new(tool_err(
             "machine_inactive",
             format!("machine '{}' is not active", record.enrollment_id),
-        ));
+        )));
     }
     if !eligible.contains(&record.enrollment_id) {
-        return Err(tool_err(
+        return Err(Box::new(tool_err(
             "not_eligible",
             format!("machine '{}' is not eligible for this room", record.enrollment_id),
-        ));
+        )));
     }
     Ok(record.clone())
 }
@@ -379,6 +395,7 @@ fn format_done_outcome(
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: receipt.exit_code,
     }
 }
@@ -397,6 +414,7 @@ fn format_pending_outcome(op_id: &str, enrollment_id: &str) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     }
 }
@@ -463,6 +481,7 @@ fn format_other_outcome(
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code,
     }
 }
@@ -517,6 +536,7 @@ fn tool_ok(summary: String, output: Value, exit_code: Option<i32>) -> InvokeTool
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code,
     }
 }
@@ -530,6 +550,7 @@ fn tool_err(code: &str, message: impl Into<String>) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     }
 }

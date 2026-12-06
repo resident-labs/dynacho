@@ -52,6 +52,7 @@ pub(crate) fn result(
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code,
     }
 }
@@ -123,7 +124,10 @@ pub(crate) async fn run_job(
     insert_job(host, &job).await?;
     if let Some(transport) = boxed_transport {
         let handle = crate::boxed_tools::spawn_run(host, transport, &job, launch_spec);
-        return wait_foreground_stream(host, &job, &handle).await;
+        let mut response = wait_foreground_stream(host, &job, &handle).await?;
+        response.backend_used = Some("sandbox".to_owned());
+        response.run_id = Some(job.id.clone());
+        return Ok(response);
     }
     let id = job.id.clone();
     let target = WaitTarget {
@@ -144,6 +148,9 @@ pub(crate) async fn run_job(
     };
     if job.dir.is_some() && job.sandbox_service.is_some() {
         response.backend_used = Some("sandbox".to_owned());
+    }
+    if job.kind == JobKind::BoxedScript {
+        response.run_id = Some(job.id.clone());
     }
     Ok(response)
 }
@@ -568,6 +575,7 @@ fn terminal_to_response(
     let (raw, truncated) = handle.snapshot_output();
     let mut response = stream_result(job, terminal, &raw, truncated);
     response.backend_used = Some("sandbox".to_owned());
+    response.run_id = Some(job.id.clone());
     Ok(response)
 }
 
@@ -749,10 +757,15 @@ fn background_response(job: &Job, state: JobState, sender: Option<&str>) -> Invo
             ),
         )
     };
-    result(
+    let mut response = result(
         true,
         summary.to_owned(),
         format!("[job {}] {status}", job.id),
         None,
-    )
+    );
+    if job.kind == JobKind::BoxedScript {
+        response.backend_used = Some("sandbox".to_owned());
+        response.run_id = Some(job.id.clone());
+    }
+    response
 }

@@ -402,6 +402,7 @@ fn cli_result(
             ok: res.ok,
             output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
             backend_used: res.backend_used,
+            run_id: res.run_id,
             duration_ms,
             mcp_started_at_ms,
             mcp_finished_at_ms: unix_ms(),

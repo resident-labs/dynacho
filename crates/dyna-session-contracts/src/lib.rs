@@ -17,6 +17,26 @@ pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
 pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
 pub const TOPIC_COMPUTE_READY: &str = "dyna.compute.ready";
+pub const EVENT_BOXED_SUBCALL: &str = "boxed_subcall";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxedSubcallOutcome {
+    Ok,
+    Error,
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedSubcallRecord {
+    pub run_id: String,
+    pub subcall_id: String,
+    pub tool: String,
+    pub outcome: BoxedSubcallOutcome,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+    pub duration_ms: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputeReady {

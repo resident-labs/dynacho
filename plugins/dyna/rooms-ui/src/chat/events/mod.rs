@@ -2,6 +2,7 @@ mod activity;
 mod context;
 mod incoming;
 mod post;
+mod subcall;
 mod tools;
 mod work;
 
@@ -23,7 +24,7 @@ use crate::chat::notice;
 
 pub(crate) use self::post::PostPlace;
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
-use self::work::{WorkEntry, WorkEvent};
+use self::work::{WorkContext, WorkEntry, WorkEvent};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct ToolResult {
@@ -53,6 +54,8 @@ pub(super) struct ToolResult {
     pub(super) mcp_started_at_ms: Option<u64>,
     #[serde(skip)]
     pub(super) mcp_finished_at_ms: Option<u64>,
+    #[serde(skip)]
+    pub(super) boxed_run_id: Option<String>,
 }
 
 enum UserPart {
@@ -90,6 +93,7 @@ pub(crate) fn build(
 
 struct TranscriptBuilder<'a> {
     results: BTreeMap<String, ToolResult>,
+    subcalls: BTreeMap<String, Vec<dyna_session_contracts::BoxedSubcallRecord>>,
     place: &'a PostPlace<'a>,
     seen_calls: std::collections::HashSet<String>,
     nodes: Vec<UiNode>,
@@ -100,8 +104,11 @@ struct TranscriptBuilder<'a> {
 
 impl<'a> TranscriptBuilder<'a> {
     fn new(events: &[SessionEvent], place: &'a PostPlace<'a>) -> Self {
+        let results = collect_results(events);
+        let subcalls = subcall::collect(events, &results);
         Self {
-            results: collect_results(events),
+            results,
+            subcalls,
             place,
             seen_calls: std::collections::HashSet::new(),
             nodes: Vec::new(),
@@ -113,9 +120,13 @@ impl<'a> TranscriptBuilder<'a> {
 
     fn flush_work(&mut self, keep_open: bool) {
         self.pending_has_tools = false;
+        let ctx = WorkContext {
+            results: &self.results,
+            subcalls: &self.subcalls,
+        };
         work::flush_run(
             &mut self.pending_work,
-            &self.results,
+            &ctx,
             self.place.session_id,
             keep_open,
             &mut self.turn_items,
@@ -156,6 +167,7 @@ impl<'a> TranscriptBuilder<'a> {
                     })));
                 }
             }
+            dyna_session_contracts::EVENT_BOXED_SUBCALL => {}
             "context_message" => {
                 if let Some((title, node)) = context::context_message(self.place.session_id, event)
                 {
@@ -246,9 +258,9 @@ pub(crate) fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<U
     ));
 }
 
-pub(super) fn push_tool_rows(
+fn push_tool_rows(
     batch: Vec<&SessionEvent>,
-    results: &BTreeMap<String, ToolResult>,
+    ctx: &WorkContext<'_>,
     out: &mut Vec<UiNode>,
 ) {
     let mut idx = 0;
@@ -260,12 +272,14 @@ pub(super) fn push_tool_rows(
             }
             let slice = &batch[start..idx];
             if slice.len() > 1 {
-                out.push(file_rw_group(slice, results));
+                out.push(file_rw_group(slice, ctx.results));
             } else {
-                out.push(tool_call(slice[0], results));
+                out.push(tool_call(slice[0], ctx.results, None));
             }
         } else {
-            out.push(tool_call(batch[idx], results));
+            let event = batch[idx];
+            let subcalls = ctx.subcalls.get(event_call_id(event)).map(Vec::as_slice);
+            out.push(tool_call(event, ctx.results, subcalls));
             idx += 1;
         }
     }
@@ -337,7 +351,7 @@ impl RwGroupStats {
 fn file_rw_group(group: &[&SessionEvent], results: &BTreeMap<String, ToolResult>) -> UiNode {
     let stats = RwGroupStats::collect(group, results);
     let first_id = group.first().map_or("group", |e| event_call_id(e));
-    let children = group.iter().map(|e| tool_call(e, results)).collect();
+    let children = group.iter().map(|e| tool_call(e, results, None)).collect();
     let icon = if stats.writes > 0 {
         "file-pen-line"
     } else {
@@ -427,6 +441,14 @@ fn collect_results(events: &[SessionEvent]) -> BTreeMap<String, ToolResult> {
                 .payload
                 .get("mcp_finished_at_ms")
                 .and_then(Value::as_u64);
+            parsed.boxed_run_id = event
+                .payload
+                .get("run_id")
+                .and_then(Value::as_str)
+                .or_else(|| result.get("run_id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
             Some((call_id.to_owned(), parsed))
         })
         .collect()

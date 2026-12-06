@@ -1,6 +1,8 @@
 mod dispatch;
 mod pump;
 
+pub(crate) use dispatch::SubcallSink;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

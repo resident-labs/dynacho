@@ -1,12 +1,103 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use dyna_session_contracts::{
-    BoxedRequestStatus, BoxedToolCall, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
+    BoxedRequestStatus, BoxedSubcallOutcome, BoxedSubcallRecord, BoxedToolCall,
+    EVENT_BOXED_SUBCALL, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
 };
 use nacho_contracts::services;
+use nacho_contracts::session::AppendEventReq;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+
+const MAX_TOOL_NAME_LEN: usize = 128;
+pub(crate) const SUBCALL_QUEUE_CAPACITY: usize = 64;
+const SUBCALL_APPEND_TIMEOUT: Duration = Duration::from_secs(5);
+static NEXT_SUBCALL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct ActiveSink {
+    tx: mpsc::Sender<(String, BoxedSubcallRecord)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+enum SinkState {
+    Idle,
+    Active(ActiveSink),
+    Closed,
+}
+
+pub(crate) struct SubcallSink(Mutex<SinkState>);
+
+impl Default for SubcallSink {
+    fn default() -> Self {
+        Self(Mutex::new(SinkState::Idle))
+    }
+}
+
+impl SubcallSink {
+    pub(crate) fn shutdown(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        if let SinkState::Active(active) = std::mem::replace(&mut *guard, SinkState::Closed) {
+            drop(active.tx);
+            active.task.abort();
+        }
+    }
+
+    pub(crate) fn try_send(
+        &self,
+        host: &dyn Host,
+        session_id: String,
+        record: BoxedSubcallRecord,
+    ) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        match &*guard {
+            SinkState::Closed => false,
+            SinkState::Active(active) => active.tx.try_send((session_id, record)).is_ok(),
+            SinkState::Idle => {
+                let (tx, rx) =
+                    mpsc::channel::<(String, BoxedSubcallRecord)>(SUBCALL_QUEUE_CAPACITY);
+                let accepted = tx.try_send((session_id, record)).is_ok();
+                let task = spawn_drainer(host.clone_host(), rx);
+                *guard = SinkState::Active(ActiveSink { tx, task });
+                accepted
+            }
+        }
+    }
+}
+
+impl Drop for SubcallSink {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn spawn_drainer(
+    host: Arc<dyn Host>,
+    mut rx: mpsc::Receiver<(String, BoxedSubcallRecord)>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some((session_id, record)) = rx.recv().await {
+            let Ok(payload) = encode(&record) else {
+                continue;
+            };
+            let req = AppendEventReq {
+                session_id,
+                kind: EVENT_BOXED_SUBCALL.to_owned(),
+                payload,
+            };
+            let _ = tokio::time::timeout(
+                SUBCALL_APPEND_TIMEOUT,
+                call_void(host.as_ref(), services::SESSION, "append_event", &req),
+            )
+            .await;
+        }
+    })
+}
 
 pub(crate) struct DispatchScope<'a> {
     pub(crate) session_id: &'a str,
@@ -24,16 +115,7 @@ pub(crate) async fn dispatch_tool_request(
         "tools/list" => {
             list_boxed_tools(host, scope.session_id, scope.run_id, scope.exclusions).await
         }
-        "tools/call" => {
-            call_boxed_tool(
-                host,
-                scope.session_id,
-                scope.run_id,
-                scope.exclusions,
-                params,
-            )
-            .await
-        }
+        "tools/call" => call_boxed_tool(host, scope, params).await,
         "requests/status" => request_status(host, scope.session_id, params).await,
         _ => Err(HostError::new(
             "method_not_found",
@@ -70,11 +152,14 @@ async fn list_boxed_tools(
     Ok(json!({ "tools": tools }))
 }
 
+enum AuthFailure {
+    Denied(HostError),
+    HookError(HostError),
+}
+
 async fn call_boxed_tool(
     host: &dyn Host,
-    session_id: &str,
-    run_id: &str,
-    exclusions: &[String],
+    scope: &DispatchScope<'_>,
     params: Value,
 ) -> Result<Value, HostError> {
     let name = params
@@ -86,7 +171,9 @@ async fn call_boxed_tool(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    if tool_is_excluded(&name, exclusions) {
+    let started_at_ms = host.now_ms();
+    if tool_is_excluded(&name, scope.exclusions) {
+        record_subcall(host, scope, &name, started_at_ms, BoxedSubcallOutcome::Denied);
         return Err(HostError::new(
             "tool_excluded",
             format!("tool '{name}' is excluded for this session"),
@@ -96,15 +183,75 @@ async fn call_boxed_tool(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    authorize_call(host, session_id, &name, &arguments).await?;
+    if let Err(failure) = authorize_call(host, scope.session_id, &name, &arguments).await {
+        let (outcome, err) = match failure {
+            AuthFailure::Denied(err) => (BoxedSubcallOutcome::Denied, err),
+            AuthFailure::HookError(err) => (BoxedSubcallOutcome::Error, err),
+        };
+        record_subcall(host, scope, &name, started_at_ms, outcome);
+        return Err(err);
+    }
     let invoke_req = InvokeToolReq {
-        session_id: session_id.to_owned(),
-        tool_name: name,
+        session_id: scope.session_id.to_owned(),
+        tool_name: name.clone(),
         arguments,
-        parent_call_id: Some(run_id.to_owned()),
+        parent_call_id: Some(scope.run_id.to_owned()),
     };
-    let res: InvokeToolRes = call_json(host, services::TOOLS, "invoke", &invoke_req).await?;
-    encode(&res)
+    match call_json::<_, InvokeToolRes>(host, services::TOOLS, "invoke", &invoke_req).await {
+        Ok(res) => {
+            let outcome = if res.ok {
+                BoxedSubcallOutcome::Ok
+            } else {
+                BoxedSubcallOutcome::Error
+            };
+            record_subcall(host, scope, &name, started_at_ms, outcome);
+            encode(&res)
+        }
+        Err(err) => {
+            record_subcall(host, scope, &name, started_at_ms, BoxedSubcallOutcome::Error);
+            Err(err)
+        }
+    }
+}
+
+fn record_subcall(
+    host: &dyn Host,
+    scope: &DispatchScope<'_>,
+    tool: &str,
+    started_at_ms: i64,
+    outcome: BoxedSubcallOutcome,
+) {
+    if !is_safe_tool_name(tool) {
+        return;
+    }
+    let finished_at_ms = host.now_ms();
+    let duration_ms =
+        u64::try_from(finished_at_ms.saturating_sub(started_at_ms).max(0)).unwrap_or(0);
+    let record = BoxedSubcallRecord {
+        run_id: scope.run_id.to_owned(),
+        subcall_id: next_subcall_id(started_at_ms),
+        tool: tool.to_owned(),
+        outcome,
+        started_at_ms,
+        finished_at_ms,
+        duration_ms,
+    };
+    let _ = host
+        .subcall_sink()
+        .try_send(host, scope.session_id.to_owned(), record);
+}
+
+fn is_safe_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME_LEN
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+fn next_subcall_id(started_at_ms: i64) -> String {
+    let seq = NEXT_SUBCALL_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("sub_{started_at_ms:x}_{seq:x}")
 }
 
 async fn authorize_call(
@@ -112,19 +259,24 @@ async fn authorize_call(
     session_id: &str,
     tool_name: &str,
     arguments: &Value,
-) -> Result<(), HostError> {
+) -> Result<(), AuthFailure> {
     let call = BoxedToolCall {
         session_id: session_id.to_owned(),
         tool_name: tool_name.to_owned(),
         arguments: arguments.clone(),
         denial: None,
     };
-    let reply = host.emit(TOPIC_BOXED_TOOL_CALL, encode(&call)?).await?;
+    let encoded = encode(&call).map_err(AuthFailure::HookError)?;
+    let reply = host
+        .emit(TOPIC_BOXED_TOOL_CALL, encoded)
+        .await
+        .map_err(AuthFailure::HookError)?;
     if reply.is_null() {
         return Ok(());
     }
-    match decode::<BoxedToolCall>(reply)?.denial {
-        Some(denial) => Err(HostError::new("tool_excluded", denial)),
+    let decoded = decode::<BoxedToolCall>(reply).map_err(AuthFailure::HookError)?;
+    match decoded.denial {
+        Some(denial) => Err(AuthFailure::Denied(HostError::new("tool_excluded", denial))),
         None => Ok(()),
     }
 }

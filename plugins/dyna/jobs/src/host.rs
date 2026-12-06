@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport};
+use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport, SubcallSink};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostError {
@@ -59,6 +59,8 @@ pub(crate) trait Host: Send + Sync {
     }
 
     fn boxed_runs(&self) -> &BoxedRuns;
+
+    fn subcall_sink(&self) -> &SubcallSink;
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()>;
 

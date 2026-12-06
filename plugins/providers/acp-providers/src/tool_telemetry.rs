@@ -13,6 +13,7 @@ pub(crate) struct ToolCallTelemetry {
     pub ok: bool,
     pub output: Option<String>,
     pub backend_used: Option<String>,
+    pub run_id: Option<String>,
     pub duration_ms: u64,
     pub mcp_started_at_ms: u64,
     pub mcp_finished_at_ms: u64,

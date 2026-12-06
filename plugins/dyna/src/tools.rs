@@ -287,6 +287,7 @@ pub(crate) fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     }
 }
@@ -300,6 +301,7 @@ fn err_tool(code: &str, message: &str) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     }
 }

@@ -70,6 +70,7 @@ pub(crate) async fn mounted(host: &dyn Host) {
 }
 
 pub(crate) async fn unmounted(host: &dyn Host) {
+    host.subcall_sink().shutdown();
     host.boxed_runs().revoke_all();
     let _ = call_void(
         host,
@@ -109,6 +110,7 @@ pub(crate) async fn invoke_tool(
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     });
     encode(&res)
