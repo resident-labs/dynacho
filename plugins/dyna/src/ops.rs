@@ -352,8 +352,14 @@ async fn post_message_inner<H: Host + ?Sized>(
     };
     let (to_wake, handler_deliveries, delivered_to) = routed;
     for delivery in handler_deliveries {
-        deliver_handler_post(state, host, (&input.room_id, &entry), &input.req.mentions, delivery)
-            .await;
+        let _ = deliver_handler_post(
+            state,
+            host,
+            (&input.room_id, &entry),
+            &input.req.mentions,
+            delivery,
+        )
+        .await;
     }
     if !paused {
         for target in to_wake {
@@ -399,13 +405,29 @@ fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), Ho
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HandlerDeliveryOutcome {
+    Delivered,
+    Declined,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+struct HandlerDeliveryReply {
+    #[serde(default)]
+    delivered: Option<bool>,
+    #[serde(default)]
+    outcome: Option<HandlerDeliveryOutcome>,
+}
+
 pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     post: (&str, &FeedEntry),
     mentions: &[String],
     delivery: HandlerDelivery,
-) {
+) -> HandlerDeliveryOutcome {
     let (room_id, entry) = post;
     let payload = json!({
         "room_id": room_id,
@@ -416,15 +438,24 @@ pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
         "mentions": mentions,
         "handler_owner": delivery.handler_owner,
     });
-    let delivered = host
-        .call(&delivery.service, "deliver_post", payload)
-        .await
-        .ok()
-        .and_then(|val| val.get("delivered").and_then(Value::as_bool))
-        .unwrap_or(false);
-    if delivered {
+    let outcome = match host.call(&delivery.service, "deliver_post", payload).await {
+        Ok(val) => match serde_json::from_value::<HandlerDeliveryReply>(val) {
+            Ok(HandlerDeliveryReply {
+                outcome: Some(outcome),
+                ..
+            }) => outcome,
+            Ok(HandlerDeliveryReply {
+                delivered: Some(true),
+                outcome: None,
+            }) => HandlerDeliveryOutcome::Delivered,
+            _ => HandlerDeliveryOutcome::Unavailable,
+        },
+        Err(_) => HandlerDeliveryOutcome::Unavailable,
+    };
+    if outcome == HandlerDeliveryOutcome::Delivered {
         let _ = mark_delivery_read(state, host, (room_id, &delivery.session_id), delivery.seq).await;
     }
+    outcome
 }
 
 async fn mark_delivery_read<H: Host + ?Sized>(

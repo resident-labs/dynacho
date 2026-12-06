@@ -245,6 +245,85 @@ async fn job_completion_delete_failure_redelivers_at_least_once_and_cleans_up() 
     );
 }
 
+async fn start_workflow_handler(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    parent_id: &str,
+) -> String {
+    let handler: crate::ops::StartSessionRes = decode(
+        owner_call(
+            state,
+            host,
+            "owner_start_session",
+            json!({
+                "room_id": room_id,
+                "name": "wf-run",
+                "parent": parent_id,
+                "profile": "test",
+                "handler_service": "service.dyna_workflows",
+                "handler_owner": "dyna.workflows",
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    handler.session.id
+}
+
+#[tokio::test]
+async fn handler_completion_retains_key_on_unavailable_handler_and_drains_when_available() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let sid = start_workflow_handler(&state, &host, &created.room.id, &created.root_session.id).await;
+    let key = format!("completion/{sid}/j_handler");
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Err(HostError::new("service_not_found", "workflows not mounted")));
+    let res: DeliverRes = decode(
+        inbox_call(&state, &host, METHOD_DELIVER, job_completion_req(&sid, "j_handler"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: false });
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_some());
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false, "outcome": "unavailable" })));
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_some());
+
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": true, "outcome": "delivered" })));
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(store::get_kv::<_, Value>(&host, store::NS_INDEX, &key).await.unwrap().is_none());
+    assert_eq!(host.handler_calls.lock().unwrap().len(), 3);
+
+    let declined_key = format!("completion/{sid}/j_declined");
+    host.handler_results
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({ "delivered": false, "outcome": "declined" })));
+    let _ = inbox_call(&state, &host, METHOD_DELIVER, job_completion_req(&sid, "j_declined"))
+        .await
+        .unwrap();
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, &declined_key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn rooms_session_inbox_link_deliver_and_interrupts() {
     let state = RoomsState::new(RoomsConfig::default());

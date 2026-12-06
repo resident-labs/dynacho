@@ -191,7 +191,7 @@ async fn deliver_pending<H: Host + ?Sized>(
     drop(session);
     let woke = !has_handler && !paused;
     if let Some(handler) = ops::HandlerDelivery::for_session(target, seq) {
-        ops::deliver_handler_post(
+        let outcome = ops::deliver_handler_post(
             state,
             host,
             (&pending.room_id, &entry),
@@ -199,6 +199,12 @@ async fn deliver_pending<H: Host + ?Sized>(
             handler,
         )
         .await;
+        if outcome == ops::HandlerDeliveryOutcome::Unavailable {
+            return Err(HostError::new(
+                "handler_unavailable",
+                "handler unavailable for job completion delivery",
+            ));
+        }
     } else if woke {
         host.spawn_wake(pending.room_id.clone(), pending.session_id.clone());
     }
