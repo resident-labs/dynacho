@@ -27,7 +27,8 @@ use crate::hydrate::{
     NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, push_binding_key,
 };
 use crate::ops::ExecuteApprovedReq;
-use crate::push::{NS_PUSH_PENDING, PUSH_OP_KIND};
+use crate::push::PUSH_OP_KIND;
+use crate::push_store::NS_PUSH_SLOT;
 use crate::room_settings::{RegisterRepoReq, UnregisterRepoReq, register_repo, unregister_repo};
 
 pub(super) const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
@@ -453,7 +454,9 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
         file_entry("link.txt", "120000", b"target.txt"),
         ExportedChangeEntry::Delete { path: "old/dead.txt".to_owned() },
     ];
-    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: first push"], entries1));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: first push"], entries1.clone()));
+    }
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
 
     let res1 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "feat-1", "create_branch": true })).await;
@@ -463,10 +466,12 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     assert_eq!(body1["commit_sha"], SHA_PARENT_2);
     assert!(body1.get("gc_pin_warning").is_none());
     assert_first_commit_payload(&host.github_calls.lock().unwrap()[0], &bin_bytes);
-    assert_eq!(transfer.timeline.lock().unwrap().as_slice(), &["export", "mark_published"]);
+    assert_eq!(transfer.timeline.lock().unwrap().as_slice(), &["export", "export", "mark_published"]);
     assert_eq!(host.timeline.lock().unwrap().as_slice(), &["commit_files"]);
 
-    transfer.queue_export(make_export(SHA_TREE_1, SHA_TREE_2, Some(SHA_HEAD_2), &[], vec![file_entry("README.md", "100644", b"updated\n")]));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(SHA_TREE_1, SHA_TREE_2, Some(SHA_HEAD_2), &[], vec![file_entry("README.md", "100644", b"updated\n")]));
+    }
     transfer.queue_mark_err("sandbox_busy", "worker restarting");
     host.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_2);
 
@@ -475,7 +480,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     let body2: Value = serde_json::from_str(&res2.output).unwrap();
     assert_eq!(body2["commit_sha"], SHA_PARENT_3);
     assert!(body2["gc_pin_warning"].as_str().unwrap().contains("sandbox_busy"));
-    let export2 = transfer.export_calls.lock().unwrap()[1].clone();
+    let export2 = transfer.export_calls.lock().unwrap()[2].clone();
     assert_eq!(export2.base_tree_sha, SHA_TREE_1);
     assert_eq!(export2.base_commit_sha.as_deref(), Some(SHA_HEAD_1));
     assert_eq!(export2.repo_subpath.as_deref(), Some("acme/demo"));
@@ -485,7 +490,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 }
 
 #[tokio::test]
-async fn deferred_approval_executes_exact_frozen_delta_after_live_mutation() {
+async fn deferred_approval_fails_with_stale_changes_when_workspace_mutates() {
     let (state, transfer, host) = state_and_host();
     *host.approval_mode.lock().unwrap() = ApprovalMode::Pending;
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
@@ -494,8 +499,8 @@ async fn deferred_approval_executes_exact_frozen_delta_after_live_mutation() {
         SHA_TREE_0,
         SHA_TREE_1,
         Some(SHA_HEAD_1),
-        &["fix: frozen bytes"],
-        vec![file_entry("src/lib.rs", "100644", b"frozen-version")],
+        &["fix: approved tree"],
+        vec![file_entry("src/lib.rs", "100644", b"approved-version")],
     ));
     let pending_res = invoke_push(
         &state,
@@ -510,22 +515,18 @@ async fn deferred_approval_executes_exact_frozen_delta_after_live_mutation() {
     assert_eq!(body["status"], "pending_approval");
     assert_eq!(body["op_id"], "op_push_1");
     assert!(host.github_calls.lock().unwrap().is_empty());
-    assert!(transfer.mark_calls.lock().unwrap().is_empty());
 
     let submitted = host.approval_payloads.lock().unwrap()[0].clone();
     assert_eq!(submitted["kind"], PUSH_OP_KIND);
     assert_eq!(submitted["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
-    assert_eq!(submitted["card"]["details"]["paths"], json!(["src/lib.rs"]));
 
     transfer.queue_export(make_export(
         SHA_TREE_0,
         SHA_TREE_2,
         Some(SHA_HEAD_2),
-        &["evil mutation"],
+        &["mutated"],
         vec![file_entry("src/lib.rs", "100644", b"mutated-live-bytes")],
     ));
-    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-
     let exec_req = ExecuteApprovedReq {
         op_id: "op_push_1".to_owned(),
         kind: PUSH_OP_KIND.to_owned(),
@@ -534,24 +535,25 @@ async fn deferred_approval_executes_exact_frozen_delta_after_live_mutation() {
         args: submitted["args"].clone(),
         requested_by: crate::manifest::ID.to_owned(),
     };
-    let approved_out = crate::push::execute_approved(&state, &host, exec_req.clone())
-        .await
-        .unwrap();
-    assert_eq!(approved_out["status"], "pushed");
-    assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
-    let committed = host.github_calls.lock().unwrap()[0].clone();
-    assert_eq!(committed["files"][0]["content"], STANDARD.encode(b"frozen-version"));
-    assert_eq!(committed["expected_tree_sha"], SHA_TREE_1);
-    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
-
-    let replay_err = crate::push::execute_approved(&state, &host, exec_req)
+    let stale_err = crate::push::execute_approved(&state, &host, exec_req)
         .await
         .unwrap_err();
-    assert_eq!(replay_err.code, "not_found");
+    assert_eq!(stale_err.code, "stale_changes");
+    assert!(host.github_calls.lock().unwrap().is_empty());
+    assert!(transfer.mark_calls.lock().unwrap().is_empty());
+    let slot_count = host
+        .inner
+        .kv
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|(ns, _)| ns == NS_PUSH_SLOT)
+        .count();
+    assert_eq!(slot_count, 0);
 }
 
 #[tokio::test]
-async fn denied_or_missing_ops_gate_never_commits_and_cleans_pending() {
+async fn denied_or_missing_ops_gate_never_commits_and_cleans_slot() {
     for mode in [ApprovalMode::Denied, ApprovalMode::Missing] {
         let (state, transfer, host) = state_and_host();
         *host.approval_mode.lock().unwrap() = mode;
@@ -575,15 +577,15 @@ async fn denied_or_missing_ops_gate_never_commits_and_cleans_pending() {
         assert!(!res.ok);
         assert!(host.github_calls.lock().unwrap().is_empty());
         assert!(transfer.mark_calls.lock().unwrap().is_empty());
-        let pending_count = host
+        let slot_count = host
             .inner
             .kv
             .lock()
             .unwrap()
             .keys()
-            .filter(|(ns, _)| ns == NS_PUSH_PENDING)
+            .filter(|(ns, _)| ns == NS_PUSH_SLOT)
             .count();
-        assert_eq!(pending_count, 0);
+        assert_eq!(slot_count, 0);
     }
 }
 
@@ -646,13 +648,15 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            None,
+            &[],
+            vec![file_entry("a.txt", "100644", b"x")],
+        ));
+    }
     host.queue_commit_err("tree_mismatch", "tree did not match");
     let mismatch = invoke_push(
         &state,
@@ -665,13 +669,15 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
     assert!(!mismatch.ok && mismatch.summary.contains("tree_mismatch"));
     assert!(transfer.mark_calls.lock().unwrap().is_empty());
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            None,
+            &[],
+            vec![file_entry("a.txt", "100644", b"x")],
+        ));
+    }
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_2, SHA_PARENT_1);
     let bad_receipt = invoke_push(
         &state,
@@ -1129,13 +1135,15 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
     assert!(!spoofed.ok);
     assert!(stubs.github_calls.lock().unwrap().is_empty());
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["feat: via service.tools"],
-        vec![file_entry("hello.txt", "100644", b"world")],
-    ));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: via service.tools"],
+            vec![file_entry("hello.txt", "100644", b"world")],
+        ));
+    }
     let ok_res: InvokeToolRes = kernel
         .call_service(
             services::TOOLS,

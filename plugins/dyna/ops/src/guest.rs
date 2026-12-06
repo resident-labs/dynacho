@@ -6,8 +6,8 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::schedule_tick;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_CLOSED, TOPIC_TICK,
-    TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -68,6 +68,7 @@ impl NachoPlugin for DynaOpsPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
+        let _ = ctx.intercept(TOPIC_APPROVAL_STATUS, 0)?;
         let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
@@ -123,6 +124,11 @@ impl NachoPlugin for DynaOpsPlugin {
         let output = match topic {
             TOPIC_APPROVAL_CHECK => {
                 let output = block_on(api::on_approval_check(&host, &Gate, request_json(&data)?))
+                    .map_err(plugin_error)?;
+                Payload::json(&output)?
+            }
+            TOPIC_APPROVAL_STATUS => {
+                let output = block_on(api::on_approval_status(&host, request_json(&data)?))
                     .map_err(plugin_error)?;
                 Payload::json(&output)?
             }

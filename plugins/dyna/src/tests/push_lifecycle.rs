@@ -1,7 +1,6 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_ops::{DynaOpsNativePlugin, OpListRes};
-use dyna_session_contracts::ComputeReady;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{Kernel, Payload, PluginInstance};
 use nacho_tools_core::ToolsCoreNativePlugin;
@@ -13,46 +12,40 @@ use super::push::{
 };
 use super::*;
 use crate::attachments::ComputeExportTransfer;
-use crate::hydrate::{
-    CheckoutBinding, CheckoutBindingState, ComputeHydrateTransfer, NS_PUSH_BINDING,
-    on_compute_ready, push_binding_key,
-};
-use crate::push::{
-    DEFAULT_PENDING_TTL_MS, NS_PUSH_INFLIGHT, NS_PUSH_PENDING, sweep_expired_pending,
-};
-use crate::push_store::NS_PUSH_PENDING_META;
+use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
+use crate::push::{NS_PUSH_INFLIGHT, PushSlot, push_slot_key, release_slot_if_owner};
+use crate::push_store::NS_PUSH_SLOT;
 
 pub(super) fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
     kv.lock().unwrap().keys().filter(|(n, _)| n == ns).count()
 }
 
 #[tokio::test]
-async fn lost_receipt_reconciles_by_adopting_landed_commit_via_read_branch() {
+async fn push_tool_fails_closed_while_inflight_and_startup_reconciles_without_commit() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["feat: ambiguous"],
-        vec![file_entry("a.txt", "100644", b"data")],
-    ));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: ambiguous"],
+            vec![file_entry("a.txt", "100644", b"data")],
+        ));
+    }
     host.queue_commit_err("http_timeout", "connection reset after PATCH");
 
-    let first = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
+    let first = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!first.ok && first.summary.contains("published_unreconciled"));
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 0);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_SLOT), 0);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert!(transfer.mark_calls.lock().unwrap().is_empty());
+
+    let blocked = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!blocked.ok && blocked.summary.contains("published_unreconciled"));
+    assert!(host.read_branch_calls.lock().unwrap().is_empty());
+    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
 
     host.queue_read_branch_ok(json!({
         "exists": true,
@@ -61,27 +54,12 @@ async fn lost_receipt_reconciles_by_adopting_landed_commit_via_read_branch() {
         "tree_sha": SHA_TREE_1,
         "parents": [SHA_PARENT_1],
     }));
-    let retry = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(retry.ok, "{} {}", retry.summary, retry.output);
-    let body: Value = serde_json::from_str(&retry.output).unwrap();
-    assert_eq!(body["status"], "reconciled_prior_push");
-    assert!(body["note"].as_str().unwrap().contains("earlier in-flight push"));
-    assert_eq!(body["commit_sha"], SHA_PARENT_2);
-    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
-    assert_eq!(host.read_branch_calls.lock().unwrap().len(), 1);
-    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
+    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
     let key = push_binding_key(&sid, "acme/demo");
-    let binding: CheckoutBinding =
-        crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
+    let binding: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
     assert_eq!(
         binding.state,
         CheckoutBindingState::Ready {
@@ -93,61 +71,72 @@ async fn lost_receipt_reconciles_by_adopting_landed_commit_via_read_branch() {
 }
 
 #[tokio::test]
-async fn lost_receipt_clears_inflight_when_unlanded_and_fails_closed_when_unreadable() {
+async fn verified_receipt_survives_binding_save_failure_and_settles_on_host_startup() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["feat: retry"],
-        vec![file_entry("a.txt", "100644", b"data")],
-    ));
-    host.queue_commit_err("http_timeout", "connection reset");
-    let first = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-    assert!(!first.ok && first.summary.contains("published_unreconciled"));
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: receipt"],
+            vec![file_entry("a.txt", "100644", b"ok")],
+        ));
+    }
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_BINDING.to_owned());
 
-    host.queue_read_branch_err("rate_limited", "github 429");
-    let unreadable = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-    assert!(!unreadable.ok && unreadable.summary.contains("published_unreconciled"));
+    let failed = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!failed.ok && failed.summary.contains("published_unreconciled"));
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
 
-    host.queue_read_branch_ok(json!({
-        "exists": true,
-        "branch": "main",
-        "commit_sha": SHA_PARENT_1,
-        "tree_sha": SHA_TREE_0,
-        "parents": [],
-    }));
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["feat: retry"],
-        vec![file_entry("a.txt", "100644", b"data")],
-    ));
-    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let retried = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-    assert!(retried.ok, "{} {}", retried.summary, retried.output);
-    assert_eq!(host.github_calls.lock().unwrap().len(), 2);
-    assert_eq!(transfer.export_calls.lock().unwrap().len(), 2);
+    let restarted_state = Arc::new(
+        RoomsState::new(RoomsConfig::default())
+            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)),
+    );
+    crate::wake::reconcile_startup(&restarted_state, &host).await.unwrap();
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
+    assert!(host.read_branch_calls.lock().unwrap().is_empty());
+    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn hydrating_binding_fails_closed_and_absent_restore_preserves_inflight() {
-    let transfer = Arc::new(FakePushTransfer::default());
-    let state = Arc::new(
-        RoomsState::new(RoomsConfig::default())
-            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
-            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
-    );
-    let host = super::push::PushTestHost::new(Arc::clone(&state));
+async fn github_unconfigured_and_inflight_persist_failure_clean_up_without_blocking_retry() {
+    let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
+    for _ in 0..2 {
+        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
+    }
+    *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_INFLIGHT.to_owned());
+    let persist_err = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!persist_err.ok && persist_err.summary.contains("put_failed"));
+    assert!(host.github_calls.lock().unwrap().is_empty());
+
+    for _ in 0..2 {
+        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
+    }
+    host.queue_commit_err("github_unconfigured", "token missing");
+    let unconf = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!unconf.ok && unconf.summary.contains("github_unconfigured"));
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
+    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_SLOT), 0);
+
+    for _ in 0..2 {
+        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &[], vec![file_entry("a.txt", "100644", b"x")]));
+    }
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let ok = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(ok.ok, "{} {}", ok.summary, ok.output);
+}
+
+#[tokio::test]
+async fn hydrating_binding_fails_closed_with_checkout_not_ready() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
     let key = push_binding_key(&sid, "acme/demo");
     let hydrating = CheckoutBinding {
         session_id: sid.clone(),
@@ -164,191 +153,6 @@ async fn hydrating_binding_fails_closed_and_absent_restore_preserves_inflight() 
     let not_ready = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!not_ready.ok && not_ready.summary.contains("checkout_not_ready"));
     assert!(transfer.export_calls.lock().unwrap().is_empty());
-
-    let ready_binding = CheckoutBinding {
-        state: CheckoutBindingState::Ready {
-            github_parent_sha: SHA_PARENT_1.to_owned(),
-            expected_base_tree_sha: SHA_TREE_0.to_owned(),
-            last_head_sha: None,
-        },
-        ..hydrating
-    };
-    crate::store::put_kv(&host, NS_PUSH_BINDING, &key, &ready_binding).await.unwrap();
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
-    host.queue_commit_err("http_timeout", "lost");
-    let _ = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
-
-    let err = on_compute_ready(
-        &state,
-        &host,
-        &ComputeReady {
-            session_id: sid.clone(),
-            provider_id: "cf-container".to_owned(),
-            service: "service.compute.cf".to_owned(),
-            generation: "gen-2".to_owned(),
-            workspace_id: "ws-cold".to_owned(),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, "published_unreconciled");
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
-    let kept: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
-    assert_eq!(kept.workspace_id, "ws-1");
-}
-
-#[tokio::test]
-async fn verified_receipt_survives_binding_save_failure_and_reconciles_on_retry() {
-    let (state, transfer, host) = state_and_host();
-    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["feat: receipt"],
-        vec![file_entry("a.txt", "100644", b"ok")],
-    ));
-    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_BINDING.to_owned());
-
-    let failed = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(!failed.ok && failed.summary.contains("published_unreconciled"));
-    assert!(failed.output.contains(SHA_PARENT_2));
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 0);
-    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert!(transfer.mark_calls.lock().unwrap().is_empty());
-
-    let restarted_state = Arc::new(
-        RoomsState::new(RoomsConfig::default())
-            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)),
-    );
-    let retry = invoke_push(
-        &restarted_state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(retry.ok, "{} {}", retry.summary, retry.output);
-    let body: Value = serde_json::from_str(&retry.output).unwrap();
-    assert_eq!(body["status"], "reconciled_prior_push");
-    assert!(body["note"].as_str().unwrap().contains("earlier in-flight push"));
-    assert_eq!(body["commit_sha"], SHA_PARENT_2);
-    assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert_eq!(transfer.export_calls.lock().unwrap().len(), 1);
-    assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
-}
-
-#[tokio::test]
-async fn github_unconfigured_and_inflight_persist_failure_clean_up_without_blocking_retry() {
-    let (state, transfer, host) = state_and_host();
-    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
-    *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_INFLIGHT.to_owned());
-    let persist_err = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(!persist_err.ok && persist_err.summary.contains("put_failed"));
-    assert!(host.github_calls.lock().unwrap().is_empty());
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
-    host.queue_commit_err("github_unconfigured", "token missing");
-    let unconf = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(!unconf.ok && unconf.summary.contains("github_unconfigured"));
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 0);
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
-    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let ok = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(ok.ok, "{} {}", ok.summary, ok.output);
-}
-
-#[tokio::test]
-async fn spoofed_same_tree_sha_with_different_bytes_produces_distinct_pending_ids() {
-    let (state, transfer, host) = state_and_host();
-    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-    host.inner.set_now_ms(1_000);
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"payload-one")],
-    ));
-    host.queue_commit_err("tree_mismatch", "stop");
-    let _ = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"payload-two")],
-    ));
-    host.queue_commit_err("tree_mismatch", "stop");
-    let _ = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-
-    let payloads = host.approval_payloads.lock().unwrap();
-    let id1 = payloads[0]["args"]["pending_id"].as_str().unwrap();
-    let id2 = payloads[1]["args"]["pending_id"].as_str().unwrap();
-    assert_ne!(id1, id2);
 }
 
 struct ChildOpsHarness {
@@ -427,7 +231,11 @@ async fn setup_child_session(kernel: &Kernel) -> (String, String) {
     (created.room.id, child.session.id)
 }
 
-async fn invoke_kernel_push_with(h: &ChildOpsHarness, repo: &str, message: Option<&str>) -> InvokeToolRes {
+async fn invoke_kernel_push_with(
+    h: &ChildOpsHarness,
+    repo: &str,
+    message: Option<&str>,
+) -> InvokeToolRes {
     let mut args = json!({
         "repo": repo,
         "branch": "worker",
@@ -463,13 +271,13 @@ async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
 #[tokio::test]
 async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distinct_concurrent() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..3 {
+    for _ in 0..4 {
         h.transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,
             Some(SHA_HEAD_1),
             &["feat: child"],
-            vec![file_entry("src/app.rs", "100644", b"frozen-child-bytes")],
+            vec![file_entry("src/app.rs", "100644", b"approved-child-bytes")],
         ));
     }
     let first = invoke_kernel_push(&h).await;
@@ -481,8 +289,7 @@ async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distin
     let op_id = first["op_id"].as_str().unwrap().to_owned();
 
     let distinct = invoke_kernel_push_with(&h, "acme/demo", Some("different message")).await;
-    assert!(!distinct.ok);
-    assert!(distinct.summary.contains("push_pending"));
+    assert!(!distinct.ok && distinct.summary.contains("push_pending"));
     assert!(distinct.output.contains(&op_id));
 
     let listed: OpListRes = h
@@ -497,15 +304,8 @@ async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distin
         .parse_json()
         .unwrap();
     assert_eq!(listed.operations.len(), 1);
-    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING), 1);
+    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 1);
 
-    h.transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_2,
-        Some(SHA_HEAD_2),
-        &["mutated"],
-        vec![file_entry("src/app.rs", "100644", b"mutated-child-bytes")],
-    ));
     h.kernel
         .call_service(
             dyna_ops::SERVICE,
@@ -514,22 +314,17 @@ async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distin
         )
         .await
         .unwrap();
-
-    assert_eq!(h.transfer.export_calls.lock().unwrap().len(), 3);
     assert_eq!(h.stubs.github_calls.lock().unwrap().len(), 1);
-    let committed = h.stubs.github_calls.lock().unwrap()[0].clone();
     assert_eq!(
-        committed["files"][0]["content"],
-        STANDARD.encode(b"frozen-child-bytes")
+        h.stubs.github_calls.lock().unwrap()[0]["files"][0]["content"],
+        STANDARD.encode(b"approved-child-bytes")
     );
-    assert_eq!(h.transfer.mark_calls.lock().unwrap().len(), 1);
-    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING), 0);
-    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING_META), 0);
+    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 0);
     assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_INFLIGHT), 0);
 }
 
 #[tokio::test]
-async fn real_ops_deny_withdraw_and_session_close_release_pending_bytes() {
+async fn real_ops_deny_withdraw_and_session_close_release_slot() {
     for action in ["deny", "withdraw", "close_session"] {
         let h = boot_child_ops_harness().await;
         h.transfer.queue_export(make_export(
@@ -541,7 +336,7 @@ async fn real_ops_deny_withdraw_and_session_close_release_pending_bytes() {
         ));
         let pending = invoke_kernel_push(&h).await;
         let op_id = pending["op_id"].as_str().unwrap().to_owned();
-        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING), 1);
+        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 1);
 
         match action {
             "deny" => {
@@ -576,70 +371,69 @@ async fn real_ops_deny_withdraw_and_session_close_release_pending_bytes() {
                     .unwrap();
             }
         }
-        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING), 0, "action={action}");
-        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_PENDING_META), 0, "action={action}");
+        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 0, "action={action}");
         assert!(h.stubs.github_calls.lock().unwrap().is_empty(), "action={action}");
     }
 }
 
-#[tokio::test]
-async fn expired_pending_push_is_swept_without_op_decided_event() {
-    let (state, transfer, host) = state_and_host();
-    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-    host.inner.set_now_ms(10_000);
-    let pending_id = crate::push_store::compute_pending_id(&crate::push_store::PendingPush {
-        pending_id: String::new(),
-        room_id: room_id.clone(),
-        session_id: sid.clone(),
-        provider_id: "cf-container".to_owned(),
-        service: "service.compute.cf".to_owned(),
-        workspace_id: "ws-1".to_owned(),
-        generation: "gen-1".to_owned(),
-        repo_subpath: Some("repos/demo".to_owned()),
-        repo: "acme/demo".to_owned(),
-        branch: "main".to_owned(),
-        create_branch: false,
-        message: "m".to_owned(),
-        parent_sha: SHA_PARENT_1.to_owned(),
-        expected_tree_sha: SHA_TREE_1.to_owned(),
-        base_tree_sha: SHA_TREE_0.to_owned(),
-        head_sha: None,
-        expires_at_ms: 10_000 + DEFAULT_PENDING_TTL_MS,
-        entries: vec![file_entry("a.txt", "100644", b"old")],
-    })
-    .unwrap();
-    crate::push_store::put_pending(
-        &host,
-        &crate::push_store::PendingPush {
-            pending_id: pending_id.clone(),
-            room_id,
-            session_id: sid,
-            provider_id: "cf-container".to_owned(),
-            service: "service.compute.cf".to_owned(),
-            workspace_id: "ws-1".to_owned(),
-            generation: "gen-1".to_owned(),
-            repo_subpath: Some("repos/demo".to_owned()),
-            repo: "acme/demo".to_owned(),
-            branch: "main".to_owned(),
-            create_branch: false,
-            message: "m".to_owned(),
-            parent_sha: SHA_PARENT_1.to_owned(),
-            expected_tree_sha: SHA_TREE_1.to_owned(),
-            base_tree_sha: SHA_TREE_0.to_owned(),
-            head_sha: None,
-            expires_at_ms: 10_000 + DEFAULT_PENDING_TTL_MS,
-            entries: vec![file_entry("a.txt", "100644", b"old")],
-        },
-        Some("op_exp_1".to_owned()),
+fn load_slot(h: &ChildOpsHarness, slot_key: &str) -> PushSlot {
+    serde_json::from_value(
+        h.stubs
+            .kv
+            .lock()
+            .unwrap()
+            .get(&(NS_PUSH_SLOT.to_owned(), slot_key.to_owned()))
+            .unwrap()
+            .clone(),
     )
-    .await
-    .unwrap();
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 1);
+    .unwrap()
+}
 
-    host.inner.set_now_ms(10_000 + DEFAULT_PENDING_TTL_MS + 1);
-    sweep_expired_pending(&host).await;
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING), 0);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_PENDING_META), 0);
-    assert!(host.github_calls.lock().unwrap().is_empty());
-    let _ = transfer;
+fn save_slot(h: &ChildOpsHarness, slot_key: &str, slot: &PushSlot) {
+    h.stubs.kv.lock().unwrap().insert(
+        (NS_PUSH_SLOT.to_owned(), slot_key.to_owned()),
+        serde_json::to_value(slot).unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn real_ops_interrupted_slot_adopts_pending_clears_failed_and_checks_owner() {
+    let h = boot_child_ops_harness().await;
+    for _ in 0..2 {
+        h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: adopt"], vec![file_entry("a.txt", "100644", b"v1")]));
+    }
+    let op_id = invoke_kernel_push(&h).await["op_id"].as_str().unwrap().to_owned();
+    let slot_key = push_slot_key(&h.child_id, "acme/demo", "worker");
+    let mut slot = load_slot(&h, &slot_key);
+    let orig_reg = slot.registration_id.clone();
+    slot.op_id = None;
+    save_slot(&h, &slot_key, &slot);
+
+    let adopted = invoke_kernel_push(&h).await;
+    assert_eq!(adopted["op_id"], op_id);
+
+    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &["mutated"], vec![file_entry("a.txt", "100644", b"v2")]));
+    h.kernel
+        .call_service(
+            dyna_ops::SERVICE,
+            "op_decide",
+            Payload::json(&json!({ "id": op_id, "decision": "allow" })).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    save_slot(&h, &slot_key, &PushSlot { op_id: Some(op_id.clone()), ..slot });
+    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &["feat: after failed"], vec![file_entry("a.txt", "100644", b"v2")]));
+    let next = invoke_kernel_push(&h).await;
+    assert_ne!(next["op_id"], op_id);
+
+    let live_slot = load_slot(&h, &slot_key);
+    assert_ne!(live_slot.registration_id, orig_reg);
+    let fake = FakeHost::default();
+    fake.kv.lock().unwrap().insert(
+        (NS_PUSH_SLOT.to_owned(), slot_key.clone()),
+        serde_json::to_value(&live_slot).unwrap(),
+    );
+    release_slot_if_owner(&fake, &slot_key, &orig_reg).await;
+    assert_eq!(count_ns(&fake.kv, NS_PUSH_SLOT), 1);
 }

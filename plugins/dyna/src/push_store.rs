@@ -6,7 +6,7 @@ use dyna_room::repo::split_repo;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde_json::{Value, json};
 
 use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
 use crate::host::{Host, HostError, call_json, decode};
@@ -14,9 +14,13 @@ pub(crate) use crate::hydrate::NS_PUSH_INFLIGHT;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::store;
 
-pub(crate) const NS_PUSH_PENDING: &str = "dyna_rooms_push_pending";
-pub(crate) const NS_PUSH_PENDING_META: &str = "dyna_rooms_push_pending_meta";
-pub(crate) const DEFAULT_PENDING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const NS_PUSH_SLOT: &str = "dyna_rooms_push_slot";
+pub(crate) const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
+pub(crate) const PUSH_OP_KIND: &str = "github.push";
+pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
+pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const MAX_PUSH_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CARD_PATHS: usize = 20;
 
 pub(crate) struct ReadyBinding {
     pub binding: CheckoutBinding,
@@ -26,47 +30,40 @@ pub(crate) struct ReadyBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PendingPush {
-    pub pending_id: String,
+pub(crate) struct PushSlot {
+    pub registration_id: String,
     pub room_id: String,
     pub session_id: String,
-    pub provider_id: String,
-    pub service: String,
-    pub workspace_id: String,
-    pub generation: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo_subpath: Option<String>,
     pub repo: String,
     pub branch: String,
-    pub create_branch: bool,
-    pub message: String,
     pub parent_sha: String,
-    pub expected_tree_sha: String,
-    pub base_tree_sha: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub head_sha: Option<String>,
-    pub expires_at_ms: i64,
-    pub entries: Vec<ExportedChangeEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PendingPushMeta {
-    pub pending_id: String,
-    pub session_id: String,
-    #[serde(default)]
-    pub repo: String,
-    #[serde(default)]
-    pub branch: String,
-    pub expires_at_ms: i64,
+    pub tree_sha: String,
+    pub create_branch: bool,
+    pub commit_message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<String>,
 }
 
+impl PushSlot {
+    pub(crate) fn matches_request(&self, other: &Self) -> bool {
+        self.parent_sha == other.parent_sha
+            && self.tree_sha == other.tree_sha
+            && self.create_branch == other.create_branch
+            && self.commit_message == other.commit_message
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PendingStoreOutcome {
+pub(crate) enum SlotOpStatus {
+    Live(String),
+    Terminal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SlotReservation {
     Created,
     ReusedExisting { op_id: String },
-    ConflictExisting { existing_id: String },
+    ConflictExisting { op_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +75,9 @@ pub(crate) enum InFlightState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PushInFlight {
-    pub pending_id: String,
+    pub registration_id: String,
+    pub room_id: String,
+    pub session_id: String,
     pub provider_id: String,
     pub service: String,
     pub workspace_id: String,
@@ -99,53 +98,8 @@ pub(crate) struct PushInFlight {
     pub state: InFlightState,
 }
 
-#[derive(Serialize)]
-struct PendingHashInput<'a> {
-    room_id: &'a str,
-    session_id: &'a str,
-    workspace_id: &'a str,
-    repo_subpath: Option<&'a str>,
-    repo: String,
-    branch: &'a str,
-    create_branch: bool,
-    message: &'a str,
-    parent_sha: &'a str,
-    expected_tree_sha: &'a str,
-    base_tree_sha: &'a str,
-    head_sha: Option<&'a str>,
-    entries: &'a [ExportedChangeEntry],
-}
-
-pub(crate) fn compute_pending_id(pending: &PendingPush) -> Result<String, HostError> {
-    let input = PendingHashInput {
-        room_id: &pending.room_id,
-        session_id: &pending.session_id,
-        workspace_id: &pending.workspace_id,
-        repo_subpath: pending.repo_subpath.as_deref(),
-        repo: pending.repo.to_ascii_lowercase(),
-        branch: &pending.branch,
-        create_branch: pending.create_branch,
-        message: &pending.message,
-        parent_sha: &pending.parent_sha,
-        expected_tree_sha: &pending.expected_tree_sha,
-        base_tree_sha: &pending.base_tree_sha,
-        head_sha: pending.head_sha.as_deref(),
-        entries: &pending.entries,
-    };
-    let bytes =
-        serde_json::to_vec(&input).map_err(|err| HostError::new("encode_error", err.to_string()))?;
-    let digest = Sha256::digest(&bytes);
-    Ok(format!("push_{}", hex_encode(&digest)))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+pub(crate) fn push_slot_key(session_id: &str, repo: &str, branch: &str) -> String {
+    format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
 }
 
 pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
@@ -199,149 +153,139 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     })
 }
 
-pub(crate) async fn load_binding_for_reconcile<H: Host + ?Sized>(
+pub(crate) async fn inspect_slot_op<H: Host + ?Sized>(
     host: &H,
-    session_id: &str,
-    repo: &str,
-    branch: &str,
-) -> Result<CheckoutBinding, HostError> {
-    let key = push_binding_key(session_id, repo);
-    let Some(binding) = store::get_kv::<_, CheckoutBinding>(host, NS_PUSH_BINDING, &key).await?
-    else {
+    slot: &mut PushSlot,
+    slot_key: &str,
+) -> Result<SlotOpStatus, HostError> {
+    if let Some(op_id) = slot.op_id.clone() {
+        return inspect_known_op(host, &slot.room_id, &op_id).await;
+    }
+    let req = json!({ "action": "list", "room_id": slot.room_id, "all": true });
+    let val = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await?;
+    let Some(ops) = val.get("operations").and_then(Value::as_array) else {
         return Err(HostError::new(
-            "checkout_unbound",
-            format!("no host checkout binding for '{repo}' in this session"),
+            "ops_unavailable",
+            "approval status list was not handled by dyna.ops",
         ));
     };
-    if matches!(binding.state, CheckoutBindingState::Hydrating { .. }) {
-        return Err(HostError::new(
-            "checkout_not_ready",
-            format!("checkout for '{repo}' is still hydrating"),
-        ));
-    }
-    if binding.session_id != session_id || binding.branch != branch {
-        return Err(HostError::new(
-            "checkout_unbound",
-            format!("host checkout binding for '{repo}' did not match branch '{branch}'"),
-        ));
-    }
-    Ok(binding)
-}
-
-pub(crate) async fn ensure_pending_stored<H: Host + ?Sized>(
-    host: &H,
-    pending: &PendingPush,
-) -> Result<PendingStoreOutcome, HostError> {
-    let now = host.now_ms();
-    for meta in list_pending_meta(host).await {
-        if now >= meta.expires_at_ms
-            || meta.session_id != pending.session_id
-            || !meta.repo.eq_ignore_ascii_case(&pending.repo)
-            || meta.branch != pending.branch
-        {
-            continue;
-        }
-        let payload: Option<PendingPush> =
-            store::get_kv(host, NS_PUSH_PENDING, &meta.pending_id).await?;
-        if payload.is_none() {
-            continue;
-        }
-        if meta.pending_id == pending.pending_id
-            && let Some(op_id) = meta.op_id
-        {
-            return Ok(PendingStoreOutcome::ReusedExisting { op_id });
-        }
-        let existing_id = meta.op_id.unwrap_or(meta.pending_id);
-        return Ok(PendingStoreOutcome::ConflictExisting { existing_id });
-    }
-    put_pending(host, pending, None).await?;
-    Ok(PendingStoreOutcome::Created)
-}
-
-pub(crate) async fn put_pending<H: Host + ?Sized>(
-    host: &H,
-    pending: &PendingPush,
-    op_id: Option<String>,
-) -> Result<(), HostError> {
-    let meta = PendingPushMeta {
-        pending_id: pending.pending_id.clone(),
-        session_id: pending.session_id.clone(),
-        repo: pending.repo.to_ascii_lowercase(),
-        branch: pending.branch.clone(),
-        expires_at_ms: pending.expires_at_ms,
-        op_id,
+    let found = ops.iter().find(|op| {
+        op.get("kind").and_then(Value::as_str) == Some(PUSH_OP_KIND)
+            && op["args"].get("registration_id").and_then(Value::as_str)
+                == Some(slot.registration_id.as_str())
+    });
+    let Some(op) = found else {
+        return Ok(SlotOpStatus::Terminal);
     };
-    store::put_kv(host, NS_PUSH_PENDING_META, &pending.pending_id, &meta).await?;
-    store::put_kv(host, NS_PUSH_PENDING, &pending.pending_id, pending).await
+    match op.get("state").and_then(Value::as_str) {
+        Some("pending" | "approved" | "running") => {
+            let Some(op_id) = op.get("id").and_then(Value::as_str).map(str::to_owned) else {
+                return Err(HostError::new("ops_unavailable", "op_list entry missing id"));
+            };
+            slot.op_id = Some(op_id.clone());
+            store::put_kv(host, NS_PUSH_SLOT, slot_key, slot).await?;
+            Ok(SlotOpStatus::Live(op_id))
+        }
+        Some("done" | "failed" | "denied" | "withdrawn" | "expired") => Ok(SlotOpStatus::Terminal),
+        _ => Err(HostError::new(
+            "ops_unavailable",
+            "op_list returned an unknown operation state",
+        )),
+    }
 }
 
-pub(crate) async fn update_pending_meta<H: Host + ?Sized>(
+async fn inspect_known_op<H: Host + ?Sized>(
     host: &H,
-    pending: &PendingPush,
-    op_id: Option<String>,
-    expires_at_ms: i64,
+    room_id: &str,
+    op_id: &str,
+) -> Result<SlotOpStatus, HostError> {
+    let req = json!({ "action": "get", "id": op_id, "room_id": room_id });
+    let val = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await?;
+    match val.get("found").and_then(Value::as_bool) {
+        Some(false) => Ok(SlotOpStatus::Terminal),
+        Some(true) => match val["operation"].get("state").and_then(Value::as_str) {
+            Some("pending" | "approved" | "running") => Ok(SlotOpStatus::Live(op_id.to_owned())),
+            Some("done" | "failed" | "denied" | "withdrawn" | "expired") => {
+                Ok(SlotOpStatus::Terminal)
+            }
+            _ => Err(HostError::new(
+                "ops_unavailable",
+                "approval status get returned an unknown operation state",
+            )),
+        },
+        None => Err(HostError::new(
+            "ops_unavailable",
+            "approval status get was not handled by dyna.ops",
+        )),
+    }
+}
+
+pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
+    host: &H,
+    candidate: &PushSlot,
+) -> Result<SlotReservation, HostError> {
+    let key = push_slot_key(&candidate.session_id, &candidate.repo, &candidate.branch);
+    if let Some(mut existing) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? {
+        match inspect_slot_op(host, &mut existing, &key).await? {
+            SlotOpStatus::Live(op_id) => {
+                if existing.matches_request(candidate) {
+                    return Ok(SlotReservation::ReusedExisting { op_id });
+                }
+                return Ok(SlotReservation::ConflictExisting { op_id });
+            }
+            SlotOpStatus::Terminal => {
+                store::del_kv(host, NS_PUSH_SLOT, &key).await?;
+            }
+        }
+    }
+    store::put_kv(host, NS_PUSH_SLOT, &key, candidate).await?;
+    Ok(SlotReservation::Created)
+}
+
+pub(crate) async fn stamp_slot_op_under_gate<H: Host + ?Sized>(
+    host: &H,
+    slot: &PushSlot,
+    op_id: &str,
 ) {
-    let meta = PendingPushMeta {
-        pending_id: pending.pending_id.clone(),
-        session_id: pending.session_id.clone(),
-        repo: pending.repo.to_ascii_lowercase(),
-        branch: pending.branch.clone(),
-        expires_at_ms,
-        op_id,
-    };
-    let _ = store::put_kv(host, NS_PUSH_PENDING_META, &pending.pending_id, &meta).await;
-}
-
-pub(crate) async fn delete_pending<H: Host + ?Sized>(host: &H, pending_id: &str) {
-    if store::del_kv(host, NS_PUSH_PENDING, pending_id).await.is_ok() {
-        let _ = store::del_kv(host, NS_PUSH_PENDING_META, pending_id).await;
-    }
-}
-
-pub(crate) async fn sweep_expired_pending<H: Host + ?Sized>(host: &H) {
-    let now = host.now_ms();
-    for meta in list_pending_meta(host).await {
-        if now >= meta.expires_at_ms {
-            delete_pending(host, &meta.pending_id).await;
-        }
-    }
-}
-
-pub(crate) async fn cleanup_session_pending<H: Host + ?Sized>(
-    host: &H,
-    session_ids: &[String],
-) {
-    if session_ids.is_empty() {
+    let key = push_slot_key(&slot.session_id, &slot.repo, &slot.branch);
+    let Ok(Some(mut current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await else {
         return;
-    }
-    for meta in list_pending_meta(host).await {
-        if session_ids.iter().any(|sid| sid == &meta.session_id) {
-            delete_pending(host, &meta.pending_id).await;
-        }
-    }
-}
-
-pub(crate) async fn cleanup_op_pending<H: Host + ?Sized>(host: &H, op_id: &str) {
-    for meta in list_pending_meta(host).await {
-        if meta.op_id.as_deref() == Some(op_id) {
-            delete_pending(host, &meta.pending_id).await;
-        }
+    };
+    if current.registration_id == slot.registration_id {
+        current.op_id = Some(op_id.to_owned());
+        let _ = store::put_kv(host, NS_PUSH_SLOT, &key, &current).await;
     }
 }
 
-async fn list_pending_meta<H: Host + ?Sized>(host: &H) -> Vec<PendingPushMeta> {
+pub(crate) async fn release_slot_if_owner<H: Host + ?Sized>(
+    host: &H,
+    key: &str,
+    registration_id: &str,
+) {
+    let Ok(Some(current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, key).await else {
+        return;
+    };
+    if current.registration_id == registration_id {
+        let _ = store::del_kv(host, NS_PUSH_SLOT, key).await;
+    }
+}
+
+pub(crate) async fn list_slots<H: Host + ?Sized>(
+    host: &H,
+    prefix: &str,
+) -> Result<Vec<(String, PushSlot)>, HostError> {
     let req = KvListReq {
-        namespace: NS_PUSH_PENDING_META.to_owned(),
-        prefix: String::new(),
+        namespace: NS_PUSH_SLOT.to_owned(),
+        prefix: prefix.to_owned(),
     };
-    let Ok(res) = call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await
-    else {
-        return Vec::new();
-    };
-    res.entries
-        .into_iter()
-        .filter_map(|entry| decode::<PendingPushMeta>(entry.value).ok())
-        .collect()
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut out = Vec::new();
+    for entry in res.entries {
+        if let Ok(slot) = decode::<PushSlot>(entry.value) {
+            out.push((entry.key, slot));
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn validate_repo(repo: &str) -> Result<(), HostError> {
@@ -373,11 +317,6 @@ pub(crate) fn is_hex_sha(sha: &str) -> bool {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
-
-pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
-pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
-pub(crate) const MAX_PUSH_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CARD_PATHS: usize = 20;
 
 pub(crate) fn validate_hex_sha(sha: &str, field: &str) -> Result<(), HostError> {
     if !is_hex_sha(sha) {

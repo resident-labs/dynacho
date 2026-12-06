@@ -10,7 +10,7 @@ use nacho_contracts::github::GithubStatusRes;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json};
@@ -299,13 +299,16 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
         match call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await {
             Ok(list) => {
                 for entry in list.entries {
-                    match store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key).await {
-                        Ok(None) => {
+                    let gate_key = format!("hydrate:{}", entry.key);
+                    let _guard = state.gate(&gate_key).hold_owned().await;
+                    match crate::push::reconcile_inflight_under_gate(state, host, &entry.key).await
+                    {
+                        Ok(crate::push::IntentSettlement::None) => {
                             if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
                                 sid_failed = true;
                             }
                         }
-                        Ok(Some(_)) => {}
+                        Ok(crate::push::IntentSettlement::Settled) => {}
                         Err(_) => {
                             sid_failed = true;
                         }
@@ -324,7 +327,7 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
     failed
 }
 
-async fn write_binding_if_open<H: Host + ?Sized>(
+pub(crate) async fn write_binding_if_open<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     (room_id, session_id): (&str, &str),
@@ -336,14 +339,7 @@ async fn write_binding_if_open<H: Host + ?Sized>(
     store::put_kv(host, NS_PUSH_BINDING, key, binding).await
 }
 
-pub(crate) async fn session_is_closed<H: Host + ?Sized>(host: &H, session_id: &str) -> bool {
-    let Ok(Some(room_id)) = store::get_session_room(host, session_id).await else {
-        return false;
-    };
-    matches!(session_is_open(host, &room_id, session_id).await, Ok(false))
-}
-
-async fn session_is_open<H: Host + ?Sized>(
+pub(crate) async fn session_is_open<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
@@ -518,7 +514,8 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             .await
         }
         ComputeCheckoutProbeState::Absent => {
-            ensure_no_unresolved_push(host, &env.ready.session_id, &binding.repo).await?;
+            let key = push_binding_key(&env.ready.session_id, &binding.repo);
+            crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
             require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
             first_hydrate(env, host, &binding.repo).await
         }
@@ -537,27 +534,6 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
             format!("cannot adopt {}: {reason}", binding.repo_subpath),
         )),
     }
-}
-
-async fn ensure_no_unresolved_push<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    repo: &str,
-) -> Result<(), HostError> {
-    let key = push_binding_key(session_id, repo);
-    let inflight = store::get_kv::<_, crate::push_store::PushInFlight>(
-        host,
-        NS_PUSH_INFLIGHT,
-        &key,
-    )
-    .await?;
-    if inflight.is_some() {
-        return Err(HostError::new(
-            "published_unreconciled",
-            format!("cannot re-hydrate {repo}: an unresolved push is still in flight"),
-        ));
-    }
-    Ok(())
 }
 
 async fn retry_hydrating<H: Host + ?Sized>(

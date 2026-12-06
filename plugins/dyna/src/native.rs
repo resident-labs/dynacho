@@ -185,7 +185,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             crate::room_settings::migrate_legacy_repos(&state, &*host)
                 .await
                 .map_err(kernel_error)?;
-            crate::push::sweep_expired_pending(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
             wake::schedule_tick(&*host).await;
             Ok(())
@@ -276,7 +275,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_OP_DECIDED => {
                     if let Ok(value) = data.parse_json() {
-                        crate::push::on_op_decided(&host, value).await;
+                        crate::push::on_op_decided(&state, &host, value).await;
                     }
                 }
                 topics::UI_UPDATED => {
@@ -285,7 +284,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     }
                 }
                 _ => {
-                    crate::push::sweep_expired_pending(&host).await;
                     wake::on_tick(&state, &host).await;
                 }
             }

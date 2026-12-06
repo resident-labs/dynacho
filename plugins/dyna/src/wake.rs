@@ -488,6 +488,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     crate::session_meta::migrate_parents(host).await?;
     crate::session_meta::migrate_room_folders(host).await?;
     let _ = crate::job_wait::drain_all_completions(state, host).await;
+    let _ = crate::push::reconcile_retained_intents(state, host).await;
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {
         let Some(meta) = get_meta(host, &room_id).await? else {
@@ -815,6 +816,7 @@ pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
 
 pub(crate) async fn on_tick<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let _ = crate::job_wait::drain_all_completions(state, host).await;
+    let _ = crate::push::reconcile_retained_intents(state, host).await;
     let _ = reconcile_pending_wakes(state, host).await;
     schedule_tick(host).await;
 }
