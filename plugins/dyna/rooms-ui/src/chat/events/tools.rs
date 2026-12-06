@@ -203,7 +203,7 @@ fn tool_trailing(name: &str, result: Option<&ToolResult>) -> String {
     }
 }
 
-fn tool_icon(name: &str, result: Option<&ToolResult>) -> &'static str {
+pub(super) fn tool_icon(name: &str, result: Option<&ToolResult>) -> &'static str {
     match name {
         "read_file" => "eye",
         "write_file" | "edit_file" => "file-pen-line",

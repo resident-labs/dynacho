@@ -187,6 +187,8 @@ struct MockState {
     activity_calls: Vec<Value>,
     fail_activity: usize,
     tool_calls: Vec<(String, Value)>,
+    tool_invoke_replies: VecDeque<(i64, Result<Value, HostError>)>,
+    boxed_call_denial: Option<String>,
     timers: Vec<Value>,
     sandbox: Option<String>,
     sandbox_tier: ComputeTier,
@@ -277,6 +279,8 @@ impl MockHost {
                 activity_calls: Vec::new(),
                 fail_activity: 0,
                 tool_calls: Vec::new(),
+                tool_invoke_replies: VecDeque::new(),
+                boxed_call_denial: None,
                 timers: Vec::new(),
                 sandbox: Some("box-a".to_owned()),
                 sandbox_tier: ComputeTier::Container,
@@ -332,6 +336,18 @@ impl MockHost {
     pub(crate) fn set_boxed_tool_exclusions(&self, exclusions: &[&str]) {
         self.state.lock().unwrap().boxed_tool_exclusions =
             exclusions.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    pub(crate) fn push_tool_invoke_reply(&self, advance_ms: i64, reply: Result<Value, HostError>) {
+        self.state
+            .lock()
+            .unwrap()
+            .tool_invoke_replies
+            .push_back((advance_ms, reply));
+    }
+
+    pub(crate) fn set_boxed_call_denial(&self, denial: Option<&str>) {
+        self.state.lock().unwrap().boxed_call_denial = denial.map(str::to_owned);
     }
 
     pub(crate) fn legacy_spy(&self) -> (usize, usize, usize) {
@@ -940,11 +956,16 @@ impl MockHost {
             }
             (services::TOOLS, "invoke") => {
                 s.tool_calls.push((method.to_owned(), input));
-                Ok(json!({
-                    "ok": true,
-                    "summary": "mock tool ok",
-                    "output": "mock-tool-output"
-                }))
+                if let Some((advance_ms, reply)) = s.tool_invoke_replies.pop_front() {
+                    s.now_ms += advance_ms;
+                    reply
+                } else {
+                    Ok(json!({
+                        "ok": true,
+                        "summary": "mock tool ok",
+                        "output": "mock-tool-output"
+                    }))
+                }
             }
             (services::TOOLS, _) => {
                 s.tool_calls.push((method.to_owned(), input));
@@ -1075,6 +1096,17 @@ impl Host for MockHost {
             s.compute_ready_events.push(payload.clone());
             if let Some(err) = s.compute_ready_error.clone() {
                 Err(err)
+            } else {
+                Ok(payload)
+            }
+        } else if topic == dyna_session_contracts::TOPIC_BOXED_TOOL_CALL {
+            let denial = self.state.lock().unwrap().boxed_call_denial.clone();
+            if let Some(reason) = denial {
+                let mut reply = payload;
+                if let Some(obj) = reply.as_object_mut() {
+                    obj.insert("denial".to_owned(), json!(reason));
+                }
+                Ok(reply)
             } else {
                 Ok(payload)
             }

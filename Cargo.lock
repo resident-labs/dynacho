@@ -1346,6 +1346,7 @@ version = "0.1.0"
 dependencies = [
  "dyna-room",
  "dyna-rooms",
+ "dyna-session-contracts",
  "dyna-ui",
  "nacho-contracts",
  "nacho-host-local",

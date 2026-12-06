@@ -2,6 +2,7 @@ mod activity;
 mod context;
 mod incoming;
 mod post;
+mod subcall;
 mod tools;
 mod work;
 
@@ -148,6 +149,16 @@ impl<'a> TranscriptBuilder<'a> {
             }
             "activity" => {
                 if let Some((title, node)) = activity::row(event) {
+                    self.pending_work.push(WorkEntry::Event(Box::new(WorkEvent {
+                        seq: event.seq,
+                        part: None,
+                        title,
+                        node,
+                    })));
+                }
+            }
+            dyna_session_contracts::EVENT_BOXED_SUBCALL => {
+                if let Some((title, node)) = subcall::row(event) {
                     self.pending_work.push(WorkEntry::Event(Box::new(WorkEvent {
                         seq: event.seq,
                         part: None,

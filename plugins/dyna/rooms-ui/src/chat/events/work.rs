@@ -147,7 +147,7 @@ fn tool_run_title(tool_calls: usize, elapsed_ms: Option<u64>) -> String {
     }
 }
 
-fn format_elapsed(ms: u64) -> String {
+pub(super) fn format_elapsed(ms: u64) -> String {
     if ms < 1_000 {
         return format!("{ms}ms");
     }

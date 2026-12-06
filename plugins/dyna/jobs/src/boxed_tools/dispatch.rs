@@ -1,12 +1,19 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use dyna_session_contracts::{
-    BoxedRequestStatus, BoxedToolCall, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
+    BoxedRequestStatus, BoxedSubcallOutcome, BoxedSubcallRecord, BoxedToolCall,
+    EVENT_BOXED_SUBCALL, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
 };
 use nacho_contracts::services;
+use nacho_contracts::session::AppendEventReq;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+
+const MAX_SUBCALL_SUMMARY_CHARS: usize = 240;
+static NEXT_SUBCALL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct DispatchScope<'a> {
     pub(crate) session_id: &'a str,
@@ -24,16 +31,7 @@ pub(crate) async fn dispatch_tool_request(
         "tools/list" => {
             list_boxed_tools(host, scope.session_id, scope.run_id, scope.exclusions).await
         }
-        "tools/call" => {
-            call_boxed_tool(
-                host,
-                scope.session_id,
-                scope.run_id,
-                scope.exclusions,
-                params,
-            )
-            .await
-        }
+        "tools/call" => call_boxed_tool(host, scope, params).await,
         "requests/status" => request_status(host, scope.session_id, params).await,
         _ => Err(HostError::new(
             "method_not_found",
@@ -70,11 +68,24 @@ async fn list_boxed_tools(
     Ok(json!({ "tools": tools }))
 }
 
+struct SubcallStart<'a> {
+    session_id: &'a str,
+    run_id: &'a str,
+    subcall_id: String,
+    tool: &'a str,
+    started_at_ms: i64,
+}
+
+struct SubcallOutcomeData {
+    outcome: BoxedSubcallOutcome,
+    summary: String,
+    error_code: Option<String>,
+    file_path: Option<String>,
+}
+
 async fn call_boxed_tool(
     host: &dyn Host,
-    session_id: &str,
-    run_id: &str,
-    exclusions: &[String],
+    scope: &DispatchScope<'_>,
     params: Value,
 ) -> Result<Value, HostError> {
     let name = params
@@ -86,25 +97,131 @@ async fn call_boxed_tool(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    if tool_is_excluded(&name, exclusions) {
-        return Err(HostError::new(
+    let started_at_ms = host.now_ms();
+    let start = SubcallStart {
+        session_id: scope.session_id,
+        run_id: scope.run_id,
+        subcall_id: next_subcall_id(started_at_ms),
+        tool: &name,
+        started_at_ms,
+    };
+    if tool_is_excluded(&name, scope.exclusions) {
+        let err = HostError::new(
             "tool_excluded",
             format!("tool '{name}' is excluded for this session"),
-        ));
+        );
+        append_subcall(host, start, error_data(BoxedSubcallOutcome::Denied, &err)).await;
+        return Err(err);
     }
     let arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    authorize_call(host, session_id, &name, &arguments).await?;
+    if let Err(err) = authorize_call(host, scope.session_id, &name, &arguments).await {
+        append_subcall(host, start, error_data(BoxedSubcallOutcome::Denied, &err)).await;
+        return Err(err);
+    }
+    invoke_and_record(host, scope, start, arguments).await
+}
+
+async fn invoke_and_record(
+    host: &dyn Host,
+    scope: &DispatchScope<'_>,
+    start: SubcallStart<'_>,
+    arguments: Value,
+) -> Result<Value, HostError> {
     let invoke_req = InvokeToolReq {
-        session_id: session_id.to_owned(),
-        tool_name: name,
+        session_id: scope.session_id.to_owned(),
+        tool_name: start.tool.to_owned(),
         arguments,
-        parent_call_id: Some(run_id.to_owned()),
+        parent_call_id: Some(scope.run_id.to_owned()),
     };
-    let res: InvokeToolRes = call_json(host, services::TOOLS, "invoke", &invoke_req).await?;
-    encode(&res)
+    match call_json::<_, InvokeToolRes>(host, services::TOOLS, "invoke", &invoke_req).await {
+        Ok(res) => {
+            let outcome = if res.ok {
+                BoxedSubcallOutcome::Ok
+            } else {
+                BoxedSubcallOutcome::Failed
+            };
+            append_subcall(
+                host,
+                start,
+                SubcallOutcomeData {
+                    outcome,
+                    summary: res.summary.clone(),
+                    error_code: None,
+                    file_path: res.file_path.clone(),
+                },
+            )
+            .await;
+            encode(&res)
+        }
+        Err(err) => {
+            append_subcall(host, start, error_data(BoxedSubcallOutcome::Failed, &err)).await;
+            Err(err)
+        }
+    }
+}
+
+fn next_subcall_id(started_at_ms: i64) -> String {
+    let seq = NEXT_SUBCALL_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("sub_{started_at_ms:x}_{seq:x}")
+}
+
+fn error_data(outcome: BoxedSubcallOutcome, err: &HostError) -> SubcallOutcomeData {
+    SubcallOutcomeData {
+        outcome,
+        summary: err.message.clone(),
+        error_code: Some(err.code.clone()),
+        file_path: None,
+    }
+}
+
+async fn append_subcall(host: &dyn Host, start: SubcallStart<'_>, data: SubcallOutcomeData) {
+    let finished_at_ms = host.now_ms();
+    let duration_ms =
+        u64::try_from(finished_at_ms.saturating_sub(start.started_at_ms).max(0)).unwrap_or(0);
+    let record = BoxedSubcallRecord {
+        run_id: start.run_id.to_owned(),
+        subcall_id: start.subcall_id,
+        tool: start.tool.to_owned(),
+        outcome: data.outcome,
+        summary: sanitize_summary(&data.summary),
+        started_at_ms: start.started_at_ms,
+        finished_at_ms,
+        duration_ms,
+        error_code: data.error_code,
+        file_path: data
+            .file_path
+            .as_deref()
+            .map(sanitize_summary)
+            .filter(|path| !path.is_empty()),
+    };
+    let Ok(payload) = encode(&record) else {
+        return;
+    };
+    let req = AppendEventReq {
+        session_id: start.session_id.to_owned(),
+        kind: EVENT_BOXED_SUBCALL.to_owned(),
+        payload,
+    };
+    let _ = call_void(host, services::SESSION, "append_event", &req).await;
+}
+
+fn sanitize_summary(raw: &str) -> String {
+    let mut out = String::new();
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.chars().count() <= MAX_SUBCALL_SUMMARY_CHARS {
+        return out;
+    }
+    let mut truncated: String = out.chars().take(MAX_SUBCALL_SUMMARY_CHARS - 1).collect();
+    truncated.push('…');
+    truncated
 }
 
 async fn authorize_call(
