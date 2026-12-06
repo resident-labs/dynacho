@@ -61,7 +61,7 @@ fn empty_row() -> UiNode {
         vec![
             nodes::bold("No machines enrolled", TextSize::Sm, UiTone::Default),
             nodes::text(
-                "Enroll an SSH target below to track its availability and run on-demand probes.",
+                "Enroll an SSH target below to track its availability and run on-demand probes",
                 TextSize::Xs,
                 UiTone::Muted,
             ),
@@ -114,12 +114,23 @@ fn machine_row(view: &MachineView, state: &UiState) -> UiNode {
     );
     let controls = machine_controls(view, state);
     let muted = rec.state == MachineState::Disabled;
+    let left = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(12),
+            ..NodeStyle::default()
+        },
+        vec![icon_tile("server", muted), info],
+    );
     nodes::boxed(
-        row_style(),
-        vec![
-            nodes::row(12, vec![icon_tile("server", muted), info]),
-            controls,
-        ],
+        NodeStyle {
+            axis: Axis::Vertical,
+            padding_x: Some(16),
+            padding_y: Some(13),
+            ..NodeStyle::default()
+        },
+        vec![nodes::row(12, vec![left, UiNode::Spacer, controls])],
     )
 }
 
@@ -277,15 +288,39 @@ fn probe_summary(probe: Option<&MachineProbe>) -> (String, UiTone) {
     if let Some(cpus) = probe.cpu_count {
         parts.push(format!("{cpus} CPU"));
     }
-    match (probe.memory_mb_free, probe.memory_mb_total) {
-        (Some(free), Some(total)) => parts.push(format!("{free}/{total} MB free")),
-        (None, Some(total)) => parts.push(format!("{total} MB RAM")),
-        _ => {}
+    if let Some(total) = probe.memory_mb_total {
+        parts.push(format_memory(probe.memory_mb_free, total));
     }
     if parts.is_empty() {
         ("Reachable".to_owned(), UiTone::Muted)
     } else {
         (parts.join(" · "), UiTone::Muted)
+    }
+}
+
+fn format_memory(free: Option<u64>, total: u64) -> String {
+    if total >= 1024 {
+        let total_gb = format_gb_value(total);
+        match free {
+            Some(free_mb) => format!("{}/{total_gb} GB free", format_gb_value(free_mb)),
+            None => format!("{total_gb} GB RAM"),
+        }
+    } else {
+        match free {
+            Some(free_mb) => format!("{free_mb}/{total} MB free"),
+            None => format!("{total} MB RAM"),
+        }
+    }
+}
+
+fn format_gb_value(mb: u64) -> String {
+    let tenths = (mb.saturating_mul(10).saturating_add(512)) / 1024;
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    if frac == 0 {
+        format!("{whole}")
+    } else {
+        format!("{whole}.{frac}")
     }
 }
 

@@ -436,7 +436,7 @@ async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
 
     assert!(send_ui_action(&kernel, ACTION_PROBE, json!({ "enrollment_id": id })).await.ok);
     let after_probe = serde_json::to_string(&render_settings(&kernel).await).unwrap();
-    assert!(after_probe.contains("macos · aarch64 · 12 CPU · 16384 MB RAM"));
+    assert!(after_probe.contains("macos · aarch64 · 12 CPU · 16 GB RAM"));
 
     assert!(
         send_ui_action(&kernel, ACTION_SET_STATE, json!({ "enrollment_id": id, "state": "disabled" }))

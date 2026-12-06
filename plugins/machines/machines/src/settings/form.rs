@@ -22,7 +22,7 @@ const FIELDS: [FieldSpec; 8] = [
         label: "Slug",
         hint: Some("Lowercase letters, digits, hyphens, or underscores"),
         placeholder: "ovh-rise5",
-        icon: "tag",
+        icon: "terminal",
     },
     FieldSpec {
         key: "label",
@@ -43,7 +43,7 @@ const FIELDS: [FieldSpec; 8] = [
         label: "Port",
         hint: Some("Optional, defaults to 22"),
         placeholder: "22",
-        icon: "hash",
+        icon: "plug",
     },
     FieldSpec {
         key: "user",
