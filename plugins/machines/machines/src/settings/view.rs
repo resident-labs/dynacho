@@ -137,22 +137,19 @@ fn machine_row(view: &MachineView, state: &UiState) -> UiNode {
 fn machine_controls(view: &MachineView, state: &UiState) -> UiNode {
     let id = view.record.enrollment_id.as_str();
     if state.removing_id.as_deref() == Some(id) {
-        return nodes::row(
-            8,
-            vec![
-                Action::new(ID, &format!("machine-keep-{id}"), SERVICE, ACTION_REMOVE_KEEP)
-                    .label("Keep")
-                    .variant(ButtonVariant::Ghost)
-                    .payload(json!({}))
-                    .build(),
-                Action::new(ID, &format!("machine-rm-{id}"), SERVICE, ACTION_REMOVE)
-                    .icon("trash")
-                    .label("Remove")
-                    .variant(ButtonVariant::Danger)
-                    .payload(json!({}))
-                    .build(),
-            ],
-        );
+        return controls_box(vec![
+            Action::new(ID, &format!("machine-keep-{id}"), SERVICE, ACTION_REMOVE_KEEP)
+                .label("Keep")
+                .variant(ButtonVariant::Ghost)
+                .payload(json!({}))
+                .build(),
+            Action::new(ID, &format!("machine-rm-{id}"), SERVICE, ACTION_REMOVE)
+                .icon("trash")
+                .label("Remove")
+                .variant(ButtonVariant::Danger)
+                .payload(json!({}))
+                .build(),
+        ]);
     }
     let mut items = Vec::new();
     if view.record.state != MachineState::Disabled {
@@ -174,7 +171,19 @@ fn machine_controls(view: &MachineView, state: &UiState) -> UiNode {
             .payload(json!({ "enrollment_id": id }))
             .build(),
     );
-    nodes::row(8, items)
+    controls_box(items)
+}
+
+fn controls_box(items: Vec<UiNode>) -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
+        items,
+    )
 }
 
 fn state_dropdown(enrollment_id: &str, current: MachineState) -> UiNode {
