@@ -14,7 +14,7 @@ fn sample_ssh() -> SshProfile {
         port: 22,
         user: "dyna".to_owned(),
         identity_file: "/etc/dynacho/keys/id_ed25519".to_owned(),
-        host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001".to_owned(),
+        host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER".to_owned(),
     }
 }
 

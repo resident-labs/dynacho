@@ -48,35 +48,52 @@ impl SshTransport {
         checked_at_ms: i64,
         mut unmount_rx: watch::Receiver<bool>,
     ) -> Option<MachineProbe> {
+        let spawn_check = unmount_rx.clone();
         tokio::select! {
             biased;
             _ = wait_unmount(&mut unmount_rx) => None,
-            res = tokio::time::timeout(PROBE_TIMEOUT, self.run_probe(record, checked_at_ms)) => {
-                Some(match res {
-                    Ok(probe) => probe,
-                    Err(_) => unreachable_probe(checked_at_ms, "probe timed out after 15s"),
-                })
+            res = tokio::time::timeout(PROBE_TIMEOUT, self.run_probe(record, checked_at_ms, spawn_check)) => {
+                match res {
+                    Ok(Some(probe)) => Some(probe),
+                    Ok(None) => None,
+                    Err(_) => Some(unreachable_probe(checked_at_ms, "probe timed out after 15s")),
+                }
             }
         }
     }
 
-    async fn run_probe(&self, record: &MachineRecord, checked_at_ms: i64) -> MachineProbe {
+    async fn run_probe(
+        &self,
+        record: &MachineRecord,
+        checked_at_ms: i64,
+        cancel_rx: watch::Receiver<bool>,
+    ) -> Option<MachineProbe> {
         let Ok(_permit) = self.dial_semaphore.acquire().await else {
-            return unreachable_probe(checked_at_ms, "dial semaphore closed");
+            return Some(unreachable_probe(checked_at_ms, "dial semaphore closed"));
         };
+        if *cancel_rx.borrow() {
+            return None;
+        }
         let pinned_file = match write_pinned_known_hosts(&record.exec_ssh) {
             Ok(file) => file,
-            Err(err) => return unreachable_probe(checked_at_ms, err),
+            Err(err) => return Some(unreachable_probe(checked_at_ms, err)),
         };
-        let args = build_probe_args(&record.exec_ssh, pinned_file.path());
-        match run_captured(&self.binaries.ssh, &args).await {
+        let known_hosts_path = match validate_known_hosts_option_path(pinned_file.path()) {
+            Ok(path) => path,
+            Err(err) => return Some(unreachable_probe(checked_at_ms, err)),
+        };
+        let args = build_probe_args(&record.exec_ssh, Path::new(&known_hosts_path));
+        if *cancel_rx.borrow() {
+            return None;
+        }
+        Some(match run_captured(&self.binaries.ssh, &args).await {
             Ok((0, stdout, _)) => parse_probe_output(&stdout, checked_at_ms),
             Ok((code, _, stderr)) => {
                 let detail = format_ssh_error(code, &stderr);
                 unreachable_probe(checked_at_ms, detail)
             }
             Err(err) => unreachable_probe(checked_at_ms, err),
-        }
+        })
     }
 }
 
@@ -123,6 +140,22 @@ pub(crate) fn build_probe_args(profile: &SshProfile, known_hosts_path: &Path) ->
     ]
 }
 
+pub(crate) fn validate_known_hosts_option_path(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| "known_hosts temp path is not valid UTF-8".to_owned())?;
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '%' | '\\') || c.is_control())
+    {
+        return Err(
+            "known_hosts temp path contains unsafe OpenSSH option characters".to_owned(),
+        );
+    }
+    Ok(text.to_owned())
+}
+
 fn known_hosts_spec(destination: &str, port: u16) -> String {
     if port == 22 {
         destination.to_owned()
@@ -132,10 +165,13 @@ fn known_hosts_spec(destination: &str, port: u16) -> String {
 }
 
 fn write_pinned_known_hosts(profile: &SshProfile) -> Result<NamedTempFile, String> {
-    let mut file = Builder::new()
-        .prefix("dm-kh-")
-        .tempfile()
-        .map_err(|err| format!("known_hosts tempfile error: {err}"))?;
+    let mut builder = Builder::new();
+    builder.prefix("dm-kh-");
+    #[cfg(unix)]
+    let file_res = builder.tempfile_in("/tmp");
+    #[cfg(not(unix))]
+    let file_res = builder.tempfile();
+    let mut file = file_res.map_err(|err| format!("known_hosts tempfile error: {err}"))?;
     let host_spec = known_hosts_spec(&profile.destination, profile.port);
     writeln!(file, "{host_spec} {}", profile.host_key)
         .map_err(|err| format!("known_hosts write error: {err}"))?;

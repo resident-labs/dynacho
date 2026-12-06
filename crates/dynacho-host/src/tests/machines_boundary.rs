@@ -62,7 +62,7 @@ fn sample_enroll_body() -> Value {
             "port": 22,
             "user": "dyna",
             "identity_file": "/etc/dynacho/keys/id_ed25519",
-            "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001"
+            "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER"
         }
     })
 }
@@ -77,7 +77,7 @@ fn sample_enroll_req() -> EnrollMachineReq {
             port: 22,
             user: "dyna".to_owned(),
             identity_file: "/etc/dynacho/keys/id_ed25519".to_owned(),
-            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001"
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER"
                 .to_owned(),
         },
     }

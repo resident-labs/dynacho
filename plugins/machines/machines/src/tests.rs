@@ -25,16 +25,33 @@ use crate::settings::{
     ACTION_ENROLL_OPEN, ACTION_ENROLL_SUBMIT, ACTION_PROBE, ACTION_REMOVE, ACTION_REMOVE_ASK,
     ACTION_SET_STATE, SLOT_SETTINGS, field_id,
 };
-use crate::ssh::{SshBinaries, build_probe_args};
+use crate::ssh::{SshBinaries, build_probe_args, validate_known_hosts_option_path};
 use crate::validate::{host_key_fingerprint, validate_enrollment};
 use crate::{DynaMachinesNativePlugin, SERVICE};
 
-const SAMPLE_KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobAlphaForMachinesTest0001";
-const SAMPLE_KEY_B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyBlobBravoForMachinesTest0002";
+const SAMPLE_KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBERERERERERERERERERERERERERERERERERERERERER";
+const SAMPLE_KEY_B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi";
+
+struct PauseGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
 
 #[derive(Default)]
 struct MemoryStorage {
     data: Mutex<BTreeMap<(String, String), Value>>,
+    pause_get: Mutex<Option<Arc<PauseGate>>>,
+}
+
+impl MemoryStorage {
+    fn arm_pause_get(&self) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        *self.pause_get.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
 }
 
 impl PluginInstance for MemoryStorage {
@@ -61,6 +78,13 @@ impl PluginInstance for MemoryStorage {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
+            if method == "kv_get" {
+                let gate = self.pause_get.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                }
+            }
             let mut map = self.data.lock().unwrap();
             match method {
                 "kv_get" => {
@@ -266,18 +290,38 @@ fn ssh_probe_args_pin_all_security_options() {
     }
 }
 
+#[test]
+fn known_hosts_option_path_rejects_unsafe_openssh_characters() {
+    assert!(validate_known_hosts_option_path(Path::new("/tmp/dm-kh-abc123")).is_ok());
+    for bad in [
+        "/tmp/dir with space/kh",
+        "/tmp/dm-%h/kh",
+        "/tmp/dm-\"quote\"/kh",
+        "/tmp/dm-\\slash/kh",
+        "/tmp/dm-ctrl\n/kh",
+        "",
+    ] {
+        assert!(
+            validate_known_hosts_option_path(Path::new(bad)).is_err(),
+            "unsafe path must be rejected: {bad:?}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn probe_writes_only_enrolled_host_key_to_private_known_hosts_file() {
+async fn probe_writes_only_enrolled_host_key_and_fake_peer_rejects_other_key() {
     let dir = tempfile::tempdir().unwrap();
     let captured_args = dir.path().join("args.txt");
     let captured_kh = dir.path().join("kh.txt");
+    let offered_key = dir.path().join("offered_key.txt");
     let fake_ssh = write_script(
         dir.path(),
         "fake-ssh",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    UserKnownHostsFile=*) cp \"${{arg#UserKnownHostsFile=}}\" \"{}\" ;;\n  esac\ndone\nprintf 'os=Linux\\narch=x86_64\\ncpu=4\\nmem_kb_total=8192000\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nkh=''\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    UserKnownHostsFile=*) kh=\"${{arg#UserKnownHostsFile=}}\" ;;\n  esac\ndone\ncp \"$kh\" \"{}\"\noffered=$(cat \"{}\")\nif grep -Fqx \"[100.64.0.10]:2222 $offered\" \"$kh\"; then\n  printf 'os=Linux\\narch=x86_64\\ncpu=4\\nmem_kb_total=8192000\\n'\n  exit 0\nfi\necho 'Host key verification failed.' >&2\nexit 255\n",
             captured_args.display(),
-            captured_kh.display()
+            captured_kh.display(),
+            offered_key.display()
         ),
     );
     let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
@@ -286,15 +330,12 @@ async fn probe_writes_only_enrolled_host_key_to_private_known_hosts_file() {
     req.exec_ssh.port = 2222;
     req.exec_ssh.host_key = SAMPLE_KEY_A.to_owned();
     let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &req).await;
-    let probed: ProbeMachineRes = call_machines(
-        &kernel,
-        METHOD_PROBE,
-        &ProbeMachineReq {
-            enrollment_id: enrolled.record.enrollment_id,
-        },
-    )
-    .await;
-    assert!(probed.probe.reachable);
+    let id = enrolled.record.enrollment_id;
+
+    fs::write(&offered_key, SAMPLE_KEY_A).unwrap();
+    let ok_probe: ProbeMachineRes =
+        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id.clone() }).await;
+    assert!(ok_probe.probe.reachable);
 
     let args_text = fs::read_to_string(&captured_args).unwrap();
     assert!(args_text.contains("GlobalKnownHostsFile=/dev/null"));
@@ -303,6 +344,19 @@ async fn probe_writes_only_enrolled_host_key_to_private_known_hosts_file() {
     let kh_text = fs::read_to_string(&captured_kh).unwrap();
     assert_eq!(kh_text, format!("[100.64.0.10]:2222 {SAMPLE_KEY_A}\n"));
     assert!(!kh_text.contains(SAMPLE_KEY_B));
+
+    fs::write(&offered_key, SAMPLE_KEY_B).unwrap();
+    let bad_probe: ProbeMachineRes =
+        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id }).await;
+    assert!(!bad_probe.probe.reachable);
+    assert!(
+        bad_probe
+            .probe
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("Host key verification failed")
+    );
 }
 
 #[tokio::test]
@@ -424,6 +478,112 @@ async fn unmount_cancels_inflight_paused_probe_without_writing_result() {
         .parse_json()
         .unwrap();
     assert!(kv.value.is_none(), "cancelled probe must not write probe result");
+}
+
+#[tokio::test]
+async fn unmount_during_storage_read_aborts_without_dialing_or_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dial_log = dir.path().join("dial.log");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-nodial",
+        &format!(
+            "#!/bin/sh\necho dialed > \"{}\"\nprintf 'os=Linux\\narch=x86_64\\ncpu=4\\n'\n",
+            dial_log.display()
+        ),
+    );
+    let storage = Arc::new(MemoryStorage::default());
+    let kernel = Arc::new(Kernel::new());
+    kernel
+        .register_plugin(Arc::clone(&storage) as Arc<dyn PluginInstance>, Payload::empty())
+        .await
+        .unwrap();
+    let plugin = Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(SshBinaries {
+        ssh: fake_ssh,
+    }));
+    kernel
+        .register_plugin(plugin, Payload::empty())
+        .await
+        .unwrap();
+
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+
+    let gate = storage.arm_pause_get();
+    let probe_task = spawn_probe_call(&kernel, &id);
+    gate.entered.notified().await;
+
+    let unload_kernel = Arc::clone(&kernel);
+    let unload_task = tokio::spawn(async move { unload_kernel.unload(crate::ID).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    gate.release.notify_one();
+
+    unload_task.await.unwrap().unwrap();
+    let probe_err = probe_task.await.unwrap().unwrap_err();
+    assert!(matches!(probe_err, KernelError::Plugin { ref code, .. } if code == "not_mounted"));
+    assert!(!dial_log.exists(), "probe must never dial ssh after unmount during storage read");
+
+    let kv: KvGetRes = kernel
+        .call_service(
+            "service.storage",
+            "kv_get",
+            Payload::json(&KvGetReq {
+                namespace: crate::manifest::STORAGE_NAMESPACE.to_owned(),
+                key: format!("probe:{id}"),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(kv.value.is_none());
+}
+
+#[tokio::test]
+async fn unmount_and_remount_same_plugin_instance_allows_subsequent_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let mode = dir.path().join("mode");
+    fs::write(&mode, "pause").unwrap();
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-remount",
+        &format!(
+            "#!/bin/sh\necho started > \"{}\"\nif [ \"$(cat \"{}\")\" = \"pause\" ]; then sleep 30; fi\nprintf 'os=Linux\\narch=x86_64\\ncpu=8\\n'\n",
+            started.display(),
+            mode.display()
+        ),
+    );
+    let kernel = Arc::new(Kernel::new());
+    kernel
+        .register_plugin(Arc::new(MemoryStorage::default()), Payload::empty())
+        .await
+        .unwrap();
+    let plugin = Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(SshBinaries {
+        ssh: fake_ssh,
+    }));
+    kernel
+        .register_plugin(Arc::clone(&plugin) as Arc<dyn PluginInstance>, Payload::empty())
+        .await
+        .unwrap();
+
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+
+    let paused_probe = spawn_probe_call(&kernel, &id);
+    wait_for_file(&started).await;
+    kernel.unload(crate::ID).await.unwrap();
+    assert!(paused_probe.await.unwrap().is_err());
+
+    fs::write(&mode, "fast").unwrap();
+    kernel
+        .register_plugin(plugin, Payload::empty())
+        .await
+        .unwrap();
+    let probed: ProbeMachineRes =
+        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id }).await;
+    assert!(probed.probe.reachable && probed.probe.cpu_count == Some(8));
 }
 
 fn spawn_probe_call(

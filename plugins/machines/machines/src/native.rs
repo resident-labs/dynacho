@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,8 +25,7 @@ pub struct DynaMachinesNativePlugin {
     transport: SshTransport,
     ui: SettingsUi,
     gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    unmounted: AtomicBool,
-    unmount_tx: watch::Sender<bool>,
+    unmounted_tx: watch::Sender<bool>,
 }
 
 impl Default for DynaMachinesNativePlugin {
@@ -42,19 +40,18 @@ impl DynaMachinesNativePlugin {
     }
 
     pub fn with_ssh_binaries(binaries: SshBinaries) -> Self {
-        let (unmount_tx, _) = watch::channel(false);
+        let (unmounted_tx, _) = watch::channel(true);
         Self {
             ctx: Mutex::new(None),
             transport: SshTransport::new(binaries),
             ui: SettingsUi::default(),
             gates: Mutex::new(HashMap::new()),
-            unmounted: AtomicBool::new(false),
-            unmount_tx,
+            unmounted_tx,
         }
     }
 
     fn context(&self) -> Result<Context, KernelError> {
-        if self.unmounted.load(Ordering::SeqCst) {
+        if *self.unmounted_tx.borrow() {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is not mounted"));
         }
         self.ctx
@@ -135,13 +132,23 @@ impl DynaMachinesNativePlugin {
     }
 
     pub(crate) async fn probe(&self, req: ProbeMachineReq) -> Result<ProbeMachineRes, KernelError> {
+        let cancel_rx = self.unmounted_tx.subscribe();
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is not mounted"));
+        }
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
         let gate = self.gate(&enrollment_id);
         let _guard = gate.lock().await;
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        }
         let ctx = self.context()?;
         let Some(record) = store::get_machine(&ctx, &enrollment_id).await? else {
             return Err(KernelError::plugin("not_found", "machine not found"));
         };
+        if *cancel_rx.borrow() {
+            return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
+        }
         match record.state {
             MachineState::Active => {}
             MachineState::Draining => {
@@ -153,12 +160,12 @@ impl DynaMachinesNativePlugin {
         }
         let Some(probe) = self
             .transport
-            .probe_machine(&record, now_unix_ms(), self.unmount_tx.subscribe())
+            .probe_machine(&record, now_unix_ms(), cancel_rx.clone())
             .await
         else {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
         };
-        if self.unmounted.load(Ordering::SeqCst) {
+        if *cancel_rx.borrow() {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
         }
         store::put_probe(&ctx, &enrollment_id, &probe).await?;
@@ -223,9 +230,8 @@ impl PluginInstance for DynaMachinesNativePlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE)?;
-            self.unmounted.store(false, Ordering::SeqCst);
-            let _ = self.unmount_tx.send(false);
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
+            self.unmounted_tx.send_replace(false);
             settings::register(&ctx).await;
             Ok(())
         })
@@ -233,8 +239,7 @@ impl PluginInstance for DynaMachinesNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            self.unmounted.store(true, Ordering::SeqCst);
-            let _ = self.unmount_tx.send(true);
+            self.unmounted_tx.send_replace(true);
             let gates: Vec<Arc<AsyncMutex<()>>> = self
                 .gates
                 .lock()
