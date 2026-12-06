@@ -308,7 +308,60 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     assert!(ids.contains("nacho.github"));
     assert!(
         !names.iter().any(|name| name.starts_with("github_")),
-        "model-facing nacho.github tools should be stripped: {names:?}"
+        "model-facing nacho.github tools should be hidden: {names:?}"
+    );
+    let reregister = json!({
+        "plugin_id": "nacho.github",
+        "service": "service.github",
+        "def": {
+            "name": "github_create_pr",
+            "description": "re-registered",
+            "parameters": { "type": "object", "properties": {} }
+        }
+    });
+    host.kernel
+        .call_service("service.tools", "register_tool", Payload::json(&reregister).unwrap())
+        .await
+        .unwrap();
+    let after_reload: Value = host
+        .kernel
+        .call_service("service.tools", "list_defs", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        !after_reload["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .any(|name| name.starts_with("github_")),
+        "nacho.github tools must stay hidden after re-registration"
+    );
+    let invoke_res: Value = host
+        .kernel
+        .call_service(
+            "service.tools",
+            "invoke",
+            Payload::json(&json!({
+                "session_id": "s1",
+                "tool_name": "github_create_pr",
+                "arguments": {}
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(invoke_res["ok"], false);
+    assert!(
+        invoke_res["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is disabled"),
+        "expected tool_disabled output, got: {invoke_res:?}"
     );
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
