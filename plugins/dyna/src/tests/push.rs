@@ -203,6 +203,10 @@ impl PushTestHost {
             .push_back(Err(HostError::new(code, msg)));
     }
 
+    pub(super) fn set_pending_approval(&self) {
+        *self.approval_mode.lock().unwrap() = ApprovalMode::Pending;
+    }
+
     fn handle_compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
         let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
         match method {
@@ -585,7 +589,8 @@ async fn denied_or_missing_ops_gate_never_commits_and_cleans_slot() {
             .keys()
             .filter(|(ns, _)| ns == NS_PUSH_SLOT)
             .count();
-        assert_eq!(slot_count, 0);
+        let expected_slots = usize::from(matches!(mode, ApprovalMode::Missing));
+        assert_eq!(slot_count, expected_slots);
     }
 }
 
@@ -801,6 +806,7 @@ pub(super) async fn emit_compute_ready(kernel: &Kernel, session_id: &str) {
 
 pub(super) struct KernelStubServices {
     pub(super) kv: Mutex<BTreeMap<(String, String), Value>>,
+    pub(super) fail_put_ns: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
@@ -810,6 +816,7 @@ impl Default for KernelStubServices {
     fn default() -> Self {
         Self {
             kv: Mutex::new(BTreeMap::new()),
+            fail_put_ns: Mutex::new(None),
             logs: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             github_calls: Mutex::new(Vec::new()),
@@ -818,8 +825,8 @@ impl Default for KernelStubServices {
 }
 
 impl KernelStubServices {
-    fn handle_storage(&self, method: &str, val: Value) -> Value {
-        match method {
+    fn handle_storage(&self, method: &str, val: Value) -> Result<Value, KernelError> {
+        let out = match method {
             "kv_get" => {
                 let req: KvGetReq = serde_json::from_value(val).unwrap();
                 let found = self.kv.lock().unwrap().get(&(req.namespace, req.key)).cloned();
@@ -827,6 +834,9 @@ impl KernelStubServices {
             }
             "kv_put" => {
                 let req: KvPutReq = serde_json::from_value(val).unwrap();
+                if self.fail_put_ns.lock().unwrap().as_deref() == Some(req.namespace.as_str()) {
+                    return Err(KernelError::plugin("storage_error", "simulated kv_put failure"));
+                }
                 self.kv.lock().unwrap().insert((req.namespace, req.key), req.value);
                 Value::Null
             }
@@ -871,7 +881,8 @@ impl KernelStubServices {
                 serde_json::to_value(LogReadRes { entries }).unwrap()
             }
             _ => Value::Null,
-        }
+        };
+        Ok(out)
     }
 
     fn handle_session(&self, method: &str, val: Value) -> Value {
@@ -1032,7 +1043,7 @@ impl PluginInstance for KernelStubServices {
                 input.parse_json()?
             };
             let out = match (service, method) {
-                (services::STORAGE, _) => self.handle_storage(method, val),
+                (services::STORAGE, _) => self.handle_storage(method, val)?,
                 (services::SESSION, _) => self.handle_session(method, val),
                 (services::COMPUTE, _) => self.handle_compute(method, val),
                 (services::RUNTIMES, "list") => json!({

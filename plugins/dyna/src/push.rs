@@ -22,11 +22,12 @@ use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops::{self, ExecuteApprovedReq};
 pub(crate) use crate::push_store::{
     InFlightState, MAX_PUSH_ENTRIES, MAX_PUSH_FILE_BYTES, MAX_PUSH_TOTAL_BYTES, NS_PUSH_INFLIGHT,
-    NS_PUSH_SLOT, PUSH_OP_KIND, PushInFlight, PushSlot, ReadyBinding, count_entries, is_hex_sha,
-    is_pre_publish_error, list_slots, load_ready_binding, push_slot_key, release_slot_if_owner,
-    reserve_slot_under_gate, resolve_commit_message, stamp_slot_op_under_gate, summarize_paths,
-    validate_branch, validate_exported_entries, validate_hex_sha, validate_repo,
-    withdraw_displaced_op,
+    NS_PUSH_SLOT, PUSH_OP_KIND, PushInFlight, PushSlot, ReadyBinding, approval_unavailable_error,
+    compute_unavailable_error, count_entries, denied_op_error, failed_op_error, fetch_op_record,
+    is_hex_sha, is_pre_publish_error, list_slots, load_ready_binding, push_slot_key,
+    release_slot_if_owner, reserve_slot_under_gate, resolve_commit_message, sandbox_required_error,
+    stamp_slot_op_under_gate, summarize_paths, validate_branch, validate_exported_entries,
+    validate_hex_sha, validate_repo, withdraw_displaced_op,
 };
 use crate::store;
 
@@ -184,7 +185,7 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
         }));
     }
     validate_exported_entries(&exported.entries)?;
-    let slot = build_push_slot(host.now_ms(), room_id, session_id, &ready.binding.repo, &req.branch)?;
+    let mut slot = build_push_slot(room_id, session_id, &ready.binding.repo, &req.branch)?;
     let submission = PushSubmission {
         parent_sha: ready.github_parent_sha.clone(),
         tree_sha: exported.snapshot_tree_sha.clone(),
@@ -194,7 +195,7 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     {
         let gate_key = checkout_gate_key(session_id, &slot.repo);
         let _hold = state.gate(&gate_key).hold_owned().await;
-        reserve_slot_under_gate(host, &slot).await?;
+        reserve_slot_under_gate(host, &mut slot).await?;
     }
     submit_push_approval(state, host, &slot, &submission, &exported).await
 }
@@ -594,7 +595,6 @@ fn advance_ready_binding(
 }
 
 fn build_push_slot(
-    now_ms: i64,
     room_id: &str,
     session_id: &str,
     repo: &str,
@@ -606,7 +606,7 @@ fn build_push_slot(
         session_id: session_id.to_owned(),
         repo: repo.to_owned(),
         branch: branch.to_owned(),
-        reserved_at_ms: now_ms,
+        reserved_at_ms: 0,
         op_id: None,
     })
 }
@@ -673,7 +673,6 @@ async fn handle_approval_response<H: Host + ?Sized>(
     value: &Value,
 ) -> Result<Value, HostError> {
     let Some(op) = value.get("operation") else {
-        release_slot_locked(state, host, slot).await;
         return Err(approval_unavailable_error());
     };
     match op.get("state").and_then(Value::as_str) {
@@ -686,47 +685,55 @@ async fn handle_approval_response<H: Host + ?Sized>(
             let stamped = {
                 let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
                 let _hold = state.gate(&gate_key).hold_owned().await;
-                stamp_slot_op_under_gate(host, slot, op_id).await
+                stamp_slot_op_under_gate(host, slot, op_id).await?
             };
             if !stamped {
-                withdraw_displaced_op(host, op_id, &slot.session_id).await;
+                return handle_displaced_pending(host, slot, op_id).await;
+            }
+            Ok(json!({ "ok": true, "status": "pending_approval", "op_id": op_id }))
+        }
+        Some("denied") => {
+            release_slot_locked(state, host, slot).await;
+            Err(denied_op_error(op))
+        }
+        Some("failed") => {
+            release_slot_locked(state, host, slot).await;
+            Err(failed_op_error(op))
+        }
+        _ => Err(approval_unavailable_error()),
+    }
+}
+
+async fn handle_displaced_pending<H: Host + ?Sized>(
+    host: &H,
+    slot: &PushSlot,
+    op_id: &str,
+) -> Result<Value, HostError> {
+    if let Ok(Some(live_op)) = fetch_op_record(host, &slot.room_id, op_id).await {
+        match live_op.get("state").and_then(Value::as_str) {
+            Some("done") => {
+                return Ok(live_op
+                    .get("result")
+                    .and_then(|r| r.get("output"))
+                    .cloned()
+                    .unwrap_or(Value::Null));
+            }
+            Some("denied") => return Err(denied_op_error(&live_op)),
+            Some("failed") => return Err(failed_op_error(&live_op)),
+            Some("withdrawn" | "expired") => {
                 return Err(HostError::new(
                     "superseded",
                     "push reservation was superseded before approval completed",
                 ));
             }
-            Ok(json!({
-                "ok": true,
-                "status": "pending_approval",
-                "op_id": op_id,
-            }))
+            _ => {}
         }
-        Some("denied") => {
-            release_slot_locked(state, host, slot).await;
-            let reason = op
-                .get("decision_reason")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("push approval was denied");
-            Err(HostError::new("approval_denied", reason))
-        }
-        Some("failed") => {
-            release_slot_locked(state, host, slot).await;
-            let result = op.get("result");
-            let code = result
-                .and_then(|r| r.get("cause"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("approval_failed");
-            let msg = result
-                .and_then(|r| r.get("summary"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("approved push failed");
-            Err(HostError::new(code, msg))
-        }
-        _ => Err(approval_unavailable_error()),
     }
+    withdraw_displaced_op(host, op_id, &slot.session_id).await;
+    Err(HostError::new(
+        "superseded",
+        "push reservation was superseded before approval completed",
+    ))
 }
 
 async fn release_slot_locked<H: Host + ?Sized>(state: &RoomsState, host: &H, slot: &PushSlot) {
@@ -963,25 +970,4 @@ async fn require_room_repo<H: Host + ?Sized>(
         ));
     }
     Ok(())
-}
-
-fn sandbox_required_error() -> HostError {
-    HostError::new(
-        "sandbox_required",
-        "an active remote compute sandbox is required to push changes",
-    )
-}
-
-fn compute_unavailable_error() -> HostError {
-    HostError::new(
-        "compute_unavailable",
-        "the session's bound compute sandbox is not awake with a live identity",
-    )
-}
-
-fn approval_unavailable_error() -> HostError {
-    HostError::new(
-        "approval_unavailable",
-        "push requires the dyna.ops approval gate",
-    )
 }

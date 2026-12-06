@@ -135,25 +135,16 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     })
 }
 
-async fn inspect_known_op<H: Host + ?Sized>(
+pub(crate) async fn fetch_op_record<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     op_id: &str,
-) -> Result<SlotOpStatus, HostError> {
+) -> Result<Option<Value>, HostError> {
     let req = json!({ "action": "get", "id": op_id, "room_id": room_id });
     let val = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await?;
     match val.get("found").and_then(Value::as_bool) {
-        Some(false) => Ok(SlotOpStatus::Terminal),
-        Some(true) => match val["operation"].get("state").and_then(Value::as_str) {
-            Some("pending" | "approved" | "running") => Ok(SlotOpStatus::Live(op_id.to_owned())),
-            Some("done" | "failed" | "denied" | "withdrawn" | "expired") => {
-                Ok(SlotOpStatus::Terminal)
-            }
-            _ => Err(HostError::new(
-                "ops_unavailable",
-                "approval status get returned an unknown operation state",
-            )),
-        },
+        Some(false) => Ok(None),
+        Some(true) => Ok(Some(val["operation"].clone())),
         None => Err(HostError::new(
             "ops_unavailable",
             "approval status get was not handled by dyna.ops",
@@ -161,11 +152,30 @@ async fn inspect_known_op<H: Host + ?Sized>(
     }
 }
 
+async fn inspect_known_op<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    op_id: &str,
+) -> Result<SlotOpStatus, HostError> {
+    let Some(op) = fetch_op_record(host, room_id, op_id).await? else {
+        return Ok(SlotOpStatus::Terminal);
+    };
+    match op.get("state").and_then(Value::as_str) {
+        Some("pending" | "approved" | "running") => Ok(SlotOpStatus::Live(op_id.to_owned())),
+        Some("done" | "failed" | "denied" | "withdrawn" | "expired") => Ok(SlotOpStatus::Terminal),
+        _ => Err(HostError::new(
+            "ops_unavailable",
+            "approval status get returned an unknown operation state",
+        )),
+    }
+}
+
 pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
     host: &H,
-    candidate: &PushSlot,
+    candidate: &mut PushSlot,
 ) -> Result<(), HostError> {
     let key = push_slot_key(&candidate.session_id, &candidate.repo, &candidate.branch);
+    let now = host.now_ms();
     if let Some(existing) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? {
         if let Some(op_id) = existing.op_id.as_deref() {
             match inspect_known_op(host, &existing.room_id, op_id).await? {
@@ -182,9 +192,7 @@ pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
                     store::del_kv(host, NS_PUSH_SLOT, &key).await?;
                 }
             }
-        } else if candidate.reserved_at_ms.saturating_sub(existing.reserved_at_ms)
-            < SLOT_RESERVE_LEASE_MS
-        {
+        } else if now.saturating_sub(existing.reserved_at_ms) < SLOT_RESERVE_LEASE_MS {
             return Err(HostError::new(
                 "push_pending",
                 format!(
@@ -194,6 +202,7 @@ pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
             ));
         }
     }
+    candidate.reserved_at_ms = now;
     store::put_kv(host, NS_PUSH_SLOT, &key, candidate).await
 }
 
@@ -201,17 +210,17 @@ pub(crate) async fn stamp_slot_op_under_gate<H: Host + ?Sized>(
     host: &H,
     slot: &PushSlot,
     op_id: &str,
-) -> bool {
+) -> Result<bool, HostError> {
     let key = push_slot_key(&slot.session_id, &slot.repo, &slot.branch);
-    let Ok(Some(mut current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await else {
-        return false;
+    let Some(mut current) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? else {
+        return Ok(false);
     };
     if current.nonce != slot.nonce {
-        return false;
+        return Ok(false);
     }
     current.op_id = Some(op_id.to_owned());
-    let _ = store::put_kv(host, NS_PUSH_SLOT, &key, &current).await;
-    true
+    store::put_kv(host, NS_PUSH_SLOT, &key, &current).await?;
+    Ok(true)
 }
 
 pub(crate) async fn withdraw_displaced_op<H: Host + ?Sized>(
@@ -408,6 +417,51 @@ pub(crate) fn resolve_commit_message(explicit: Option<&str>, subjects: &[String]
         return joined.join("\n\n");
     }
     "Update workspace files".to_owned()
+}
+
+pub(crate) fn denied_op_error(op: &Value) -> HostError {
+    let reason = op
+        .get("decision_reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("push approval was denied");
+    HostError::new("approval_denied", reason)
+}
+
+pub(crate) fn failed_op_error(op: &Value) -> HostError {
+    let result = op.get("result");
+    let code = result
+        .and_then(|r| r.get("cause"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("approval_failed");
+    let msg = result
+        .and_then(|r| r.get("summary"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("approved push failed");
+    HostError::new(code, msg)
+}
+
+pub(crate) fn sandbox_required_error() -> HostError {
+    HostError::new(
+        "sandbox_required",
+        "an active remote compute sandbox is required to push changes",
+    )
+}
+
+pub(crate) fn compute_unavailable_error() -> HostError {
+    HostError::new(
+        "compute_unavailable",
+        "the session's bound compute sandbox is not awake with a live identity",
+    )
+}
+
+pub(crate) fn approval_unavailable_error() -> HostError {
+    HostError::new(
+        "approval_unavailable",
+        "push requires the dyna.ops approval gate",
+    )
 }
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {

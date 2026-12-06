@@ -543,11 +543,14 @@ async fn ops_index_failure_retains_slot_until_lease_expires_and_displaced_op_is_
     assert!(!blocked.ok && blocked.summary.contains("push_pending"));
 
     *host.fail_submit.lock().unwrap() = false;
+    host.push.set_pending_approval();
     host.push.inner.set_now_ms(10_000 + SLOT_RESERVE_LEASE_MS);
-    host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
     let takeover = invoke_push_on(&state, &host, &room_id, &sid).await;
     assert!(takeover.ok, "{} {}", takeover.summary, takeover.output);
-    assert_eq!(host.push.github_calls.lock().unwrap().len(), 1);
+    let successor_slot: PushSlot =
+        crate::store::get_kv(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().unwrap();
+    assert_ne!(successor_slot.nonce, first_slot.nonce);
+    assert!(successor_slot.op_id.is_some());
 
     let err = crate::push::execute_approved(
         &state,
@@ -572,5 +575,44 @@ async fn ops_index_failure_retains_slot_until_lease_expires_and_displaced_op_is_
     .await
     .unwrap_err();
     assert_eq!(err.code, "superseded");
-    assert_eq!(host.push.github_calls.lock().unwrap().len(), 1);
+    assert!(host.push.github_calls.lock().unwrap().is_empty());
+    let still_live: PushSlot =
+        crate::store::get_kv(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().unwrap();
+    assert_eq!(still_live.nonce, successor_slot.nonce);
+}
+
+#[tokio::test]
+async fn stamp_slot_storage_faults_propagate_and_retain_lease() {
+    let (state, _transfer, push_host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &push_host, "acme/demo", "main").await;
+    let host = StorageFaultHost {
+        push: push_host,
+        fail_delete_ns: Mutex::new(None),
+        fail_get_ns: Mutex::new(Some(NS_PUSH_SLOT.to_owned())),
+    };
+    let slot_key = push_slot_key(&sid, "acme/demo", "main");
+    let slot = PushSlot {
+        nonce: "push_stamp_1".to_owned(),
+        room_id,
+        session_id: sid,
+        repo: "acme/demo".to_owned(),
+        branch: "main".to_owned(),
+        reserved_at_ms: 10_000,
+        op_id: None,
+    };
+    crate::store::put_kv(&host, NS_PUSH_SLOT, &slot_key, &slot).await.unwrap();
+
+    let read_err = crate::push_store::stamp_slot_op_under_gate(&host, &slot, "op_1")
+        .await
+        .unwrap_err();
+    assert_eq!(read_err.code, "get_failed");
+
+    *host.fail_get_ns.lock().unwrap() = None;
+    *host.push.inner.fail_put.lock().unwrap() = Some(NS_PUSH_SLOT.to_owned());
+    let write_err = crate::push_store::stamp_slot_op_under_gate(&host, &slot, "op_1")
+        .await
+        .unwrap_err();
+    assert_eq!(write_err.code, "put_failed");
+    let kept: PushSlot = crate::store::get_kv(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().unwrap();
+    assert!(kept.op_id.is_none());
 }

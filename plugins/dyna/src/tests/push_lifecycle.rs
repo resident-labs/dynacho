@@ -14,7 +14,7 @@ use super::*;
 use crate::attachments::ComputeExportTransfer;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::push::{NS_PUSH_INFLIGHT, PushSlot, push_slot_key, release_slot_if_owner};
-use crate::push_store::NS_PUSH_SLOT;
+use crate::push_store::{NS_PUSH_SLOT, SLOT_RESERVE_LEASE_MS};
 
 pub(super) fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
     kv.lock().unwrap().keys().filter(|(n, _)| n == ns).count()
@@ -447,4 +447,39 @@ async fn real_ops_terminal_op_clears_slot_and_owner_check_protects_newer_nonce()
     );
     release_slot_if_owner(&fake, &slot_key, &orig_nonce).await;
     assert_eq!(count_ns(&fake.kv, NS_PUSH_SLOT), 1);
+}
+
+#[tokio::test]
+async fn real_ops_index_write_failure_retains_slot_and_lease_takes_over() {
+    let h = boot_child_ops_harness().await;
+    for _ in 0..3 {
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: index fault"],
+            vec![file_entry("a.txt", "100644", b"v1")],
+        ));
+    }
+    *h.stubs.fail_put_ns.lock().unwrap() = Some("dyna_ops_index".to_owned());
+    let failed = invoke_kernel_push_with(&h, "acme/demo", None).await;
+    assert!(!failed.ok && failed.summary.contains("approval_unavailable"));
+    assert_eq!(count_ns(&h.stubs.kv, "dyna_ops_room"), 1);
+    assert_eq!(count_ns(&h.stubs.kv, "dyna_ops_index"), 0);
+    let slot_key = push_slot_key(&h.child_id, "acme/demo", "worker");
+    let mut slot = load_slot(&h, &slot_key);
+    assert!(slot.op_id.is_none());
+    let first_nonce = slot.nonce.clone();
+
+    let blocked = invoke_kernel_push_with(&h, "acme/demo", None).await;
+    assert!(!blocked.ok && blocked.summary.contains("push_pending"));
+
+    *h.stubs.fail_put_ns.lock().unwrap() = None;
+    slot.reserved_at_ms -= SLOT_RESERVE_LEASE_MS;
+    save_slot(&h, &slot_key, &slot);
+    let takeover = invoke_kernel_push(&h).await;
+    assert_eq!(takeover["status"], "pending_approval");
+    let new_slot = load_slot(&h, &slot_key);
+    assert_ne!(new_slot.nonce, first_nonce);
+    assert_eq!(new_slot.op_id.as_deref(), takeover["op_id"].as_str());
 }
