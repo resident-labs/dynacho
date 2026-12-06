@@ -189,6 +189,7 @@ struct MockState {
     tool_calls: Vec<(String, Value)>,
     tool_invoke_replies: VecDeque<(i64, Result<Value, HostError>)>,
     boxed_call_denial: Option<String>,
+    boxed_call_hook_error: Option<HostError>,
     timers: Vec<Value>,
     sandbox: Option<String>,
     sandbox_tier: ComputeTier,
@@ -281,6 +282,7 @@ impl MockHost {
                 tool_calls: Vec::new(),
                 tool_invoke_replies: VecDeque::new(),
                 boxed_call_denial: None,
+                boxed_call_hook_error: None,
                 timers: Vec::new(),
                 sandbox: Some("box-a".to_owned()),
                 sandbox_tier: ComputeTier::Container,
@@ -348,6 +350,10 @@ impl MockHost {
 
     pub(crate) fn set_boxed_call_denial(&self, denial: Option<&str>) {
         self.state.lock().unwrap().boxed_call_denial = denial.map(str::to_owned);
+    }
+
+    pub(crate) fn set_boxed_call_hook_error(&self, error: Option<HostError>) {
+        self.state.lock().unwrap().boxed_call_hook_error = error;
     }
 
     pub(crate) fn legacy_spy(&self) -> (usize, usize, usize) {
@@ -1100,8 +1106,13 @@ impl Host for MockHost {
                 Ok(payload)
             }
         } else if topic == dyna_session_contracts::TOPIC_BOXED_TOOL_CALL {
-            let denial = self.state.lock().unwrap().boxed_call_denial.clone();
-            if let Some(reason) = denial {
+            let (hook_error, denial) = {
+                let s = self.state.lock().unwrap();
+                (s.boxed_call_hook_error.clone(), s.boxed_call_denial.clone())
+            };
+            if let Some(err) = hook_error {
+                Err(err)
+            } else if let Some(reason) = denial {
                 let mut reply = payload;
                 if let Some(obj) = reply.as_object_mut() {
                     obj.insert("denial".to_owned(), json!(reason));

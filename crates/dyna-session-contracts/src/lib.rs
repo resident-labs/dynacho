@@ -23,7 +23,7 @@ pub const EVENT_BOXED_SUBCALL: &str = "boxed_subcall";
 #[serde(rename_all = "snake_case")]
 pub enum BoxedSubcallOutcome {
     Ok,
-    Failed,
+    Error,
     Denied,
 }
 
@@ -33,15 +33,9 @@ pub struct BoxedSubcallRecord {
     pub subcall_id: String,
     pub tool: String,
     pub outcome: BoxedSubcallOutcome,
-    #[serde(default)]
-    pub summary: String,
     pub started_at_ms: i64,
     pub finished_at_ms: i64,
     pub duration_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

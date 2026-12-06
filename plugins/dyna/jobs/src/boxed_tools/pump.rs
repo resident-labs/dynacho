@@ -1,11 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dyna_session_contracts::BoxedSubcallRecord;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::dispatch::{DispatchScope, dispatch_tool_request};
+use super::dispatch::{DispatchScope, dispatch_tool_request, spawn_subcall_sink};
 use super::{
     BoxedStream, BoxedStreamOpen, BoxedStreamTransport, EXCLUDED_TOOLS, HostFrame, RunHandle,
     SandboxFrame, StreamTerminal, TerminalOutcome, ToolFrameError,
@@ -132,10 +133,12 @@ async fn run_lifecycle(
         script,
         ttl_ms: args.ttl_ms,
     };
+    let subcalls = spawn_subcall_sink(host.clone_host(), args.job.session_id.clone());
     let ctx = PumpContext {
         session_id: &args.job.session_id,
         run_id: &args.job.id,
         exclusions: &exclusions,
+        subcalls: &subcalls,
         handle: &args.handle,
         deadline,
     };
@@ -176,6 +179,7 @@ struct PumpContext<'a> {
     session_id: &'a str,
     run_id: &'a str,
     exclusions: &'a [String],
+    subcalls: &'a mpsc::Sender<BoxedSubcallRecord>,
     handle: &'a RunHandle,
     deadline: Instant,
 }
@@ -305,6 +309,7 @@ async fn handle_tool_req(
         session_id: ctx.session_id,
         run_id: ctx.run_id,
         exclusions: ctx.exclusions,
+        subcalls: ctx.subcalls,
     };
     let Some(dispatched) = run_bounded(
         host,
