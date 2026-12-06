@@ -183,6 +183,11 @@ async fn workspace_prepare_and_system_prompt_read_room_repos() {
         host.workspace_prepares.lock().unwrap()[0]["repos"],
         json!(["resident-labs/dynacho"])
     );
+    let rt = load_session(&state, &host, room_id, root_id).await.unwrap();
+    assert!(rt.value.prepared_box.is_none());
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
 
     let prompt = crate::workspace::on_system_prompt(
         &host,
@@ -193,10 +198,46 @@ async fn workspace_prepare_and_system_prompt_read_room_repos() {
     let sections = prompt["sections"].as_array().unwrap();
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0]["id"], "dyna.rooms.repos");
-    assert!(
-        sections[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("/workspace/resident-labs/dynacho")
+    assert_eq!(
+        sections[0]["content"],
+        "Configured room repositories: resident-labs/dynacho"
+    );
+}
+
+#[tokio::test]
+async fn adding_room_repo_invalidates_prepared_box() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 1").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
+    post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
+
+    owner_call(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "room_id": room_id, "repo": "resident-labs/dynacho" }),
+    )
+    .await
+    .unwrap();
+    post_and_wake(&state, &host, room_id, root_id, "turn 3").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
+    assert_eq!(
+        host.workspace_prepares.lock().unwrap()[1]["repos"],
+        json!(["resident-labs/dynacho"])
     );
 }

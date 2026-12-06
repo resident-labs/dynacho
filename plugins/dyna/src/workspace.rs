@@ -1,3 +1,4 @@
+use dyna_room::repo::valid_repo;
 use nacho_contracts::agent::ClearReq;
 use sandbox_binding::{
     LookupError, METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes, bound_runtime_id,
@@ -9,7 +10,6 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::TOPIC_WORKSPACE_PREPARE;
-use crate::room_settings::valid_repo;
 use crate::store;
 
 pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
@@ -39,36 +39,53 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
             .unwrap_or("sandbox is not ready");
         return Err(HostError::new("sandbox_not_ready", detail));
     }
-    let box_id = ensured
+    let has_box_id = ensured
         .instance_id
         .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
-    let box_key = match box_id {
-        Some(id) => format!("{}:{id}", ensured.runtime_id),
-        None => ensured.runtime_id.clone(),
-    };
+        .is_some_and(|id| !id.trim().is_empty());
+    let repos = room_repos(host, room_id).await?;
+    let box_key = prepared_box_key(&ensured, &repos);
     {
         let rt = load_session(state, host, room_id, session_id).await?;
         if rt.value.prepared_box.as_deref() == Some(box_key.as_str()) {
-            return Ok(box_id.is_some());
+            return Ok(has_box_id);
         }
     }
     let session_name = session_name_in_room(host, room_id, session_id).await;
-    let repos = room_repos(host, room_id).await;
     let payload = json!({
         "session_id": session_id,
         "room_id": room_id,
         "session_name": session_name,
         "repos": repos,
     });
-    let _ = host
+    let outcome = host
         .emit_intercept(TOPIC_WORKSPACE_PREPARE, payload)
         .await?;
-    let mut rt = load_session(state, host, room_id, session_id).await?;
-    rt.value.prepared_box = Some(box_key);
-    rt.save(host).await?;
-    Ok(box_id.is_some())
+    let confirmed = repos.is_empty()
+        || outcome.get("prepared").and_then(Value::as_bool) == Some(true);
+    if confirmed {
+        let mut rt = load_session(state, host, room_id, session_id).await?;
+        rt.value.prepared_box = Some(box_key);
+        rt.save(host).await?;
+    }
+    Ok(has_box_id)
+}
+
+fn prepared_box_key(ensured: &SandboxEnsureRes, repos: &[String]) -> String {
+    let base = match ensured
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) => format!("{}:{id}", ensured.runtime_id),
+        None => ensured.runtime_id.clone(),
+    };
+    if repos.is_empty() {
+        base
+    } else {
+        format!("{base}|{}", repos.join(","))
+    }
 }
 
 pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
@@ -83,10 +100,10 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     else {
         return Ok(input);
     };
-    let Ok(Some(room_id)) = store::get_session_room(host, session_id).await else {
+    let Some(room_id) = store::get_session_room(host, session_id).await? else {
         return Ok(input);
     };
-    let repos = room_repos(host, &room_id).await;
+    let repos = room_repos(host, &room_id).await?;
     if repos.is_empty() {
         return Ok(input);
     }
@@ -98,11 +115,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     else {
         return Ok(input);
     };
-    let paths: Vec<String> = repos.iter().map(|r| format!("/workspace/{r}")).collect();
-    let content = format!(
-        "Room repositories (checked out under /workspace/<owner>/<repo>): {}",
-        paths.join(", ")
-    );
+    let content = format!("Configured room repositories: {}", repos.join(", "));
     if let Some(sections) = input.get_mut("sections").and_then(Value::as_array_mut) {
         sections.push(json!({
             "id": "dyna.rooms.repos",
@@ -113,19 +126,18 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     Ok(input)
 }
 
-async fn room_repos<H: Host + ?Sized>(host: &H, room_id: &str) -> Vec<String> {
-    store::get_meta(host, room_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|meta| {
-            meta.repos
-                .into_iter()
-                .filter(|r| valid_repo(&r.repo))
-                .map(|r| r.repo)
-                .collect()
-        })
-        .unwrap_or_default()
+async fn room_repos<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<Vec<String>, HostError> {
+    let Some(meta) = store::get_meta(host, room_id).await? else {
+        return Ok(Vec::new());
+    };
+    let mut repos: Vec<String> = meta
+        .repos
+        .into_iter()
+        .filter(|r| valid_repo(&r.repo))
+        .map(|r| r.repo)
+        .collect();
+    repos.sort();
+    Ok(repos)
 }
 
 pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(

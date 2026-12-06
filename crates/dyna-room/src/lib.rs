@@ -7,6 +7,7 @@ pub mod deliver;
 pub mod handoff;
 pub mod input_provenance;
 pub mod render;
+pub mod repo;
 pub mod route;
 pub mod settle;
 pub mod time;

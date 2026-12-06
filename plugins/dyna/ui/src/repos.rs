@@ -46,24 +46,9 @@ struct UnregisterRepoReq<'a> {
     room_id: &'a str,
 }
 
-fn valid_repo(repo: &str) -> bool {
-    let Some((owner, name)) = repo.split_once('/') else {
-        return false;
-    };
-    valid_repo_part(owner) && valid_repo_part(name)
-}
-
-fn valid_repo_part(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." {
-        return false;
-    }
-    part.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
 pub(crate) fn parse_repo(raw: &str) -> Result<String, &'static str> {
     let repo = raw.trim();
-    if !valid_repo(repo) {
+    if !dyna_room::repo::valid_repo(repo) {
         return Err(REPO_PATTERN_PROBLEM);
     }
     Ok(repo.to_owned())

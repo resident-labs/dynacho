@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dyna_room::repo::split_repo;
 use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -523,21 +524,4 @@ fn issue_event(
             "labels": issue.labels,
         }),
     }
-}
-
-fn split_repo(repo: &str) -> Option<(&str, &str)> {
-    let (owner, name) = repo.split_once('/')?;
-    if valid_repo_part(owner) && valid_repo_part(name) {
-        Some((owner, name))
-    } else {
-        None
-    }
-}
-
-fn valid_repo_part(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." {
-        return false;
-    }
-    part.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }

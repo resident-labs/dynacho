@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 pub(crate) use dyna_room::api::SetPausedReq;
+use dyna_room::repo::valid_repo;
 use dyna_room::types::SessionState;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -178,19 +181,88 @@ pub(crate) struct ListReposRes {
     pub repos: Vec<RoomRepoInfo>,
 }
 
-pub(crate) fn valid_repo(repo: &str) -> bool {
-    let Some((owner, name)) = repo.split_once('/') else {
-        return false;
-    };
-    valid_repo_part(owner) && valid_repo_part(name)
+const LEGACY_GITHUB_NS: &str = "dyna.github";
+const LEGACY_GITHUB_REPOS_KEY: &str = "repos";
+const LEGACY_REPOS_MIGRATED_KEY: &str = "migration:legacy_github_repos_v1";
+
+#[derive(Debug, Clone, Deserialize)]
+struct LegacyRegisteredRepo {
+    pub repo: String,
+    pub room_id: String,
+    #[serde(default)]
+    pub pr_events: bool,
 }
 
-fn valid_repo_part(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." {
-        return false;
+pub(crate) async fn migrate_legacy_repos<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+) -> Result<usize, HostError> {
+    if store::get_kv::<_, bool>(host, store::NS_INDEX, LEGACY_REPOS_MIGRATED_KEY)
+        .await?
+        .unwrap_or(false)
+    {
+        return Ok(0);
     }
-    part.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    let Some(legacy) = store::get_kv::<_, BTreeMap<String, LegacyRegisteredRepo>>(
+        host,
+        LEGACY_GITHUB_NS,
+        LEGACY_GITHUB_REPOS_KEY,
+    )
+    .await?
+    else {
+        store::put_kv(host, store::NS_INDEX, LEGACY_REPOS_MIGRATED_KEY, &true).await?;
+        return Ok(0);
+    };
+    let mut by_room: BTreeMap<String, Vec<RoomRepo>> = BTreeMap::new();
+    for entry in legacy.into_values() {
+        if valid_repo(&entry.repo) && !entry.room_id.trim().is_empty() {
+            by_room.entry(entry.room_id).or_default().push(RoomRepo {
+                repo: entry.repo,
+                pr_events: entry.pr_events,
+            });
+        }
+    }
+    let mut migrated = 0usize;
+    for (room_id, entries) in by_room {
+        migrated += merge_legacy_room_repos(state, host, &room_id, entries).await?;
+    }
+    store::put_kv(host, store::NS_INDEX, LEGACY_REPOS_MIGRATED_KEY, &true).await?;
+    Ok(migrated)
+}
+
+async fn merge_legacy_room_repos<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    entries: Vec<RoomRepo>,
+) -> Result<usize, HostError> {
+    let _room = state.gate(&room_key(room_id)).hold_owned().await;
+    let Some(mut meta) = store::get_meta(host, room_id).await? else {
+        return Ok(0);
+    };
+    let mut added = 0usize;
+    let mut changed = false;
+    for entry in entries {
+        if let Some(existing) = meta
+            .repos
+            .iter_mut()
+            .find(|r| r.repo.eq_ignore_ascii_case(&entry.repo))
+        {
+            if entry.pr_events && !existing.pr_events {
+                existing.pr_events = true;
+                changed = true;
+            }
+        } else {
+            meta.repos.push(entry);
+            added += 1;
+            changed = true;
+        }
+    }
+    if changed {
+        meta.repos.sort_by(|a, b| a.repo.cmp(&b.repo));
+        store::put_kv(host, NS_META, &room_key(room_id), &meta).await?;
+    }
+    Ok(added)
 }
 
 pub(crate) async fn register_repo<H: Host + ?Sized>(
