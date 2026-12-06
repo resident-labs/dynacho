@@ -17,6 +17,7 @@ use crate::store;
 pub(crate) const NS_PUSH_SLOT: &str = "dyna_rooms_push_slot";
 pub(crate) const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
 pub(crate) const PUSH_OP_KIND: &str = "github.push";
+pub(crate) const SLOT_RESERVE_LEASE_MS: i64 = 120_000;
 pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
 pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const MAX_PUSH_TOTAL_BYTES: usize = 16 * 1024 * 1024;
@@ -31,39 +32,20 @@ pub(crate) struct ReadyBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PushSlot {
-    pub registration_id: String,
+    pub nonce: String,
     pub room_id: String,
     pub session_id: String,
     pub repo: String,
     pub branch: String,
-    pub parent_sha: String,
-    pub tree_sha: String,
-    pub create_branch: bool,
-    pub commit_message: String,
+    pub reserved_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<String>,
-}
-
-impl PushSlot {
-    pub(crate) fn matches_request(&self, other: &Self) -> bool {
-        self.parent_sha == other.parent_sha
-            && self.tree_sha == other.tree_sha
-            && self.create_branch == other.create_branch
-            && self.commit_message == other.commit_message
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlotOpStatus {
     Live(String),
     Terminal,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SlotReservation {
-    Created,
-    ReusedExisting { op_id: String },
-    ConflictExisting { op_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +57,7 @@ pub(crate) enum InFlightState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PushInFlight {
-    pub registration_id: String,
+    pub nonce: String,
     pub room_id: String,
     pub session_id: String,
     pub provider_id: String,
@@ -153,47 +135,6 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     })
 }
 
-pub(crate) async fn inspect_slot_op<H: Host + ?Sized>(
-    host: &H,
-    slot: &mut PushSlot,
-    slot_key: &str,
-) -> Result<SlotOpStatus, HostError> {
-    if let Some(op_id) = slot.op_id.clone() {
-        return inspect_known_op(host, &slot.room_id, &op_id).await;
-    }
-    let req = json!({ "action": "list", "room_id": slot.room_id, "all": true });
-    let val = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await?;
-    let Some(ops) = val.get("operations").and_then(Value::as_array) else {
-        return Err(HostError::new(
-            "ops_unavailable",
-            "approval status list was not handled by dyna.ops",
-        ));
-    };
-    let found = ops.iter().find(|op| {
-        op.get("kind").and_then(Value::as_str) == Some(PUSH_OP_KIND)
-            && op["args"].get("registration_id").and_then(Value::as_str)
-                == Some(slot.registration_id.as_str())
-    });
-    let Some(op) = found else {
-        return Ok(SlotOpStatus::Terminal);
-    };
-    match op.get("state").and_then(Value::as_str) {
-        Some("pending" | "approved" | "running") => {
-            let Some(op_id) = op.get("id").and_then(Value::as_str).map(str::to_owned) else {
-                return Err(HostError::new("ops_unavailable", "op_list entry missing id"));
-            };
-            slot.op_id = Some(op_id.clone());
-            store::put_kv(host, NS_PUSH_SLOT, slot_key, slot).await?;
-            Ok(SlotOpStatus::Live(op_id))
-        }
-        Some("done" | "failed" | "denied" | "withdrawn" | "expired") => Ok(SlotOpStatus::Terminal),
-        _ => Err(HostError::new(
-            "ops_unavailable",
-            "op_list returned an unknown operation state",
-        )),
-    }
-}
-
 async fn inspect_known_op<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
@@ -223,49 +164,74 @@ async fn inspect_known_op<H: Host + ?Sized>(
 pub(crate) async fn reserve_slot_under_gate<H: Host + ?Sized>(
     host: &H,
     candidate: &PushSlot,
-) -> Result<SlotReservation, HostError> {
+) -> Result<(), HostError> {
     let key = push_slot_key(&candidate.session_id, &candidate.repo, &candidate.branch);
-    if let Some(mut existing) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? {
-        match inspect_slot_op(host, &mut existing, &key).await? {
-            SlotOpStatus::Live(op_id) => {
-                if existing.matches_request(candidate) {
-                    return Ok(SlotReservation::ReusedExisting { op_id });
+    if let Some(existing) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await? {
+        if let Some(op_id) = existing.op_id.as_deref() {
+            match inspect_known_op(host, &existing.room_id, op_id).await? {
+                SlotOpStatus::Live(id) => {
+                    return Err(HostError::new(
+                        "push_pending",
+                        format!(
+                            "a push approval ({id}) is already pending for {}:{}",
+                            candidate.repo, candidate.branch
+                        ),
+                    ));
                 }
-                return Ok(SlotReservation::ConflictExisting { op_id });
+                SlotOpStatus::Terminal => {
+                    store::del_kv(host, NS_PUSH_SLOT, &key).await?;
+                }
             }
-            SlotOpStatus::Terminal => {
-                store::del_kv(host, NS_PUSH_SLOT, &key).await?;
-            }
+        } else if candidate.reserved_at_ms.saturating_sub(existing.reserved_at_ms)
+            < SLOT_RESERVE_LEASE_MS
+        {
+            return Err(HostError::new(
+                "push_pending",
+                format!(
+                    "a push submission ({}) is already in progress for {}:{}",
+                    existing.nonce, candidate.repo, candidate.branch
+                ),
+            ));
         }
     }
-    store::put_kv(host, NS_PUSH_SLOT, &key, candidate).await?;
-    Ok(SlotReservation::Created)
+    store::put_kv(host, NS_PUSH_SLOT, &key, candidate).await
 }
 
 pub(crate) async fn stamp_slot_op_under_gate<H: Host + ?Sized>(
     host: &H,
     slot: &PushSlot,
     op_id: &str,
-) {
+) -> bool {
     let key = push_slot_key(&slot.session_id, &slot.repo, &slot.branch);
     let Ok(Some(mut current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &key).await else {
-        return;
+        return false;
     };
-    if current.registration_id == slot.registration_id {
-        current.op_id = Some(op_id.to_owned());
-        let _ = store::put_kv(host, NS_PUSH_SLOT, &key, &current).await;
+    if current.nonce != slot.nonce {
+        return false;
     }
+    current.op_id = Some(op_id.to_owned());
+    let _ = store::put_kv(host, NS_PUSH_SLOT, &key, &current).await;
+    true
 }
 
-pub(crate) async fn release_slot_if_owner<H: Host + ?Sized>(
+pub(crate) async fn withdraw_displaced_op<H: Host + ?Sized>(
     host: &H,
-    key: &str,
-    registration_id: &str,
+    op_id: &str,
+    session_id: &str,
 ) {
+    let req = json!({
+        "action": "withdraw",
+        "id": op_id,
+        "actor_session": session_id,
+    });
+    let _ = host.emit_intercept(TOPIC_APPROVAL_STATUS, req).await;
+}
+
+pub(crate) async fn release_slot_if_owner<H: Host + ?Sized>(host: &H, key: &str, nonce: &str) {
     let Ok(Some(current)) = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, key).await else {
         return;
     };
-    if current.registration_id == registration_id {
+    if current.nonce == nonce {
         let _ = store::del_kv(host, NS_PUSH_SLOT, key).await;
     }
 }

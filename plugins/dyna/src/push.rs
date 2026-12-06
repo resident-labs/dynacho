@@ -22,10 +22,11 @@ use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops::{self, ExecuteApprovedReq};
 pub(crate) use crate::push_store::{
     InFlightState, MAX_PUSH_ENTRIES, MAX_PUSH_FILE_BYTES, MAX_PUSH_TOTAL_BYTES, NS_PUSH_INFLIGHT,
-    PUSH_OP_KIND, PushInFlight, PushSlot, ReadyBinding, SlotReservation, count_entries, is_hex_sha,
+    NS_PUSH_SLOT, PUSH_OP_KIND, PushInFlight, PushSlot, ReadyBinding, count_entries, is_hex_sha,
     is_pre_publish_error, list_slots, load_ready_binding, push_slot_key, release_slot_if_owner,
     reserve_slot_under_gate, resolve_commit_message, stamp_slot_op_under_gate, summarize_paths,
     validate_branch, validate_exported_entries, validate_hex_sha, validate_repo,
+    withdraw_displaced_op,
 };
 use crate::store;
 
@@ -53,13 +54,20 @@ pub(crate) struct PushToolReq {
 
 #[derive(Debug, Deserialize)]
 struct ApprovedPushArgs {
-    registration_id: String,
+    nonce: String,
     repo: String,
     branch: String,
     create_branch: bool,
     parent_sha: String,
     expected_tree_sha: String,
     message: String,
+}
+
+struct PushSubmission {
+    parent_sha: String,
+    tree_sha: String,
+    create_branch: bool,
+    commit_message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,7 +127,7 @@ pub(crate) async fn on_op_decided<H: Host + ?Sized>(
         }
         let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
         let _hold = state.gate(&gate_key).hold_owned().await;
-        release_slot_if_owner(host, &slot_key, &slot.registration_id).await;
+        release_slot_if_owner(host, &slot_key, &slot.nonce).await;
     }
 }
 
@@ -135,7 +143,7 @@ pub(crate) async fn cleanup_session_slots<H: Host + ?Sized>(
         for (slot_key, slot) in slots {
             let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
             let _hold = state.gate(&gate_key).hold_owned().await;
-            release_slot_if_owner(host, &slot_key, &slot.registration_id).await;
+            release_slot_if_owner(host, &slot_key, &slot.nonce).await;
         }
     }
 }
@@ -176,27 +184,19 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
         }));
     }
     validate_exported_entries(&exported.entries)?;
-    let slot = build_push_slot(room_id, session_id, &ready, &req, &exported)?;
-    let reservation = {
+    let slot = build_push_slot(host.now_ms(), room_id, session_id, &ready.binding.repo, &req.branch)?;
+    let submission = PushSubmission {
+        parent_sha: ready.github_parent_sha.clone(),
+        tree_sha: exported.snapshot_tree_sha.clone(),
+        create_branch: req.create_branch,
+        commit_message: resolve_commit_message(req.message.as_deref(), &exported.commit_subjects),
+    };
+    {
         let gate_key = checkout_gate_key(session_id, &slot.repo);
         let _hold = state.gate(&gate_key).hold_owned().await;
-        reserve_slot_under_gate(host, &slot).await?
-    };
-    match reservation {
-        SlotReservation::ReusedExisting { op_id } => Ok(json!({
-            "ok": true,
-            "status": "pending_approval",
-            "op_id": op_id,
-        })),
-        SlotReservation::ConflictExisting { op_id } => Err(HostError::new(
-            "push_pending",
-            format!(
-                "a push approval ({op_id}) is already pending for {}:{}",
-                slot.repo, slot.branch
-            ),
-        )),
-        SlotReservation::Created => submit_push_approval(state, host, &slot, &exported).await,
+        reserve_slot_under_gate(host, &slot).await?;
     }
+    submit_push_approval(state, host, &slot, &submission, &exported).await
 }
 
 pub(crate) async fn execute_approved<H: Host + ?Sized>(
@@ -221,7 +221,7 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
     let _hold = state.gate(&gate_key).hold_owned().await;
     let outcome = run_approved_push(state, host, &req.room_id, session_id, &args).await;
     let slot_key = push_slot_key(session_id, &args.repo, &args.branch);
-    release_slot_if_owner(host, &slot_key, &args.registration_id).await;
+    release_slot_if_owner(host, &slot_key, &args.nonce).await;
     outcome
 }
 
@@ -371,6 +371,14 @@ async fn run_approved_push<H: Host + ?Sized>(
     args: &ApprovedPushArgs,
 ) -> Result<Value, HostError> {
     require_room_repo(host, room_id, &args.repo).await?;
+    let slot_key = push_slot_key(session_id, &args.repo, &args.branch);
+    let current_slot = store::get_kv::<_, PushSlot>(host, NS_PUSH_SLOT, &slot_key).await?;
+    if current_slot.as_ref().map(|s| s.nonce.as_str()) != Some(args.nonce.as_str()) {
+        return Err(HostError::new(
+            "superseded",
+            "approved push was superseded by a newer reservation",
+        ));
+    }
     let key = push_binding_key(session_id, &args.repo);
     if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &key)
         .await?
@@ -456,7 +464,7 @@ async fn reserve_inflight_under_room_gate<H: Host + ?Sized>(
     }
     let (files_committed, files_deleted) = count_entries(&exported.entries);
     let inflight = PushInFlight {
-        registration_id: args.registration_id.clone(),
+        nonce: args.nonce.clone(),
         room_id: room_id.to_owned(),
         session_id: session_id.to_owned(),
         provider_id: live.provider_id.clone(),
@@ -586,24 +594,19 @@ fn advance_ready_binding(
 }
 
 fn build_push_slot(
+    now_ms: i64,
     room_id: &str,
     session_id: &str,
-    ready: &ReadyBinding,
-    req: &PushToolReq,
-    exported: &ExportWorkspaceChangesRes,
+    repo: &str,
+    branch: &str,
 ) -> Result<PushSlot, HostError> {
-    let registration_id = store::generate_id("push")?;
-    let commit_message = resolve_commit_message(req.message.as_deref(), &exported.commit_subjects);
     Ok(PushSlot {
-        registration_id,
+        nonce: store::generate_id("push")?,
         room_id: room_id.to_owned(),
         session_id: session_id.to_owned(),
-        repo: ready.binding.repo.clone(),
-        branch: req.branch.clone(),
-        parent_sha: ready.github_parent_sha.clone(),
-        tree_sha: exported.snapshot_tree_sha.clone(),
-        create_branch: req.create_branch,
-        commit_message,
+        repo: repo.to_owned(),
+        branch: branch.to_owned(),
+        reserved_at_ms: now_ms,
         op_id: None,
     })
 }
@@ -612,11 +615,12 @@ async fn submit_push_approval<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     slot: &PushSlot,
+    sub: &PushSubmission,
     exported: &ExportWorkspaceChangesRes,
 ) -> Result<Value, HostError> {
     let (file_count, delete_count) = count_entries(&exported.entries);
     let paths = summarize_paths(&exported.entries);
-    let short_tree = &slot.tree_sha[..12];
+    let short_tree = &sub.tree_sha[..12];
     let summary = format!(
         "push {} ({file_count} file(s), {delete_count} deletion(s)) to {}:{}",
         short_tree, slot.repo, slot.branch
@@ -627,13 +631,13 @@ async fn submit_push_approval<H: Host + ?Sized>(
         "room_id": slot.room_id,
         "actor": Principal::session(&slot.session_id),
         "args": {
-            "registration_id": slot.registration_id,
+            "nonce": slot.nonce,
             "repo": slot.repo,
             "branch": slot.branch,
-            "create_branch": slot.create_branch,
-            "parent_sha": slot.parent_sha,
-            "expected_tree_sha": slot.tree_sha,
-            "message": slot.commit_message,
+            "create_branch": sub.create_branch,
+            "parent_sha": sub.parent_sha,
+            "expected_tree_sha": sub.tree_sha,
+            "message": sub.commit_message,
             "files": file_count,
             "deletes": delete_count,
         },
@@ -646,18 +650,17 @@ async fn submit_push_approval<H: Host + ?Sized>(
             "details": {
                 "repo": slot.repo,
                 "branch": slot.branch,
-                "create_branch": slot.create_branch,
-                "parent_sha": slot.parent_sha,
-                "snapshot_tree_sha": slot.tree_sha,
+                "create_branch": sub.create_branch,
+                "parent_sha": sub.parent_sha,
+                "snapshot_tree_sha": sub.tree_sha,
                 "file_count": file_count,
                 "delete_count": delete_count,
                 "paths": paths,
-                "message": slot.commit_message,
+                "message": sub.commit_message,
             }
         }
     });
     let Ok(value) = host.emit_intercept(TOPIC_APPROVAL_CHECK, payload).await else {
-        release_slot_locked(state, host, slot).await;
         return Err(approval_unavailable_error());
     };
     handle_approval_response(state, host, slot, &value).await
@@ -676,17 +679,22 @@ async fn handle_approval_response<H: Host + ?Sized>(
     match op.get("state").and_then(Value::as_str) {
         Some("done") => {
             release_slot_locked(state, host, slot).await;
-            Ok(op
-                .get("result")
-                .and_then(|r| r.get("output"))
-                .cloned()
-                .unwrap_or(Value::Null))
+            Ok(op.get("result").and_then(|r| r.get("output")).cloned().unwrap_or(Value::Null))
         }
         Some("pending") => {
             let op_id = op.get("id").and_then(Value::as_str).unwrap_or("unknown");
-            let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
-            let _hold = state.gate(&gate_key).hold_owned().await;
-            stamp_slot_op_under_gate(host, slot, op_id).await;
+            let stamped = {
+                let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
+                let _hold = state.gate(&gate_key).hold_owned().await;
+                stamp_slot_op_under_gate(host, slot, op_id).await
+            };
+            if !stamped {
+                withdraw_displaced_op(host, op_id, &slot.session_id).await;
+                return Err(HostError::new(
+                    "superseded",
+                    "push reservation was superseded before approval completed",
+                ));
+            }
             Ok(json!({
                 "ok": true,
                 "status": "pending_approval",
@@ -717,10 +725,7 @@ async fn handle_approval_response<H: Host + ?Sized>(
                 .unwrap_or("approved push failed");
             Err(HostError::new(code, msg))
         }
-        _ => {
-            release_slot_locked(state, host, slot).await;
-            Err(approval_unavailable_error())
-        }
+        _ => Err(approval_unavailable_error()),
     }
 }
 
@@ -728,7 +733,7 @@ async fn release_slot_locked<H: Host + ?Sized>(state: &RoomsState, host: &H, slo
     let gate_key = checkout_gate_key(&slot.session_id, &slot.repo);
     let _hold = state.gate(&gate_key).hold_owned().await;
     let slot_key = push_slot_key(&slot.session_id, &slot.repo, &slot.branch);
-    release_slot_if_owner(host, &slot_key, &slot.registration_id).await;
+    release_slot_if_owner(host, &slot_key, &slot.nonce).await;
 }
 
 async fn resolve_awake_pin<H: Host + ?Sized>(

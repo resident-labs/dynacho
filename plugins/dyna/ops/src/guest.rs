@@ -128,7 +128,7 @@ impl NachoPlugin for DynaOpsPlugin {
                 Payload::json(&output)?
             }
             TOPIC_APPROVAL_STATUS => {
-                let output = block_on(api::on_approval_status(&host, request_json(&data)?))
+                let output = block_on(api::on_approval_status(&host, &Gate, request_json(&data)?))
                     .map_err(plugin_error)?;
                 Payload::json(&output)?
             }

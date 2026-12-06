@@ -269,7 +269,7 @@ async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
 }
 
 #[tokio::test]
-async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distinct_concurrent() {
+async fn real_ops_pending_slot_blocks_mixed_case_and_distinct_pushes_until_approved() {
     let h = boot_child_ops_harness().await;
     for _ in 0..4 {
         h.transfer.queue_export(make_export(
@@ -281,12 +281,12 @@ async fn real_ops_dedupes_identical_and_mixed_case_child_push_and_rejects_distin
         ));
     }
     let first = invoke_kernel_push(&h).await;
-    let second_res = invoke_kernel_push_with(&h, "Acme/Demo", None).await;
-    assert!(second_res.ok, "{} {}", second_res.summary, second_res.output);
-    let second: Value = serde_json::from_str(&second_res.output).unwrap();
     assert_eq!(first["status"], "pending_approval");
-    assert_eq!(first["op_id"], second["op_id"]);
     let op_id = first["op_id"].as_str().unwrap().to_owned();
+
+    let mixed_case = invoke_kernel_push_with(&h, "Acme/Demo", None).await;
+    assert!(!mixed_case.ok && mixed_case.summary.contains("push_pending"));
+    assert!(mixed_case.output.contains(&op_id));
 
     let distinct = invoke_kernel_push_with(&h, "acme/demo", Some("different message")).await;
     assert!(!distinct.ok && distinct.summary.contains("push_pending"));
@@ -397,22 +397,27 @@ fn save_slot(h: &ChildOpsHarness, slot_key: &str, slot: &PushSlot) {
 }
 
 #[tokio::test]
-async fn real_ops_interrupted_slot_adopts_pending_clears_failed_and_checks_owner() {
+async fn real_ops_terminal_op_clears_slot_and_owner_check_protects_newer_nonce() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..2 {
-        h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: adopt"], vec![file_entry("a.txt", "100644", b"v1")]));
-    }
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: first"],
+        vec![file_entry("a.txt", "100644", b"v1")],
+    ));
     let op_id = invoke_kernel_push(&h).await["op_id"].as_str().unwrap().to_owned();
     let slot_key = push_slot_key(&h.child_id, "acme/demo", "worker");
-    let mut slot = load_slot(&h, &slot_key);
-    let orig_reg = slot.registration_id.clone();
-    slot.op_id = None;
-    save_slot(&h, &slot_key, &slot);
+    let slot = load_slot(&h, &slot_key);
+    let orig_nonce = slot.nonce.clone();
 
-    let adopted = invoke_kernel_push(&h).await;
-    assert_eq!(adopted["op_id"], op_id);
-
-    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &["mutated"], vec![file_entry("a.txt", "100644", b"v2")]));
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_2,
+        Some(SHA_HEAD_2),
+        &["mutated"],
+        vec![file_entry("a.txt", "100644", b"v2")],
+    ));
     h.kernel
         .call_service(
             dyna_ops::SERVICE,
@@ -423,17 +428,23 @@ async fn real_ops_interrupted_slot_adopts_pending_clears_failed_and_checks_owner
         .unwrap();
 
     save_slot(&h, &slot_key, &PushSlot { op_id: Some(op_id.clone()), ..slot });
-    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &["feat: after failed"], vec![file_entry("a.txt", "100644", b"v2")]));
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_2,
+        Some(SHA_HEAD_2),
+        &["feat: after failed"],
+        vec![file_entry("a.txt", "100644", b"v2")],
+    ));
     let next = invoke_kernel_push(&h).await;
     assert_ne!(next["op_id"], op_id);
 
     let live_slot = load_slot(&h, &slot_key);
-    assert_ne!(live_slot.registration_id, orig_reg);
+    assert_ne!(live_slot.nonce, orig_nonce);
     let fake = FakeHost::default();
     fake.kv.lock().unwrap().insert(
         (NS_PUSH_SLOT.to_owned(), slot_key.clone()),
         serde_json::to_value(&live_slot).unwrap(),
     );
-    release_slot_if_owner(&fake, &slot_key, &orig_reg).await;
+    release_slot_if_owner(&fake, &slot_key, &orig_nonce).await;
     assert_eq!(count_ns(&fake.kv, NS_PUSH_SLOT), 1);
 }

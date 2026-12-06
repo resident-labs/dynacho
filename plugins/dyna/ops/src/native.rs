@@ -186,7 +186,7 @@ impl PluginInstance for DynaOpsNativePlugin {
                     Payload::json(&output)?
                 }
                 TOPIC_APPROVAL_STATUS => {
-                    let output = api::on_approval_status(&host, request_json(&data)?)
+                    let output = api::on_approval_status(&host, &self.gate, request_json(&data)?)
                         .await
                         .map_err(kernel_error)?;
                     Payload::json(&output)?

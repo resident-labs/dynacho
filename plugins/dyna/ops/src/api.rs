@@ -72,6 +72,7 @@ pub(crate) async fn on_approval_check<H: Host + ?Sized>(
 
 pub(crate) async fn on_approval_status<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     input: Value,
 ) -> Result<Value, HostError> {
     match input.get("action").and_then(Value::as_str) {
@@ -80,13 +81,13 @@ pub(crate) async fn on_approval_status<H: Host + ?Sized>(
             Err(err) if err.code == "not_found" => Ok(json!({ "found": false })),
             Err(err) => Err(err),
         },
-        Some("list") => {
-            let res = handle_op_list(host, decode_or_default(input)?).await?;
-            Ok(json!({ "operations": res.operations }))
+        Some("withdraw") => {
+            let _ = handle_op_withdraw(host, gate, decode(input)?).await;
+            Ok(json!({ "ok": true }))
         }
         _ => Err(HostError::new(
             "invalid_argument",
-            "approval status action must be 'get' or 'list'",
+            "approval status action must be 'get' or 'withdraw'",
         )),
     }
 }

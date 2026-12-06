@@ -19,11 +19,13 @@ use crate::hydrate::{
 };
 use crate::ops::ExecuteApprovedReq;
 use crate::push::{NS_PUSH_INFLIGHT, PUSH_OP_KIND};
-use crate::push_store::{InFlightState, NS_PUSH_SLOT, PushInFlight};
+use crate::push_store::{
+    InFlightState, NS_PUSH_SLOT, PushInFlight, PushSlot, SLOT_RESERVE_LEASE_MS, push_slot_key,
+};
 
 fn sample_inflight(room_id: &str, sid: &str, branch: &str, state: InFlightState) -> PushInFlight {
     PushInFlight {
-        registration_id: "push_reg_1".to_owned(),
+        nonce: "push_nonce_1".to_owned(),
         room_id: room_id.to_owned(),
         session_id: sid.to_owned(),
         provider_id: "cf-container".to_owned(),
@@ -209,6 +211,23 @@ async fn close_vs_intent_reservation_is_serialized_under_room_gate() {
     let (state, transfer, host) = state_and_host();
     let host = Arc::new(host);
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    let slot_key = push_slot_key(&sid, "acme/demo", "main");
+    crate::store::put_kv(
+        host.as_ref(),
+        NS_PUSH_SLOT,
+        &slot_key,
+        &PushSlot {
+            nonce: "push_race".to_owned(),
+            room_id: room_id.clone(),
+            session_id: sid.clone(),
+            repo: "acme/demo".to_owned(),
+            branch: "main".to_owned(),
+            reserved_at_ms: host.now_ms(),
+            op_id: Some("op_race".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
     transfer.queue_export(make_export(
         SHA_TREE_0,
         SHA_TREE_1,
@@ -230,7 +249,7 @@ async fn close_vs_intent_reservation_is_serialized_under_room_gate() {
                 room_id: room_task,
                 actor: Principal::session(&sid_task),
                 args: json!({
-                    "registration_id": "push_race",
+                    "nonce": "push_race",
                     "repo": "acme/demo",
                     "branch": "main",
                     "create_branch": false,
@@ -359,4 +378,199 @@ async fn failed_closed_binding_delete_retains_inflight_until_next_tick_and_slot_
     crate::wake::on_tick(&state, &host).await;
     assert_eq!(count_ns(&host.push.inner.kv, NS_PUSH_INFLIGHT), 0);
     assert_eq!(count_ns(&host.push.inner.kv, NS_PUSH_BINDING), 0);
+}
+
+struct SubmitGateHost {
+    push: PushTestHost,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    pause_first: Mutex<bool>,
+    fail_submit: Mutex<bool>,
+}
+
+impl Host for SubmitGateHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.push.call(service, method, input)
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.push.emit(topic, data)
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        Box::pin(async move {
+            if topic == crate::manifest::TOPIC_APPROVAL_CHECK {
+                let should_pause = {
+                    let mut p = self.pause_first.lock().unwrap();
+                    let was = *p;
+                    *p = false;
+                    was
+                };
+                if should_pause {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                if *self.fail_submit.lock().unwrap() {
+                    return Err(HostError::new("storage_error", "ops id index write failed"));
+                }
+            }
+            self.push.emit_intercept(topic, data).await
+        })
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.push.now_ms()
+    }
+}
+
+#[tokio::test]
+async fn concurrent_second_push_while_first_submits_gets_push_pending() {
+    let (state, transfer, push_host) = state_and_host();
+    push_host.inner.set_now_ms(10_000);
+    let (room_id, sid) = setup_bound_room(&state, &push_host, "acme/demo", "main").await;
+    for _ in 0..3 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: concurrent"],
+            vec![file_entry("a.txt", "100644", b"data")],
+        ));
+    }
+    push_host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let host = Arc::new(SubmitGateHost {
+        push: push_host,
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+        pause_first: Mutex::new(true),
+        fail_submit: Mutex::new(false),
+    });
+
+    let (state1, host1, room1, sid1) =
+        (Arc::clone(&state), Arc::clone(&host), room_id.clone(), sid.clone());
+    let first_task = tokio::spawn(async move {
+        crate::tools::invoke_tool_for_session(
+            &state1,
+            host1.as_ref(),
+            crate::tools::ToolTarget {
+                room_id: &room1,
+                session_id: &sid1,
+                tool_name: dyna_room::tools::PUSH_TOOL,
+            },
+            json!({ "repo": "acme/demo", "branch": "main" }),
+        )
+        .await
+        .unwrap()
+    });
+    entered.notified().await;
+
+    let second = crate::tools::invoke_tool_for_session(
+        &state,
+        host.as_ref(),
+        crate::tools::ToolTarget {
+            room_id: &room_id,
+            session_id: &sid,
+            tool_name: dyna_room::tools::PUSH_TOOL,
+        },
+        json!({ "repo": "acme/demo", "branch": "main" }),
+    )
+    .await
+    .unwrap();
+    assert!(!second.ok && second.summary.contains("push_pending"));
+
+    release.notify_one();
+    let first = first_task.await.unwrap();
+    assert!(first.ok, "{} {}", first.summary, first.output);
+    assert_eq!(host.push.approval_payloads.lock().unwrap().len(), 1);
+    assert_eq!(host.push.github_calls.lock().unwrap().len(), 1);
+}
+
+async fn invoke_push_on<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    sid: &str,
+) -> nacho_contracts::tools::InvokeToolRes {
+    crate::tools::invoke_tool_for_session(
+        state,
+        host,
+        crate::tools::ToolTarget {
+            room_id,
+            session_id: sid,
+            tool_name: dyna_room::tools::PUSH_TOOL,
+        },
+        json!({ "repo": "acme/demo", "branch": "main" }),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ops_index_failure_retains_slot_until_lease_expires_and_displaced_op_is_superseded() {
+    let (state, transfer, push_host) = state_and_host();
+    push_host.inner.set_now_ms(10_000);
+    let (room_id, sid) = setup_bound_room(&state, &push_host, "acme/demo", "main").await;
+    let host = SubmitGateHost {
+        push: push_host,
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        pause_first: Mutex::new(false),
+        fail_submit: Mutex::new(true),
+    };
+    let slot_key = push_slot_key(&sid, "acme/demo", "main");
+    for _ in 0..4 {
+        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: lease"], vec![file_entry("a.txt", "100644", b"data")]));
+    }
+
+    let failed = invoke_push_on(&state, &host, &room_id, &sid).await;
+    assert!(!failed.ok && failed.summary.contains("approval_unavailable"));
+    let first_slot: PushSlot = crate::store::get_kv(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().unwrap();
+    assert!(first_slot.op_id.is_none());
+
+    host.push.inner.set_now_ms(10_000 + SLOT_RESERVE_LEASE_MS - 1);
+    let blocked = invoke_push_on(&state, &host, &room_id, &sid).await;
+    assert!(!blocked.ok && blocked.summary.contains("push_pending"));
+
+    *host.fail_submit.lock().unwrap() = false;
+    host.push.inner.set_now_ms(10_000 + SLOT_RESERVE_LEASE_MS);
+    host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let takeover = invoke_push_on(&state, &host, &room_id, &sid).await;
+    assert!(takeover.ok, "{} {}", takeover.summary, takeover.output);
+    assert_eq!(host.push.github_calls.lock().unwrap().len(), 1);
+
+    let err = crate::push::execute_approved(
+        &state,
+        &host,
+        ExecuteApprovedReq {
+            op_id: "op_displaced".to_owned(),
+            kind: PUSH_OP_KIND.to_owned(),
+            room_id,
+            actor: Principal::session(&sid),
+            args: json!({
+                "nonce": first_slot.nonce,
+                "repo": "acme/demo",
+                "branch": "main",
+                "create_branch": false,
+                "parent_sha": SHA_PARENT_1,
+                "expected_tree_sha": SHA_TREE_1,
+                "message": "displaced",
+            }),
+            requested_by: crate::manifest::ID.to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "superseded");
+    assert_eq!(host.push.github_calls.lock().unwrap().len(), 1);
 }
