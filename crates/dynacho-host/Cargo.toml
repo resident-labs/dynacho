@@ -63,7 +63,7 @@ wreq = { workspace = true }
 dyna-session-contracts = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
-nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "c972402531c8ccbdd1973ecd6980d2a305eafa47" }
+nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "3d5e28bc106a6c1f5e8c89721f9dba8a5e98d971" }
 p256 = "0.13"
 tokio-tungstenite = "0.29"
 tempfile = "3"
