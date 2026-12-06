@@ -5,7 +5,8 @@ use dyna_room::types::SessionState;
 use dyna_session_contracts::{
     AttachmentRef, DeliverReq, DeliverRes, GetNodeReq, InterruptPendingReq, InterruptPendingRes,
     ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
-    METHOD_LINK_DELIVER, METHOD_LINK_INTERRUPT, METHOD_LIST_NODES, SESSION_INBOX, SESSION_TREE,
+    METHOD_LINK_DELIVER, METHOD_LINK_INTERRUPT, METHOD_LIST_NODES, METHOD_SESSION_RUNTIME_KIND,
+    SESSION_INBOX, SESSION_TREE, SessionRuntimeKind, SessionRuntimeKindReq, SessionRuntimeKindRes,
     SessionTreeNode,
 };
 use serde::Deserialize;
@@ -63,6 +64,9 @@ pub(crate) async fn dispatch_tree<H: Host + ?Sized>(
     match method {
         METHOD_GET_NODE => encode(&get_node(host, decode(input)?).await?),
         METHOD_LIST_NODES => encode(&list_nodes(host, decode_or_default(input)?).await?),
+        METHOD_SESSION_RUNTIME_KIND => {
+            encode(&session_runtime_kind(host, decode(input)?).await?)
+        }
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SESSION_TREE}.{method}"),
@@ -277,6 +281,58 @@ async fn get_node<H: Host + ?Sized>(
                 req.session_id
             ),
         )
+    })
+}
+
+async fn session_runtime_kind<H: Host + ?Sized>(
+    host: &H,
+    req: SessionRuntimeKindReq,
+) -> Result<SessionRuntimeKindRes, HostError> {
+    if let Some(turn) = crate::handoff_state::read(host, &req.session_id).await? {
+        let kind = if turn.binding.runtime.is_some() {
+            SessionRuntimeKind::Acp
+        } else {
+            SessionRuntimeKind::Native
+        };
+        return Ok(SessionRuntimeKindRes { kind });
+    }
+    let Some(room_id) = store::get_session_room(host, &req.session_id).await? else {
+        return Ok(SessionRuntimeKindRes {
+            kind: SessionRuntimeKind::Native,
+        });
+    };
+    let room = ops::load_tree(host, &room_id).await?;
+    let Some(profile_name) = room
+        .sessions
+        .get(&req.session_id)
+        .map(|s| s.profile.trim())
+        .filter(|name| !name.is_empty())
+    else {
+        return Ok(SessionRuntimeKindRes {
+            kind: SessionRuntimeKind::Native,
+        });
+    };
+    let val = host
+        .emit_intercept(
+            crate::profile::TOPIC_PROFILES_LOOKUP,
+            serde_json::json!({ "method": "runtime_kind", "name": profile_name }),
+        )
+        .await?;
+    if val.get("method").is_some() {
+        return Ok(SessionRuntimeKindRes {
+            kind: SessionRuntimeKind::Native,
+        });
+    }
+    let has_runtime = val
+        .get("runtime_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    Ok(SessionRuntimeKindRes {
+        kind: if has_runtime {
+            SessionRuntimeKind::Acp
+        } else {
+            SessionRuntimeKind::Native
+        },
     })
 }
 

@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use dyna_session_contracts::{
-    BoxedToolExclusions, BoxedToolExclusionsStatus, TOPIC_BOXED_TOOL_EXCLUSIONS,
+    BoxedToolExclusions, BoxedToolExclusionsQuery, BoxedToolExclusionsStatus,
+    METHOD_SESSION_RUNTIME_KIND, SESSION_TREE, SessionRuntimeKind, SessionRuntimeKindReq,
+    SessionRuntimeKindRes, TOPIC_BOXED_TOOL_EXCLUSIONS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -338,30 +340,64 @@ pub(crate) fn available(host: &dyn Host) -> bool {
         .is_some_and(|transport| transport.available())
 }
 
+async fn session_runtime_kind(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<SessionRuntimeKind, HostError> {
+    let req = SessionRuntimeKindReq {
+        session_id: session_id.to_owned(),
+    };
+    match host
+        .call(SESSION_TREE, METHOD_SESSION_RUNTIME_KIND, encode(&req)?)
+        .await
+    {
+        Ok(val) => {
+            let res: SessionRuntimeKindRes = decode(val)?;
+            Ok(res.kind)
+        }
+        Err(err) if err.code == "service_not_found" => Ok(SessionRuntimeKind::Native),
+        Err(err) => Err(err),
+    }
+}
+
 pub(crate) async fn tool_exclusions(
     host: &dyn Host,
     session_id: &str,
 ) -> Result<Vec<String>, HostError> {
-    let query = BoxedToolExclusions {
+    if session_runtime_kind(host, session_id).await? == SessionRuntimeKind::Native {
+        return Ok(Vec::new());
+    }
+    let query = BoxedToolExclusionsQuery {
         session_id: session_id.to_owned(),
-        policy_exclusions: Vec::new(),
-        status: BoxedToolExclusionsStatus::NotApplicable,
     };
     let reply = host
         .emit(TOPIC_BOXED_TOOL_EXCLUSIONS, encode(&query)?)
-        .await?;
-    let response: BoxedToolExclusions = decode(reply)?;
+        .await
+        .map_err(|err| {
+            HostError::new(
+                "acp_policy_unavailable",
+                format!("Failed to load ACP boxed tool exclusions: {}", err.message),
+            )
+        })?;
+    let response: BoxedToolExclusions = decode(reply).map_err(|err| {
+        HostError::new(
+            "acp_policy_unavailable",
+            format!(
+                "Incomplete or invalid ACP boxed tool exclusions reply: {}",
+                err.message
+            ),
+        )
+    })?;
     if response.session_id != session_id {
         return Err(HostError::new(
-            "boxed_tool_exclusions_mismatch",
-            "Boxed tool exclusions response did not match this session.",
+            "acp_policy_unavailable",
+            "ACP boxed tool exclusions reply did not match this session.",
         ));
     }
     match response.status {
-        BoxedToolExclusionsStatus::NotApplicable => Ok(Vec::new()),
-        BoxedToolExclusionsStatus::Bound => Ok(response.policy_exclusions),
+        BoxedToolExclusionsStatus::Bound { policy_exclusions } => Ok(policy_exclusions),
         BoxedToolExclusionsStatus::Denied { reason } => {
-            Err(HostError::new("boxed_tool_exclusions_denied", reason))
+            Err(HostError::new("acp_policy_unavailable", reason))
         }
     }
 }

@@ -27,6 +27,10 @@ pub(crate) async fn on_lookup<H: Host + ?Sized>(
             let profile = require(host, req.name.trim()).await?;
             encode(&ProfileRes { profile })
         }
+        "runtime_kind" => {
+            let runtime_id = route::runtime_id(host, &req.name).await?;
+            Ok(serde_json::json!({ "runtime_id": runtime_id }))
+        }
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported lookup method '{other}'"),

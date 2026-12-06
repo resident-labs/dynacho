@@ -1,14 +1,15 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dyna_accounts_contracts::{ACCOUNT_SET_PREFERRED, ACCOUNTS_SERVICE};
 use dyna_jobs::{
     BoxedStream, BoxedStreamOpen, BoxedStreamTransport, DynaJobsNativePlugin, HostError,
     HostFrame, HostFuture, SandboxFrame,
 };
-use dyna_session_contracts::{
-    BoxedToolExclusions, BoxedToolExclusionsStatus, TOPIC_BOXED_TOOL_EXCLUSIONS,
-};
+use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
+use dyna_session_contracts::TOPIC_BOXED_TOOL_EXCLUSIONS;
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
@@ -16,18 +17,72 @@ use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{mpsc, oneshot};
 
-use super::agent_cli_mount::{
-    SANDBOX_MCP_PING_CLI, boot_with_fake_cli, upsert_account, wire_requests,
-};
+use super::agent_cli_mount::{boot_with_fake_cli, upsert_account, wire_requests};
 use super::codemode_pr1_mounted::ConfigurableCompute;
 use crate::boot::DynachoHost;
 
 const POLICY_TOOLS_SVC: &str = "service.test_pr2_policy_tools";
+const ROOMS: &str = "service.dyna_rooms";
+
+const PR2_FAKE_CLI: &str = r#"#!/bin/sh
+root="$(dirname "$0")"
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$root/acp-wire.jsonl"
+    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+    case "$line" in
+        *'"method":"initialize"'*)
+            result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+        *'"method":"session/new"'*)
+            n=0
+            if [ -f "$root/seq" ]; then n=$(cat "$root/seq"); fi
+            n=$((n + 1))
+            printf '%s\n' "$n" > "$root/seq"
+            result="{\"sessionId\":\"pr2-ses-$n\"}" ;;
+        *'"method":"session/resume"'*)
+            result='{}' ;;
+        *'"method":"session/set_config_option"'*)
+            result='{}' ;;
+        *'"method":"session/prompt"'*)
+            if [ -f "$root/quota-once" ]; then
+                rm -f "$root/quota-once"
+                printf '{"jsonrpc":"2.0","id":%s,"error":{"code":429,"message":"Fixture quota reached. Resets in 8h."}}\n' "$id"
+                continue
+            fi
+            result='{"stopReason":"end_turn"}' ;;
+        *)
+            result='{}' ;;
+    esac
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+
+type ExclusionsMap = Arc<Mutex<HashMap<String, Vec<String>>>>;
+type PolicyReplyOverride = Arc<Mutex<Option<Result<Value, KernelError>>>>;
+
+struct PauseGate {
+    paused_tx: Mutex<Option<oneshot::Sender<()>>>,
+    resume_rx: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl PauseGate {
+    fn new() -> (Arc<Self>, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (paused_tx, paused_rx) = oneshot::channel();
+        let (resume_tx, resume_rx) = oneshot::channel();
+        let gate = Arc::new(Self {
+            paused_tx: Mutex::new(Some(paused_tx)),
+            resume_rx: tokio::sync::Mutex::new(Some(resume_rx)),
+        });
+        (gate, paused_rx, resume_tx)
+    }
+}
 
 struct PolicyAndToolsPlugin {
-    exclusions_by_session: HashMap<String, Vec<String>>,
+    exclusions_by_session: ExclusionsMap,
+    policy_override: PolicyReplyOverride,
+    pause_gate: Mutex<Option<Arc<PauseGate>>>,
+    settles_tx: mpsc::UnboundedSender<Value>,
 }
 
 impl PluginInstance for PolicyAndToolsPlugin {
@@ -44,6 +99,8 @@ impl PluginInstance for PolicyAndToolsPlugin {
         Box::pin(async move {
             ctx.provide_service(POLICY_TOOLS_SVC)?;
             let _ = ctx.intercept("agent_cli.mcp_servers", 0)?;
+            let _ = ctx.intercept(TOPIC_BOXED_TOOL_EXCLUSIONS, -10)?;
+            let _ = ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
             for name in ["allowed_tool", "exact_secret", "foo_alpha", "foo_beta"] {
                 let req = RegisterToolReq {
                     plugin_id: "test.pr2-policy-tools".to_owned(),
@@ -61,18 +118,54 @@ impl PluginInstance for PolicyAndToolsPlugin {
         })
     }
 
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if topic == TOPIC_SESSION_TURN_SETTLED
+                && let Ok(val) = data.parse_json::<Value>()
+            {
+                let _ = self.settles_tx.send(val);
+            }
+            Ok(())
+        })
+    }
+
     fn on_intercept<'a>(
         &'a self,
         topic: &'a str,
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
+            if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
+                let gate = self.pause_gate.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    let paused_tx = gate.paused_tx.lock().unwrap().take();
+                    if let Some(tx) = paused_tx {
+                        let _ = tx.send(());
+                    }
+                    let resume_rx = gate.resume_rx.lock().await.take();
+                    if let Some(rx) = resume_rx {
+                        let _ = rx.await;
+                    }
+                }
+                let reply = self.policy_override.lock().unwrap().take();
+                if let Some(reply) = reply {
+                    return match reply {
+                        Ok(val) => Ok(InterceptOutcome::Halt(Payload::json(&val)?)),
+                        Err(err) => Err(err),
+                    };
+                }
+                return Ok(InterceptOutcome::Pass(data));
+            }
             if topic != "agent_cli.mcp_servers" {
                 return Ok(InterceptOutcome::Pass(data));
             }
             let mut val: Value = data.parse_json()?;
             let sid = val["session_id"].as_str().unwrap_or_default();
-            if let Some(exclusions) = self.exclusions_by_session.get(sid) {
+            if let Some(exclusions) = self.exclusions_by_session.lock().unwrap().get(sid) {
                 val["exclude_sandbox_tools"] = json!(exclusions);
             }
             Ok(InterceptOutcome::Pass(Payload::json(&val)?))
@@ -104,8 +197,7 @@ impl PluginInstance for PolicyAndToolsPlugin {
 
 struct QueueStream {
     rx: mpsc::UnboundedReceiver<SandboxFrame>,
-    sent: Arc<Mutex<Vec<HostFrame>>>,
-    sent_notify: Arc<Notify>,
+    sent_tx: mpsc::UnboundedSender<HostFrame>,
 }
 
 impl BoxedStream for QueueStream {
@@ -114,8 +206,7 @@ impl BoxedStream for QueueStream {
     }
 
     fn send_frame(&mut self, frame: HostFrame) -> HostFuture<'_, Result<(), HostError>> {
-        self.sent.lock().unwrap().push(frame);
-        self.sent_notify.notify_waiters();
+        let _ = self.sent_tx.send(frame);
         Box::pin(async { Ok(()) })
     }
 
@@ -126,53 +217,51 @@ impl BoxedStream for QueueStream {
 
 struct QueuedRun {
     rx: mpsc::UnboundedReceiver<SandboxFrame>,
-    sent: Arc<Mutex<Vec<HostFrame>>>,
-    sent_notify: Arc<Notify>,
+    sent_tx: mpsc::UnboundedSender<HostFrame>,
+    opened_tx: Option<oneshot::Sender<()>>,
 }
 
 struct MultiRunTransport {
     runs: Mutex<VecDeque<QueuedRun>>,
-    opened: Arc<Notify>,
 }
 
 impl MultiRunTransport {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             runs: Mutex::new(VecDeque::new()),
-            opened: Arc::new(Notify::new()),
         })
     }
 
-    fn enqueue(&self, frames: Vec<SandboxFrame>) -> Arc<Mutex<Vec<HostFrame>>> {
+    fn enqueue(&self, frames: Vec<SandboxFrame>) -> mpsc::UnboundedReceiver<HostFrame> {
         let (tx, rx) = mpsc::unbounded_channel();
         for f in frames {
             tx.send(f).unwrap();
         }
-        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (sent_tx, sent_rx) = mpsc::unbounded_channel();
         self.runs.lock().unwrap().push_back(QueuedRun {
             rx,
-            sent: Arc::clone(&sent),
-            sent_notify: Arc::new(Notify::new()),
+            sent_tx,
+            opened_tx: None,
         });
-        sent
+        sent_rx
     }
 
     fn enqueue_live(
         &self,
     ) -> (
         mpsc::UnboundedSender<SandboxFrame>,
-        Arc<Mutex<Vec<HostFrame>>>,
-        Arc<Notify>,
+        mpsc::UnboundedReceiver<HostFrame>,
+        oneshot::Receiver<()>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let notify = Arc::new(Notify::new());
+        let (sent_tx, sent_rx) = mpsc::unbounded_channel();
+        let (opened_tx, opened_rx) = oneshot::channel();
         self.runs.lock().unwrap().push_back(QueuedRun {
             rx,
-            sent: Arc::clone(&sent),
-            sent_notify: Arc::clone(&notify),
+            sent_tx,
+            opened_tx: Some(opened_tx),
         });
-        (tx, sent, notify)
+        (tx, sent_rx, opened_rx)
     }
 }
 
@@ -187,22 +276,54 @@ impl BoxedStreamTransport for MultiRunTransport {
             .unwrap()
             .pop_front()
             .expect("no enqueued mock stream run");
-        self.opened.notify_waiters();
+        if let Some(tx) = run.opened_tx {
+            let _ = tx.send(());
+        }
         let stream: Box<dyn BoxedStream> = Box::new(QueueStream {
             rx: run.rx,
-            sent: run.sent,
-            sent_notify: run.sent_notify,
+            sent_tx: run.sent_tx,
         });
         Box::pin(async move { Ok(stream) })
     }
 }
 
-async fn setup_pr2_host(
-    dir: &std::path::Path,
-    exclusions: HashMap<String, Vec<String>>,
-) -> (DynachoHost, Arc<MultiRunTransport>) {
-    let host = boot_with_fake_cli(dir, SANDBOX_MCP_PING_CLI).await;
-    upsert_account(&host, "agy-pr2", "antigravity").await;
+struct Pr2Fixture {
+    host: DynachoHost,
+    transport: Arc<MultiRunTransport>,
+    policy: Arc<PolicyAndToolsPlugin>,
+    settles_rx: mpsc::UnboundedReceiver<Value>,
+}
+
+async fn seed_acp_profiles(host: &DynachoHost) {
+    for (name, narrow) in [("acp-ordinary", false), ("acp-narrow", true)] {
+        call_svc(
+            host,
+            dyna_profiles::SERVICE,
+            "create",
+            json!({
+                "profile": {
+                    "name": name,
+                    "provider": "antigravity",
+                    "model": "gemini-3-pro",
+                    "codemode_only": narrow,
+                }
+            }),
+        )
+        .await;
+    }
+}
+
+async fn setup_pr2_host(dir: &Path) -> Pr2Fixture {
+    let host = boot_with_fake_cli(dir, PR2_FAKE_CLI).await;
+    upsert_account(&host, "agy-a", "antigravity").await;
+    call_svc(
+        &host,
+        ACCOUNTS_SERVICE,
+        ACCOUNT_SET_PREFERRED,
+        json!({ "account_id": "agy-a", "preferred": true }),
+    )
+    .await;
+    seed_acp_profiles(&host).await;
     for id in [
         dyna_jobs::manifest::ID,
         "nacho.runtime.cloudflare",
@@ -212,11 +333,16 @@ async fn setup_pr2_host(
         let _ = host.kernel.unload(id).await;
     }
     let transport = MultiRunTransport::new();
+    let (settles_tx, settles_rx) = mpsc::unbounded_channel();
+    let policy = Arc::new(PolicyAndToolsPlugin {
+        exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
+        policy_override: Arc::new(Mutex::new(None)),
+        pause_gate: Mutex::new(None),
+        settles_tx,
+    });
     for plugin in [
         Arc::new(ConfigurableCompute::new()) as Arc<dyn PluginInstance>,
-        Arc::new(PolicyAndToolsPlugin {
-            exclusions_by_session: exclusions,
-        }) as Arc<dyn PluginInstance>,
+        Arc::clone(&policy) as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(
             Arc::clone(&transport) as Arc<dyn BoxedStreamTransport>,
         )) as Arc<dyn PluginInstance>,
@@ -226,30 +352,107 @@ async fn setup_pr2_host(
             .await
             .unwrap();
     }
-    (host, transport)
+    Pr2Fixture {
+        host,
+        transport,
+        policy,
+        settles_rx,
+    }
 }
 
-async fn open_acp_session(
-    host: &DynachoHost,
-    dir: &std::path::Path,
-    sid: &str,
-) -> (String, String) {
-    host.kernel
-        .call_service(
-            dyna_acp_providers::SERVICE,
-            "run_external_turn",
-            Payload::json(&json!({
-                "session_id": sid,
-                "turn_id": 1,
-                "prompt": "hello",
-                "images": [],
-                "system_prompt": null,
-                "model_config": { "provider": "antigravity", "model": "gemini-3-pro", "account_id": "agy-pr2" },
-            }))
-            .unwrap(),
-        )
+fn set_policy(fixture: &Pr2Fixture, sid: &str, exclusions: &[&str]) {
+    fixture.policy.exclusions_by_session.lock().unwrap().insert(
+        sid.to_owned(),
+        exclusions.iter().map(|s| (*s).to_owned()).collect(),
+    );
+}
+
+async fn wait_final_settle(fixture: &mut Pr2Fixture, sid: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = fixture
+                .settles_rx
+                .recv()
+                .await
+                .expect("settle channel closed");
+            if ev["session_id"].as_str() == Some(sid) && ev["continuation_committed"] != json!(true)
+            {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for room turn settlement")
+}
+
+fn tool_call_frame(id: &str, name: &str) -> SandboxFrame {
+    SandboxFrame::ToolReq {
+        id: id.to_owned(),
+        method: "tools/call".to_owned(),
+        params: json!({ "name": name, "arguments": {} }),
+    }
+}
+
+async fn call_svc(host: &DynachoHost, svc: &str, method: &str, body: Value) -> Value {
+    let payload = host
+        .kernel
+        .call_service(svc, method, Payload::json(&body).unwrap())
         .await
-        .unwrap();
+        .unwrap_or_else(|err| panic!("{svc}/{method}: {err}"));
+    if payload.body.is_empty() {
+        Value::Null
+    } else {
+        payload.parse_json().unwrap()
+    }
+}
+
+async fn create_acp_room(host: &DynachoHost, name: &str, profile: &str) -> (String, String) {
+    let room = call_svc(
+        host,
+        ROOMS,
+        "create_room",
+        json!({ "name": name, "root_profile": profile, "root_host": "local" }),
+    )
+    .await;
+    (
+        room["room"]["id"].as_str().unwrap().to_owned(),
+        room["root_session"]["id"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn run_managed_turn(
+    fixture: &mut Pr2Fixture,
+    dir: &Path,
+    room_id: &str,
+    sid: &str,
+    text: &str,
+) -> (Value, String, String) {
+    call_svc(
+        &fixture.host,
+        ROOMS,
+        "owner_post",
+        json!({ "room_id": room_id, "text": text }),
+    )
+    .await;
+    let settled = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = fixture
+                .settles_rx
+                .recv()
+                .await
+                .expect("settle channel closed");
+            if ev["session_id"].as_str() == Some(sid) {
+                return ev;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for room turn settlement");
+    let (url, auth) = latest_mcp_creds(dir, sid);
+    (settled, url, auth)
+}
+
+fn latest_mcp_creds(dir: &Path, sid: &str) -> (String, String) {
     let suffix = format!("/mcp/{sid}/sandbox");
     let frame = wire_requests(dir)
         .into_iter()
@@ -302,17 +505,8 @@ fn probe_frames() -> Vec<SandboxFrame> {
     ]
 }
 
-async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
+async fn post_mcp(url: &str, auth: &str, body: Value) -> Value {
     let client = wreq::Client::new();
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": "code_exec",
-            "arguments": { "code": "return 1;", "description": "pr2 check", "language": "js" }
-        }
-    });
     let resp = client
         .post(url)
         .header("content-type", "application/json")
@@ -325,88 +519,73 @@ async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
     serde_json::from_str(&resp.text().await.unwrap()).unwrap()
 }
 
-fn tool_res_code<'a>(frames: &'a [HostFrame], id: &str) -> Option<&'a str> {
-    frames.iter().find_map(|f| match f {
+async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
+    post_mcp(
+        url,
+        auth,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "code_exec",
+                "arguments": { "code": "return 1;", "description": "pr2 check", "language": "js" }
+            }
+        }),
+    )
+    .await
+}
+
+async fn collect_frames(rx: &mut mpsc::UnboundedReceiver<HostFrame>) -> Vec<HostFrame> {
+    let mut out = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        out.push(frame);
+    }
+    out
+}
+
+async fn recv_frame(rx: &mut mpsc::UnboundedReceiver<HostFrame>) -> HostFrame {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out waiting for HostFrame")
+        .expect("HostFrame channel closed")
+}
+
+fn assert_tool_res_ok(frames: &[HostFrame], id: &str, expected_output: &str) {
+    let found = frames.iter().find_map(|f| match f {
+        HostFrame::ToolRes {
+            id: fid,
+            result: Some(res),
+            error: None,
+        } if fid == id => Some(res),
+        _ => None,
+    });
+    let res = found.unwrap_or_else(|| panic!("expected ok ToolRes for {id}, got {frames:?}"));
+    assert_eq!(res["ok"], true, "ToolRes {id} not ok: {res}");
+    assert_eq!(res["output"], expected_output, "ToolRes {id}: {res}");
+}
+
+fn assert_tool_res_err(frames: &[HostFrame], id: &str, expected_code: &str) {
+    let found = frames.iter().find_map(|f| match f {
         HostFrame::ToolRes {
             id: fid,
             error: Some(err),
             ..
         } if fid == id => Some(err.code.as_str()),
         _ => None,
-    })
+    });
+    assert_eq!(found, Some(expected_code), "frames: {frames:?}");
 }
 
-async fn query_exclusions(host: &DynachoHost, sid: &str) -> BoxedToolExclusions {
+async fn invoke_code_exec_direct(host: &DynachoHost, sid: &str) -> InvokeToolRes {
     host.kernel
-        .emit(
-            TOPIC_BOXED_TOOL_EXCLUSIONS,
-            Payload::json(&BoxedToolExclusions {
-                session_id: sid.to_owned(),
-                policy_exclusions: Vec::new(),
-                status: BoxedToolExclusionsStatus::NotApplicable,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn acp_mcp_code_exec_enforces_exact_and_prefix_exclusions_and_session_isolation() {
-    let dir = tempfile::tempdir().unwrap();
-    let exclusions = HashMap::from([(
-        "ses_acp_a".to_owned(),
-        vec!["exact_secret".to_owned(), "foo_*".to_owned()],
-    )]);
-    let (host, transport) = setup_pr2_host(dir.path(), exclusions).await;
-    let (url_a, auth_a) = open_acp_session(&host, dir.path(), "ses_acp_a").await;
-    let (url_b, auth_b) = open_acp_session(&host, dir.path(), "ses_acp_b").await;
-
-    let sent_a = transport.enqueue(probe_frames());
-    let reply_a = post_mcp_code_exec(&url_a, &auth_a).await;
-    assert_eq!(reply_a["result"]["isError"], false, "{reply_a}");
-    {
-        let frames = sent_a.lock().unwrap();
-        let HostFrame::ToolRes { result: Some(list_val), .. } = &frames[0] else {
-            panic!("expected tools/list ToolRes");
-        };
-        let names: Vec<&str> = list_val["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        assert!(names.contains(&"allowed_tool"));
-        for blocked in ["exact_secret", "foo_alpha", "foo_beta", "code_exec", "run_command"] {
-            assert!(!names.contains(&blocked), "{blocked} leaked in {names:?}");
-        }
-        assert_eq!(tool_res_code(&frames, "allowed"), None);
-        assert_eq!(tool_res_code(&frames, "exact"), Some("tool_excluded"));
-        assert_eq!(tool_res_code(&frames, "prefix"), Some("tool_excluded"));
-        assert_eq!(tool_res_code(&frames, "recursive"), Some("tool_excluded"));
-    }
-
-    let sent_b = transport.enqueue(probe_frames());
-    let reply_b = post_mcp_code_exec(&url_b, &auth_b).await;
-    assert_eq!(reply_b["result"]["isError"], false, "{reply_b}");
-    {
-        let frames = sent_b.lock().unwrap();
-        assert_eq!(tool_res_code(&frames, "exact"), None);
-        assert_eq!(tool_res_code(&frames, "prefix"), None);
-        assert_eq!(tool_res_code(&frames, "recursive"), Some("tool_excluded"));
-    }
-
-    let idle_acp: InvokeToolRes = host
-        .kernel
         .call_service(
             services::TOOLS,
             "invoke",
             Payload::json(&InvokeToolReq {
-                session_id: "ses_acp_a".to_owned(),
+                session_id: sid.to_owned(),
                 tool_name: "code_exec".to_owned(),
-                arguments: json!({ "code": "return 1;", "description": "idle acp", "language": "js" }),
+                arguments: json!({ "code": "return 1;", "description": "direct", "language": "js" }),
                 parent_call_id: None,
             })
             .unwrap(),
@@ -414,64 +593,264 @@ async fn acp_mcp_code_exec_enforces_exact_and_prefix_exclusions_and_session_isol
         .await
         .unwrap()
         .parse_json()
-        .unwrap();
-    assert!(!idle_acp.ok && idle_acp.summary == "error [boxed_tool_exclusions_denied]");
-    host.shutdown().await;
+        .unwrap()
+}
+
+async fn job_count(host: &DynachoHost, _sid: &str) -> usize {
+    let res = call_svc(
+        host,
+        services::STORAGE,
+        "kv_list",
+        json!({ "namespace": dyna_jobs::manifest::NAMESPACE, "prefix": "job:" }),
+    )
+    .await;
+    res["entries"].as_array().map_or(0, Vec::len)
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn acp_clear_while_in_flight_denies_new_snapshots_and_retains_frozen_policy() {
+async fn acp_mcp_code_exec_enforces_exact_and_prefix_exclusions_and_session_isolation() {
     let dir = tempfile::tempdir().unwrap();
-    let exclusions = HashMap::from([(
-        "ses_acp_live".to_owned(),
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    let (room_a, sid_a) = create_acp_room(&fixture.host, "room-a", "acp-ordinary").await;
+    let (room_b, sid_b) = create_acp_room(&fixture.host, "room-b", "acp-ordinary").await;
+    fixture.policy.exclusions_by_session.lock().unwrap().insert(
+        sid_a.clone(),
         vec!["exact_secret".to_owned(), "foo_*".to_owned()],
-    )]);
-    let (host, transport) = setup_pr2_host(dir.path(), exclusions).await;
-    let (url, auth) = open_acp_session(&host, dir.path(), "ses_acp_live").await;
-    let (tx, sent, sent_notify) = transport.enqueue_live();
+    );
+    let (_, url_a, auth_a) = run_managed_turn(&mut fixture, dir.path(), &room_a, &sid_a, "hi a").await;
+    let (_, url_b, auth_b) = run_managed_turn(&mut fixture, dir.path(), &room_b, &sid_b, "hi b").await;
+
+    let mut rx_a = fixture.transport.enqueue(probe_frames());
+    let reply_a = post_mcp_code_exec(&url_a, &auth_a).await;
+    assert_eq!(reply_a["result"]["isError"], false, "{reply_a}");
+    let frames_a = collect_frames(&mut rx_a).await;
+    let HostFrame::ToolRes { result: Some(list_val), .. } = &frames_a[0] else {
+        panic!("expected tools/list ToolRes");
+    };
+    let names: Vec<&str> = list_val["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"allowed_tool"));
+    for blocked in ["exact_secret", "foo_alpha", "foo_beta", "code_exec", "run_command"] {
+        assert!(!names.contains(&blocked), "{blocked} leaked in {names:?}");
+    }
+    assert_tool_res_ok(&frames_a, "allowed", "ok:allowed_tool");
+    assert_tool_res_err(&frames_a, "exact", "tool_excluded");
+    assert_tool_res_err(&frames_a, "prefix", "tool_excluded");
+    assert_tool_res_err(&frames_a, "recursive", "tool_excluded");
+
+    let mut rx_b = fixture.transport.enqueue(probe_frames());
+    let reply_b = post_mcp_code_exec(&url_b, &auth_b).await;
+    assert_eq!(reply_b["result"]["isError"], false, "{reply_b}");
+    let frames_b = collect_frames(&mut rx_b).await;
+    assert_tool_res_ok(&frames_b, "allowed", "ok:allowed_tool");
+    assert_tool_res_ok(&frames_b, "exact", "ok:exact_secret");
+    assert_tool_res_ok(&frames_b, "prefix", "ok:foo_alpha");
+    assert_tool_res_err(&frames_b, "recursive", "tool_excluded");
+
+    let idle_acp = invoke_code_exec_direct(&fixture.host, &sid_a).await;
+    assert!(!idle_acp.ok && idle_acp.summary == "error [acp_policy_unavailable]", "{idle_acp:?}");
+    fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_detached_run_keeps_old_policy_after_account_registration_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    upsert_account(&fixture.host, "agy-b", "antigravity").await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "detach-room", "acp-ordinary").await;
+    set_policy(&fixture, &sid, &["exact_secret"]);
+    let (_, url_1, auth_1) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "turn 1").await;
+
+    let (tx_1, mut rx_1, opened_1) = fixture.transport.enqueue_live();
+    let auth_1_clone = auth_1.clone();
+    let detached_call = tokio::spawn(async move { post_mcp_code_exec(&url_1, &auth_1_clone).await });
+    tokio::time::timeout(Duration::from_secs(5), opened_1)
+        .await
+        .expect("timed out waiting for stream 1 open")
+        .unwrap();
+
+    call_svc(&fixture.host, ROOMS, "owner_set_paused", json!({ "room_id": room_id, "paused": true })).await;
+    call_svc(&fixture.host, ROOMS, "owner_post", json!({ "room_id": room_id, "text": "detach now" })).await;
+    let detached_reply = tokio::time::timeout(Duration::from_secs(10), detached_call)
+        .await
+        .expect("timed out waiting for detached MCP return")
+        .unwrap();
+    assert_eq!(detached_reply["result"]["isError"], false, "{detached_reply}");
+
+    set_policy(&fixture, &sid, &["foo_*"]);
+    std::fs::write(dir.path().join("quota-once"), "1").unwrap();
+    call_svc(&fixture.host, ROOMS, "owner_set_paused", json!({ "room_id": room_id, "paused": false })).await;
+    let settled_2 = wait_final_settle(&mut fixture, &sid).await;
+    assert_eq!(settled_2["outcome"], "completed", "{settled_2}");
+    let (url_2, auth_2) = latest_mcp_creds(dir.path(), &sid);
+    assert_ne!(auth_1, auth_2);
+
+    tx_1.send(tool_call_frame("old_exact", "exact_secret")).unwrap();
+    tx_1.send(tool_call_frame("old_foo", "foo_alpha")).unwrap();
+    let old_frames = vec![recv_frame(&mut rx_1).await, recv_frame(&mut rx_1).await];
+    assert_tool_res_err(&old_frames, "old_exact", "tool_excluded");
+    assert_tool_res_ok(&old_frames, "old_foo", "ok:foo_alpha");
+
+    let mut rx_2 = fixture.transport.enqueue(probe_frames());
+    let reply_2 = post_mcp_code_exec(&url_2, &auth_2).await;
+    assert_eq!(reply_2["result"]["isError"], false, "{reply_2}");
+    let new_frames = collect_frames(&mut rx_2).await;
+    assert_tool_res_ok(&new_frames, "exact", "ok:exact_secret");
+    assert_tool_res_err(&new_frames, "prefix", "tool_excluded");
+
+    tx_1.send(SandboxFrame::Exit { code: 0, output_truncated: false }).unwrap();
+    fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_managed_ordinary_to_narrow_flip_refuses_in_flight_then_reopens_with_new_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "flip-room", "acp-ordinary").await;
+    set_policy(&fixture, &sid, &["exact_secret"]);
+    let (_, url_ord, auth_ord) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "ordinary").await;
+
+    let (tx_ord, mut rx_ord, opened_ord) = fixture.transport.enqueue_live();
+    let auth_ord_clone = auth_ord.clone();
+    let held_call = tokio::spawn(async move { post_mcp_code_exec(&url_ord, &auth_ord_clone).await });
+    tokio::time::timeout(Duration::from_secs(5), opened_ord)
+        .await
+        .expect("timed out waiting for ordinary stream open")
+        .unwrap();
+
+    call_svc(&fixture.host, ROOMS, "owner_set_profile", json!({ "room_id": room_id, "session_id": sid, "profile": "acp-narrow" })).await;
+    let (failed_settle, _, _) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "flip while held").await;
+    assert_eq!(failed_settle["outcome"], "failed", "{failed_settle}");
+    assert!(
+        failed_settle["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("current provider is running work")
+                || e.contains("CLI work is still in flight")),
+        "{failed_settle}"
+    );
+
+    tx_ord.send(tool_call_frame("ord_exact", "exact_secret")).unwrap();
+    assert_tool_res_err(&[recv_frame(&mut rx_ord).await], "ord_exact", "tool_excluded");
+    tx_ord.send(SandboxFrame::Exit { code: 0, output_truncated: false }).unwrap();
+    let held_reply = tokio::time::timeout(Duration::from_secs(5), held_call).await.unwrap().unwrap();
+    assert_eq!(held_reply["result"]["isError"], false, "{held_reply}");
+
+    set_policy(&fixture, &sid, &["foo_*"]);
+    let (narrow_settle, url_narrow, auth_narrow) =
+        run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "reopen narrow").await;
+    assert_eq!(narrow_settle["outcome"], "completed", "{narrow_settle}");
+    assert_ne!(auth_ord, auth_narrow);
+
+    let list_res = post_mcp(&url_narrow, &auth_narrow, json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })).await;
+    let declared: Vec<&str> = list_res["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(declared, vec!["code_exec"]);
+
+    let mut rx_narrow = fixture.transport.enqueue(probe_frames());
+    let reply_narrow = post_mcp_code_exec(&url_narrow, &auth_narrow).await;
+    assert_eq!(reply_narrow["result"]["isError"], false, "{reply_narrow}");
+    let narrow_frames = collect_frames(&mut rx_narrow).await;
+    assert_tool_res_ok(&narrow_frames, "exact", "ok:exact_secret");
+    assert_tool_res_err(&narrow_frames, "prefix", "tool_excluded");
+    fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_disable_and_remount_mid_run_denies_before_job_insertion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "unmount-room", "acp-ordinary").await;
+    fixture
+        .policy
+        .exclusions_by_session
+        .lock()
+        .unwrap()
+        .insert(sid.clone(), vec!["exact_secret".to_owned()]);
+    let (_, url, auth) = run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "warm").await;
+
+    let (gate, paused_rx, resume_tx) = PauseGate::new();
+    *fixture.policy.pause_gate.lock().unwrap() = Some(gate);
 
     let mcp_call = tokio::spawn(async move { post_mcp_code_exec(&url, &auth).await });
-    tokio::time::timeout(Duration::from_secs(5), transport.opened.notified())
+    tokio::time::timeout(Duration::from_secs(5), paused_rx)
         .await
-        .expect("timed out waiting for boxed stream open");
-
-    host.kernel
-        .call_service(
-            dyna_acp_providers::SERVICE,
-            "clear",
-            Payload::json(&json!({ "session_id": "ses_acp_live" })).unwrap(),
-        )
-        .await
+        .expect("timed out waiting for pause before policy lookup")
         .unwrap();
-    assert!(matches!(
-        query_exclusions(&host, "ses_acp_live").await.status,
-        BoxedToolExclusionsStatus::Denied { .. }
-    ));
 
-    tx.send(SandboxFrame::ToolReq {
-        id: "exact".to_owned(),
-        method: "tools/call".to_owned(),
-        params: json!({ "name": "exact_secret", "arguments": {} }),
-    })
-    .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while sent.lock().unwrap().is_empty() {
-            sent_notify.notified().await;
-        }
-    })
-    .await
-    .expect("timed out waiting for ToolRes");
-    assert_eq!(tool_res_code(&sent.lock().unwrap(), "exact"), Some("tool_excluded"));
+    let kernel = fixture.host.kernel.clone();
+    let unload_task = tokio::spawn(async move { kernel.unload(dyna_acp_providers::ID).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!unload_task.is_finished(), "unmount must wait for in-flight MCP drain");
 
-    tx.send(SandboxFrame::Exit { code: 0, output_truncated: false }).unwrap();
-    let reply = tokio::time::timeout(Duration::from_secs(5), mcp_call)
+    resume_tx.send(()).unwrap();
+    let mcp_reply = tokio::time::timeout(Duration::from_secs(5), mcp_call)
         .await
-        .expect("timed out waiting for MCP call")
+        .expect("timed out waiting for MCP call during unmount")
         .unwrap();
-    assert_eq!(reply["result"]["isError"], false, "{reply}");
-    assert_eq!(
-        query_exclusions(&host, "ses_acp_live").await.status,
-        BoxedToolExclusionsStatus::NotApplicable
+    assert_eq!(mcp_reply["result"]["isError"], true, "{mcp_reply}");
+    assert!(
+        mcp_reply["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("revoked") || t.contains("acp_policy_unavailable")),
+        "{mcp_reply}"
     );
-    host.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(5), unload_task)
+        .await
+        .expect("timed out waiting for unmount drain")
+        .unwrap()
+        .unwrap();
+    assert_eq!(job_count(&fixture.host, &sid).await, 0);
+
+    let while_unloaded = invoke_code_exec_direct(&fixture.host, &sid).await;
+    assert_eq!(while_unloaded.summary, "error [acp_policy_unavailable]");
+    assert_eq!(job_count(&fixture.host, &sid).await, 0);
+
+    let fresh_acp = dyna_acp_providers::DynaAgentCliNativePlugin::new(
+        dir.path().to_path_buf(),
+        Vec::new(),
+        Arc::new(agent_cli_host::AgentCliHost::new()),
+        Err("disabled in remount test".to_owned()),
+    );
+    fixture
+        .host
+        .kernel
+        .register_plugin(Arc::new(fresh_acp), Payload::empty())
+        .await
+        .unwrap();
+    let after_remount = invoke_code_exec_direct(&fixture.host, &sid).await;
+    assert_eq!(after_remount.summary, "error [acp_policy_unavailable]");
+    assert_eq!(job_count(&fixture.host, &sid).await, 0);
+    fixture.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_incomplete_or_error_policy_reply_refuses_before_job_insertion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = setup_pr2_host(dir.path()).await;
+    let (room_id, sid) = create_acp_room(&fixture.host, "bad-reply-room", "acp-ordinary").await;
+    let (_, url, auth) = run_managed_turn(&mut fixture, dir.path(), &room_id, &sid, "warm").await;
+
+    let cases: [Result<Value, KernelError>; 3] = [
+        Ok(json!({ "session_id": sid, "status": "bound" })),
+        Ok(json!({ "session_id": sid })),
+        Err(KernelError::plugin("policy_hook_failed", "boom")),
+    ];
+    for case in cases {
+        *fixture.policy.policy_override.lock().unwrap() = Some(case);
+        let reply = post_mcp_code_exec(&url, &auth).await;
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(job_count(&fixture.host, &sid).await, 0);
+    }
+    fixture.host.shutdown().await;
 }

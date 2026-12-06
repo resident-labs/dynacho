@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use dyna_accounts_contracts::NativeSessionOwner;
 use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
+use tokio::sync::watch;
 
 use crate::host::HostError;
 use crate::tool_telemetry::ToolTelemetry;
@@ -38,9 +39,21 @@ impl SessionMcpAuth {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct McpRegistry {
     sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+    closing: AtomicBool,
+    total_in_flight: Arc<watch::Sender<usize>>,
+}
+
+impl Default for McpRegistry {
+    fn default() -> Self {
+        let (total_in_flight, _) = watch::channel(0usize);
+        Self {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            closing: AtomicBool::new(false),
+            total_in_flight: Arc::new(total_in_flight),
+        }
+    }
 }
 
 impl McpRegistry {
@@ -50,6 +63,24 @@ impl McpRegistry {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id, auth);
+    }
+
+    pub(crate) fn begin_unmount(&self) {
+        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        self.closing.store(true, Ordering::SeqCst);
+        sessions.retain(|_, auth| {
+            if auth.in_flight.load(Ordering::SeqCst) == 0 {
+                false
+            } else {
+                auth.bearer = None;
+                true
+            }
+        });
+    }
+
+    pub(crate) async fn wait_drained(&self) {
+        let mut rx = self.total_in_flight.subscribe();
+        let _ = rx.wait_for(|count| *count == 0).await;
     }
 
     pub(crate) fn revoke_or_remove(&self, session_id: &str) {
@@ -68,14 +99,15 @@ impl McpRegistry {
         let Some(auth) = sessions.get(session_id) else {
             return BoxedToolExclusions {
                 session_id: session_id.to_owned(),
-                policy_exclusions: Vec::new(),
-                status: BoxedToolExclusionsStatus::NotApplicable,
+                status: BoxedToolExclusionsStatus::Denied {
+                    reason: "No active CLI session registration exists for this session."
+                        .to_owned(),
+                },
             };
         };
         if auth.bearer.is_none() {
             return BoxedToolExclusions {
                 session_id: session_id.to_owned(),
-                policy_exclusions: Vec::new(),
                 status: BoxedToolExclusionsStatus::Denied {
                     reason: "The CLI session registration was revoked before boxed tool launch."
                         .to_owned(),
@@ -85,7 +117,6 @@ impl McpRegistry {
         if auth.in_flight.load(Ordering::SeqCst) == 0 {
             return BoxedToolExclusions {
                 session_id: session_id.to_owned(),
-                policy_exclusions: Vec::new(),
                 status: BoxedToolExclusionsStatus::Denied {
                     reason: "No authenticated CLI tool call is in flight for this session."
                         .to_owned(),
@@ -94,8 +125,9 @@ impl McpRegistry {
         }
         BoxedToolExclusions {
             session_id: session_id.to_owned(),
-            policy_exclusions: auth.policy_exclusions.clone(),
-            status: BoxedToolExclusionsStatus::Bound,
+            status: BoxedToolExclusionsStatus::Bound {
+                policy_exclusions: auth.policy_exclusions.clone(),
+            },
         }
     }
 
@@ -175,6 +207,12 @@ impl McpRegistry {
         auth: SessionMcpAuth,
     ) -> Result<PendingMcp<'a>, HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(HostError::new(
+                "provider_unmounting",
+                "The CLI provider is shutting down.",
+            ));
+        }
         if let Some(old) = sessions.get(session_id) {
             check_turnover(old, auth.direct_tool.as_deref())?;
         }
@@ -194,13 +232,16 @@ impl McpRegistry {
         token: &str,
     ) -> Option<(SessionMcpAuth, InFlightGuard)> {
         let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
+        if self.closing.load(Ordering::SeqCst) {
+            return None;
+        }
         let auth = sessions.get(sid)?;
         if !constant_time_eq(token.as_bytes(), auth.bearer.as_deref()?.as_bytes()) {
             return None;
         }
         Some((
             auth.clone(),
-            InFlightGuard::enter(&self.sessions, sid, &auth.in_flight),
+            InFlightGuard::enter(&self.sessions, &self.total_in_flight, sid, &auth.in_flight),
         ))
     }
 
@@ -290,6 +331,7 @@ impl Drop for PendingMcp<'_> {
 
 pub(crate) struct InFlightGuard {
     sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+    total_in_flight: Arc<watch::Sender<usize>>,
     session_id: String,
     in_flight: Arc<AtomicUsize>,
 }
@@ -297,12 +339,15 @@ pub(crate) struct InFlightGuard {
 impl InFlightGuard {
     fn enter(
         sessions: &Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+        total_in_flight: &Arc<watch::Sender<usize>>,
         session_id: &str,
         counter: &Arc<AtomicUsize>,
     ) -> Self {
         counter.fetch_add(1, Ordering::SeqCst);
+        total_in_flight.send_modify(|count| *count += 1);
         Self {
             sessions: Arc::clone(sessions),
+            total_in_flight: Arc::clone(total_in_flight),
             session_id: session_id.to_owned(),
             in_flight: Arc::clone(counter),
         }
@@ -321,5 +366,7 @@ impl Drop for InFlightGuard {
                 sessions.remove(&self.session_id);
             }
         }
+        self.total_in_flight
+            .send_modify(|count| *count = count.saturating_sub(1));
     }
 }

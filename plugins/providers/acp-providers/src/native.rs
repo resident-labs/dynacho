@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use dyna_session_contracts::{BoxedToolExclusions, TOPIC_BOXED_TOOL_EXCLUSIONS};
+use dyna_session_contracts::{BoxedToolExclusionsQuery, TOPIC_BOXED_TOOL_EXCLUSIONS};
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -191,6 +191,16 @@ impl PluginInstance for DynaAgentCliNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            let state = self
+                .mounted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|m| Arc::clone(&m.state));
+            if let Some(state) = state {
+                state.mcp_registry.begin_unmount();
+                state.mcp_registry.wait_drained().await;
+            }
             let taken = self
                 .mounted
                 .lock()
@@ -237,9 +247,9 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 return Ok(InterceptOutcome::Pass(data));
             };
             if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
-                let query: BoxedToolExclusions = data.parse_json()?;
+                let query: BoxedToolExclusionsQuery = data.parse_json()?;
                 let reply = state.mcp_registry.boxed_tool_exclusions(&query.session_id);
-                return Ok(InterceptOutcome::Pass(Payload::json(&reply)?));
+                return Ok(InterceptOutcome::Halt(Payload::json(&reply)?));
             }
             if topic != topics::AGENT_PRE_TURN {
                 return Ok(InterceptOutcome::Pass(data));

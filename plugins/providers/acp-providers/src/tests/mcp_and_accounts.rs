@@ -881,10 +881,10 @@ fn registry_protects_in_flight_policy_across_replacements_clear_and_mode_flip() 
     use dyna_session_contracts::BoxedToolExclusionsStatus;
 
     let registry = McpRegistry::default();
-    assert_eq!(
-        registry.boxed_tool_exclusions("native_s").status,
-        BoxedToolExclusionsStatus::NotApplicable
-    );
+    assert!(matches!(
+        registry.boxed_tool_exclusions("unknown_s").status,
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
 
     let mut auth = make_mcp_auth();
     auth.policy_exclusions = vec!["secret_tool".to_owned(), "foo_*".to_owned()];
@@ -897,8 +897,12 @@ fn registry_protects_in_flight_policy_across_replacements_clear_and_mode_flip() 
 
     let (_, guard) = registry.enter_cli("s_acp", "secret123").unwrap();
     let bound = registry.boxed_tool_exclusions("s_acp");
-    assert_eq!(bound.status, BoxedToolExclusionsStatus::Bound);
-    assert_eq!(bound.policy_exclusions, vec!["secret_tool", "foo_*"]);
+    assert_eq!(
+        bound.status,
+        BoxedToolExclusionsStatus::Bound {
+            policy_exclusions: vec!["secret_tool".to_owned(), "foo_*".to_owned()],
+        }
+    );
 
     assert_eq!(
         registry.begin_launch("s_acp", auth).err().unwrap().code,
@@ -933,8 +937,47 @@ fn registry_protects_in_flight_policy_across_replacements_clear_and_mode_flip() 
     assert!(registry.enter_cli("s_acp", "secret123").is_none());
 
     drop(guard);
-    assert_eq!(
+    assert!(matches!(
         registry.boxed_tool_exclusions("s_acp").status,
-        BoxedToolExclusionsStatus::NotApplicable
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
+}
+
+#[tokio::test]
+async fn registry_begin_unmount_revokes_refuses_new_admissions_and_waits_for_drain() {
+    use dyna_session_contracts::BoxedToolExclusionsStatus;
+
+    let registry = Arc::new(McpRegistry::default());
+    registry.insert("s_drain".to_owned(), make_mcp_auth());
+    let (_, guard) = registry.enter_cli("s_drain", "secret123").unwrap();
+
+    registry.begin_unmount();
+    assert!(registry.enter_cli("s_drain", "secret123").is_none());
+    assert_eq!(
+        registry
+            .begin_launch("s_new", make_mcp_auth())
+            .err()
+            .unwrap()
+            .code,
+        "provider_unmounting"
     );
+    assert!(matches!(
+        registry.boxed_tool_exclusions("s_drain").status,
+        BoxedToolExclusionsStatus::Denied { .. }
+    ));
+
+    let waiter = {
+        let registry = Arc::clone(&registry);
+        tokio::spawn(async move {
+            registry.wait_drained().await;
+        })
+    };
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished());
+
+    drop(guard);
+    tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+        .await
+        .expect("drain finishes once last guard drops")
+        .unwrap();
 }

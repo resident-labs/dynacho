@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dyna_session_contracts::{
-    DeliverRes, InterruptPendingRes, JobWait, JobWaitTransition, METHOD_DELIVER, METHOD_GET_NODE,
-    METHOD_INTERRUPT_PENDING, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+    BoxedToolExclusions, BoxedToolExclusionsStatus, DeliverRes, InterruptPendingRes, JobWait,
+    JobWaitTransition, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
+    METHOD_SESSION_RUNTIME_KIND, SESSION_INBOX, SESSION_TREE, SessionRuntimeKind,
+    SessionRuntimeKindRes, SessionTreeNode,
 };
 use nacho_contracts::compute::{
     ComputeCapability, ComputeEnsureRes, ComputeTier, SessionCapabilitiesRes,
@@ -19,7 +21,6 @@ use crate::api;
 use crate::boxed_tools::{
     BoxedRuns, BoxedStream, BoxedStreamOpen, BoxedStreamTransport, HostFrame, SandboxFrame,
 };
-use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
 use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::{SERVICE, TOPIC_BOXED_TOOL_EXCLUSIONS};
 use crate::state::JobsState;
@@ -949,7 +950,18 @@ impl MockHost {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
             }
-            (SESSION_TREE, METHOD_GET_NODE) => {
+            (SESSION_TREE, method) => Self::session_tree(&s, method, input),
+            (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => Ok(Self::pending(&mut s, input)),
+            _ => Err(HostError::new(
+                "unknown_service",
+                format!("{service}.{method}"),
+            )),
+        }
+    }
+
+    fn session_tree(s: &MockState, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            METHOD_GET_NODE => {
                 let session_id = input["session_id"].as_str().unwrap().to_owned();
                 encode(&SessionTreeNode {
                     active: !s.closed_sessions.contains(&session_id),
@@ -957,10 +969,17 @@ impl MockHost {
                     ..SessionTreeNode::default()
                 })
             }
-            (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => Ok(Self::pending(&mut s, input)),
+            METHOD_SESSION_RUNTIME_KIND => {
+                let kind = if s.boxed_tool_exclusions.is_empty() {
+                    SessionRuntimeKind::Native
+                } else {
+                    SessionRuntimeKind::Acp
+                };
+                encode(&SessionRuntimeKindRes { kind })
+            }
             _ => Err(HostError::new(
                 "unknown_service",
-                format!("{service}.{method}"),
+                format!("{SESSION_TREE}.{method}"),
             )),
         }
     }
@@ -1045,15 +1064,11 @@ impl Host for MockHost {
         let reply = if topic == TOPIC_BOXED_TOOL_EXCLUSIONS {
             let exclusions = self.state.lock().unwrap().boxed_tool_exclusions.clone();
             let session_id = payload["session_id"].as_str().unwrap_or("").to_owned();
-            let status = if exclusions.is_empty() {
-                BoxedToolExclusionsStatus::NotApplicable
-            } else {
-                BoxedToolExclusionsStatus::Bound
-            };
             encode(&BoxedToolExclusions {
                 session_id,
-                policy_exclusions: exclusions,
-                status,
+                status: BoxedToolExclusionsStatus::Bound {
+                    policy_exclusions: exclusions,
+                },
             })
         } else if topic == dyna_session_contracts::TOPIC_COMPUTE_READY {
             let mut s = self.state.lock().unwrap();

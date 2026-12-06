@@ -65,6 +65,18 @@ async fn require_account_provider<H: Host + ?Sized>(
         })
 }
 
+pub(crate) async fn runtime_id<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<Option<String>, HostError> {
+    let profile = require(host, name.trim()).await?;
+    let provider = require_account_provider(host, &profile.provider).await?;
+    Ok(provider
+        .runtime_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty()))
+}
+
 pub(crate) async fn resolve<H: Host + ?Sized>(
     host: &H,
     name: &str,

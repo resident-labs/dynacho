@@ -82,21 +82,22 @@ pub struct BoxedToolCall {
     pub denial: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedToolExclusionsQuery {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BoxedToolExclusionsStatus {
-    #[default]
-    NotApplicable,
-    Bound,
+    Bound { policy_exclusions: Vec<String> },
     Denied { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoxedToolExclusions {
     pub session_id: String,
-    #[serde(default)]
-    pub policy_exclusions: Vec<String>,
-    #[serde(default)]
+    #[serde(flatten)]
     pub status: BoxedToolExclusionsStatus,
 }
 
@@ -106,6 +107,24 @@ pub const METHOD_LINK_DELIVER: &str = "link_deliver";
 pub const METHOD_LINK_INTERRUPT: &str = "link_interrupt";
 pub const METHOD_GET_NODE: &str = "get_node";
 pub const METHOD_LIST_NODES: &str = "list_nodes";
+pub const METHOD_SESSION_RUNTIME_KIND: &str = "session_runtime_kind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRuntimeKind {
+    Native,
+    Acp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRuntimeKindReq {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRuntimeKindRes {
+    pub kind: SessionRuntimeKind,
+}
 pub const UNBOUNDED_TURN_MAX_STEPS: u32 = u32::MAX;
 
 pub use nacho_contracts::file_store::AttachmentRef;
