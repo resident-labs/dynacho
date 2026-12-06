@@ -1188,7 +1188,35 @@ fn summarize_paths_separates_changed_and_deleted_literally() {
             path: "src/old.rs".to_owned(),
         },
     ];
-    let (paths, deleted) = crate::push_store::summarize_paths(&entries);
-    assert_eq!(paths, vec!["src/a.rs", "deleted: notes.txt"]);
-    assert_eq!(deleted, vec!["src/old.rs"]);
+    let summary = crate::push_store::summarize_paths(&entries);
+    assert_eq!(summary.paths, vec!["src/a.rs", "deleted: notes.txt"]);
+    assert_eq!(summary.deleted, vec!["src/old.rs"]);
+    assert_eq!(summary.omitted, 0);
+}
+
+#[tokio::test]
+async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body() {
+    let (state, transfer, host) = state_and_host();
+    *host.approval_mode.lock().unwrap() = ApprovalMode::Pending;
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    let entries: Vec<ExportedChangeEntry> = (0..21)
+        .map(|i| file_entry(&format!("src/f{i:02}.rs"), "100644", b"x"))
+        .collect();
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], entries));
+
+    let res = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "main" }),
+    )
+    .await;
+    assert!(res.ok, "{} {}", res.summary, res.output);
+    let payloads = host.approval_payloads.lock().unwrap();
+    let card = &payloads[0]["card"];
+    let paths = card["details"]["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 20);
+    assert!(paths.iter().all(|p| !p.as_str().unwrap().contains("more")));
+    assert!(card["body"].as_str().unwrap().contains("+1 more omitted"));
 }
