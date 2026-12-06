@@ -41,24 +41,12 @@ pub(super) async fn run_owner(mut args: OwnerArgs) {
     )
     .await;
     args.handle.finish(terminal.clone());
-    if settle_outcome(args.host.as_ref(), &args.job, &terminal)
+    if crate::poll::settle_stream_terminal(args.host.as_ref(), &args.job.id, &terminal)
         .await
         .is_err()
     {
         crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
     }
-}
-
-async fn settle_outcome(
-    host: &dyn Host,
-    job: &Job,
-    terminal: &StreamTerminal,
-) -> Result<(), HostError> {
-    if let StreamTerminal::LaunchFailed(err) = terminal {
-        let _ = crate::run::launch_failed(host, job, err, job.wake_on_completion).await?;
-        return Ok(());
-    }
-    crate::poll::settle_stream_terminal(host, &job.id, terminal).await
 }
 
 #[allow(clippy::too_many_arguments)]

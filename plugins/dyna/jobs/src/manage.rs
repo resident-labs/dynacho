@@ -80,7 +80,7 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
             .boxed_runs()
             .tail_snapshot(&job.session_id, &job.id, tail_bytes + 1)
         {
-            Some((bytes, _)) => bytes,
+            Some((bytes, _, _)) => bytes,
             None => job
                 .stream_tail
                 .as_ref()
@@ -176,8 +176,13 @@ fn read_stream_output(host: &dyn Host, job: &Job) -> Result<(Vec<u8>, usize, usi
         return Ok((read.bytes, read.actual_start, read.skipped_bytes));
     }
     if let Some(tail) = job.stream_tail.as_ref() {
+        let tail_start = usize::try_from(tail.start_offset).unwrap_or(usize::MAX);
         let raw = tail.text.as_bytes();
-        let bytes = raw.get(job.read_offset..).unwrap_or(&[]).to_vec();
+        if job.read_offset < tail_start {
+            return Ok((raw.to_vec(), tail_start, tail_start - job.read_offset));
+        }
+        let local = job.read_offset - tail_start;
+        let bytes = raw.get(local..).unwrap_or(&[]).to_vec();
         return Ok((bytes, job.read_offset, 0));
     }
     if job.dir.is_none() {

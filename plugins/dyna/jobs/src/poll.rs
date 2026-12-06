@@ -3,7 +3,7 @@ use dyna_session_contracts::{
     METHOD_GET_NODE, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::services;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::boxed_tools::StreamTerminal;
 use crate::host::{Host, HostError, call_json, call_void};
@@ -16,7 +16,8 @@ use crate::run::{Launch, launch, launch_failed};
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
     End, Job, JobKind, JobState, StopNote, StreamTail, begin_background, delete_job, finish,
-    finish_if, get_job, list_jobs, persist_stream_tail, update,
+    finish_if, get_job, has_background_key, has_terminal, has_wake_key, list_jobs,
+    persist_stream_tail, update, write_terminal_once, write_wake_key,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -85,10 +86,10 @@ fn notice_head(job: &Job, lasted: &str) -> String {
             job.id,
             job.error.as_deref().unwrap_or("the launch failed")
         ),
-        (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
         }
+        (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (_, Some("timeout"), _) => format!(
             "job {} stopped by its timeout after {lasted}: {}",
             job.id,
@@ -117,14 +118,14 @@ fn stream_notice_text(host: &dyn Host, job: &Job, lasted: &str) -> String {
         .boxed_runs()
         .tail_snapshot(&job.session_id, &job.id, WAKE_TAIL + 1)
     {
-        Some((raw, truncated)) => {
+        Some((raw, _, truncated)) => {
             let (shown, cut) = tail_lossy(&raw, WAKE_TAIL);
             (shown, cut || truncated)
         }
         None => match job.stream_tail.as_ref() {
             Some(saved) => {
                 let (shown, cut) = tail_lossy(saved.text.as_bytes(), WAKE_TAIL);
-                (shown, cut || saved.truncated)
+                (shown, cut || saved.output_truncated)
             }
             None => return head,
         },
@@ -175,18 +176,27 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     let Some(fresh) = get_job(host, &job.id).await? else {
         return Ok(true);
     };
-    if fresh.woken || !fresh.wake_on_completion {
+    if fresh.kind == JobKind::BoxedScript {
+        if has_wake_key(host, &fresh.id).await? || !has_background_key(host, &fresh.id).await? {
+            return Ok(true);
+        }
+    } else if fresh.woken || !fresh.wake_on_completion {
         return Ok(true);
     }
+    let is_cancelled = if fresh.kind == JobKind::BoxedScript {
+        fresh.state == JobState::Cancelled
+    } else {
+        fresh.cause.as_deref() == Some("cancelled")
+    };
     let job_completion = Some(JobCompletion {
         id: fresh.id.clone(),
-        status: if fresh.cause.as_deref() == Some("cancelled") {
+        status: if is_cancelled {
             JobCompletionStatus::Cancelled
         } else {
             JobCompletionStatus::Finished
         },
     });
-    let should_deliver = fresh.cause.as_deref() != Some("cancelled")
+    let should_deliver = !is_cancelled
         || host
             .job_wait(fresh.wait_event(JobWaitTransition::Cancelled))
             .await?;
@@ -197,7 +207,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
             kind: "job".to_owned(),
             wake: true,
             immediate: true,
-            dedupe_key: Some(fresh.id),
+            dedupe_key: Some(fresh.id.clone()),
             job_completion,
             ..DeliverReq::default()
         };
@@ -207,6 +217,9 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         {
             return Ok(false);
         }
+    }
+    if fresh.kind == JobKind::BoxedScript {
+        let _ = write_wake_key(host, &fresh.id).await;
     }
     update(host, &job.id, |row| (!row.woken).then(|| row.woken = true)).await?;
     Ok(true)
@@ -219,22 +232,25 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+async fn owner_closed(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
     let node: Result<SessionTreeNode, HostError> = call_json(
         host,
         SESSION_TREE,
         METHOD_GET_NODE,
         &GetNodeReq {
-            session_id: job.session_id.clone(),
+            session_id: session_id.to_owned(),
         },
     )
     .await;
-    let closed = match node {
-        Ok(node) => !node.active,
-        Err(error) if error.code == "session_not_found" => true,
-        Err(error) => return Err(error),
-    };
-    if closed {
+    match node {
+        Ok(node) => Ok(!node.active),
+        Err(error) if error.code == "session_not_found" => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    if owner_closed(host, &job.session_id).await? {
         return delete_job(host, job).await;
     }
     if job.wake_on_completion && !job.woken {
@@ -243,61 +259,119 @@ async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
+pub(crate) async fn maybe_wake_stream(host: &dyn Host, id: &str) -> Result<(), HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(());
+    };
+    if row.state.active() {
+        return Ok(());
+    }
+    if owner_closed(host, &row.session_id).await? {
+        return delete_job(host, &row).await;
+    }
+    if has_terminal(host, id).await?
+        && has_background_key(host, id).await?
+        && !has_wake_key(host, id).await?
+    {
+        wake_or_retry(host, &row).await?;
+    }
+    Ok(())
+}
+
+fn terminal_record(terminal: &StreamTerminal) -> Value {
+    match terminal {
+        StreamTerminal::Exit {
+            code,
+            output_truncated,
+        } => json!({ "kind": "exit", "code": code, "output_truncated": output_truncated }),
+        StreamTerminal::Cancelled => json!({ "kind": "cancelled" }),
+        StreamTerminal::Failed { message } => json!({ "kind": "failed", "message": message }),
+        StreamTerminal::Disconnected => json!({ "kind": "disconnected" }),
+        StreamTerminal::LaunchFailed(err) => {
+            json!({ "kind": "launch_failed", "code": err.code, "message": err.message })
+        }
+    }
+}
+
+fn build_stream_tail(raw: &[u8], abs_start: u64, cut: bool, remote_truncated: bool) -> StreamTail {
+    let mut lead = 0usize;
+    while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
+        lead += 1;
+    }
+    let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
+    let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
+    StreamTail {
+        text,
+        start_offset,
+        output_truncated: cut || remote_truncated,
+    }
+}
+
 pub(crate) async fn settle_stream_terminal(
     host: &dyn Host,
     id: &str,
     terminal: &StreamTerminal,
 ) -> Result<(), HostError> {
+    let _ = write_terminal_once(host, id, terminal_record(terminal)).await?;
     let Some(row) = get_job(host, id).await? else {
         return Ok(());
     };
-    if !row.state.active() {
-        return Ok(());
-    }
-    if let StreamTerminal::LaunchFailed(err) = terminal {
-        let _ = launch_failed(host, &row, err, row.wake_on_completion).await?;
-        return Ok(());
-    }
-    let stream_tail = host
-        .boxed_runs()
-        .tail_snapshot(&row.session_id, &row.id, RESULT_TAIL)
-        .map(|(raw, cut)| {
-            let (text, local_cut) = tail_lossy(&raw, RESULT_TAIL);
-            StreamTail {
-                text,
-                truncated: cut || local_cut,
+    if row.state.active() {
+        let remote_truncated = matches!(
+            terminal,
+            StreamTerminal::Exit {
+                output_truncated: true,
+                ..
             }
-        });
-    let (state, code, cause, error) = match terminal {
+        );
+        let stream_tail = host
+            .boxed_runs()
+            .tail_snapshot(&row.session_id, &row.id, RESULT_TAIL)
+            .map(|(raw, abs_start, cut)| build_stream_tail(&raw, abs_start, cut, remote_truncated));
+        if stream_tail.is_some() {
+            persist_stream_tail(host, id, stream_tail).await?;
+        }
+        let (state, code, cause, error) = stream_end_fields(&row, terminal);
+        let outcome = End {
+            state,
+            code,
+            cause,
+            stop_note: None,
+            ended_ms: None,
+            error,
+        };
+        let _ = finish_if(host, id, outcome, |current| current.state.active()).await?;
+    }
+    maybe_wake_stream(host, id).await
+}
+
+fn stream_end_fields<'a>(
+    row: &'a Job,
+    terminal: &'a StreamTerminal,
+) -> (JobState, Option<i32>, Option<&'a str>, Option<&'a str>) {
+    match terminal {
         StreamTerminal::Exit { code: 0, .. } => (JobState::Done, Some(0), None, None),
         StreamTerminal::Exit { code, .. } => (JobState::Failed, Some(*code), None, None),
-        StreamTerminal::Cancelled => (
-            JobState::Cancelled,
-            None,
-            row.cause.as_deref().or(Some("cancelled")),
-            None,
-        ),
+        StreamTerminal::Cancelled => (JobState::Cancelled, None, Some("cancelled"), None),
         StreamTerminal::Failed { message } => (
             JobState::Failed,
             None,
             row.cause.as_deref(),
             Some(message.as_str()),
         ),
-        StreamTerminal::Disconnected => (JobState::Lost, None, row.cause.as_deref(), None),
-        StreamTerminal::LaunchFailed(_) => unreachable!(),
-    };
-    persist_stream_tail(host, id, stream_tail).await?;
-    let outcome = End {
-        state,
-        code,
-        cause,
-        stop_note: None,
-        ended_ms: None,
-        error,
-    };
-    match finish_if(host, id, outcome, |current| current.state.active()).await? {
-        Some(settled) => settle_terminal(host, &settled).await,
-        None => Ok(()),
+        StreamTerminal::Disconnected => {
+            let cause = match row.cause.as_deref() {
+                Some("cancelled") => Some("stop_requested"),
+                other => other,
+            };
+            (JobState::Lost, None, cause, None)
+        }
+        StreamTerminal::LaunchFailed(err) => (
+            JobState::Failed,
+            None,
+            Some("launch"),
+            Some(err.message.as_str()),
+        ),
     }
 }
 
@@ -371,37 +445,32 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     }
 }
 
-async fn poll_boxed_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+async fn poll_boxed(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    if !job.state.active() {
+        return maybe_wake_stream(host, &job.id).await;
+    }
     if let Some(terminal) = host.boxed_runs().terminal(&job.session_id, &job.id) {
         return settle_stream_terminal(host, &job.id, &terminal).await;
     }
     if host.boxed_runs().is_active(&job.session_id, &job.id) {
+        if job.state == JobState::Stopping {
+            host.boxed_runs().revoke(&job.session_id, &job.id);
+        }
         return Ok(());
     }
     if job.dir.is_some() {
-        return lost(host, job).await;
+        return settle_stream_terminal(host, &job.id, &StreamTerminal::Disconnected).await;
     }
-    end(
-        host,
-        job,
-        End {
-            state: JobState::Failed,
-            code: None,
-            cause: Some("not_submitted"),
-            stop_note: None,
-            ended_ms: None,
-            error: None,
-        },
-    )
-    .await
+    let err = HostError::new(
+        "not_submitted",
+        "the command was not submitted to the sandbox",
+    );
+    settle_stream_terminal(host, &job.id, &StreamTerminal::LaunchFailed(err)).await
 }
 
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.wake_on_completion {
         return Ok(());
-    }
-    if job.kind == JobKind::BoxedScript {
-        return poll_boxed_running(host, job).await;
     }
     let Some(dir) = &job.dir else {
         if job.launch.is_some() {
@@ -450,18 +519,6 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    if job.kind == JobKind::BoxedScript {
-        if let Some(terminal) = host.boxed_runs().terminal(&job.session_id, &job.id) {
-            return settle_stream_terminal(host, &job.id, &terminal).await;
-        }
-        if host.boxed_runs().is_active(&job.session_id, &job.id) {
-            host.boxed_runs().revoke(&job.session_id, &job.id);
-            return Ok(());
-        }
-        if job.dir.is_some() {
-            return settle_stopping(host, job, true, None).await;
-        }
-    }
     let (lost, stop_note) = if let Some(dir) = &job.dir {
         let Some(place) = job.place() else {
             return settle_stopping(host, job, true, None).await;
@@ -517,6 +574,9 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
     let Some(job) = get_job(host, id).await? else {
         return Ok(());
     };
+    if job.kind == JobKind::BoxedScript {
+        return poll_boxed(host, &job).await;
+    }
     match job.state {
         JobState::Launching | JobState::Running => poll_running(host, &job).await,
         JobState::Stopping => poll_stopping(host, &job).await,
@@ -528,6 +588,9 @@ pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
         if job.state.in_flight() {
             let _ = begin_background(host, &job.id).await;
+            if job.kind == JobKind::BoxedScript {
+                let _ = crate::store::write_background_key(host, &job.id).await;
+            }
             if update(host, &job.id, |row| row.launch.take().map(|_| ()))
                 .await
                 .is_err()

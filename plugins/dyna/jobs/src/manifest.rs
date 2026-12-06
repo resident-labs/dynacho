@@ -46,6 +46,18 @@ pub fn job_key(id: &str) -> String {
     format!("{JOB_PREFIX}{id}")
 }
 
+pub fn terminal_key(id: &str) -> String {
+    format!("terminal/{id}")
+}
+
+pub fn background_key(id: &str) -> String {
+    format!("background/{id}")
+}
+
+pub fn wake_key(id: &str) -> String {
+    format!("wake/{id}")
+}
+
 pub fn timer_id(id: &str) -> String {
     format!("{ID}.{id}")
 }

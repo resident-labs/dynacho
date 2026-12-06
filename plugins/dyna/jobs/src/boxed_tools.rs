@@ -145,10 +145,11 @@ impl StreamOutput {
         }
     }
 
-    fn tail(&self, max_bytes: usize) -> (Vec<u8>, bool) {
-        let cut = self.bytes.len() > max_bytes || self.truncated;
+    fn tail(&self, max_bytes: usize) -> (Vec<u8>, u64, bool) {
         let start = self.bytes.len().saturating_sub(max_bytes);
-        (self.bytes[start..].to_vec(), cut)
+        let abs_start = u64::try_from(self.dropped_bytes.saturating_add(start)).unwrap_or(u64::MAX);
+        let cut = start > 0 || self.truncated;
+        (self.bytes[start..].to_vec(), abs_start, cut)
     }
 }
 
@@ -305,7 +306,7 @@ impl BoxedRuns {
         session_id: &str,
         run_id: &str,
         max_bytes: usize,
-    ) -> Option<(Vec<u8>, bool)> {
+    ) -> Option<(Vec<u8>, u64, bool)> {
         let handle = self.get(session_id, run_id)?;
         let out = handle.output.lock().unwrap_or_else(|err| err.into_inner());
         Some(out.tail(max_bytes))

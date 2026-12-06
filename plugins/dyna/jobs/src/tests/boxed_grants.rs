@@ -432,3 +432,196 @@ async fn restarted_stream_row_without_persisted_tail_reports_unavailable() {
     assert!(!missing.ok);
     assert_eq!(missing.summary, "error [stream_output_unavailable]");
 }
+
+#[tokio::test(start_paused = true)]
+async fn handoff_during_ensure_followed_by_ensure_failure_delivers_wake() {
+    let (state, host) = rig();
+    let transport = MockStreamTransport::with_frames(vec![SandboxFrame::Exit {
+        code: 0,
+        output_truncated: false,
+    }]);
+    host.set_boxed_transport(SharedMockTransport::new(Arc::clone(&transport)));
+    let pause = host.pause_next("ensure");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 1;", "description": "ensure fails", "language": "js" }),
+    );
+    let interrupt = async {
+        pause.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (res, ()) = tokio::join!(run, interrupt);
+    assert!(res.ok && res.output.contains("launching in the background"));
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    host.clear_sandbox();
+    pause.resume.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    assert_eq!(host.notices().len(), 1);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("did not start")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_retry() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = Arc::new(ChannelTransport {
+        rx: Mutex::new(Some(rx)),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    });
+    host.set_boxed_transport(transport);
+    let host_fail = Arc::clone(&host);
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        host_fail.fail_kv_put(Some("transient kv failure"));
+        tx.send(SandboxFrame::Stdout {
+            chunk: "quick-ok\n".to_owned(),
+        })
+        .unwrap();
+        tx.send(SandboxFrame::Exit {
+            code: 0,
+            output_truncated: false,
+        })
+        .unwrap();
+    });
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "return 'quick-ok';", "language": "js" }),
+    )
+    .await;
+    trigger.await.unwrap();
+    assert!(res.ok && res.output == "quick-ok\n");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    assert_eq!(host.row(&id)["state"], "running");
+    assert_eq!(host.row(&id)["background"], false);
+    assert!(!host.timers().is_empty());
+
+    host.fail_kv_put(None);
+    crate::poll::poll(host.as_ref(), &id).await.unwrap();
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.row(&id)["exit_code"], 0);
+    assert!(host.notices().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reading_first_8kib_of_20kib_stream_then_dropping_ram_handle_reads_remaining_tail() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = Arc::new(ChannelTransport {
+        rx: Mutex::new(Some(rx)),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    });
+    host.set_boxed_transport(transport);
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "await stream20k();", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok);
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    let head = "H".repeat(8192);
+    let mid = "M".repeat(4096);
+    let tail = "T".repeat(8192);
+    tx.send(SandboxFrame::Stdout {
+        chunk: format!("{head}{mid}{tail}"),
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let first = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(first.ok && first.output.contains(&head));
+    assert_eq!(host.row(&id)["read_offset"], 8192);
+
+    tx.send(SandboxFrame::Exit {
+        code: 0,
+        output_truncated: true,
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["stream_tail"]["start_offset"], 12288);
+    assert_eq!(host.row(&id)["stream_tail"]["output_truncated"], true);
+
+    crate::host::Host::boxed_runs(host.as_ref()).purge("s1", &id);
+    let after_restart = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert!(after_restart.ok);
+    assert!(
+        after_restart
+            .output
+            .contains("4096 bytes of earlier output were evicted")
+    );
+    assert!(after_restart.output.contains(&tail));
+    assert_eq!(host.row(&id)["read_offset"], 20480);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unacknowledged_cancel_disconnect_settles_to_lost_never_cancelled() {
+    let (state, host) = rig();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = Arc::new(ChannelTransport {
+        rx: Mutex::new(Some(rx)),
+        sent: Arc::new(Mutex::new(Vec::new())),
+    });
+    host.set_boxed_transport(transport);
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "code_exec",
+        json!({ "code": "await hang();", "description": "cancel disconnect", "language": "js" }),
+    )
+    .await;
+    assert!(res.ok);
+    let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0]
+        .id
+        .clone();
+    let cancel = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "cancel", "id": id }),
+    )
+    .await;
+    assert!(cancel.ok);
+    drop(tx);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(host.row(&id)["state"], "lost");
+    assert_ne!(host.row(&id)["cause"], "cancelled");
+    assert_eq!(host.notices().len(), 1);
+    assert_eq!(host.notices()[0]["job_completion"]["status"], "finished");
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected before exit was confirmed")
+    );
+}

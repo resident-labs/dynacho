@@ -16,7 +16,7 @@ use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
     End, Job, JobKind, JobState, LaunchSpec, begin_background, finish, finish_if, get_job,
-    insert_job, prune_finished, put_job, session_jobs, update,
+    has_terminal, insert_job, prune_finished, put_job, session_jobs, update, write_background_key,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -470,14 +470,26 @@ async fn step_aside_stream(
             None => Ok(cancelled_result()),
         },
         WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-            if !request_stop(host, &job.id, true, "timeout").await?
-                && let Some(terminal) = handle.terminal()
-            {
-                return terminal_to_response(job, &terminal, handle);
-            }
+            let _ = request_stop(host, &job.id, true, "timeout").await?;
             let lasted = format_duration(host.now_ms() - job.started_ms);
-            let summary = format!("Command stopped by its timeout after {lasted}");
-            Ok(result(false, summary.clone(), summary, None))
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(2_500),
+                handle.wait_terminal(),
+            )
+            .await
+            {
+                Ok(StreamTerminal::Cancelled) => {
+                    let summary = format!("Command stopped by its timeout after {lasted}");
+                    Ok(result(false, summary.clone(), summary, None))
+                }
+                Ok(terminal) => terminal_to_response(job, &terminal, handle),
+                Err(_) => {
+                    let summary = format!(
+                        "Timeout stop requested after {lasted}; waiting for the sandbox to confirm exit."
+                    );
+                    Ok(result(false, summary.clone(), summary, None))
+                }
+            }
         }
         WaitEnd::Message(sender) => background_stream(host, job, handle, Some(&sender)).await,
         WaitEnd::Deadline => background_stream(host, job, handle, None).await,
@@ -494,6 +506,10 @@ async fn background_stream(
         let terminal = handle.wait_terminal().await;
         return terminal_to_response(job, &terminal, handle);
     };
+    write_background_key(host, &job.id).await?;
+    if handle.terminal().is_some() || has_terminal(host, &job.id).await? {
+        crate::poll::maybe_wake_stream(host, &job.id).await?;
+    }
     Ok(background_response(job, state, sender))
 }
 

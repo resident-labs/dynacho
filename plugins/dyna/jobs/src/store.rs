@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, call_void, decode};
-use crate::manifest::{JOB_PREFIX, NAMESPACE, job_key};
+use crate::manifest::{
+    JOB_PREFIX, NAMESPACE, background_key, job_key, terminal_key, wake_key,
+};
 use crate::shell::{self, Place};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -89,7 +91,9 @@ impl LaunchSpec {
 pub(crate) struct StreamTail {
     pub text: String,
     #[serde(default)]
-    pub truncated: bool,
+    pub start_offset: u64,
+    #[serde(default)]
+    pub output_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +291,61 @@ pub(crate) async fn persist_stream_tail(
     Ok(())
 }
 
+async fn kv_exists(host: &dyn Host, key: &str) -> Result<bool, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_get",
+        &json!({ "namespace": NAMESPACE, "key": key }),
+    )
+    .await?;
+    Ok(res.get("value").is_some_and(|v| !v.is_null()))
+}
+
+async fn kv_put_key(host: &dyn Host, key: &str, value: Value) -> Result<(), HostError> {
+    call_void(
+        host,
+        services::STORAGE,
+        "kv_put",
+        &json!({ "namespace": NAMESPACE, "key": key, "value": value }),
+    )
+    .await
+}
+
+pub(crate) async fn write_terminal_once(
+    host: &dyn Host,
+    id: &str,
+    value: Value,
+) -> Result<bool, HostError> {
+    let _hold = host.gate().hold().await;
+    let key = terminal_key(id);
+    if kv_exists(host, &key).await? {
+        return Ok(false);
+    }
+    kv_put_key(host, &key, value).await?;
+    Ok(true)
+}
+
+pub(crate) async fn has_terminal(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+    kv_exists(host, &terminal_key(id)).await
+}
+
+pub(crate) async fn write_background_key(host: &dyn Host, id: &str) -> Result<(), HostError> {
+    kv_put_key(host, &background_key(id), json!(true)).await
+}
+
+pub(crate) async fn has_background_key(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+    kv_exists(host, &background_key(id)).await
+}
+
+pub(crate) async fn write_wake_key(host: &dyn Host, id: &str) -> Result<(), HostError> {
+    kv_put_key(host, &wake_key(id), json!(true)).await
+}
+
+pub(crate) async fn has_wake_key(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+    kv_exists(host, &wake_key(id)).await
+}
+
 pub(crate) async fn finish(
     host: &dyn Host,
     id: &str,
@@ -362,6 +421,19 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
     }
     if job.kind == JobKind::BoxedScript {
         host.boxed_runs().purge(&job.session_id, &job.id);
+        for key in [
+            terminal_key(&job.id),
+            background_key(&job.id),
+            wake_key(&job.id),
+        ] {
+            let _ = call_void(
+                host,
+                services::STORAGE,
+                "kv_delete",
+                &json!({ "namespace": NAMESPACE, "key": key }),
+            )
+            .await;
+        }
     } else if let (Some(dir), Some(place)) = (&job.dir, job.place()) {
         shell::remove(host, place, dir).await;
     }
