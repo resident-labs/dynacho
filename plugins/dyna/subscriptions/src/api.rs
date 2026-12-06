@@ -908,11 +908,6 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
         TOPIC_GITHUB_POLL => {
             let _ = crate::github_poll::poll_github(host, gate).await;
         }
-        nacho_contracts::topics::UI_UPDATED => {
-            if data.get("kind").and_then(Value::as_str) == Some("room_updated") {
-                crate::github_poll::rearm_github_timer(host).await;
-            }
-        }
         TOPIC_SESSION_CLOSED => {
             if let Ok(ev) = decode::<SessionClosedEvent>(data) {
                 handle_session_closed(host, gate, ev).await;

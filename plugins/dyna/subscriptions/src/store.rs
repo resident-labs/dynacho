@@ -22,6 +22,8 @@ pub(crate) const NS_GITHUB_SNAP: &str = "dyna_subs_github_snap";
 pub(crate) const SUB_PREFIX: &str = "sub:";
 pub(crate) const STATE_PREFIX: &str = "state:";
 pub(crate) const DIGEST_PREFIX: &str = "digest:";
+pub(crate) const GITHUB_SNAP_PREFIX: &str = "gh_repo:";
+pub(crate) const GITHUB_POLL_DUE_KEY: &str = "github_poll_due_at";
 
 pub(crate) fn sub_key(id: &str) -> String {
     format!("{SUB_PREFIX}{id}")
@@ -238,23 +240,51 @@ pub(crate) async fn put_feed_rate<H: Host + ?Sized>(
     put_kv(host, NS_FEED_RATE, rate_key(room_id, service), window).await
 }
 
-pub(crate) fn github_snap_key(room_id: &str, repo: &str) -> String {
-    format!("gh:{room_id}:{repo}")
+pub(crate) async fn get_kv_raw<H: Host + ?Sized, T: DeserializeOwned>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+) -> Result<Option<T>, HostError> {
+    get_kv(host, namespace, key).await
+}
+
+pub(crate) async fn put_kv_raw<H: Host + ?Sized, T: Serialize>(
+    host: &H,
+    namespace: &str,
+    key: String,
+    value: &T,
+) -> Result<(), HostError> {
+    put_kv(host, namespace, key, value).await
+}
+
+pub(crate) fn github_snap_key(canon_repo: &str) -> String {
+    format!("{GITHUB_SNAP_PREFIX}{canon_repo}")
 }
 
 pub(crate) async fn get_github_snap<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    repo: &str,
+    canon_repo: &str,
 ) -> Result<Option<GithubRepoSnapshot>, HostError> {
-    get_kv(host, NS_GITHUB_SNAP, &github_snap_key(room_id, repo)).await
+    get_kv(host, NS_GITHUB_SNAP, &github_snap_key(canon_repo)).await
 }
 
 pub(crate) async fn put_github_snap<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    repo: &str,
+    canon_repo: &str,
     snap: &GithubRepoSnapshot,
 ) -> Result<(), HostError> {
-    put_kv(host, NS_GITHUB_SNAP, github_snap_key(room_id, repo), snap).await
+    put_kv(host, NS_GITHUB_SNAP, github_snap_key(canon_repo), snap).await
+}
+
+pub(crate) async fn get_github_poll_due_at<H: Host + ?Sized>(host: &H) -> Result<i64, HostError> {
+    Ok(get_kv(host, NS_SUB_INDEX, GITHUB_POLL_DUE_KEY)
+        .await?
+        .unwrap_or(0))
+}
+
+pub(crate) async fn put_github_poll_due_at<H: Host + ?Sized>(
+    host: &H,
+    due_at_ms: i64,
+) -> Result<(), HostError> {
+    put_kv(host, NS_SUB_INDEX, GITHUB_POLL_DUE_KEY.to_owned(), &due_at_ms).await
 }

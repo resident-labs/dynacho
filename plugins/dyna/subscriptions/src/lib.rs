@@ -2,6 +2,7 @@
 
 mod api;
 mod domain;
+mod github_migrate;
 mod github_poll;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;

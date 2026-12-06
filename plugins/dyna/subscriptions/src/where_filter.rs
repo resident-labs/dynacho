@@ -138,7 +138,7 @@ pub(crate) fn matches_where(clauses: &[WhereClause], items: &[EventFields]) -> b
 
 fn clause_matches_item(clause: &WhereClause, item: &EventFields) -> bool {
     match clause.key {
-        WhereKey::Repo => match_scalar(&item.repo, clause.op, &clause.values),
+        WhereKey::Repo => match_scalar_ci(&item.repo, clause.op, &clause.values),
         WhereKey::Author => match_scalar(&item.author, clause.op, &clause.values),
         WhereKey::Actor => match_scalar(&item.actor, clause.op, &clause.values),
         WhereKey::Kind => match_scalar(&item.kind, clause.op, &clause.values),
@@ -149,6 +149,18 @@ fn clause_matches_item(clause: &WhereClause, item: &EventFields) -> bool {
         },
         WhereKey::Label => match_labels(&item.labels, clause.op, &clause.values),
         WhereKey::Text => match_text(&item.text, &clause.values),
+    }
+}
+
+fn match_scalar_ci(actual: &str, op: WhereOp, values: &[String]) -> bool {
+    if actual.is_empty() {
+        return false;
+    }
+    let hit = values.iter().any(|v| v.eq_ignore_ascii_case(actual));
+    match op {
+        WhereOp::Eq => hit,
+        WhereOp::NotEq => !hit,
+        WhereOp::Contains => false,
     }
 }
 

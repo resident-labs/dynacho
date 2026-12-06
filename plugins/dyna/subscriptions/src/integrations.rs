@@ -97,8 +97,18 @@ pub(crate) async fn deliver_notice<H: Host + ?Sized>(
     text: &str,
     immediate: bool,
 ) {
+    let _ = try_deliver_notice(host, session_id, text, immediate, None).await;
+}
+
+pub(crate) async fn try_deliver_notice<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    text: &str,
+    immediate: bool,
+    dedupe_key: Option<String>,
+) -> Result<(), HostError> {
     if session_id.trim().is_empty() {
-        return;
+        return Ok(());
     }
     let req = DeliverReq {
         session_id: session_id.to_owned(),
@@ -106,11 +116,12 @@ pub(crate) async fn deliver_notice<H: Host + ?Sized>(
         kind: "subscription".to_owned(),
         wake: true,
         immediate,
+        dedupe_key,
         ..DeliverReq::default()
     };
-    if let Ok(payload) = encode(&req) {
-        let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
-    }
+    let payload = encode(&req)?;
+    host.call(SESSION_INBOX, METHOD_DELIVER, payload).await?;
+    Ok(())
 }
 
 pub(crate) async fn emit_fired<H: Host + ?Sized>(host: &H, payload: Value) {
@@ -123,8 +134,17 @@ pub(crate) async fn call_deliver_event<H: Host + ?Sized>(
     room_id: &str,
     event: Value,
 ) {
+    let _ = try_call_deliver_event(host, sub, room_id, event).await;
+}
+
+pub(crate) async fn try_call_deliver_event<H: Host + ?Sized>(
+    host: &H,
+    sub: &SubscriptionRecord,
+    room_id: &str,
+    event: Value,
+) -> Result<(), HostError> {
     let Some(svc) = sub.deliver_service.as_deref().filter(|s| !s.is_empty()) else {
-        return;
+        return Ok(());
     };
     let req = json!({
         "subscription_id": sub.id,
@@ -134,7 +154,8 @@ pub(crate) async fn call_deliver_event<H: Host + ?Sized>(
         "latest": sub.latest,
         "deliver_owner": sub.deliver_owner,
     });
-    let _ = host.call(svc, "on_subscription_event", req).await;
+    host.call(svc, "on_subscription_event", req).await?;
+    Ok(())
 }
 
 pub(crate) async fn call_deliver_lifecycle<H: Host + ?Sized>(

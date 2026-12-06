@@ -6,14 +6,7 @@ pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_subscriptions";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 6] = [
-    services::STORAGE,
-    services::TIMER,
-    SESSION_INBOX,
-    SESSION_TREE,
-    services::GITHUB,
-    ROOMS_SERVICE,
-];
+pub const REQUIRES: [&str; 4] = [services::STORAGE, services::TIMER, SESSION_INBOX, SESSION_TREE];
 
 pub const TOPIC_TICK: &str = "dyna.subscriptions.tick";
 pub const TOPIC_GITHUB_POLL: &str = "dyna.subscriptions.github_poll";

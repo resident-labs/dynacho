@@ -160,7 +160,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
             });
             tools::register_tools(&*host).await;
             commands::register(&*host).await;
-            let _ = crate::room_settings::migrate_legacy_repos(&state, &*host).await;
+            crate::room_settings::migrate_legacy_repos(&state, &*host)
+                .await
+                .map_err(kernel_error)?;
             let _ = wake::reconcile_startup(&state, &*host).await;
             wake::schedule_tick(&*host).await;
             Ok(())

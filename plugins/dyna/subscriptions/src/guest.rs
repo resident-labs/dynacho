@@ -65,9 +65,12 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
-        let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_storage(&host, &Gate));
+        block_on(crate::github_migrate::migrate_legacy_github_watches(
+            &host, &Gate,
+        ))
+        .map_err(plugin_error)?;
         let _ = block_on(api::reconcile_due(&host, &Gate, host.now_ms()));
         block_on(crate::github_poll::rearm_github_timer(&host));
         Ok(())

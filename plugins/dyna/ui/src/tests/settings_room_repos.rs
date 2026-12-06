@@ -46,7 +46,7 @@ fn open_room_shows_empty_repositories_state_and_add_control() {
         find(
             &tree,
             "value",
-            "Sessions check out these repositories. Turn on PR events to watch pull request updates for this room."
+            "Configured repositories for this room. Turn on PR events to watch pull request updates for this room."
         )
         .unwrap()["tone"],
         "muted"
