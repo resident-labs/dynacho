@@ -286,6 +286,7 @@ impl PluginInstance for MockCodeModePlugin {
                             deletions: 0,
                             backend_used: Some("mock".to_owned()),
                             run_id: None,
+                            images: Vec::new(),
                             exit_code: Some(0),
                         })
                     } else {

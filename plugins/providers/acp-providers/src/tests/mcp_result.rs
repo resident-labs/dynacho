@@ -13,6 +13,7 @@ fn result(output: String) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }

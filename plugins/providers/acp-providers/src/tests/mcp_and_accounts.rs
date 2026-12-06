@@ -534,6 +534,7 @@ impl Host for RunIdHost {
                     backend_used: Some("sandbox".to_owned()),
                     run_id: Some(self.run_id.to_owned()),
                     exit_code: Some(0),
+                    images: Vec::new(),
                 })
                 .unwrap());
             }

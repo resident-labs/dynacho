@@ -98,6 +98,7 @@ async fn run_command<H: Host>(
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(exit_code),
     })
 }
@@ -127,6 +128,7 @@ async fn read_file<H: Host>(
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(0),
     })
 }
@@ -153,6 +155,7 @@ async fn write_file<H: Host>(
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(0),
     })
 }
@@ -178,6 +181,7 @@ async fn list_files<H: Host>(
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(exit_code),
     })
 }
@@ -227,6 +231,7 @@ async fn search_files<H: Host>(
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(exit_code),
     })
 }
@@ -249,6 +254,7 @@ fn tool_err(message: String) -> InvokeToolRes {
         deletions: 0,
         backend_used: Some("boat".to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(1),
     }
 }

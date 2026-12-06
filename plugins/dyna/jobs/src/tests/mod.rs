@@ -13,3 +13,4 @@ mod sandbox;
 #[cfg(unix)]
 mod shell;
 mod stepaside;
+mod tool_images;

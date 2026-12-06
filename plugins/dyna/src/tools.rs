@@ -288,6 +288,7 @@ pub(crate) fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }
@@ -302,6 +303,7 @@ fn err_tool(code: &str, message: &str) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }

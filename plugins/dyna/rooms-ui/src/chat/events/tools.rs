@@ -33,6 +33,13 @@ pub(super) fn tool_call(
     }
     if let Some(item) = result {
         children.extend(output(item));
+        if !item.images.is_empty() {
+            children.push(UiNode::ImageGallery {
+                id: format!("tool-images-{call_id}"),
+                images: item.images.clone(),
+                thumb_size: Some(96),
+            });
+        }
     }
     UiNode::Collapsible {
         id: format!("tool-{call_id}"),

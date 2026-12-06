@@ -150,6 +150,7 @@ async fn run_command<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(res.exit_code),
     })
 }
@@ -179,6 +180,7 @@ async fn read_file<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(0),
     })
 }
@@ -205,6 +207,7 @@ async fn write_file<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(0),
     })
 }
@@ -240,6 +243,7 @@ async fn edit_file<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(0),
     })
 }
@@ -284,6 +288,7 @@ async fn code_exec<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(res.exit_code),
     })
 }
@@ -315,6 +320,7 @@ async fn list_files<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(res.exit_code),
     })
 }
@@ -364,6 +370,7 @@ async fn search_files<H: Host>(
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(res.exit_code),
     })
 }
@@ -386,6 +393,7 @@ fn tool_err(message: String) -> InvokeToolRes {
         deletions: 0,
         backend_used: Some(RUNTIME_ID.to_owned()),
         run_id: None,
+        images: Vec::new(),
         exit_code: Some(1),
     }
 }

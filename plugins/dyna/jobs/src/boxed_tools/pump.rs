@@ -305,6 +305,7 @@ async fn handle_tool_req(
         session_id: ctx.session_id,
         run_id: ctx.run_id,
         exclusions: ctx.exclusions,
+        handle: ctx.handle,
     };
     let Some(dispatched) = run_bounded(
         host,

@@ -53,16 +53,28 @@ fn append_chat_message(
             }
         }
         "assistant" => append_assistant_message(msg, input),
-        "tool" => {
-            let call_id = msg.tool_call_id.clone().unwrap_or_default();
-            input.push(json!({
-                "type": "function_call_output",
-                "call_id": call_id,
-                "output": msg.content,
-            }));
-        }
+        "tool" => append_tool_message(msg, input),
         _ => append_user_message(msg, input),
     }
+}
+
+fn append_tool_message(msg: &ChatMessage, input: &mut Vec<Value>) {
+    let call_id = msg.tool_call_id.clone().unwrap_or_default();
+    let output = if msg.images.is_empty() {
+        Value::String(msg.content.clone())
+    } else {
+        let mut parts = Vec::with_capacity(msg.images.len() + 1);
+        parts.push(json!({ "type": "input_text", "text": msg.content }));
+        for img in &msg.images {
+            parts.push(translate_image_attachment(img));
+        }
+        Value::Array(parts)
+    };
+    input.push(json!({
+        "type": "function_call_output",
+        "call_id": call_id,
+        "output": output,
+    }));
 }
 
 fn append_user_message(msg: &ChatMessage, input: &mut Vec<Value>) {

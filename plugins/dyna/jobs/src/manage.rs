@@ -251,6 +251,7 @@ async fn request_stop_gated(
         }
     };
     if let Some(job) = updated {
+        crate::boxed_tools::discard_images(host, &job);
         crate::boxed_tools::revoke(host, &job);
         schedule(host, id, 0).await;
         return Ok(true);

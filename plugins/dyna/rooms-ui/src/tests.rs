@@ -46,6 +46,7 @@ mod session_profile;
 mod session_quiet_runs;
 mod session_stop;
 mod session_subcalls;
+mod tool_images;
 mod sessions_sidebar;
 mod ui;
 mod ui_slots;

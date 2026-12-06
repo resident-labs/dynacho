@@ -103,6 +103,7 @@ pub(crate) struct DispatchScope<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) run_id: &'a str,
     pub(crate) exclusions: &'a [String],
+    pub(crate) handle: &'a super::RunHandle,
 }
 
 pub(crate) async fn dispatch_tool_request(
@@ -116,6 +117,7 @@ pub(crate) async fn dispatch_tool_request(
             list_boxed_tools(host, scope.session_id, scope.run_id, scope.exclusions).await
         }
         "tools/call" => call_boxed_tool(host, scope, params).await,
+        "images/return" => scope.handle.return_image(scope.run_id, params),
         "requests/status" => request_status(host, scope.session_id, params).await,
         _ => Err(HostError::new(
             "method_not_found",
@@ -198,19 +200,39 @@ async fn call_boxed_tool(
         parent_call_id: Some(scope.run_id.to_owned()),
     };
     match call_json::<_, InvokeToolRes>(host, services::TOOLS, "invoke", &invoke_req).await {
-        Ok(res) => {
+        Ok(mut res) => {
             let outcome = if res.ok {
                 BoxedSubcallOutcome::Ok
             } else {
                 BoxedSubcallOutcome::Error
             };
             record_subcall(host, scope, &name, started_at_ms, outcome);
+            strip_subcall_images(&mut res);
             encode(&res)
         }
         Err(err) => {
             record_subcall(host, scope, &name, started_at_ms, BoxedSubcallOutcome::Error);
             Err(err)
         }
+    }
+}
+
+fn strip_subcall_images(res: &mut InvokeToolRes) {
+    if res.images.is_empty() {
+        return;
+    }
+    let count = res.images.len();
+    res.images.clear();
+    let note = if count == 1 {
+        "[1 image omitted from nested tool call result]".to_owned()
+    } else {
+        format!("[{count} images omitted from nested tool call result]")
+    };
+    if res.output.trim().is_empty() {
+        res.output = note;
+    } else {
+        res.output.push('\n');
+        res.output.push_str(&note);
     }
 }
 

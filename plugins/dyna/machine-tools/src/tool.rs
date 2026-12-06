@@ -396,6 +396,7 @@ fn format_done_outcome(
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: receipt.exit_code,
     }
 }
@@ -415,6 +416,7 @@ fn format_pending_outcome(op_id: &str, enrollment_id: &str) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }
@@ -482,6 +484,7 @@ fn format_other_outcome(
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code,
     }
 }
@@ -537,6 +540,7 @@ fn tool_ok(summary: String, output: Value, exit_code: Option<i32>) -> InvokeTool
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code,
     }
 }
@@ -551,6 +555,7 @@ fn tool_err(code: &str, message: impl Into<String>) -> InvokeToolRes {
         deletions: 0,
         backend_used: None,
         run_id: None,
+        images: Vec::new(),
         exit_code: None,
     }
 }

@@ -1,4 +1,5 @@
 mod dispatch;
+pub(crate) mod images;
 mod pump;
 
 pub(crate) use dispatch::SubcallSink;
@@ -11,6 +12,7 @@ use dyna_session_contracts::{
     METHOD_SESSION_RUNTIME_KIND, SESSION_TREE, SessionRuntimeKind, SessionRuntimeKindReq,
     SessionRuntimeKindRes, TOPIC_BOXED_TOOL_EXCLUSIONS,
 };
+use nacho_contracts::llm::ImageAttachment;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -179,6 +181,7 @@ pub(crate) struct RunHandle {
     done_tx: watch::Sender<Option<TerminalOutcome>>,
     _done_rx: watch::Receiver<Option<TerminalOutcome>>,
     output: Mutex<StreamOutput>,
+    images: Mutex<images::RunImages>,
 }
 
 impl RunHandle {
@@ -191,11 +194,33 @@ impl RunHandle {
             done_tx,
             _done_rx: done_rx,
             output: Mutex::new(StreamOutput::default()),
+            images: Mutex::new(images::RunImages::default()),
         }
     }
 
     pub(crate) fn cancel(&self) {
         self.cancel_tx.send_replace(true);
+    }
+
+    pub(crate) fn return_image(&self, run_id: &str, params: Value) -> Result<Value, HostError> {
+        self.images
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .add(run_id, params)
+    }
+
+    pub(crate) fn take_inline_images(&self) -> Vec<ImageAttachment> {
+        self.images
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take_inline()
+    }
+
+    pub(crate) fn discard_images(&self) -> usize {
+        self.images
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .discard()
     }
 
     pub(crate) fn subscribe_cancel(&self) -> watch::Receiver<bool> {
@@ -270,6 +295,12 @@ impl BoxedRuns {
             .unwrap_or_else(|err| err.into_inner())
             .get(&(session_id.to_owned(), run_id.to_owned()))
             .cloned()
+    }
+
+    pub(crate) fn discard_images(&self, session_id: &str, run_id: &str) {
+        if let Some(handle) = self.get(session_id, run_id) {
+            handle.discard_images();
+        }
     }
 
     pub(crate) fn revoke(&self, session_id: &str, run_id: &str) -> bool {
@@ -395,6 +426,12 @@ pub(crate) async fn tool_exclusions(
         BoxedToolExclusionsStatus::Denied { reason } => {
             Err(HostError::new("acp_policy_unavailable", reason))
         }
+    }
+}
+
+pub(crate) fn discard_images(host: &dyn Host, job: &Job) {
+    if job.kind == JobKind::BoxedScript {
+        host.boxed_runs().discard_images(&job.session_id, &job.id);
     }
 }
 

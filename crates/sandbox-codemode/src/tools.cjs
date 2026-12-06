@@ -69,27 +69,46 @@ function boxedTools(socket) {
     socket.on('end', () => failPending('sandbox_stream_closed', 'Boxed tools stream closed.'));
   }
 
+  const MAX_IMAGE_FRAME_BYTES = 768 * 1024;
+  const sendLine = (id, line) => new Promise((resolve) => {
+    pending.set(id, resolve);
+    socket.ref();
+    try {
+      socket.write(line);
+    } catch {
+      pending.delete(id);
+      if (pending.size === 0) socket.unref();
+      resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
+    }
+  });
+
   const request = (method, params) => {
     if (!socket) return Promise.resolve(failure('boxed_tools_unavailable', 'Boxed tools are not configured for this run.'));
     if (closed) return Promise.resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
     const id = String(++seq);
-    return new Promise((resolve) => {
-      pending.set(id, resolve);
-      socket.ref();
-      try {
-        socket.write(`${JSON.stringify({ type: 'tool_req', id, method, params })}\n`);
-      } catch {
-        pending.delete(id);
-        if (pending.size === 0) socket.unref();
-        resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
-      }
-    });
+    const line = `${JSON.stringify({ type: 'tool_req', id, method, params })}\n`;
+    return sendLine(id, line);
+  };
+
+  const returnImage = (input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return Promise.resolve(failure('invalid_params', 'tools.returnImage expects { mime_type, data_base64, name }.'));
+    }
+    if (!socket) return Promise.resolve(failure('boxed_tools_unavailable', 'Boxed tools are not configured for this run.'));
+    if (closed) return Promise.resolve(failure('sandbox_stream_closed', 'Boxed tools stream closed.'));
+    const id = String(++seq);
+    const line = `${JSON.stringify({ type: 'tool_req', id, method: 'images/return', params: input })}\n`;
+    if (Buffer.byteLength(line, 'utf8') > MAX_IMAGE_FRAME_BYTES) {
+      return Promise.resolve(failure('image_too_large', 'Encoded image request exceeds 768 KiB frame limit.'));
+    }
+    return sendLine(id, line);
   };
 
   const list = () => request('tools/list', {});
   const call = (name, args = {}) => request('tools/call', { name, arguments: args });
   const discovery = {
     call,
+    returnImage,
     waitForRequest: async (id) => {
       for (;;) {
         const status = await request('requests/status', { id });

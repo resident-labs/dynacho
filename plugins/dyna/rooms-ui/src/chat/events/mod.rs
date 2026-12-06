@@ -50,6 +50,8 @@ pub(super) struct ToolResult {
     backend_used: String,
     #[serde(default)]
     files_modified: Vec<String>,
+    #[serde(default)]
+    pub(super) images: Vec<ImageAttachment>,
     #[serde(skip)]
     pub(super) mcp_started_at_ms: Option<u64>,
     #[serde(skip)]
