@@ -8,6 +8,7 @@ use crate::host::{Host, call_json};
 use crate::ui::UI_SHELL;
 
 pub(crate) const SLOT_DETAILS_PANEL: &str = "dyna_rooms_details_panel";
+pub(crate) const SLOT_DETAILS_OVERLAY: &str = "dyna_rooms_details_overlay";
 
 #[derive(Deserialize)]
 struct RenderSlotRes {
@@ -18,6 +19,10 @@ async fn slot_nodes<H: Host + ?Sized>(host: &H, slot: &str) -> Vec<UiNode> {
     call_json::<_, _, RenderSlotRes>(host, UI_SHELL, "render_slot", &json!({ "slot": slot }))
         .await
         .map_or_else(|_| Vec::new(), |res| res.nodes)
+}
+
+pub(crate) async fn overlays<H: Host + ?Sized>(host: &H) -> Vec<UiNode> {
+    slot_nodes(host, SLOT_DETAILS_OVERLAY).await
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(

@@ -108,6 +108,9 @@ pub(crate) async fn render<H: Host + ?Sized>(
     .await;
     let mut children = vec![header::header(active, selected, panel_open), stage];
     children.extend(panel::holds::modal(host, &active.id, session_id, &sessions).await);
+    if panel_open {
+        children.extend(panel::render::overlays(host).await);
+    }
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
 }
 

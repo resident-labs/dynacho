@@ -40,13 +40,13 @@ fn pending_row_count(host: &FakeHost) -> Value {
 #[test]
 fn render_ui_rejects_unknown_and_removed_slots() {
     let host = FakeHost::default();
-    for slot in ["sidebar_top", "status_bar", "composer_top"] {
+    for slot in ["sidebar_top", "status_bar", "composer_top", "overlay"] {
         assert_eq!(render(&host, slot).unwrap_err().code, "unknown_slot");
     }
 }
 
 fn assert_overlay_empty(host: &FakeHost) {
-    let closed = render(host, "overlay").unwrap();
+    let closed = render(host, "dyna_rooms_details_overlay").unwrap();
     assert_eq!(closed.id, "dyna.ops.requests-modal");
     assert!(matches!(
         closed.root,
@@ -107,6 +107,7 @@ fn details_row_renders_empty_state() {
 #[test]
 fn modal_handles_empty_open_and_close_states() {
     let host = FakeHost::default();
+    host.select_room(Some("r1"));
     assert_overlay_empty(&host);
 
     let opened = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
@@ -116,9 +117,9 @@ fn modal_handles_empty_open_and_close_states() {
             .lock()
             .unwrap()
             .get(&("dyna_ops".to_owned(), "ui_requests_modal".to_owned())),
-        Some(&json!(true))
+        Some(&json!({"room_id": "r1", "session_id": null}))
     );
-    let modal = encode(&render(&host, "overlay").unwrap()).unwrap();
+    let modal = encode(&render(&host, "dyna_rooms_details_overlay").unwrap()).unwrap();
     assert_eq!(modal["root"]["type"], "overlay");
     assert_eq!(modal["root"]["id"], "dyna.ops.requests-modal");
     assert_eq!(modal["root"]["dim_backdrop"], json!(true));
@@ -167,7 +168,7 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     let asked = ask_root_question(&host);
 
     let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
-    let modal = render(&host, "overlay").unwrap();
+    let modal = render(&host, "dyna_rooms_details_overlay").unwrap();
     let modal_json = serde_json::to_string(&modal).unwrap();
     for expected in [
         "Requests",
@@ -192,9 +193,10 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
 }
 
 #[test]
-fn modal_renders_op_card_title_body_details_and_command_box() {
+fn modal_renders_op_card_code_node_preserving_whitespace() {
     let host = FakeHost::default();
     host.select_room(Some("r1"));
+    let exact_cmd = "mv \"a  b.txt\" \"c\td.txt\"\nprintf '  keep  spaces  '\n";
     call(
         &host,
         "op_submit",
@@ -212,15 +214,14 @@ fn modal_renders_op_card_title_body_details_and_command_box() {
                 "details": {
                     "machine": "ovh-rise5",
                     "cwd": "/srv/dynacho",
-                    "command": "systemctl status dyna"
+                    "command": exact_cmd
                 }
             }
         }),
     )
     .unwrap();
     let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
-    let modal = encode(&render(&host, "overlay").unwrap()).unwrap();
-    let text = modal.to_string();
+    let modal = encode(&render(&host, "dyna_rooms_details_overlay").unwrap()).unwrap();
     assert_eq!(
         find(&modal, "value", "Run command on ovh-rise5").unwrap()["bold"],
         json!(true)
@@ -230,15 +231,78 @@ fn modal_renders_op_card_title_body_details_and_command_box() {
         json!(true)
     );
     assert!(find(&modal, "value", "Inspect service status").is_some());
-    assert!(find(&modal, "value", "machine:").is_some());
     assert!(find(&modal, "value", "ovh-rise5").is_some());
-    assert!(find(&modal, "value", "cwd:").is_some());
-    assert!(find(&modal, "value", "/srv/dynacho").is_some());
-    assert!(!text.contains("\"command:\""));
-    let cmd = find(&modal, "value", "systemctl status dyna").unwrap();
-    assert_eq!(cmd["mono"], json!(true));
-    let code_bg = serde_json::to_string(&nacho_contracts::ui::SurfaceBg::Code).unwrap();
-    assert!(text.contains(&format!("\"bg\":{code_bg}")));
+    assert!(!modal.to_string().contains("\"command:\""));
+    let cmd = find(&modal, "type", "code").unwrap();
+    assert_eq!(cmd["value"], json!(exact_cmd));
+}
+
+#[test]
+fn modal_renders_github_push_card_booleans_counts_and_paths() {
+    let host = FakeHost::default();
+    host.select_room(Some("r1"));
+    call(
+        &host,
+        "op_submit",
+        json!({
+            "plugin_id": "dyna.rooms",
+            "kind": "github.push",
+            "room_id": "r1",
+            "actor": {"kind": "session", "session": "worker"},
+            "summary": "Push to resident-labs/dynacho (main)",
+            "class": "owner",
+            "execute_service": "service.dyna_rooms",
+            "card": {
+                "title": "Push to resident-labs/dynacho (main)",
+                "body": "1 file(s), 1 deletion(s), tree abc1234",
+                "details": {
+                    "repo": "resident-labs/dynacho",
+                    "branch": "main",
+                    "create_branch": false,
+                    "file_count": 1,
+                    "delete_count": 1,
+                    "paths": ["src/a.rs", "deleted: old.rs"]
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
+    let modal = encode(&render(&host, "dyna_rooms_details_overlay").unwrap()).unwrap();
+    for expected in [
+        "create_branch:",
+        "false",
+        "file_count:",
+        "delete_count:",
+        "paths:",
+        "src/a.rs",
+        "deleted: old.rs",
+    ] {
+        assert!(find(&modal, "value", expected).is_some(), "missing {expected}");
+    }
+}
+
+#[test]
+fn modal_closes_on_room_switch_home_navigation_and_remount() {
+    let host = FakeHost::default();
+    host.select_room(Some("r1"));
+    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
+    assert_eq!(
+        encode(&render(&host, "dyna_rooms_details_overlay").unwrap()).unwrap()["root"]["type"],
+        "overlay"
+    );
+
+    host.select_room(Some("r2"));
+    assert_overlay_empty(&host);
+
+    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
+    host.select_room(None);
+    assert_overlay_empty(&host);
+
+    host.select_room(Some("r1"));
+    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
+    block_on(crate::ui::register_providers(&host));
+    assert_overlay_empty(&host);
 }
 
 #[test]
@@ -269,7 +333,7 @@ fn modal_shows_session_names_not_ids() {
     )
     .unwrap();
     let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
-    let modal = render(&host, "overlay").unwrap();
+    let modal = render(&host, "dyna_rooms_details_overlay").unwrap();
     let modal_json = serde_json::to_string(&modal).unwrap();
     assert_eq!(modal_json.matches("rooms-implementer").count(), 2);
     assert!(!modal_json.contains("\"label\":\"worker\""));

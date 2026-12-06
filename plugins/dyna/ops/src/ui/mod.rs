@@ -19,7 +19,8 @@ use crate::manifest::{ID, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::question_climb;
 use crate::store::{
-    get_active_room, get_op_bucket, get_room_questions, set_active_room, set_requests_modal_open,
+    RequestsModal, delete_requests_modal, get_active_room, get_active_session, get_op_bucket,
+    get_room_questions, set_active_room, set_active_session, set_requests_modal,
 };
 
 const UI_SHELL: &str = "service.ui.shell";
@@ -27,7 +28,7 @@ const UI_SHELL: &str = "service.ui.shell";
 pub(super) const DETAILS_PROVIDER_ID: &str = "dyna.ops.requests-row";
 pub(super) const OVERLAY_PROVIDER_ID: &str = "dyna.ops.requests-modal";
 pub(super) const SLOT_DETAILS_PANEL: &str = "dyna_rooms_details_panel";
-pub(super) const SLOT_OVERLAY: &str = "overlay";
+pub(super) const SLOT_DETAILS_OVERLAY: &str = "dyna_rooms_details_overlay";
 pub(super) const ACTION_OPEN_MODAL: &str = "ops.open_requests_modal";
 pub(super) const ACTION_CLOSE_MODAL: &str = "ops.close_requests_modal";
 
@@ -37,9 +38,10 @@ pub(crate) struct RenderSlotReq {
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
+    let _ = delete_requests_modal(host).await;
     for (id, slot) in [
         (DETAILS_PROVIDER_ID, SLOT_DETAILS_PANEL),
-        (OVERLAY_PROVIDER_ID, SLOT_OVERLAY),
+        (OVERLAY_PROVIDER_ID, SLOT_DETAILS_OVERLAY),
     ] {
         let provider = json!({
             "id": id,
@@ -70,7 +72,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
         SLOT_DETAILS_PANEL => row::render(host).await,
-        SLOT_OVERLAY => modal::render(host).await,
+        SLOT_DETAILS_OVERLAY => modal::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.ops",
@@ -95,23 +97,51 @@ pub(super) fn empty_box() -> UiNode {
     }
 }
 
+fn trimmed_field(payload: &Value, key: &str) -> Option<Option<String>> {
+    payload.get(key).map(|field| {
+        field
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 pub(crate) async fn record_selection<H: Host + ?Sized>(host: &H, payload: &Value) {
     if payload.get("kind").and_then(Value::as_str) != Some("selection") {
         return;
     }
-    let Some(field) = payload.get("active_room_id") else {
+    let next_room = trimmed_field(payload, "active_room_id");
+    let next_session = trimmed_field(payload, "active_session_id");
+    if next_room.is_none() && next_session.is_none() {
         return;
-    };
-    let room_id = field
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let _ = set_active_room(host, room_id.as_deref()).await;
+    }
+    let prev_room = fetch_active_room(host).await;
+    let prev_session = fetch_active_session(host).await;
+    let mut changed = false;
+    if let Some(room_id) = next_room {
+        changed |= room_id != prev_room || room_id.is_none();
+        let _ = set_active_room(host, room_id.as_deref()).await;
+    }
+    if let Some(session_id) = next_session {
+        changed |= session_id != prev_session;
+        let _ = set_active_session(host, session_id.as_deref()).await;
+    }
+    if changed {
+        let _ = delete_requests_modal(host).await;
+    }
 }
 
-async fn fetch_active_room<H: Host + ?Sized>(host: &H) -> Option<String> {
+pub(super) async fn fetch_active_room<H: Host + ?Sized>(host: &H) -> Option<String> {
     get_active_room(host)
+        .await
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+}
+
+pub(super) async fn fetch_active_session<H: Host + ?Sized>(host: &H) -> Option<String> {
+    get_active_session(host)
         .await
         .ok()
         .flatten()
@@ -174,11 +204,7 @@ async fn collect_room_pending<H: Host + ?Sized>(
         .filter(|op| {
             op.state == OpState::Pending
                 && !is_expired(op, now)
-                && op
-                    .decider
-                    .as_ref()
-                    .map_or_else(|| view.derive_decider(op), Clone::clone)
-                    == Principal::Owner
+                && view.derive_decider(op) == Principal::Owner
         })
         .collect();
     let rq = get_room_questions(host, room_id).await?;
@@ -262,7 +288,15 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 }
 
 async fn set_modal_open<H: Host + ?Sized>(host: &H, open: bool) -> Result<Value, HostError> {
-    set_requests_modal_open(host, open).await?;
+    if open {
+        let modal = RequestsModal {
+            room_id: fetch_active_room(host).await.unwrap_or_default(),
+            session_id: fetch_active_session(host).await,
+        };
+        set_requests_modal(host, &modal).await?;
+    } else {
+        delete_requests_modal(host).await?;
+    }
     emit_ui_updated(host, "requests_modal").await;
     Ok(Value::Null)
 }

@@ -7,16 +7,22 @@ use nacho_contracts::ui::{
 use serde_json::{Value, json};
 
 use super::{
-    ACTION_CLOSE_MODAL, OVERLAY_PROVIDER_ID, actor_label, collect_pending, empty_box, nodes,
-    session_label, session_names, surface,
+    ACTION_CLOSE_MODAL, OVERLAY_PROVIDER_ID, actor_label, collect_pending, empty_box,
+    fetch_active_room, fetch_active_session, nodes, session_label, session_names, surface,
 };
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Operation, QuestionRecord};
-use crate::store::get_requests_modal_open;
+use crate::store::{delete_requests_modal, get_requests_modal};
 
 pub(super) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    if !get_requests_modal_open(host).await? {
+    let Some(stored) = get_requests_modal(host).await? else {
+        return Ok(surface(OVERLAY_PROVIDER_ID, empty_box()));
+    };
+    let active_room = fetch_active_room(host).await.unwrap_or_default();
+    let active_session = fetch_active_session(host).await;
+    if stored.room_id != active_room || stored.session_id != active_session {
+        let _ = delete_requests_modal(host).await;
         return Ok(surface(OVERLAY_PROVIDER_ID, empty_box()));
     }
     let (ops, questions, room_ids) = collect_pending(host).await?;
@@ -188,15 +194,7 @@ fn append_card_details(details: &Value, children: &mut Vec<UiNode>) {
         if key == "command" {
             continue;
         }
-        if let Some(text) = value.as_str().filter(|s| !s.is_empty()) {
-            children.push(nodes::row(
-                6,
-                vec![
-                    nodes::text(format!("{key}:"), TextSize::Xs, UiTone::Muted),
-                    nodes::mono(text, TextSize::Xs, UiTone::Default),
-                ],
-            ));
-        }
+        append_detail_entry(key, value, children);
     }
     if let Some(cmd) = map
         .get("command")
@@ -207,18 +205,62 @@ fn append_card_details(details: &Value, children: &mut Vec<UiNode>) {
     }
 }
 
-fn command_box(command: &str) -> UiNode {
-    nodes::boxed(
+fn append_detail_entry(key: &str, value: &Value, children: &mut Vec<UiNode>) {
+    match value {
+        Value::Null => {}
+        Value::String(s) if s.is_empty() => {}
+        Value::String(s) => children.push(detail_kv_row(key, s)),
+        Value::Bool(b) => children.push(detail_kv_row(key, if *b { "true" } else { "false" })),
+        Value::Number(n) => children.push(detail_kv_row(key, &n.to_string())),
+        Value::Array(items) => append_detail_array(key, items, children),
+        Value::Object(_) => children.push(detail_kv_row(key, &value.to_string())),
+    }
+}
+
+fn detail_kv_row(key: &str, value: &str) -> UiNode {
+    nodes::row(
+        6,
+        vec![
+            nodes::text(format!("{key}:"), TextSize::Xs, UiTone::Muted),
+            nodes::mono(value, TextSize::Xs, UiTone::Default),
+        ],
+    )
+}
+
+fn append_detail_array(key: &str, items: &[Value], children: &mut Vec<UiNode>) {
+    if items.is_empty() {
+        children.push(detail_kv_row(key, "[]"));
+        return;
+    }
+    let mut list = vec![nodes::text(format!("{key}:"), TextSize::Xs, UiTone::Muted)];
+    for item in items {
+        let rendered = match item {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        list.push(nodes::boxed(
+            NodeStyle {
+                padding_x: Some(8),
+                ..NodeStyle::default()
+            },
+            vec![nodes::mono(rendered, TextSize::Xs, UiTone::Default)],
+        ));
+    }
+    children.push(nodes::boxed(
         NodeStyle {
-            bg: Some(SurfaceBg::Code),
-            border: Some(BorderSide::All),
-            radius: Some(6),
-            padding_x: Some(10),
-            padding_y: Some(8),
+            axis: Axis::Vertical,
+            gap: Some(2),
             ..NodeStyle::default()
         },
-        vec![nodes::mono(command, TextSize::Xs, UiTone::Default)],
-    )
+        list,
+    ));
+}
+
+fn command_box(command: &str) -> UiNode {
+    UiNode::Code {
+        value: command.to_owned(),
+        language: None,
+    }
 }
 
 fn op_decide_button(op: &Operation, approve: bool) -> UiNode {
@@ -281,13 +323,7 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
         plugin_id: ID.to_owned(),
         submit_action: None,
     };
-    let grown_input = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![input],
-    );
+    let grown_input = nodes::grow(input);
     let answer_button = UiNode::ActionButton {
         id: format!("dyna.ops.answer.{}", q.id),
         label: Some("Answer".to_owned()),
