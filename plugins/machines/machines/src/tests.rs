@@ -134,7 +134,7 @@ async fn mount_test_kernel(dir: &Path, binaries: SshBinaries) -> Kernel {
 }
 
 #[test]
-fn probe_parser_handles_linux_macos_and_partial_outputs() {
+fn probe_parser_handles_linux_and_macos_outputs() {
     let linux = parse_probe_output(
         "os=Linux\narch=x86_64\ncpu=16\nmem_kb_total=65536000\nmem_kb_free=40960000\n",
         100,
@@ -156,7 +156,10 @@ fn probe_parser_handles_linux_macos_and_partial_outputs() {
     assert_eq!(macos.cpu_count, Some(10));
     assert_eq!(macos.memory_mb_total, Some(32_768));
     assert_eq!(macos.memory_mb_free, None);
+}
 
+#[test]
+fn probe_parser_handles_partial_and_zero_outputs() {
     let zeros = parse_probe_output(
         "banner line\nos=\narch=???\ncpu=0\nmem_kb_total=0\nmem_kb_free=512\n",
         300,
@@ -178,20 +181,20 @@ fn enrollment_validation_enforces_all_field_rules() {
     assert_eq!(parsed.label, "OVH Rise 5");
     assert_eq!(parsed.state, MachineState::Active);
 
-    let bad_cases: Vec<Box<dyn Fn(&mut EnrollMachineReq)>> = vec![
-        Box::new(|r| r.slug = String::new()),
-        Box::new(|r| r.slug = "Upper".to_owned()),
-        Box::new(|r| r.slug = "bad slug".to_owned()),
-        Box::new(|r| r.label = "bad\nlabel".to_owned()),
-        Box::new(|r| r.exec_ssh.destination = "-oProxyCommand=bad".to_owned()),
-        Box::new(|r| r.exec_ssh.destination = "host name".to_owned()),
-        Box::new(|r| r.exec_ssh.port = 0),
-        Box::new(|r| r.exec_ssh.user = "-root".to_owned()),
-        Box::new(|r| r.exec_ssh.identity_file = "relative/key".to_owned()),
-        Box::new(|r| r.exec_ssh.known_hosts_file = "known_hosts".to_owned()),
-        Box::new(|r| r.exec_ssh.host_key_fingerprint = "MD5:abc".to_owned()),
-        Box::new(|r| r.exec_ssh.host_key_fingerprint = "SHA256:".to_owned()),
-        Box::new(|r| r.exec_ssh.host_key_fingerprint = "SHA256:bad space".to_owned()),
+    let bad_cases: [fn(&mut EnrollMachineReq); 13] = [
+        |r| r.slug = String::new(),
+        |r| r.slug = "Upper".to_owned(),
+        |r| r.slug = "bad slug".to_owned(),
+        |r| r.label = "bad\nlabel".to_owned(),
+        |r| r.exec_ssh.destination = "-oProxyCommand=bad".to_owned(),
+        |r| r.exec_ssh.destination = "host name".to_owned(),
+        |r| r.exec_ssh.port = 0,
+        |r| r.exec_ssh.user = "-root".to_owned(),
+        |r| r.exec_ssh.identity_file = "relative/key".to_owned(),
+        |r| r.exec_ssh.known_hosts_file = "known_hosts".to_owned(),
+        |r| r.exec_ssh.host_key_fingerprint = "MD5:abc".to_owned(),
+        |r| r.exec_ssh.host_key_fingerprint = "SHA256:".to_owned(),
+        |r| r.exec_ssh.host_key_fingerprint = "SHA256:bad space".to_owned(),
     ];
     for mutate in bad_cases {
         let mut req = sample_enroll_req();
@@ -201,31 +204,43 @@ fn enrollment_validation_enforces_all_field_rules() {
 }
 
 #[test]
-fn ssh_probe_args_and_control_path_pin_all_security_options() {
+fn ssh_probe_args_pin_all_security_options() {
     let profile = sample_ssh();
     let transport = SshTransport::new(PathBuf::from("/tmp/dm-test"), SshBinaries::default());
     let path = transport.control_path("mch_1", ROLE_EXEC, &profile);
     assert!(path.to_string_lossy().len() < 80, "path too long: {path:?}");
 
     let args = build_probe_args(&profile, &path);
-    assert!(args.windows(2).any(|w| w == ["-F", "/dev/null"]));
-    assert!(args.contains(&"BatchMode=yes".to_owned()));
-    assert!(args.contains(&"ConnectTimeout=10".to_owned()));
-    assert!(args.contains(&"StrictHostKeyChecking=yes".to_owned()));
-    assert!(args.contains(&format!("UserKnownHostsFile={}", profile.known_hosts_file)));
-    assert!(args.contains(&"IdentitiesOnly=yes".to_owned()));
-    assert!(args.contains(&"ForwardAgent=no".to_owned()));
-    assert!(args.contains(&"ClearAllForwardings=yes".to_owned()));
-    assert!(args.contains(&"ControlMaster=auto".to_owned()));
-    assert!(args.contains(&"ControlPersist=60s".to_owned()));
-    assert!(args.contains(&format!("ControlPath={}", path.display())));
-    assert!(args.windows(2).any(|w| w == ["-i", &profile.identity_file]));
-    assert!(args.windows(2).any(|w| w == ["-p", "22"]));
-    assert!(args.windows(2).any(|w| w == ["--", "dyna@100.64.0.10"]));
+    for required in [
+        "BatchMode=yes".to_owned(),
+        "ConnectTimeout=10".to_owned(),
+        "StrictHostKeyChecking=yes".to_owned(),
+        format!("UserKnownHostsFile={}", profile.known_hosts_file),
+        "IdentitiesOnly=yes".to_owned(),
+        "ForwardAgent=no".to_owned(),
+        "ClearAllForwardings=yes".to_owned(),
+        "ControlMaster=auto".to_owned(),
+        "ControlPersist=60s".to_owned(),
+        format!("ControlPath={}", path.display()),
+    ] {
+        assert!(args.contains(&required), "missing arg {required}");
+    }
+    for pair in [
+        ["-F", "/dev/null"],
+        ["-i", profile.identity_file.as_str()],
+        ["-p", "22"],
+        ["--", "dyna@100.64.0.10"],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "missing pair {pair:?}");
+    }
     for forbidden in ["-R", "-L", "-D", "-A"] {
         assert!(!args.contains(&forbidden.to_owned()), "forbidden flag {forbidden}");
     }
+}
 
+#[test]
+fn profile_trust_hash_changes_on_identity_or_fingerprint_updates() {
+    let profile = sample_ssh();
     let base = profile_trust_hash("mch_1", ROLE_EXEC, &profile);
     assert_ne!(base, profile_trust_hash("mch_2", ROLE_EXEC, &profile));
     assert_ne!(base, profile_trust_hash("mch_1", "other", &profile));
@@ -237,15 +252,41 @@ fn ssh_probe_args_and_control_path_pin_all_security_options() {
     assert_ne!(base, profile_trust_hash("mch_1", ROLE_EXEC, &changed_fp));
 }
 
+async fn call_machines<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+    kernel: &Kernel,
+    method: &str,
+    req: &Req,
+) -> Res {
+    kernel
+        .call_service(MACHINES_SERVICE, method, Payload::json(req).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+fn write_matching_keygen(dir: &Path) -> String {
+    write_script(
+        dir,
+        "fake-keygen",
+        "#!/bin/sh\nif [ \"$1\" = \"-F\" ]; then\n  echo \"# Host 100.64.0.10 found\"\n  echo \"100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\"\n  exit 0\nfi\nif [ \"$1\" = \"-l\" ]; then\n  cat >/dev/null\n  echo \"256 SHA256:expectedFingerprint123 100.64.0.10 (ED25519)\"\n  exit 0\nfi\nexit 1\n",
+    )
+}
+
+async fn set_machine_state(kernel: &Kernel, id: &str, state: MachineState) {
+    let _: Value = call_machines(
+        kernel,
+        METHOD_SET_STATE,
+        &SetMachineStateReq { enrollment_id: id.to_owned(), state },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn enroll_probe_lifecycle_and_master_retirement_with_fake_ssh() {
     let dir = tempfile::tempdir().unwrap();
     let ssh_log = dir.path().join("ssh.log");
-    let fake_keygen = write_script(
-        dir.path(),
-        "fake-keygen",
-        "#!/bin/sh\nif [ \"$1\" = \"-F\" ]; then\n  echo \"# Host 100.64.0.10 found\"\n  echo \"100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\"\n  exit 0\nfi\nif [ \"$1\" = \"-l\" ]; then\n  cat >/dev/null\n  echo \"256 SHA256:expectedFingerprint123 100.64.0.10 (ED25519)\"\n  exit 0\nfi\nexit 1\n",
-    );
+    let fake_keygen = write_matching_keygen(dir.path());
     let fake_ssh = write_script(
         dir.path(),
         "fake-ssh",
@@ -254,148 +295,43 @@ async fn enroll_probe_lifecycle_and_master_retirement_with_fake_ssh() {
             ssh_log.display()
         ),
     );
-    let kernel = mount_test_kernel(
-        dir.path(),
-        SshBinaries {
-            ssh: fake_ssh,
-            ssh_keygen: fake_keygen,
-        },
-    )
-    .await;
+    let kernel = mount_test_kernel(dir.path(), SshBinaries { ssh: fake_ssh, ssh_keygen: fake_keygen }).await;
 
-    let enrolled: EnrollMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_ENROLL,
-            Payload::json(&sample_enroll_req()).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
     assert!(enrolled.record.enrollment_id.starts_with("mch_"));
     assert!(!ssh_log.exists(), "enroll must never dial ssh");
 
-    let enrolled2: EnrollMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_ENROLL,
-            Payload::json(&sample_enroll_req()).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let enrolled2: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
     assert_ne!(enrolled.record.enrollment_id, enrolled2.record.enrollment_id);
 
-    let probed: ProbeMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_PROBE,
-            Payload::json(&ProbeMachineReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert!(probed.probe.reachable);
-    assert_eq!(probed.probe.os, "linux");
-    assert_eq!(probed.probe.cpu_count, Some(8));
+    let id = enrolled.record.enrollment_id;
+    let probed: ProbeMachineRes =
+        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id.clone() }).await;
+    assert!(probed.probe.reachable && probed.probe.os == "linux" && probed.probe.cpu_count == Some(8));
 
-    let _: Value = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_SET_STATE,
-            Payload::json(&SetMachineStateReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-                state: MachineState::Draining,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let draining_probe: ProbeMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_PROBE,
-            Payload::json(&ProbeMachineReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    set_machine_state(&kernel, &id, MachineState::Draining).await;
+    let draining_probe: ProbeMachineRes =
+        call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id.clone() }).await;
     assert!(draining_probe.probe.reachable);
 
-    let _: Value = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_SET_STATE,
-            Payload::json(&SetMachineStateReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-                state: MachineState::Disabled,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    set_machine_state(&kernel, &id, MachineState::Disabled).await;
     let log_after_disable = fs::read_to_string(&ssh_log).unwrap();
-    assert!(
-        log_after_disable.contains("-O exit"),
-        "disabling must retire ControlMaster: {log_after_disable}"
-    );
+    assert!(log_after_disable.contains("-O exit"), "disabling must retire ControlMaster: {log_after_disable}");
 
     let disabled_err = kernel
         .call_service(
             MACHINES_SERVICE,
             METHOD_PROBE,
-            Payload::json(&ProbeMachineReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-            })
-            .unwrap(),
+            Payload::json(&ProbeMachineReq { enrollment_id: id.clone() }).unwrap(),
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(disabled_err, KernelError::Plugin { ref code, .. } if code == "machine_disabled"),
-        "unexpected error: {disabled_err:?}"
-    );
+    assert!(matches!(disabled_err, KernelError::Plugin { ref code, .. } if code == "machine_disabled"));
 
-    let _: Value = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_REMOVE,
-            Payload::json(&RemoveMachineReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    let fetched: GetMachineRes = kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_GET,
-            Payload::json(&GetMachineReq {
-                enrollment_id: enrolled.record.enrollment_id,
-            })
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let _: Value =
+        call_machines(&kernel, METHOD_REMOVE, &RemoveMachineReq { enrollment_id: id.clone() }).await;
+    let fetched: GetMachineRes =
+        call_machines(&kernel, METHOD_GET, &GetMachineReq { enrollment_id: id }).await;
     assert!(fetched.machine.is_none());
 
     let listed: ListMachinesRes = kernel
@@ -468,11 +404,7 @@ async fn probe_rejects_mismatched_host_key_without_dialing_ssh() {
 #[tokio::test]
 async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
     let dir = tempfile::tempdir().unwrap();
-    let fake_keygen = write_script(
-        dir.path(),
-        "fake-keygen",
-        "#!/bin/sh\nif [ \"$1\" = \"-F\" ]; then\n  echo \"100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\"\n  exit 0\nfi\nif [ \"$1\" = \"-l\" ]; then\n  cat >/dev/null\n  echo \"256 SHA256:expectedFingerprint123 100.64.0.10 (ED25519)\"\n  exit 0\nfi\nexit 1\n",
-    );
+    let fake_keygen = write_matching_keygen(dir.path());
     let fake_ssh = write_script(
         dir.path(),
         "fake-ssh",
@@ -480,35 +412,14 @@ async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
     );
     let kernel = mount_test_kernel(
         dir.path(),
-        SshBinaries {
-            ssh: fake_ssh,
-            ssh_keygen: fake_keygen,
-        },
+        SshBinaries { ssh: fake_ssh, ssh_keygen: fake_keygen },
     )
     .await;
 
     let empty = render_settings(&kernel).await;
     assert!(serde_json::to_string(&empty).unwrap().contains("No machines enrolled"));
-
-    let opened = send_ui_action(&kernel, ACTION_ENROLL_OPEN, json!({})).await;
-    assert!(opened.ok);
-    let submit = send_ui_action(
-        &kernel,
-        ACTION_ENROLL_SUBMIT,
-        json!({
-            "fields": {
-                field_id(1, "slug"): "mac-studio",
-                field_id(1, "label"): "Mac Studio",
-                field_id(1, "destination"): "100.64.0.10",
-                field_id(1, "port"): "22",
-                field_id(1, "user"): "aria",
-                field_id(1, "identity_file"): "/etc/dynacho/id_ed25519",
-                field_id(1, "known_hosts_file"): "/etc/dynacho/known_hosts",
-                field_id(1, "host_key_fingerprint"): "SHA256:expectedFingerprint123"
-            }
-        }),
-    )
-    .await;
+    assert!(send_ui_action(&kernel, ACTION_ENROLL_OPEN, json!({})).await.ok);
+    let submit = send_ui_action(&kernel, ACTION_ENROLL_SUBMIT, sample_enroll_ui_fields(1)).await;
     assert!(submit.ok, "{submit:?}");
 
     let listed: ListMachinesRes = kernel
@@ -520,34 +431,39 @@ async fn settings_ui_renders_and_handles_enroll_probe_state_and_remove() {
     let id = listed.machines[0].record.enrollment_id.clone();
 
     let after_enroll = serde_json::to_string(&render_settings(&kernel).await).unwrap();
-    assert!(after_enroll.contains("Mac Studio"));
-    assert!(after_enroll.contains("Not probed yet"));
+    assert!(after_enroll.contains("Mac Studio") && after_enroll.contains("Not probed yet"));
     assert!(after_enroll.contains(&format!("machine-probe-{id}")));
 
-    let probed = send_ui_action(&kernel, ACTION_PROBE, json!({ "enrollment_id": id })).await;
-    assert!(probed.ok);
+    assert!(send_ui_action(&kernel, ACTION_PROBE, json!({ "enrollment_id": id })).await.ok);
     let after_probe = serde_json::to_string(&render_settings(&kernel).await).unwrap();
     assert!(after_probe.contains("macos · aarch64 · 12 CPU · 16384 MB RAM"));
 
-    let disabled = send_ui_action(
-        &kernel,
-        ACTION_SET_STATE,
-        json!({ "enrollment_id": id, "state": "disabled" }),
-    )
-    .await;
-    assert!(disabled.ok);
-    let after_disable = serde_json::to_string(&render_settings(&kernel).await).unwrap();
-    assert!(!after_disable.contains(&format!("machine-probe-{id}")));
+    assert!(
+        send_ui_action(&kernel, ACTION_SET_STATE, json!({ "enrollment_id": id, "state": "disabled" }))
+            .await
+            .ok
+    );
+    assert!(!serde_json::to_string(&render_settings(&kernel).await).unwrap().contains(&format!("machine-probe-{id}")));
 
-    let ask = send_ui_action(&kernel, ACTION_REMOVE_ASK, json!({ "enrollment_id": id })).await;
-    assert!(ask.ok);
-    let asking = serde_json::to_string(&render_settings(&kernel).await).unwrap();
-    assert!(asking.contains(&format!("machine-keep-{id}")));
+    assert!(send_ui_action(&kernel, ACTION_REMOVE_ASK, json!({ "enrollment_id": id })).await.ok);
+    assert!(serde_json::to_string(&render_settings(&kernel).await).unwrap().contains(&format!("machine-keep-{id}")));
+    assert!(send_ui_action(&kernel, ACTION_REMOVE, json!({})).await.ok);
+    assert!(serde_json::to_string(&render_settings(&kernel).await).unwrap().contains("No machines enrolled"));
+}
 
-    let removed = send_ui_action(&kernel, ACTION_REMOVE, json!({})).await;
-    assert!(removed.ok);
-    let final_view = serde_json::to_string(&render_settings(&kernel).await).unwrap();
-    assert!(final_view.contains("No machines enrolled"));
+fn sample_enroll_ui_fields(generation: u64) -> Value {
+    json!({
+        "fields": {
+            field_id(generation, "slug"): "mac-studio",
+            field_id(generation, "label"): "Mac Studio",
+            field_id(generation, "destination"): "100.64.0.10",
+            field_id(generation, "port"): "22",
+            field_id(generation, "user"): "aria",
+            field_id(generation, "identity_file"): "/etc/dynacho/id_ed25519",
+            field_id(generation, "known_hosts_file"): "/etc/dynacho/known_hosts",
+            field_id(generation, "host_key_fingerprint"): "SHA256:expectedFingerprint123"
+        }
+    })
 }
 
 async fn render_settings(kernel: &Kernel) -> UiSurface {

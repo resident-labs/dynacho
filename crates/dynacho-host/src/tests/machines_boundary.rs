@@ -295,10 +295,7 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
         Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,
     ] {
-        kernel
-            .register_plugin(plugin, Payload::empty())
-            .await
-            .unwrap();
+        kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
     }
     kernel
         .call_service(
@@ -334,8 +331,10 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
         .parse_json()
         .unwrap();
     assert!(code_res.ok, "{code_res:?}");
+    assert_codemode_frames_block_machines(&sent.lock().unwrap());
+}
 
-    let frames = sent.lock().unwrap();
+fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
     assert_eq!(frames.len(), 3);
     let HostFrame::ToolRes {
         id, result, error, ..
@@ -371,10 +370,23 @@ async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
-    let dir = tempfile::tempdir().unwrap();
-    let binary = dir.path().join("fake-acp");
+async fn post_mcp_json(client: &wreq::Client, url: &str, auth: &str, body: Value) -> Value {
+    let text = client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("authorization", auth)
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn start_acp_boundary_mcp(dir: &std::path::Path) -> (DynachoHost, String, String) {
+    let binary = dir.join("fake-acp");
     fs::write(&binary, FAKE_ACP_CLI).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
     let mut file = HostFileConfig::default();
@@ -383,12 +395,11 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
     file.plugins.agent_cli.vibe_binary = Some(binary);
     file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
     let args = ServeArgs {
-        data_dir: Some(dir.path().to_path_buf()),
+        data_dir: Some(dir.to_path_buf()),
         ..ServeArgs::default()
     };
     let config = ResolvedConfig::resolve(&args, file, None).unwrap();
     let host = DynachoHost::boot(&config).await.unwrap();
-
     host.kernel
         .call_service(
             ACCOUNTS_SERVICE,
@@ -405,7 +416,6 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
         )
         .await
         .unwrap();
-
     let turn_req = json!({
         "session_id": "ses_mcp_machines",
         "turn_id": 1,
@@ -419,76 +429,54 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
         },
     });
     host.kernel
-        .call_service(
-            dyna_acp_providers::SERVICE,
-            "run_external_turn",
-            Payload::json(&turn_req).unwrap(),
-        )
+        .call_service(dyna_acp_providers::SERVICE, "run_external_turn", Payload::json(&turn_req).unwrap())
         .await
         .unwrap();
-
-    let wire: Vec<Value> = fs::read_to_string(dir.path().join("acp-wire.jsonl"))
+    let wire: Vec<Value> = fs::read_to_string(dir.join("acp-wire.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let new_session = wire
+    let server = &wire
         .iter()
         .find(|f| f["method"] == "session/new")
-        .expect("missing session/new frame");
-    let server = &new_session["params"]["mcpServers"][0];
-    let url = server["url"].as_str().unwrap();
-    let auth = server["headers"][0]["value"].as_str().unwrap();
+        .expect("missing session/new frame")["params"]["mcpServers"][0];
+    let url = server["url"].as_str().unwrap().to_owned();
+    let auth = server["headers"][0]["value"].as_str().unwrap().to_owned();
+    (host, url, auth)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, url, auth) = start_acp_boundary_mcp(dir.path()).await;
 
     let client = wreq::Client::new();
-    let list_body: Value = serde_json::from_str(
-        &client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("authorization", auth)
-            .body(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }).to_string())
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
+    let list_body = post_mcp_json(
+        &client,
+        &url,
+        &auth,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
     )
-    .unwrap();
+    .await;
     let tools = list_body["result"]["tools"].as_array().unwrap();
     assert!(
-        !tools.iter().any(|t| {
-            t["name"]
-                .as_str()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .contains("machine")
-        }),
+        !tools.iter().any(|t| t["name"].as_str().unwrap_or("").to_ascii_lowercase().contains("machine")),
         "MCP tools/list exposed machine tool: {tools:?}"
     );
 
-    let call_body: Value = serde_json::from_str(
-        &client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("authorization", auth)
-            .body(
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": { "name": "service.machines", "arguments": {} }
-                })
-                .to_string(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
+    let call_body = post_mcp_json(
+        &client,
+        &url,
+        &auth,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "service.machines", "arguments": {} }
+        }),
     )
-    .unwrap();
+    .await;
     let rejected = call_body.get("error").is_some()
         || call_body["result"]["isError"].as_bool() == Some(true);
     assert!(rejected, "MCP call to service.machines must fail: {call_body}");
@@ -587,6 +575,19 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
     host.shutdown().await;
 }
 
+fn write_sentinel_ssh(dir: &std::path::Path) -> (std::path::PathBuf, SshBinaries) {
+    let sentinel = dir.join("ssh-dialed.txt");
+    let fake_bin = dir.join("fake-ssh-sentinel");
+    fs::write(
+        &fake_bin,
+        format!("#!/bin/sh\necho dialed > \"{}\"\nexit 0\n", sentinel.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = fake_bin.to_string_lossy().into_owned();
+    (sentinel, SshBinaries { ssh: path.clone(), ssh_keygen: path })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
     let dir = tempfile::tempdir().unwrap();
@@ -600,11 +601,7 @@ async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
     let first = DynachoHost::boot(&config).await.unwrap();
     let enrolled: EnrollMachineRes = first
         .kernel
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_ENROLL,
-            Payload::json(&sample_enroll_req()).unwrap(),
-        )
+        .call_service(MACHINES_SERVICE, METHOD_ENROLL, Payload::json(&sample_enroll_req()).unwrap())
         .await
         .unwrap()
         .parse_json()
@@ -617,10 +614,8 @@ async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
         .call_service(
             MACHINES_SERVICE,
             METHOD_GET,
-            Payload::json(&GetMachineReq {
-                enrollment_id: enrolled.record.enrollment_id.clone(),
-            })
-            .unwrap(),
+            Payload::json(&GetMachineReq { enrollment_id: enrolled.record.enrollment_id.clone() })
+                .unwrap(),
         )
         .await
         .unwrap()
@@ -630,26 +625,12 @@ async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
     assert_eq!(machine.record.slug, "ovh-rise5");
     assert!(machine.probe.is_none(), "boot must never probe at mount");
 
-    let sentinel = dir.path().join("ssh-dialed.txt");
-    let fake_bin = dir.path().join("fake-ssh-sentinel");
-    fs::write(
-        &fake_bin,
-        format!("#!/bin/sh\necho dialed > \"{}\"\nexit 0\n", sentinel.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o700)).unwrap();
-    let binaries = SshBinaries {
-        ssh: fake_bin.to_string_lossy().into_owned(),
-        ssh_keygen: fake_bin.to_string_lossy().into_owned(),
-    };
+    let (sentinel, binaries) = write_sentinel_ssh(dir.path());
     rebooted
         .kernel
         .reload_plugin(
             dyna_machines::ID,
-            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(
-                dir.path().join("sock2"),
-                binaries,
-            )),
+            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(dir.path().join("sock2"), binaries)),
             None,
         )
         .await
