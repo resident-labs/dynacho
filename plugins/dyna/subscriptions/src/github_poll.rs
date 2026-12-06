@@ -138,7 +138,7 @@ pub(crate) async fn poll_github<H: Host + ?Sized>(
     }
     let mut res = PollGithubRes::default();
     for (canon, watch) in &watched {
-        poll_one_repo(host, canon, watch, &subs, &mut res).await;
+        poll_one_repo(host, canon, watch, &mut res).await;
     }
     schedule_next_cycle(host, gate).await;
     Ok(res)
@@ -148,7 +148,6 @@ async fn poll_one_repo<H: Host + ?Sized>(
     host: &H,
     canon: &str,
     watch: &RepoWatch,
-    subs: &[SubscriptionRecord],
     res: &mut PollGithubRes,
 ) {
     match observe_repo(host, canon, &watch.display_repo).await {
@@ -158,10 +157,7 @@ async fn poll_one_repo<H: Host + ?Sized>(
                 res.seeded += 1;
             }
             if !outcome.transitions.is_empty() {
-                let delivered =
-                    deliver_transitions_best_effort(host, watch, subs, &outcome.transitions).await;
-                res.events_emitted += delivered.delivered;
-                res.errors += delivered.errors;
+                deliver_with_live_eligibility(host, canon, &outcome.transitions, res).await;
             }
         }
         Err(err) => {
@@ -172,6 +168,37 @@ async fn poll_one_repo<H: Host + ?Sized>(
             res.errors += 1;
         }
     }
+}
+
+async fn deliver_with_live_eligibility<H: Host + ?Sized>(
+    host: &H,
+    canon: &str,
+    transitions: &[crate::github_observe::ObservedTransition],
+    res: &mut PollGithubRes,
+) {
+    let Ok(live_subs) = store::list_subs(host).await else {
+        res.errors += 1;
+        return;
+    };
+    let live_watched = match build_watch_plan(host, &live_subs).await {
+        Ok(WatchPlan::Active(map)) => map,
+        Ok(WatchPlan::Unavailable) => return,
+        Err(err) => {
+            host.log(
+                "warn",
+                &format!("github delivery skipped: live room repos failed: {}", err.message),
+            );
+            res.errors += 1;
+            return;
+        }
+    };
+    let Some(live_watch) = live_watched.get(canon) else {
+        return;
+    };
+    let delivered =
+        deliver_transitions_best_effort(host, live_watch, &live_subs, transitions).await;
+    res.events_emitted += delivered.delivered;
+    res.errors += delivered.errors;
 }
 
 async fn prune_unwatched_snapshots<H: Host + ?Sized>(

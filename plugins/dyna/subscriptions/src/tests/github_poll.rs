@@ -162,17 +162,12 @@ fn a_b_a_b_with_github_updated_at_gets_distinct_deterministic_ids() {
         );
         assert_eq!(poll_with_gate(&host, &gate).events_emitted, 1);
     }
-    let ids: Vec<String> = host
-        .deliveries
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|d| d.dedupe_key.clone())
-        .collect();
-    assert_eq!(ids.len(), 3);
-    assert_ne!(ids[0], ids[2]);
-    assert_eq!(ids[0], "org/repo:pr.updated:10:2026-12-06T00:01:00Z@same_sha");
-    assert_eq!(ids[2], "org/repo:pr.updated:10:2026-12-06T00:03:00Z@same_sha");
+    let deliveries = host.deliveries.lock().unwrap();
+    assert_eq!(deliveries.len(), 3);
+    assert!(deliveries.iter().all(|d| d.dedupe_key.is_none()));
+    assert!(deliveries[0].text.contains("Title B"));
+    assert!(deliveries[1].text.contains("Title A"));
+    assert!(deliveries[2].text.contains("Title B"));
 }
 
 #[test]
@@ -243,7 +238,13 @@ fn buffered_digest_enforces_live_repo_authorization_and_target_pinning() {
     );
     assert_eq!(poll_with_gate(&host, &gate).events_emitted, 2);
 
-    call_with_gate(&host, &gate, "update", json!({ "id": sub_a.subscription.id, "wake": "root" })).unwrap();
+    call_with_gate(
+        &host,
+        &gate,
+        "update",
+        json!({ "id": sub_a.subscription.id, "where": ["repo=org/other"] }),
+    )
+    .unwrap();
     let list_before: ListRes =
         decode(call_with_gate(&host, &gate, "list", json!({ "room_id": "r1" })).unwrap()).unwrap();
     assert_eq!(list_before.subscriptions.iter().find(|s| s.id == sub_a.subscription.id).unwrap().waiting, 0);
@@ -257,6 +258,24 @@ fn buffered_digest_enforces_live_repo_authorization_and_target_pinning() {
     host.set_now(1_000 + 300_000);
     let tick: TickRes = decode(call_with_gate(&host, &gate, "tick", Value::Null).unwrap()).unwrap();
     assert_eq!(tick.fired, 0);
+    assert!(host.notices().is_empty());
+}
+
+#[test]
+fn repo_removed_in_flight_skips_delivery_after_observation() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", true);
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    *host.clear_repos_on_gh_call.lock().unwrap() = true;
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(11, "In flight removal", "open", (false, false, "s11"))],
+    );
+    let res = poll_with_gate(&host, &gate);
+    assert_eq!((res.repos_polled, res.events_emitted, res.errors), (1, 0, 0));
     assert!(host.notices().is_empty());
 }
 

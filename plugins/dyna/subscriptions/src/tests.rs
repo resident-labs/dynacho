@@ -43,6 +43,7 @@ struct MockHost {
     gh_issues: Mutex<BTreeMap<String, Vec<Value>>>,
     gh_page_size: Mutex<Option<usize>>,
     gh_force_truncated: Mutex<bool>,
+    clear_repos_on_gh_call: Mutex<bool>,
     gh_error: Mutex<Option<String>>,
     repos_error: Mutex<Option<String>>,
     deliver_error: Mutex<Option<String>>,
@@ -119,6 +120,9 @@ impl MockHost {
             .lock()
             .unwrap()
             .push((method.to_owned(), input.clone()));
+        if *self.clear_repos_on_gh_call.lock().unwrap() {
+            self.room_repos.lock().unwrap().clear();
+        }
         if let Some(msg) = self.gh_error.lock().unwrap().clone() {
             return Err(HostError::new("github_error", msg));
         }
