@@ -181,7 +181,7 @@ fn inline_op_card_uses_code_node_preserving_whitespace() {
 }
 
 #[test]
-fn inline_op_card_renders_github_push_humanized_keys_booleans_and_paths() {
+fn inline_op_card_renders_github_push_paths_and_deleted_as_code_blocks() {
     let host = FakeHost::default();
     call(
         &host,
@@ -196,12 +196,13 @@ fn inline_op_card_renders_github_push_humanized_keys_booleans_and_paths() {
             "execute_service": "service.dyna_rooms",
             "card": {
                 "title": "Push to resident-labs/dynacho (main)",
-                "body": "1 file(s), 1 deletion(s), tree abc1234",
+                "body": "2 file(s), 1 deletion(s), tree abc1234",
                 "details": {
                     "repo": "resident-labs/dynacho",
                     "branch": "main",
                     "create_branch": false,
-                    "paths": ["src/a.rs", "deleted: old.rs"]
+                    "paths": ["src/a.rs", "deleted: notes.txt"],
+                    "deleted": ["src/old.rs"]
                 }
             }
         }),
@@ -210,16 +211,18 @@ fn inline_op_card_renders_github_push_humanized_keys_booleans_and_paths() {
     let panel = encode(&render_details(&host, "r1").unwrap()).unwrap();
     for expected in [
         "Repo:",
+        "resident-labs/dynacho",
         "Branch:",
         "Create branch:",
         "No",
         "Paths:",
-        "src/\u{200B}a.rs",
-        "old.rs",
+        "Deleted:",
+        "src/a.rs\ndeleted: notes.txt",
+        "src/old.rs",
     ] {
         assert!(find(&panel, "value", expected).is_some(), "missing {expected}");
     }
-    assert!(find(&panel, "label", "Deleted").is_some());
+    assert!(!panel.to_string().contains('\u{200B}'));
 }
 
 #[test]

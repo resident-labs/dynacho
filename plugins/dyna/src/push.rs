@@ -619,12 +619,26 @@ async fn submit_push_approval<H: Host + ?Sized>(
     exported: &ExportWorkspaceChangesRes,
 ) -> Result<Value, HostError> {
     let (file_count, delete_count) = count_entries(&exported.entries);
-    let paths = summarize_paths(&exported.entries);
+    let (paths, deleted) = summarize_paths(&exported.entries);
     let short_tree = &sub.tree_sha[..12];
     let summary = format!(
         "push {} ({file_count} file(s), {delete_count} deletion(s)) to {}:{}",
         short_tree, slot.repo, slot.branch
     );
+    let mut details = json!({
+        "repo": slot.repo,
+        "branch": slot.branch,
+        "create_branch": sub.create_branch,
+        "parent_sha": sub.parent_sha,
+        "snapshot_tree_sha": sub.tree_sha,
+        "paths": paths,
+        "message": sub.commit_message,
+    });
+    if !deleted.is_empty()
+        && let Some(map) = details.as_object_mut()
+    {
+        map.insert("deleted".to_owned(), json!(deleted));
+    }
     let payload = json!({
         "plugin_id": ID,
         "kind": PUSH_OP_KIND,
@@ -647,15 +661,7 @@ async fn submit_push_approval<H: Host + ?Sized>(
         "card": {
             "title": format!("Push to {} ({})", slot.repo, slot.branch),
             "body": format!("{file_count} file(s), {delete_count} deletion(s), tree {short_tree}"),
-            "details": {
-                "repo": slot.repo,
-                "branch": slot.branch,
-                "create_branch": sub.create_branch,
-                "parent_sha": sub.parent_sha,
-                "snapshot_tree_sha": sub.tree_sha,
-                "paths": paths,
-                "message": sub.commit_message,
-            }
+            "details": details,
         }
     });
     let Ok(value) = host.emit_intercept(TOPIC_APPROVAL_CHECK, payload).await else {

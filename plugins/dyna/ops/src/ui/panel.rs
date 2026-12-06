@@ -171,20 +171,12 @@ fn humanize_key(key: &str) -> String {
     }
 }
 
-fn breakable_path(text: &str) -> String {
-    if text.contains('/') {
-        text.replace('/', "/\u{200B}")
-    } else {
-        text.to_owned()
-    }
-}
-
 fn detail_kv_row(key: &str, value: &str) -> UiNode {
     nodes::row(
         6,
         vec![
             nodes::text(format!("{}:", humanize_key(key)), TextSize::Xs, UiTone::Muted),
-            nodes::mono(breakable_path(value), TextSize::Xs, UiTone::Default),
+            nodes::mono(value, TextSize::Xs, UiTone::Default),
         ],
     )
 }
@@ -194,43 +186,26 @@ fn append_detail_array(key: &str, items: &[Value], children: &mut Vec<UiNode>) {
         children.push(detail_kv_row(key, "[]"));
         return;
     }
-    let mut list = vec![nodes::text(
-        format!("{}:", humanize_key(key)),
-        TextSize::Xs,
-        UiTone::Muted,
-    )];
-    for item in items {
-        let row_node = match item {
-            Value::String(s) => match s.strip_prefix("deleted: ") {
-                Some(path) => nodes::row(
-                    6,
-                    vec![
-                        nodes::mono(breakable_path(path), TextSize::Xs, UiTone::Default),
-                        UiNode::Badge {
-                            label: "Deleted".to_owned(),
-                            tone: UiTone::Muted,
-                        },
-                    ],
-                ),
-                None => nodes::mono(breakable_path(s), TextSize::Xs, UiTone::Default),
-            },
-            other => nodes::mono(other.to_string(), TextSize::Xs, UiTone::Default),
-        };
-        list.push(nodes::boxed(
-            NodeStyle {
-                padding_x: Some(8),
-                ..NodeStyle::default()
-            },
-            vec![row_node],
-        ));
-    }
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| match item {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect();
     children.push(nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(2),
+            gap: Some(4),
             ..NodeStyle::default()
         },
-        list,
+        vec![
+            nodes::text(format!("{}:", humanize_key(key)), TextSize::Xs, UiTone::Muted),
+            UiNode::Code {
+                value: lines.join("\n"),
+                language: None,
+            },
+        ],
     ));
 }
 

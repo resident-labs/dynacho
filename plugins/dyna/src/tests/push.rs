@@ -1178,3 +1178,17 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
     assert_eq!(transfer.export_calls.lock().unwrap()[0].session_id, root_id);
     assert_eq!(stubs.github_calls.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn summarize_paths_separates_changed_and_deleted_literally() {
+    let entries = vec![
+        file_entry("src/a.rs", "100644", b"a"),
+        file_entry("deleted: notes.txt", "100644", b"n"),
+        ExportedChangeEntry::Delete {
+            path: "src/old.rs".to_owned(),
+        },
+    ];
+    let (paths, deleted) = crate::push_store::summarize_paths(&entries);
+    assert_eq!(paths, vec!["src/a.rs", "deleted: notes.txt"]);
+    assert_eq!(deleted, vec!["src/old.rs"]);
+}
