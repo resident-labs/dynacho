@@ -45,8 +45,49 @@ fn render_ui_rejects_unknown_and_removed_slots() {
     }
 }
 
+fn assert_overlay_empty(host: &FakeHost) {
+    let closed = render(host, "overlay").unwrap();
+    assert_eq!(closed.id, "dyna.ops.requests-modal");
+    assert!(matches!(
+        closed.root,
+        nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
+    ));
+}
+
+fn submit_owner_op(host: &FakeHost) -> OpSubmitRes {
+    decode(
+        call(
+            host,
+            "op_submit",
+            json!({
+                "plugin_id": "dyna.rooms",
+                "kind": "session.start",
+                "room_id": "r1",
+                "actor": {"kind": "session", "session": "worker"},
+                "summary": "start helper",
+                "class": "owner",
+                "execute_service": "service.dyna_rooms"
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+fn ask_root_question(host: &FakeHost) -> QuestionAskRes {
+    decode(
+        call(
+            host,
+            "question_ask",
+            json!({"room_id": "r1", "actor_session": "root", "text": "ship it?", "meanwhile": "testing"}),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
 #[test]
-fn details_row_and_modal_handle_empty_and_open_close_states() {
+fn details_row_renders_empty_state() {
     let host = FakeHost::default();
     let row_surface = render(&host, "dyna_rooms_details_panel").unwrap();
     assert_eq!(row_surface.id, "dyna.ops.requests-row");
@@ -61,13 +102,12 @@ fn details_row_and_modal_handle_empty_and_open_close_states() {
     assert_eq!(left[2]["value"], "0");
     assert_eq!(left[2]["tone"], "muted");
     assert_eq!(left.len(), 3);
+}
 
-    let closed = render(&host, "overlay").unwrap();
-    assert_eq!(closed.id, "dyna.ops.requests-modal");
-    assert!(matches!(
-        closed.root,
-        nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
-    ));
+#[test]
+fn modal_handles_empty_open_and_close_states() {
+    let host = FakeHost::default();
+    assert_overlay_empty(&host);
 
     let opened = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
     assert!(opened.ok, "{:?}", opened.message);
@@ -91,43 +131,15 @@ fn details_row_and_modal_handle_empty_and_open_close_states() {
 
     let close_res = ui_action(&host, "ops.close_requests_modal", Value::Null).unwrap();
     assert!(close_res.ok, "{:?}", close_res.message);
-    let after_close = render(&host, "overlay").unwrap();
-    assert!(matches!(
-        after_close.root,
-        nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
-    ));
+    assert_overlay_empty(&host);
 }
 
 #[test]
-fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
+fn details_row_shows_warning_badge_and_updates_after_decision() {
     let host = FakeHost::default();
     host.select_room(Some("r1"));
-    let op: OpSubmitRes = decode(
-        call(
-            &host,
-            "op_submit",
-            json!({
-                "plugin_id": "dyna.rooms",
-                "kind": "session.start",
-                "room_id": "r1",
-                "actor": {"kind": "session", "session": "worker"},
-                "summary": "start helper",
-                "class": "owner",
-                "execute_service": "service.dyna_rooms"
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let asked: QuestionAskRes = decode(
-        call(
-            &host,
-            "question_ask",
-            json!({"room_id": "r1", "actor_session": "root", "text": "ship it?", "meanwhile": "testing"}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let op = submit_owner_op(&host);
+    let _asked = ask_root_question(&host);
 
     let row_tree = encode(&render(&host, "dyna_rooms_details_panel").unwrap()).unwrap();
     let clickable = find(&row_tree, "id", "dyna.ops.requests.pending").unwrap();
@@ -138,26 +150,6 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     assert_eq!(left[3]["type"], "status_dot");
     assert_eq!(left[3]["tone"], "warning");
 
-    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
-    let modal = render(&host, "overlay").unwrap();
-    let modal_json = serde_json::to_string(&modal).unwrap();
-    assert!(modal_json.contains("Requests"));
-    assert!(modal_json.contains("start helper"));
-    assert!(modal_json.contains("ship it?"));
-    assert!(modal_json.contains("ops.decide"));
-    assert!(modal_json.contains("ops.question_answer"));
-    assert!(modal_json.contains("service.dyna_ops"));
-    assert!(!modal_json.contains("service.dyna_ui"));
-    assert!(modal_json.contains(&op.operation.id));
-    assert!(modal_json.contains(&asked.question.id));
-
-    let events = host.events.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let updates = events
-        .iter()
-        .filter(|(t, _)| t == nacho_contracts::topics::UI_UPDATED)
-        .count();
-    assert!(updates >= 3);
-
     let _ = call(
         &host,
         "op_decide",
@@ -165,6 +157,38 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     )
     .unwrap();
     assert_eq!(pending_row_count(&host), json!("1"));
+}
+
+#[test]
+fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
+    let host = FakeHost::default();
+    host.select_room(Some("r1"));
+    let op = submit_owner_op(&host);
+    let asked = ask_root_question(&host);
+
+    let _ = ui_action(&host, "ops.open_requests_modal", Value::Null).unwrap();
+    let modal = render(&host, "overlay").unwrap();
+    let modal_json = serde_json::to_string(&modal).unwrap();
+    for expected in [
+        "Requests",
+        "start helper",
+        "ship it?",
+        "ops.decide",
+        "ops.question_answer",
+        "service.dyna_ops",
+        op.operation.id.as_str(),
+        asked.question.id.as_str(),
+    ] {
+        assert!(modal_json.contains(expected), "missing {expected}");
+    }
+    assert!(!modal_json.contains("service.dyna_ui"));
+
+    let events = host.events.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let updates = events
+        .iter()
+        .filter(|(t, _)| t == nacho_contracts::topics::UI_UPDATED)
+        .count();
+    assert!(updates >= 3);
 }
 
 #[test]
