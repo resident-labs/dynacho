@@ -224,6 +224,11 @@ impl RunHandle {
         let out = self.output.lock().unwrap_or_else(|err| err.into_inner());
         (out.bytes.clone(), out.truncated)
     }
+
+    pub(crate) fn tail_snapshot(&self, max_bytes: usize) -> (Vec<u8>, u64, bool) {
+        let out = self.output.lock().unwrap_or_else(|err| err.into_inner());
+        out.tail(max_bytes)
+    }
 }
 
 #[derive(Default)]

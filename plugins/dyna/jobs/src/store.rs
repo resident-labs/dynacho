@@ -88,13 +88,20 @@ impl LaunchSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StreamTail {
     pub text: String,
     #[serde(default)]
     pub start_offset: u64,
     #[serde(default)]
     pub output_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistedTerminal {
+    pub terminal: StreamTerminal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<StreamTail>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,49 +324,48 @@ pub(crate) async fn begin_boxed_background(
     host: &dyn Host,
     id: &str,
 ) -> Result<Option<JobState>, HostError> {
-    let job = {
-        let _hold = host.gate().hold().await;
-        let Some(mut job) = get_job(host, id).await? else {
-            return Ok(None);
-        };
-        if !job.state.in_flight() || has_terminal(host, id).await? {
-            return Ok(None);
-        }
-        write_background_key(host, id).await?;
-        if !job.wake_on_completion {
-            job.wake_on_completion = true;
-            put_job(host, &job).await?;
-            crate::activity::append(
-                host,
-                &job,
-                format!("Job {} moved to the background", job.id),
-            )
-            .await;
-        }
-        job
+    let Some(job) = get_job(host, id).await? else {
+        return Ok(None);
     };
+    if !job.state.in_flight() || has_terminal(host, id).await? {
+        return Ok(None);
+    }
+    if has_background_key(host, id).await? {
+        return Ok(Some(job.state));
+    }
     host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
         .await?;
-    Ok(Some(job.state))
+    crate::activity::append(
+        host,
+        &job,
+        format!("Job {} moved to the background", job.id),
+    )
+    .await;
+    let _hold = host.gate().hold().await;
+    let Some(current) = get_job(host, id).await? else {
+        return Ok(None);
+    };
+    write_background_key(host, id).await?;
+    Ok(Some(current.state))
 }
 
 pub(crate) async fn write_terminal_once(
     host: &dyn Host,
     id: &str,
-    terminal: &StreamTerminal,
-) -> Result<StreamTerminal, HostError> {
+    record: &PersistedTerminal,
+) -> Result<PersistedTerminal, HostError> {
     let _hold = host.gate().hold().await;
     if let Some(existing) = read_terminal(host, id).await? {
         return Ok(existing);
     }
-    kv_put_key(host, &terminal_key(id), encode(terminal)?).await?;
-    Ok(terminal.clone())
+    kv_put_key(host, &terminal_key(id), encode(record)?).await?;
+    Ok(record.clone())
 }
 
 pub(crate) async fn read_terminal(
     host: &dyn Host,
     id: &str,
-) -> Result<Option<StreamTerminal>, HostError> {
+) -> Result<Option<PersistedTerminal>, HostError> {
     let res: Value = call_json(
         host,
         services::STORAGE,

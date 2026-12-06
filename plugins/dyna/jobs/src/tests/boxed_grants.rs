@@ -113,7 +113,7 @@ async fn foreground_detach_keeps_pump_alive_until_completion_with_paged_output_a
     .await;
     assert!(res.ok && res.output.contains("moved to the background"), "{}", res.output);
     let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0].id.clone();
-    assert_eq!(host.row(&id)["background"], true);
+    assert!(crate::store::has_background_key(host.as_ref(), &id).await.unwrap());
     assert!(host.notices().is_empty());
 
     let page1 = "a".repeat(8192);
@@ -508,7 +508,7 @@ async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_ret
         .id
         .clone();
     assert_eq!(host.row(&id)["state"], "running");
-    assert_eq!(host.row(&id)["background"], false);
+    assert!(!crate::store::has_background_key(host.as_ref(), &id).await.unwrap());
     assert!(!host.timers().is_empty());
 
     host.fail_kv_put(None);
@@ -626,39 +626,50 @@ async fn unacknowledged_cancel_disconnect_settles_to_lost_never_cancelled() {
     );
 }
 
+fn seed_boxed_row(host: &crate::tests::mock_host::MockHost, id: &str, description: &str) {
+    host.put_row(
+        id,
+        json!({
+            "id": id,
+            "session_id": "s1",
+            "command": "return 42;",
+            "description": description,
+            "started_ms": 990_000,
+            "state": "running",
+            "exit_code": null,
+            "dir": format!("/tmp/dyna-jobs/{id}"),
+            "background": false,
+            "woken": false,
+            "timeout_ms": null,
+            "cause": null,
+            "ended_ms": null,
+            "read_offset": 0,
+            "polls": 0,
+            "sandbox_service": "service.fake.box-a",
+            "kind": "boxed_script"
+        }),
+    );
+}
+
 #[tokio::test]
 async fn restart_between_terminal_key_and_row_settlement_preserves_inline_and_detached_done() {
     for detached in [false, true] {
-        let (_, host) = rig();
+        let (state, host) = rig();
         let id = if detached { "det1" } else { "inl1" };
-        host.put_row(
-            id,
-            json!({
-                "id": id,
-                "session_id": "s1",
-                "command": "return 42;",
-                "description": "crash mid settle",
-                "started_ms": 990_000,
-                "state": "running",
-                "exit_code": null,
-                "dir": format!("/tmp/dyna-jobs/{id}"),
-                "background": detached,
-                "woken": false,
-                "timeout_ms": null,
-                "cause": null,
-                "ended_ms": null,
-                "read_offset": 0,
-                "polls": 0,
-                "sandbox_service": "service.fake.box-a",
-                "kind": "boxed_script"
-            }),
-        );
+        seed_boxed_row(&host, id, "crash mid settle");
         crate::store::write_terminal_once(
             host.as_ref(),
             id,
-            &crate::boxed_tools::StreamTerminal::Exit {
-                code: 0,
-                output_truncated: false,
+            &crate::store::PersistedTerminal {
+                terminal: crate::boxed_tools::StreamTerminal::Exit {
+                    code: 0,
+                    output_truncated: false,
+                },
+                tail: Some(crate::store::StreamTail {
+                    text: "survived-restart\n".to_owned(),
+                    start_offset: 0,
+                    output_truncated: false,
+                }),
             },
         )
         .await
@@ -668,17 +679,53 @@ async fn restart_between_terminal_key_and_row_settlement_preserves_inline_and_de
                 .await
                 .unwrap();
         }
-
         crate::poll::reconcile(host.as_ref()).await.unwrap();
         crate::poll::poll(host.as_ref(), id).await.unwrap();
         assert_eq!(host.row(id)["state"], "done");
         assert_eq!(host.row(id)["exit_code"], 0);
+        assert_eq!(host.row(id)["stream_tail"]["text"], "survived-restart\n");
+        let output = tool((&state, &host), "s1", "job", json!({ "action": "output", "id": id })).await;
+        assert!(output.ok && output.output.contains("survived-restart"));
         if detached {
-            assert_eq!(host.notices().len(), 1);
-            assert!(host.notices()[0]["text"].as_str().unwrap().contains("ended, exit 0"));
+            let notices = host.notices();
+            assert_eq!(notices.len(), 1);
+            let notice = notices[0]["text"].as_str().unwrap();
+            assert!(notice.contains("ended, exit 0") && notice.contains("survived-restart"));
         } else {
             assert!(!crate::store::has_background_key(host.as_ref(), id).await.unwrap());
             assert!(host.notices().is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn reconcile_retries_adoption_before_settling_lost_on_transient_failure() {
+    let (_, host) = rig();
+    seed_boxed_row(&host, "rec1", "transient adopt");
+    host.fail_kv_put(Some("transient kv"));
+    crate::poll::reconcile(host.as_ref()).await.unwrap();
+    assert!(!host.timers().is_empty());
+    assert_eq!(host.row("rec1")["state"], "running");
+
+    crate::api::on_event(
+        host.as_ref(),
+        crate::manifest::TOPIC_POLL,
+        json!({ "job_id": "rec1" }),
+    )
+    .await;
+    assert_eq!(host.row("rec1")["state"], "running");
+    assert!(!crate::store::has_terminal(host.as_ref(), "rec1").await.unwrap());
+    assert!(!crate::store::has_background_key(host.as_ref(), "rec1").await.unwrap());
+
+    host.fail_kv_put(None);
+    crate::poll::poll(host.as_ref(), "rec1").await.unwrap();
+    assert!(crate::store::has_background_key(host.as_ref(), "rec1").await.unwrap());
+    assert_eq!(host.row("rec1")["state"], "lost");
+    assert_eq!(host.notices().len(), 1);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected before exit was confirmed")
+    );
 }

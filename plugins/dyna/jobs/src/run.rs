@@ -515,11 +515,23 @@ async fn background_stream(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let Some(state) = begin_boxed_background(host, &job.id).await? else {
-        let terminal = handle.wait_terminal().await;
+        let terminal = match handle.terminal() {
+            Some(terminal) => terminal,
+            None => handle.wait_terminal().await,
+        };
         return terminal_to_response(job, &terminal, handle);
     };
-    if handle.terminal().is_some() || has_terminal(host, &job.id).await? {
-        crate::poll::maybe_wake_stream(host, &job.id).await?;
+    let ready = match handle.terminal() {
+        Some(_) => Ok(true),
+        None => has_terminal(host, &job.id).await,
+    };
+    let woken = match ready {
+        Ok(true) => crate::poll::maybe_wake_stream(host, &job.id).await,
+        Ok(false) => Ok(()),
+        Err(err) => Err(err),
+    };
+    if woken.is_err() {
+        schedule(host, &job.id, crate::manifest::POLL_LOCAL_MS).await;
     }
     Ok(background_response(job, state, sender))
 }

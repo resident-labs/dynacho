@@ -7,7 +7,10 @@ use crate::manifest::{OUTPUT_PAGE_BYTES, STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
-use crate::store::{Job, JobState, delete_job, get_job, list_jobs, session_jobs, update};
+use crate::store::{
+    Job, JobKind, JobState, delete_job, get_job, has_background_key, list_jobs, session_jobs,
+    update,
+};
 use crate::text::{clip, format_duration, output_page, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
@@ -200,8 +203,14 @@ pub(crate) async fn request_stop(
     foreground_only: bool,
     cause: &str,
 ) -> Result<bool, HostError> {
+    let boxed_bg = has_background_key(host, id).await?;
     request_stop_if(host, id, cause, |row| {
-        !foreground_only || !row.wake_on_completion
+        let is_bg = if row.kind == JobKind::BoxedScript {
+            boxed_bg
+        } else {
+            row.wake_on_completion
+        };
+        !foreground_only || !is_bg
     })
     .await
 }
@@ -212,6 +221,7 @@ pub(crate) async fn request_stop_if(
     cause: &str,
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<bool, HostError> {
+    let boxed_bg = has_background_key(host, id).await?;
     let updated = update(host, id, |row| {
         if !applies(row) {
             return None;
@@ -221,8 +231,13 @@ pub(crate) async fn request_stop_if(
             row.cause = Some(cause.to_owned());
             return Some(row.clone());
         }
+        let is_bg = if row.kind == JobKind::BoxedScript {
+            boxed_bg
+        } else {
+            row.wake_on_completion
+        };
         if row.state == JobState::Stopping
-            && row.wake_on_completion
+            && is_bg
             && row.cause.as_deref() != Some("cancelled")
             && cause == "cancelled"
         {
@@ -252,7 +267,15 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn cancel_foreground(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.wake_on_completion && job.state.in_flight() {
+        if !job.state.in_flight() {
+            continue;
+        }
+        let is_bg = if job.kind == JobKind::BoxedScript {
+            has_background_key(host, &job.id).await?
+        } else {
+            job.wake_on_completion
+        };
+        if !is_bg {
             request_stop(host, &job.id, true, "cancelled").await?;
         }
     }

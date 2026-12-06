@@ -11,8 +11,11 @@ use super::{
     SandboxFrame, StreamTerminal, ToolFrameError,
 };
 use crate::host::{Host, HostError};
-use crate::manifest::POLL_LOCAL_MS;
-use crate::store::{Job, JobKind, JobState, LaunchSpec, get_job, prune_finished, put_job, update};
+use crate::manifest::{POLL_LOCAL_MS, RESULT_TAIL};
+use crate::store::{
+    Job, JobKind, JobState, LaunchSpec, PersistedTerminal, StreamTail, get_job, prune_finished,
+    put_job, update,
+};
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
@@ -40,13 +43,39 @@ pub(super) async fn run_owner(mut args: OwnerArgs) {
         args.ttl_ms,
     )
     .await;
-    args.handle.finish(terminal.clone());
-    if crate::poll::settle_stream_terminal(args.host.as_ref(), &args.job.id, &terminal)
+    let record = build_persisted_terminal(&args.handle, terminal.clone());
+    if crate::poll::settle_stream_terminal(args.host.as_ref(), &args.job.id, &record)
         .await
         .is_err()
     {
         crate::poll::schedule(args.host.as_ref(), &args.job.id, POLL_LOCAL_MS).await;
     }
+    args.handle.finish(terminal);
+}
+
+fn build_persisted_terminal(handle: &RunHandle, terminal: StreamTerminal) -> PersistedTerminal {
+    let remote_truncated = matches!(
+        terminal,
+        StreamTerminal::Exit {
+            output_truncated: true,
+            ..
+        }
+    );
+    let (raw, abs_start, cut) = handle.tail_snapshot(RESULT_TAIL);
+    let tail = (!raw.is_empty() || remote_truncated).then(|| {
+        let mut lead = 0usize;
+        while lead < raw.len() && (raw[lead] & 0xC0) == 0x80 {
+            lead += 1;
+        }
+        let text = String::from_utf8_lossy(&raw[lead..]).into_owned();
+        let start_offset = abs_start.saturating_add(u64::try_from(lead).unwrap_or(0));
+        StreamTail {
+            text,
+            start_offset,
+            output_truncated: cut || remote_truncated,
+        }
+    });
+    PersistedTerminal { terminal, tail }
 }
 
 #[allow(clippy::too_many_arguments)]
