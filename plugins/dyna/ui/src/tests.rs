@@ -163,20 +163,7 @@ impl FakeHost {
         }))
     }
 
-    fn github(&self, method: &str, input: Value) -> Result<Value, HostError> {
-        match method {
-            "list_repos" => self.github_list(input),
-            "register_repo" => self.github_register(input),
-            "set_repo_pr_events" => self.github_set_pr_events(input),
-            "unregister_repo" => self.github_unregister(input),
-            _ => Err(HostError::new(
-                "unknown_method",
-                format!("{}.{method}", crate::manifest::GITHUB_SERVICE),
-            )),
-        }
-    }
-
-    fn github_list(&self, input: Value) -> Result<Value, HostError> {
+    fn repo_list(&self, input: Value) -> Result<Value, HostError> {
         if let Some(message) = self
             .failing
             .lock()
@@ -196,18 +183,17 @@ impl FakeHost {
         Ok(json!({ "repos": filtered }))
     }
 
-    fn github_register(&self, input: Value) -> Result<Value, HostError> {
-        self.record(crate::manifest::GITHUB_SERVICE, "register_repo", input.clone())?;
+    fn repo_register(&self, input: Value) -> Result<Value, HostError> {
+        self.record(ROOMS_SERVICE, "register_repo", input.clone())?;
         let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
         let req_repo = input["repo"].as_str().unwrap_or_default();
         let req_room = input["room_id"].as_str().unwrap_or_default();
-        if let Some(existing) = repos
-            .iter_mut()
-            .find(|r| r["repo"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(req_repo)))
-        {
-            if existing["room_id"] != req_room {
-                return Err(HostError::new("conflict", "already registered to another room"));
-            }
+        if let Some(existing) = repos.iter_mut().find(|r| {
+            r["room_id"] == req_room
+                && r["repo"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(req_repo))
+        }) {
             if let Some(pr_events) = input["pr_events"].as_bool() {
                 existing["pr_events"] = json!(pr_events);
             }
@@ -221,34 +207,25 @@ impl FakeHost {
         Ok(json!({ "ok": true }))
     }
 
-    fn github_set_pr_events(&self, input: Value) -> Result<Value, HostError> {
-        self.record(
-            crate::manifest::GITHUB_SERVICE,
-            "set_repo_pr_events",
-            input.clone(),
-        )?;
+    fn repo_set_pr_events(&self, input: Value) -> Result<Value, HostError> {
+        self.record(ROOMS_SERVICE, "set_repo_pr_events", input.clone())?;
         let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
         let req_repo = input["repo"].as_str().unwrap_or_default();
         let req_room = input["room_id"].as_str().unwrap_or_default();
-        let Some(existing) = repos
-            .iter_mut()
-            .find(|r| r["repo"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(req_repo)))
-        else {
+        let Some(existing) = repos.iter_mut().find(|r| {
+            r["room_id"] == req_room
+                && r["repo"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(req_repo))
+        }) else {
             return Err(HostError::new("not_found", "repository is not registered"));
         };
-        if !req_room.is_empty() && existing["room_id"] != req_room {
-            return Err(HostError::new("conflict", "already registered to another room"));
-        }
         existing["pr_events"] = json!(input["pr_events"].as_bool().unwrap_or(false));
         Ok(json!({ "ok": true }))
     }
 
-    fn github_unregister(&self, input: Value) -> Result<Value, HostError> {
-        self.record(
-            crate::manifest::GITHUB_SERVICE,
-            "unregister_repo",
-            input.clone(),
-        )?;
+    fn repo_unregister(&self, input: Value) -> Result<Value, HostError> {
+        self.record(ROOMS_SERVICE, "unregister_repo", input.clone())?;
         let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
         let req_repo = input["repo"].as_str().unwrap_or_default();
         let req_room = input["room_id"].as_str().unwrap_or_default();
@@ -336,12 +313,15 @@ impl FakeHost {
             }
             (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
             (ROOMS_SERVICE, "get_room") => self.room(&input["room_id"]),
+            (ROOMS_SERVICE, "list_repos") => self.repo_list(input),
+            (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
+            (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
+            (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
-            (crate::manifest::GITHUB_SERVICE, m) => self.github(m, input),
             (crate::shell::UI_SHELL, m) => self.shell(m, input),
             (ROOMS_SERVICE, m) => {
                 self.owner_calls

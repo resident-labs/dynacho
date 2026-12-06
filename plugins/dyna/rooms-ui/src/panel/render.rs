@@ -1,12 +1,11 @@
 use dyna_room::api::SessionSummary;
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 
-use super::github::Held;
 use super::{holds, nodes};
 
-pub(crate) fn render(session_id: &str, sessions: &[SessionSummary], held: &Held) -> UiNode {
+pub(crate) fn render(session_id: &str, sessions: &[SessionSummary]) -> UiNode {
     let child_count = holds::children(sessions, session_id).len();
-    nodes::frame(vec![header(), body(held, child_count)])
+    nodes::frame(vec![header(), body(child_count)])
 }
 
 fn header() -> UiNode {
@@ -27,7 +26,7 @@ fn header() -> UiNode {
     nodes::boxed(nodes::header_style(), vec![inset])
 }
 
-fn body(held: &Held, child_count: usize) -> UiNode {
+fn body(child_count: usize) -> UiNode {
     UiNode::Scroll {
         id: "dyna.rooms.panel-scroll".to_owned(),
         style: NodeStyle {
@@ -40,6 +39,6 @@ fn body(held: &Held, child_count: usize) -> UiNode {
         mode: nacho_contracts::ui::ScrollMode::Standard,
         on_near_start: None,
         on_near_end: None,
-        children: vec![holds::section(held, child_count)],
+        children: vec![holds::section(child_count)],
     }
 }

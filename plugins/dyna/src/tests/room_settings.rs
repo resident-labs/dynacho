@@ -216,3 +216,128 @@ async fn paused_room_or_session_does_not_claim_steers_at_pre_model() {
         .unwrap();
     assert!(step3.messages.iter().any(|m| m.visible && m.content.contains("hold on")));
 }
+
+#[tokio::test]
+async fn room_repos_roundtrip_and_validate_owner_name() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+    let repo = "resident-labs/dynacho";
+
+    let bad = owner_call(&state, &host, "register_repo", json!({ "room_id": room_id, "repo": "not-a-repo" }))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+
+    owner_call(&state, &host, "register_repo", json!({ "room_id": room_id, "repo": repo }))
+        .await
+        .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(listed["repos"], json!([{ "repo": repo, "room_id": room_id, "pr_events": false }]));
+
+    owner_call(&state, &host, "set_repo_pr_events", json!({ "room_id": room_id, "repo": repo, "pr_events": true }))
+        .await
+        .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(listed["repos"][0]["pr_events"], true);
+
+    owner_call(&state, &host, "unregister_repo", json!({ "room_id": room_id, "repo": repo }))
+        .await
+        .unwrap();
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(listed["repos"], json!([]));
+
+    let missing = owner_call(&state, &host, "set_repo_pr_events", json!({ "room_id": room_id, "repo": repo, "pr_events": false }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "not_found");
+}
+
+#[tokio::test]
+async fn migrate_legacy_repos_copies_existing_rooms_and_is_idempotent() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+
+    owner_call(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "room_id": room_id, "repo": "Resident-Labs/Nacho", "pr_events": false }),
+    )
+    .await
+    .unwrap();
+
+    host.kv.lock().unwrap().insert(
+        ("dyna.github".to_owned(), "repos".to_owned()),
+        json!({
+            "resident-labs/dynacho": {
+                "repo": "resident-labs/dynacho",
+                "room_id": room_id,
+                "registration": "reg_1",
+                "pr_events": true
+            },
+            "resident-labs/nacho": {
+                "repo": "resident-labs/nacho",
+                "room_id": room_id,
+                "registration": "reg_2",
+                "pr_events": true
+            },
+            "resident-labs/orphan": {
+                "repo": "resident-labs/orphan",
+                "room_id": "room_missing",
+                "registration": "reg_3",
+                "pr_events": true
+            }
+        }),
+    );
+
+    let first = crate::room_settings::migrate_legacy_repos(&state, &host)
+        .await
+        .unwrap();
+    assert_eq!(first, 1);
+
+    let listed = owner_call(&state, &host, "list_repos", json!({ "room_id": room_id }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["repos"],
+        json!([
+            { "repo": "Resident-Labs/Nacho", "room_id": room_id, "pr_events": true },
+            { "repo": "resident-labs/dynacho", "room_id": room_id, "pr_events": true }
+        ])
+    );
+
+    let second = crate::room_settings::migrate_legacy_repos(&state, &host)
+        .await
+        .unwrap();
+    assert_eq!(second, 0);
+}
+
+#[tokio::test]
+async fn migrate_legacy_repos_is_noop_when_absent() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let _ = setup_room(&state, &host).await;
+
+    assert_eq!(
+        crate::room_settings::migrate_legacy_repos(&state, &host)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        crate::room_settings::migrate_legacy_repos(&state, &host)
+            .await
+            .unwrap(),
+        0
+    );
+}

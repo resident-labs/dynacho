@@ -68,6 +68,14 @@ impl SubscriptionRecord {
         self.status == SubStatus::Enabled
     }
 
+    pub(crate) fn digest_route_changed(&self, other: &Self) -> bool {
+        self.on != other.on
+            || self.where_clauses != other.where_clauses
+            || self.wake != other.wake
+            || self.deliver_service != other.deliver_service
+            || self.deliver_owner != other.deliver_owner
+    }
+
     pub(crate) fn to_info(&self, waiting: usize) -> SubscriptionInfo {
         SubscriptionInfo {
             id: self.id.clone(),
@@ -162,6 +170,28 @@ pub struct DigestEntry {
     pub payload: Value,
     #[serde(default)]
     pub received_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_wake: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_deliver_service: Option<String>,
+}
+
+impl DigestEntry {
+    pub(crate) fn matches_target(&self, sub: &SubscriptionRecord) -> bool {
+        if let Some(wake) = self.pinned_wake.as_deref()
+            && sub.wake != wake
+        {
+            return false;
+        }
+        if let Some(svc) = self.pinned_deliver_service.as_deref()
+            && sub.deliver_service.as_deref() != Some(svc)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
