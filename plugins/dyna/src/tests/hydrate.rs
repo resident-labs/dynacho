@@ -11,8 +11,8 @@ use super::*;
 use crate::hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
     ComputeHydrateStatus, ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes,
-    HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
-    derive_target_branch, on_compute_ready, push_binding_key,
+    HydrateFuture, NS_PUSH_BINDING, NS_PUSH_INFLIGHT, ProbeComputeRepoReq, ProbeComputeRepoRes,
+    ProbeFuture, derive_target_branch, on_compute_ready, on_sessions_closed, push_binding_key,
 };
 use crate::room_settings::{RegisterRepoReq, register_repo};
 
@@ -875,16 +875,52 @@ async fn revoking_repo_during_cold_restore_denies_transfer_and_preserves_checkpo
 }
 
 #[tokio::test]
-async fn session_closed_event_evicts_hydration_gates_for_closed_ids() {
+async fn session_closed_deletes_binding_and_evicts_hydration_gates() {
     let host = HydrateHost::default();
     let transfer = Arc::new(FakeHydrateTransfer::default());
     let (state, sid) = seed_ready_binding(&host, &transfer).await;
     let prefix = format!("hydrate:{sid}:");
     assert!(state.has_gate_with_prefix(&prefix));
+    assert!(host.binding(&sid, "owner/repo").is_some());
 
-    let event = json!({ "room_id": "r1", "closed": [sid] });
-    for closed_sid in event["closed"].as_array().unwrap().iter().filter_map(Value::as_str) {
-        state.drop_gates_with_prefix(&format!("hydrate:{closed_sid}:"));
-    }
+    on_sessions_closed(&state, &host, std::slice::from_ref(&sid)).await;
     assert!(!state.has_gate_with_prefix(&prefix));
+    assert!(host.binding(&sid, "owner/repo").is_none());
+}
+
+#[tokio::test]
+async fn session_closed_preserves_binding_while_push_intent_unsettled() {
+    let host = HydrateHost::default();
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_ready_binding(&host, &transfer).await;
+    let key = push_binding_key(&sid, "owner/repo");
+    store::put_kv(&host, NS_PUSH_INFLIGHT, &key, &json!({ "pending_id": "p1" }))
+        .await
+        .unwrap();
+
+    on_sessions_closed(&state, &host, std::slice::from_ref(&sid)).await;
+    assert!(host.binding(&sid, "owner/repo").is_some());
+    assert!(!state.has_gate_with_prefix(&format!("hydrate:{sid}:")));
+}
+
+#[tokio::test]
+async fn compute_ready_skips_closed_session() {
+    let host = HydrateHost::default();
+    let transfer = Arc::new(FakeHydrateTransfer::default());
+    let (state, sid) = seed_ready_binding(&host, &transfer).await;
+    let room_id = store::get_session_room(&host, &sid).await.unwrap().unwrap();
+    on_sessions_closed(&state, &host, std::slice::from_ref(&sid)).await;
+    assert!(host.binding(&sid, "owner/repo").is_none());
+
+    let mut tree = store::get_stored_tree(&host, &room_id).await.unwrap().unwrap();
+    tree.sessions.get_mut(&sid).unwrap().state = dyna_room::types::SessionState::Closed;
+    store::put_kv(&host, store::NS_TREE, &store::room_key(&room_id), &tree)
+        .await
+        .unwrap();
+
+    on_compute_ready(&state, &host, &ready_event(&sid, "gen-2", "ws-2"))
+        .await
+        .unwrap();
+    assert!(host.binding(&sid, "owner/repo").is_none());
+    assert_eq!(transfer.hydrate_calls.lock().unwrap().len(), 1);
 }

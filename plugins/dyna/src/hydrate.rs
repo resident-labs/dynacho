@@ -3,18 +3,21 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dyna_room::repo::split_repo;
+use dyna_room::types::SessionState;
 use dyna_session_contracts::ComputeReady;
 use nacho_contracts::accounts::{AccountCredentialReq, AccountCredentialRes};
 use nacho_contracts::github::GithubStatusRes;
 use nacho_contracts::services;
+use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json};
 use crate::store;
 
 pub const NS_PUSH_BINDING: &str = "dyna_rooms_push_binding";
+pub const NS_PUSH_INFLIGHT: &str = "dyna_rooms_push_inflight";
 const MAX_BRANCH_BYTES: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +276,47 @@ pub(crate) async fn on_compute_ready<H: Host + ?Sized>(
     Ok(())
 }
 
+pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    closed: &[String],
+) {
+    for sid in closed {
+        let prefix = format!("{sid}:");
+        let req = KvListReq {
+            namespace: NS_PUSH_BINDING.to_owned(),
+            prefix,
+        };
+        if let Ok(list) =
+            call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await
+        {
+            for entry in list.entries {
+                let gate_key = format!("hydrate:{}", entry.key);
+                let _guard = state.gate(&gate_key).hold_owned().await;
+                let inflight = store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key).await;
+                if matches!(inflight, Ok(None)) {
+                    let _ = store::del_kv(host, NS_PUSH_BINDING, &entry.key).await;
+                }
+            }
+        }
+        state.drop_gates_with_prefix(&format!("hydrate:{sid}:"));
+    }
+}
+
+async fn session_is_open<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let Some(tree) = store::get_stored_tree(host, room_id).await? else {
+        return Ok(false);
+    };
+    Ok(tree
+        .sessions
+        .get(session_id)
+        .is_some_and(|sess| sess.state != SessionState::Closed))
+}
+
 async fn hydrate_room_repo<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -284,6 +328,9 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
         .gate(&hydrate_gate_key(&ready.session_id, repo))
         .hold_owned()
         .await;
+    if !session_is_open(host, room_id, &ready.session_id).await? {
+        return Ok(());
+    }
     if !room_authorizes_repo(host, room_id, repo).await? {
         return Ok(());
     }
