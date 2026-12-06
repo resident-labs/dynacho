@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::ui::{
-    Axis, BorderSide, ButtonVariant, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize,
     UiActionTarget, UiNode, UiSurface, UiTone,
 };
 use serde_json::{Value, json};
@@ -86,7 +86,7 @@ fn modal_scroll(items: Vec<UiNode>) -> UiNode {
         id: "dyna.ops.requests-modal-scroll".to_owned(),
         style: NodeStyle {
             axis: Axis::Vertical,
-            height: (count > 4).then_some(480),
+            height: (count > 2).then_some(480),
             padding_x: Some(12),
             padding_y: Some(10),
             gap: Some(8),
@@ -156,17 +156,17 @@ fn render_op_card(op: &Operation, names: &BTreeMap<String, String>) -> UiNode {
         .filter(|t| !t.is_empty())
         .or_else(|| (!op.summary.is_empty()).then_some(op.summary.as_str()))
         .unwrap_or(op.kind.as_str());
-    let mut header = vec![
-        UiNode::Badge {
-            label: actor_label(&op.actor, names),
-            tone: UiTone::Accent,
-        },
-        nodes::bold(title, TextSize::Sm, UiTone::Default),
-    ];
+    let mut header = vec![UiNode::Badge {
+        label: actor_label(&op.actor, names),
+        tone: UiTone::Accent,
+    }];
     if title != op.kind {
         header.push(nodes::mono(&op.kind, TextSize::Xs, UiTone::Muted));
     }
-    let mut children = vec![nodes::row(6, header)];
+    let mut children = vec![
+        nodes::row(6, header),
+        nodes::bold(title, TextSize::Sm, UiTone::Default),
+    ];
     if let Some(card) = op.card.as_ref() {
         if !card.body.is_empty() {
             children.push(nodes::text(&card.body, TextSize::Xs, UiTone::Muted));
@@ -243,59 +243,71 @@ fn op_decide_button(op: &Operation, approve: bool) -> UiNode {
 }
 
 fn render_question_card(q: &QuestionRecord, names: &BTreeMap<String, String>) -> UiNode {
-    let mut header = vec![
-        UiNode::Badge {
-            label: session_label(&q.session_id, names),
-            tone: UiTone::Accent,
-        },
-        nodes::bold(&q.text, TextSize::Sm, UiTone::Default),
-    ];
+    let mut header = vec![UiNode::Badge {
+        label: session_label(&q.session_id, names),
+        tone: UiTone::Accent,
+    }];
     if q.blocked {
         header.push(UiNode::Badge {
             label: "blocked".to_owned(),
             tone: UiTone::Warning,
         });
     }
-    item_card(vec![
+    let mut children = vec![
         nodes::row(6, header),
-        nodes::text(
+        nodes::bold(&q.text, TextSize::Sm, UiTone::Default),
+    ];
+    if !q.meanwhile.trim().is_empty() {
+        children.push(nodes::text(
             format!("Meanwhile: {}", q.meanwhile),
             TextSize::Xs,
             UiTone::Muted,
-        ),
-        question_answer_row(q),
-    ])
+        ));
+    }
+    children.push(question_answer_row(q));
+    item_card(children)
 }
 
 fn question_answer_row(q: &QuestionRecord) -> UiNode {
     let field_id = format!("dyna_q_answer_{}", q.id);
-    nodes::row(
-        6,
-        vec![
-            UiNode::TextInput {
-                field_id: field_id.clone(),
-                placeholder: "Type answer...".to_owned(),
-                value: String::new(),
-                icon: None,
-                shortcut_hint: None,
-                masked: false,
-                service: SERVICE.to_owned(),
-                plugin_id: ID.to_owned(),
-                submit_action: Some("ops.question_answer".to_owned()),
-            },
-            UiNode::ActionButton {
-                id: format!("dyna.ops.answer.{}", q.id),
-                label: Some("Answer".to_owned()),
-                icon: None,
-                tooltip: None,
-                variant: ButtonVariant::Primary,
-                service: SERVICE.to_owned(),
-                plugin_id: ID.to_owned(),
-                action_id: "ops.question_answer".to_owned(),
-                payload: json!({ "id": q.id, "answer_field": field_id }),
-                field_ids: vec![field_id],
-                disabled: false,
-            },
-        ],
+    let input = UiNode::TextInput {
+        field_id: field_id.clone(),
+        placeholder: "Type answer...".to_owned(),
+        value: String::new(),
+        icon: None,
+        shortcut_hint: None,
+        masked: false,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        submit_action: None,
+    };
+    let grown_input = nodes::boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![input],
+    );
+    let answer_button = UiNode::ActionButton {
+        id: format!("dyna.ops.answer.{}", q.id),
+        label: Some("Answer".to_owned()),
+        icon: None,
+        tooltip: None,
+        variant: ButtonVariant::Primary,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "ops.question_answer".to_owned(),
+        payload: json!({ "id": q.id, "answer_field": field_id }),
+        field_ids: vec![field_id],
+        disabled: false,
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(6),
+            ..NodeStyle::default()
+        },
+        vec![grown_input, answer_button],
     )
 }
