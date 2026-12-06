@@ -305,9 +305,10 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
         assert!(!names.contains(gone), "{gone} is still offered");
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
+    assert!(ids.contains("nacho.github"));
     assert!(
-        names.iter().any(|name| name.starts_with("github_")),
-        "upstream nacho.github tools should be registered: {names:?}"
+        !names.iter().any(|name| name.starts_with("github_")),
+        "model-facing nacho.github tools should be stripped: {names:?}"
     );
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
@@ -714,7 +715,6 @@ mod allowed_tools;
 mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
-mod github_ops_gate;
 mod launcher_routes;
 mod marketplace;
 mod office_preview;

@@ -103,7 +103,6 @@ impl PluginInstance for DynaOpsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
-            let _ = ctx.intercept(nacho_contracts::topics::TOOLS_PRE_INVOKE, 0)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -178,32 +177,22 @@ impl PluginInstance for DynaOpsNativePlugin {
             let host = ContextHost {
                 ctx: self.mounted_ctx()?,
             };
-            match topic {
+            let output = match topic {
                 TOPIC_APPROVAL_CHECK => {
                     let output = api::on_approval_check(&host, &self.gate, request_json(&data)?)
                         .await
                         .map_err(kernel_error)?;
-                    Ok(InterceptOutcome::Halt(Payload::json(&output)?))
+                    Payload::json(&output)?
                 }
                 TOPIC_BOXED_REQUEST_STATUS => {
                     let status = crate::boxed_request::status(&host, data.parse_json()?)
                         .await
                         .map_err(kernel_error)?;
-                    Ok(InterceptOutcome::Halt(Payload::json(&status)?))
+                    Payload::json(&status)?
                 }
-                nacho_contracts::topics::TOOLS_PRE_INVOKE => {
-                    let payload = data.parse_json()?;
-                    match crate::github_gate::on_pre_invoke(&host, &self.gate, payload).await {
-                        crate::github_gate::GateOutcome::Pass(passed) => {
-                            Ok(InterceptOutcome::Pass(Payload::json(&passed)?))
-                        }
-                        crate::github_gate::GateOutcome::Halt(halted) => {
-                            Ok(InterceptOutcome::Halt(Payload::json(&halted)?))
-                        }
-                    }
-                }
-                _ => Ok(InterceptOutcome::Pass(data)),
-            }
+                _ => return Ok(InterceptOutcome::Pass(data)),
+            };
+            Ok(InterceptOutcome::Halt(output))
         })
     }
 }

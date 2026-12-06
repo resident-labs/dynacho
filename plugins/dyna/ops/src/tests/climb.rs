@@ -6,7 +6,7 @@ pub(super) fn submit(host: &FakeHost, session: &str, kind: &str) -> Operation {
             host,
             "op_submit",
             json!({
-                "plugin_id": "dyna.rooms", "kind": kind, "room_id": "r1",
+                "plugin_id": "dyna.github", "kind": kind, "room_id": "r1",
                 "actor": {"kind": "session", "session": session},
                 "summary": format!("do {kind}"),
                 "class": "delegated", "execute_service": "service.dyna_rooms"

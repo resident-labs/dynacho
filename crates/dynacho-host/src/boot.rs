@@ -62,6 +62,7 @@ const REPLACED_NACHO_PLUGINS: [&str; 18] = [
     "nacho.host.browser-auth",
     "nacho.compute.local",
 ];
+const STRIPPED_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 static EPHEMERAL_FILES_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -154,6 +155,15 @@ impl DynachoHost {
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
         for plugin_id in REPLACED_NACHO_PLUGINS {
             kernel.unload(plugin_id).await?;
+        }
+        for plugin_id in STRIPPED_NACHO_TOOL_PLUGINS {
+            kernel
+                .call_service(
+                    "service.tools",
+                    "unregister_plugin",
+                    Payload::json(&json!({ "plugin_id": plugin_id }))?,
+                )
+                .await?;
         }
         let mut mounted_ids = Vec::new();
         if let (Some(dir), false) = (wasm_dir, safe_mode) {

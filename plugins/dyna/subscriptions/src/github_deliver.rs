@@ -120,13 +120,12 @@ async fn deliver_to_sub<H: Host + ?Sized>(
         return;
     }
     let notice = format_event_notice(&sub.id, &tx.event_type, &tx.summary);
-    match try_deliver_notice(host, &sub.wake, &notice, true, Some(tx.id.clone())).await {
+    match try_deliver_notice(host, &sub.wake, &notice, true, None).await {
         Ok(()) => {
             let _ = record_sub_fired(host, sub, room_id, &tx.event_type, now).await;
             out.delivered += 1;
         }
         Err(err) => {
-            notified_sessions.remove(&sub.wake);
             host.log("warn", &format!("github inbox delivery failed for {}: {}", sub.wake, err.message));
             out.errors += 1;
         }
@@ -157,10 +156,9 @@ async fn deliver_to_room_root<H: Host + ?Sized>(
         return;
     }
     let text = format!("github event ({}): {}", tx.event_type, tx.summary);
-    match try_deliver_notice(host, &root_id, &text, true, Some(tx.id.clone())).await {
+    match try_deliver_notice(host, &root_id, &text, true, None).await {
         Ok(()) => out.delivered += 1,
         Err(err) => {
-            notified_sessions.remove(&root_id);
             host.log("warn", &format!("github root delivery failed for {root_id}: {}", err.message));
             out.errors += 1;
         }

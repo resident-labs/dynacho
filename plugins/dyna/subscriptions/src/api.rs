@@ -225,6 +225,14 @@ async fn handle_update<H: Host + ?Sized>(
         }
         sub.updated_at_ms = now;
         store::put_sub(host, &sub).await?;
+        let digest_stale = prev_sub.on != sub.on
+            || prev_sub.where_clauses != sub.where_clauses
+            || prev_sub.wake != sub.wake
+            || prev_sub.deliver_service != sub.deliver_service
+            || prev_sub.deliver_owner != sub.deliver_owner;
+        if digest_stale {
+            store::put_digest(host, &req.id, &DigestBuffer::default()).await?;
+        }
         (prev_sub, sub, every_changed)
     };
     if every_changed {

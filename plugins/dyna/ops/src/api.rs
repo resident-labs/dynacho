@@ -18,7 +18,7 @@ use crate::integrations::{
     emit_event, invoke_execute_approved, resp_release_question, schedule_tick,
 };
 use crate::manifest::{
-    ID, SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
+    SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
     TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
@@ -29,9 +29,9 @@ use crate::models::{
 };
 use crate::question_climb;
 use crate::store::{
-    cleanup_github_op_payload, get_op_bucket, get_op_index, get_operation, get_question_index,
-    get_room_questions, list_op_buckets, list_room_questions, put_op_bucket, put_op_index,
-    put_question_index, put_room_questions, reclaim_expired_github_payloads, replay_key,
+    get_op_bucket, get_op_index, get_operation, get_question_index, get_room_questions, list_op_buckets,
+    list_room_questions, put_op_bucket, put_op_index, put_question_index, put_room_questions,
+    replay_key,
 };
 use crate::tools;
 use crate::ui;
@@ -93,7 +93,6 @@ async fn dispatch_method<H: Host + ?Sized>(
             tools::dispatch(host, gate, method, input).await
         }
         "link_question" => handle_link_question(host, gate, decode(input)?).await,
-        "gate_active" => Ok(json!({ "active": true })),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SERVICE}.{method}"),
@@ -279,11 +278,11 @@ fn build_new_operation(
     }
 }
 
-pub(crate) async fn commit_op_submit<H: Host + ?Sized>(
+async fn handle_op_submit<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     req: OpSubmitReq,
-) -> Result<(Operation, bool, bool), HostError> {
+) -> Result<OpSubmitRes, HostError> {
     let mut prep = prepare_submit(&req)?;
     if !prep.immediate && req.class == Some(OpClass::Delegated) {
         let view = load_room_view(host, &prep.room_id).await?;
@@ -296,22 +295,13 @@ pub(crate) async fn commit_op_submit<H: Host + ?Sized>(
         let _hold = gate.hold().await;
         submit_locked(host, &prep, &req, (now, expires_at_ms)).await?
     };
-    Ok((operation, deduplicated, prep.immediate))
-}
-
-async fn handle_op_submit<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    req: OpSubmitReq,
-) -> Result<OpSubmitRes, HostError> {
-    let (operation, deduplicated, immediate) = commit_op_submit(host, gate, req).await?;
     if deduplicated {
         return Ok(OpSubmitRes {
             operation,
             deduplicated,
         });
     }
-    finish_submit(host, gate, operation, immediate).await
+    finish_submit(host, gate, operation, prep.immediate).await
 }
 
 async fn submit_locked<H: Host + ?Sized>(
@@ -352,7 +342,7 @@ async fn submit_locked<H: Host + ?Sized>(
     Ok((created, false))
 }
 
-pub(crate) async fn finish_submit<H: Host + ?Sized>(
+async fn finish_submit<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     mut created: Operation,
@@ -382,12 +372,46 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
 ) -> Result<Operation, HostError> {
     let running =
         transition_op(host, gate, (room_id, op_id), (OpState::Running, None)).await?;
-    let (final_state, result) =
-        if running.requested_by == ID && running.kind.starts_with("github.") {
-            crate::github_gate::execute_approved_github_op(host, &running).await
-        } else {
-            run_execute_approved(host, &running).await
+    let (final_state, result) = if running.execute_service.is_empty() {
+        (
+            OpState::Done,
+            OpResult {
+                ok: true,
+                summary: "approved".to_owned(),
+                cause: String::new(),
+                output: Value::Null,
+            },
+        )
+    } else {
+        let exec_req = ExecuteApprovedReq {
+            op_id: running.id.clone(),
+            kind: running.kind.clone(),
+            room_id: running.room_id.clone(),
+            actor: running.actor.clone(),
+            args: running.args.clone(),
+            requested_by: running.requested_by.clone(),
         };
+        match invoke_execute_approved(host, &running.execute_service, &exec_req).await {
+            Ok(output) => (
+                OpState::Done,
+                OpResult {
+                    ok: true,
+                    summary: "ok".to_owned(),
+                    cause: String::new(),
+                    output,
+                },
+            ),
+            Err(err) => (
+                OpState::Failed,
+                OpResult {
+                    ok: false,
+                    summary: err.message,
+                    cause: err.code,
+                    output: Value::Null,
+                },
+            ),
+        }
+    };
     let finished =
         transition_op(host, gate, (room_id, op_id), (final_state, Some(result))).await?;
     emit_event(
@@ -402,51 +426,6 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     )
     .await;
     Ok(finished)
-}
-
-async fn run_execute_approved<H: Host + ?Sized>(
-    host: &H,
-    running: &Operation,
-) -> (OpState, OpResult) {
-    if running.execute_service.is_empty() {
-        return (
-            OpState::Done,
-            OpResult {
-                ok: true,
-                summary: "approved".to_owned(),
-                cause: String::new(),
-                output: Value::Null,
-            },
-        );
-    }
-    let exec_req = ExecuteApprovedReq {
-        op_id: running.id.clone(),
-        kind: running.kind.clone(),
-        room_id: running.room_id.clone(),
-        actor: running.actor.clone(),
-        args: running.args.clone(),
-        requested_by: running.requested_by.clone(),
-    };
-    match invoke_execute_approved(host, &running.execute_service, &exec_req).await {
-        Ok(output) => (
-            OpState::Done,
-            OpResult {
-                ok: true,
-                summary: "ok".to_owned(),
-                cause: String::new(),
-                output,
-            },
-        ),
-        Err(err) => (
-            OpState::Failed,
-            OpResult {
-                ok: false,
-                summary: err.message,
-                cause: err.code,
-                output: Value::Null,
-            },
-        ),
-    }
 }
 
 async fn transition_op<H: Host + ?Sized>(
@@ -482,7 +461,6 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
     let snapshot = withdraw_op(host, gate, &idx.room_id, (&req, &actor)).await?;
-    cleanup_github_op_payload(host, &snapshot).await;
     emit_event(
         host,
         TOPIC_OP_DECIDED,
@@ -599,17 +577,10 @@ pub(crate) async fn handle_op_expire<H: Host + ?Sized>(
         if !ids.is_empty() {
             put_op_bucket(host, &room_id, &bucket).await?;
             for op in bucket.ops.iter().filter(|op| ids.contains(&op.id)) {
-                cleanup_github_op_payload(host, op).await;
                 notify_op_outcome(host, op).await;
             }
             expired.append(&mut ids);
         }
-    }
-    if let Err(err) = reclaim_expired_github_payloads(host, now).await {
-        host.log(
-            "warn",
-            &format!("failed to scan expired github payloads: {}", err.message),
-        );
     }
     Ok(OpExpireRes { expired })
 }
@@ -626,9 +597,6 @@ pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
         let mut ids = recover_interrupted_in_bucket(&mut bucket, now);
         if !ids.is_empty() {
             put_op_bucket(host, &room_id, &bucket).await?;
-            for op in bucket.ops.iter().filter(|op| ids.contains(&op.id)) {
-                cleanup_github_op_payload(host, op).await;
-            }
             recovered.append(&mut ids);
         }
     }
@@ -874,13 +842,12 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
-    for op in withdrawn_ops {
-        cleanup_github_op_payload(host, &op).await;
+    for op_id in withdrawn_ops {
         emit_event(
             host,
             TOPIC_OP_DECIDED,
             json!({
-                "op_id": op.id,
+                "op_id": op_id,
                 "room_id": &event.room_id,
                 "state": OpState::Withdrawn,
                 "reason": "session_closed"
@@ -923,7 +890,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
-) -> Result<Vec<Operation>, HostError> {
+) -> Result<Vec<String>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, room_id).await?;
     let now = host.now_ms();
@@ -933,7 +900,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
             op.state = OpState::Withdrawn;
             op.updated_at_ms = now;
             op.decision_reason = "session_closed".to_owned();
-            withdrawn.push(op.clone());
+            withdrawn.push(op.id.clone());
         }
     }
     if !withdrawn.is_empty() {
