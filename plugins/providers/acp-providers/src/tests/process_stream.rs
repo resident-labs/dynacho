@@ -33,7 +33,7 @@ exit 0
         VendorTransport::Acp,
         &sh_spec(script),
         dir.path(),
-        vec!["sandbox".to_owned()],
+        (vec!["sandbox".to_owned()], None),
     )
     .await
     .unwrap();
@@ -72,7 +72,7 @@ exit 0
         VendorTransport::ClaudeStream,
         &sh_spec(script),
         dir.path(),
-        vec!["sandbox".to_owned()],
+        (vec!["sandbox".to_owned()], None),
     )
     .await
     .unwrap();
@@ -109,7 +109,7 @@ async fn protocol_reader_exit_kills_quiet_real_child_while_client_held() {
         VendorTransport::Acp,
         &sh_spec(&script),
         dir.path(),
-        vec!["sandbox".to_owned()],
+        (vec!["sandbox".to_owned()], None),
     )
     .await
     .unwrap();

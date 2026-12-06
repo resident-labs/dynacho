@@ -222,7 +222,8 @@ fn claude_launch_locks_down_tools_slash_commands_auto_memory_and_permissions() {
     let cwd = dir.join("sessions/s_claude/cwd");
     fs::create_dir_all(&cwd).unwrap();
 
-    let vendor = ClaudeVendor::new(PathBuf::from("/usr/local/bin/claude"));
+    let vendor = ClaudeVendor::new(PathBuf::from("/usr/local/bin/claude"))
+        .with_managed_mcp_check(Arc::new(|| false));
     let mcp = vec![json!({
         "name": "sandbox",
         "type": "http",
@@ -238,12 +239,15 @@ fn claude_launch_locks_down_tools_slash_commands_auto_memory_and_permissions() {
             system_prompt: "Dyna prompt",
             mcp_servers: &mcp,
             resume_session_id: None,
+            direct_tool: None,
         })
         .unwrap();
 
     assert!(spec.args.windows(2).any(|w| w == ["--tools", ""]));
     assert!(spec.args.windows(2).any(|w| w == ["--setting-sources", ""]));
     assert!(spec.args.iter().any(|a| a == "--disable-slash-commands"));
+    assert!(spec.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(!spec.args.iter().any(|a| a == "--allowedTools"));
     assert!(
         spec.env
             .iter()
@@ -253,12 +257,121 @@ fn claude_launch_locks_down_tools_slash_commands_auto_memory_and_permissions() {
 
     let allowed = vec!["sandbox".to_owned()];
     for builtin in ["Bash", "Read", "Edit", "Write", "Agent", "Task", "TodoWrite", "WebFetch"] {
-        let decision = can_use_tool_decision(&json!({ "tool_name": builtin, "input": {} }), &allowed);
+        let decision = can_use_tool_decision(
+            &json!({ "tool_name": builtin, "input": {} }),
+            &allowed,
+            None,
+        );
         assert_eq!(decision["behavior"], "deny", "{builtin}");
     }
     let mcp_decision = can_use_tool_decision(
         &json!({ "tool_name": "mcp__sandbox__read_file", "input": { "path": "a.rs" } }),
         &allowed,
+        None,
     );
     assert_eq!(mcp_decision["behavior"], "allow");
+}
+
+#[test]
+fn claude_narrow_managed_mcp_conflict_fails_before_writing_files() {
+    let dir = temp_data_dir("lockdown-claude-conflict");
+    let acct = dir.join("claude-code/accounts/narrow");
+    let session_dir = dir.join("sessions/s_claude_narrow");
+    let cwd = session_dir.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let mcp = vec![json!({
+        "name": "sandbox",
+        "type": "http",
+        "url": "http://127.0.0.1:4444/mcp/s_claude_narrow/sandbox",
+        "headers": [{ "name": "Authorization", "value": "Bearer tok" }]
+    })];
+    let conflicted = ClaudeVendor::new(PathBuf::from("/usr/local/bin/claude"))
+        .with_managed_mcp_check(Arc::new(|| true));
+    let conflict_err = conflicted
+        .prepare_launch(&LaunchContext {
+            account_dir: &acct,
+            session_cwd: &cwd,
+            session_id: "s_claude_narrow",
+            model: "claude-sonnet-4-6",
+            system_prompt: "Dyna narrow prompt",
+            mcp_servers: &mcp,
+            resume_session_id: None,
+            direct_tool: Some("code_exec"),
+        })
+        .unwrap_err();
+    assert_eq!(conflict_err.code, "claude_managed_mcp_conflict");
+    assert!(!acct.join(crate::claude::config::SETTINGS_FILE).exists());
+    assert!(!session_dir.join("tmp").exists());
+    assert!(!session_dir.join(crate::claude::config::MCP_CONFIG_FILE).exists());
+    assert!(!session_dir.join(crate::claude::config::SYSTEM_PROMPT_FILE).exists());
+
+    let ordinary = conflicted
+        .prepare_launch(&LaunchContext {
+            account_dir: &acct,
+            session_cwd: &cwd,
+            session_id: "s_claude_narrow",
+            model: "claude-sonnet-4-6",
+            system_prompt: "Dyna ordinary prompt",
+            mcp_servers: &mcp,
+            resume_session_id: None,
+            direct_tool: None,
+        })
+        .unwrap();
+    assert!(!ordinary.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(!ordinary.args.iter().any(|a| a == "--allowedTools"));
+}
+
+#[test]
+fn claude_narrow_launch_flags_env_and_can_use_tool_gate() {
+    let dir = temp_data_dir("lockdown-claude-narrow");
+    let acct = dir.join("claude-code/accounts/narrow");
+    let session_dir = dir.join("sessions/s_claude_narrow");
+    let cwd = session_dir.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let mcp = vec![json!({
+        "name": "sandbox",
+        "type": "http",
+        "url": "http://127.0.0.1:4444/mcp/s_claude_narrow/sandbox",
+        "headers": [{ "name": "Authorization", "value": "Bearer tok" }]
+    })];
+    let ready = ClaudeVendor::new(PathBuf::from("/usr/local/bin/claude"))
+        .with_managed_mcp_check(Arc::new(|| false));
+    let spec = ready
+        .prepare_launch(&LaunchContext {
+            account_dir: &acct,
+            session_cwd: &cwd,
+            session_id: "s_claude_narrow",
+            model: "claude-sonnet-4-6",
+            system_prompt: "Dyna narrow prompt",
+            mcp_servers: &mcp,
+            resume_session_id: None,
+            direct_tool: Some("code_exec"),
+        })
+        .unwrap();
+    assert!(spec.args.windows(2).any(|w| w == ["--tools", ""]));
+    assert!(spec.args.windows(2).any(|w| w == ["--setting-sources", ""]));
+    assert!(spec.args.iter().any(|a| a == "--disable-slash-commands"));
+    assert!(spec.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(!spec.args.iter().any(|a| a == "--allowedTools"));
+    assert_eq!(
+        spec.env
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("ENABLE_CLAUDEAI_MCP_SERVERS"))
+            .collect::<Vec<_>>(),
+        vec![&("ENABLE_CLAUDEAI_MCP_SERVERS".to_owned(), "false".to_owned())]
+    );
+    let mcp_json: Value = serde_json::from_slice(
+        &fs::read(session_dir.join(crate::claude::config::MCP_CONFIG_FILE)).unwrap(),
+    )
+    .unwrap();
+    let servers: Vec<&str> = mcp_json["mcpServers"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(servers, vec!["sandbox"]);
+
+    let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
+    let allow = can_use_tool_decision(&json!({ "tool_name": "mcp__sandbox__code_exec", "input": {} }), &allowed, Some("code_exec"));
+    assert_eq!(allow["behavior"], "allow");
+    for denied in ["mcp__sandbox__read_file", "mcp__github__code_exec", "Bash", "Read"] {
+        let d = can_use_tool_decision(&json!({ "tool_name": denied, "input": {} }), &allowed, Some("code_exec"));
+        assert_eq!(d["behavior"], "deny", "narrow mode must deny {denied}");
+    }
 }

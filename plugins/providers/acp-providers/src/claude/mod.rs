@@ -34,6 +34,7 @@ pub struct ClaudeVendor {
     login: Arc<ClaudeLoginManager>,
     installer: InstallManager,
     install_override: Option<InstallSpec>,
+    managed_mcp_check: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl ClaudeVendor {
@@ -43,11 +44,20 @@ impl ClaudeVendor {
             login: Arc::new(ClaudeLoginManager::default()),
             installer: InstallManager::default(),
             install_override: None,
+            managed_mcp_check: Arc::new(config::has_managed_mcp_config),
         }
     }
 
     pub fn with_install_spec(mut self, spec: InstallSpec) -> Self {
         self.install_override = Some(spec);
+        self
+    }
+
+    pub fn with_managed_mcp_check(
+        mut self,
+        check: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.managed_mcp_check = check;
         self
     }
 }
@@ -61,7 +71,10 @@ impl AcpVendor for ClaudeVendor {
             service: SERVICE.to_owned(),
             runtime_id: Some(RUNTIME_ID.to_owned()),
             auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
-            capabilities: vec![ProviderCapability::Preferred],
+            capabilities: vec![
+                ProviderCapability::Preferred,
+                ProviderCapability::CliCodemodeOnly,
+            ],
         }
     }
 
@@ -89,7 +102,21 @@ impl AcpVendor for ClaudeVendor {
         true
     }
 
+    fn check_narrow_ready(&self) -> Result<(), HostError> {
+        if (self.managed_mcp_check)() {
+            return Err(HostError::new(
+                "claude_managed_mcp_conflict",
+                "Host managed-mcp.json conflicts with codemode-only Claude Code mode.",
+            ));
+        }
+        Ok(())
+    }
+
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
+        let narrow = ctx.direct_tool.is_some();
+        if narrow {
+            self.check_narrow_ready()?;
+        }
         config::write_account_settings(ctx.account_dir)?;
         let session_dir = ctx.session_cwd.parent().unwrap_or(ctx.session_cwd);
         let tmp_dir = session_dir.join("tmp");
@@ -104,15 +131,19 @@ impl AcpVendor for ClaudeVendor {
                 SessionArg::New(&fresh_id)
             }
         };
+        let use_strict_mcp = narrow || !(self.managed_mcp_check)();
         let args = config::stream_args(
             &mcp_path,
             &prompt_path,
             ctx.model,
             session_arg,
-            !config::has_managed_mcp_config(),
+            use_strict_mcp,
         );
         let base_env: Vec<(String, String)> = std::env::vars().collect();
-        let env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir, false);
+        let mut env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir, false);
+        if narrow {
+            config::apply_narrow_env(&mut env);
+        }
         Ok(VendorLaunchSpec {
             program: self.binary_path.to_string_lossy().into_owned(),
             args,

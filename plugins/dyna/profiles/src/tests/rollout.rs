@@ -54,6 +54,11 @@ fn mixed_providers() -> Vec<AccountProvider> {
             Some("agent-cli"),
             vec![ProviderCapability::Preferred, ProviderCapability::CliCodemodeOnly],
         ),
+        provider(
+            "claude-code",
+            Some("agent-cli"),
+            vec![ProviderCapability::Preferred, ProviderCapability::CliCodemodeOnly],
+        ),
         provider("claude", Some("agent-cli"), vec![ProviderCapability::Preferred]),
     ]
 }
@@ -577,5 +582,51 @@ fn rollout_reports_malformed_flag_and_key_name_mismatch_without_writing() {
         profiles[1]["reason"]
             .as_str()
             .is_some_and(|r| r.contains("profile_codemode:bad-flag"))
+    );
+}
+
+#[test]
+fn claude_code_defaults_on_and_rolls_out_while_unsupported_cli_stays_off() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    seed_legacy_kv(&host, "legacy-claude-code", "claude-code", false);
+    seed_legacy_kv(&host, "legacy-unsupported-cli", "claude", false);
+
+    let report = call(&host, "rollout_codemode_only", json!({})).unwrap();
+    assert_eq!(
+        report["profiles"],
+        json!([
+            {
+                "name": "legacy-claude-code",
+                "provider": "claude-code",
+                "status": "switched"
+            },
+            {
+                "name": "legacy-unsupported-cli",
+                "provider": "claude",
+                "status": "unsupported",
+                "reason": "Provider 'claude' does not support codemode-only mode."
+            }
+        ])
+    );
+
+    let created_claude = call(
+        &host,
+        "create",
+        json!({ "profile": profile("new-claude-code", "claude-code", "claude-sonnet-4-6") }),
+    )
+    .unwrap();
+    assert_eq!(created_claude["profile"]["codemode_only"], json!(true));
+
+    let created_unsupported = call(
+        &host,
+        "create",
+        json!({ "profile": profile("new-unsupported-cli", "claude", "legacy-1") }),
+    )
+    .unwrap();
+    assert!(
+        !created_unsupported["profile"]["codemode_only"]
+            .as_bool()
+            .unwrap_or(false)
     );
 }

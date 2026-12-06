@@ -60,7 +60,7 @@ impl ClaudeStreamClient {
             writer,
             session_id,
             None,
-            vec!["sandbox".to_owned()],
+            (vec!["sandbox".to_owned()], None),
         )
     }
 
@@ -69,7 +69,7 @@ impl ClaudeStreamClient {
         writer: W,
         session_id: String,
         process: Option<Arc<dyn ProcessGuard>>,
-        allowed_mcp_servers: Vec<String>,
+        (allowed_mcp_servers, direct_tool): (Vec<String>, Option<String>),
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -85,6 +85,7 @@ impl ClaudeStreamClient {
                 pending_controls: Arc::clone(&pending_controls),
                 active_turn: Arc::clone(&active_turn),
                 allowed_mcp_servers: Arc::new(allowed_mcp_servers),
+                direct_tool,
                 process: process.clone(),
             },
         );
@@ -260,6 +261,7 @@ struct ClaudeReaderHandles {
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
     allowed_mcp_servers: Arc<Vec<String>>,
+    direct_tool: Option<String>,
     process: Option<Arc<dyn ProcessGuard>>,
 }
 
@@ -277,14 +279,7 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            handle_frame(
-                &handles.writer,
-                &handles.pending_controls,
-                &handles.active_turn,
-                &handles.allowed_mcp_servers,
-                msg,
-            )
-            .await;
+            handle_frame(&handles, msg).await;
         }
         if let Some(process) = handles.process {
             let _ = process.kill().await;
@@ -293,19 +288,14 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     })
 }
 
-async fn handle_frame(
-    writer: &WriterHandle,
-    pending_controls: &PendingControls,
-    active_turn: &ActiveTurnSlot,
-    allowed_mcp_servers: &[String],
-    msg: Value,
-) {
+async fn handle_frame(handles: &ClaudeReaderHandles, msg: Value) {
     let kind = msg.get("type").and_then(Value::as_str).unwrap_or_default();
     if matches!(
         kind,
         "stream_event" | "assistant" | "user" | "rate_limit_event" | "result"
     ) && let Some(session_id) = msg["session_id"].as_str()
-        && active_turn
+        && handles
+            .active_turn
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .as_ref()
@@ -314,14 +304,66 @@ async fn handle_frame(
         return;
     }
     match kind {
-        "control_response" => handle_control_response(pending_controls, &msg),
-        "control_request" => handle_inbound_control(writer, allowed_mcp_servers, &msg).await,
-        "stream_event" => handle_stream_event(active_turn, &msg),
-        "assistant" => handle_assistant_message(active_turn, &msg),
-        "user" => handle_user_message(active_turn, &msg),
-        "rate_limit_event" => handle_rate_limit_event(active_turn, &msg),
-        "result" => handle_result(active_turn, msg),
+        "system" => handle_system_frame(handles.direct_tool.as_deref(), &msg),
+        "control_response" => handle_control_response(&handles.pending_controls, &msg),
+        "control_request" => {
+            handle_inbound_control(
+                &handles.writer,
+                &handles.allowed_mcp_servers,
+                handles.direct_tool.as_deref(),
+                &msg,
+            )
+            .await
+        }
+        "stream_event" => handle_stream_event(&handles.active_turn, &msg),
+        "assistant" => handle_assistant_message(&handles.active_turn, &msg),
+        "user" => handle_user_message(&handles.active_turn, &msg),
+        "rate_limit_event" => handle_rate_limit_event(&handles.active_turn, &msg),
+        "result" => handle_result(&handles.active_turn, msg),
         _ => {}
+    }
+}
+
+pub(crate) fn parse_init_tools(msg: &Value) -> Option<Vec<&str>> {
+    msg.get("tools")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect()
+}
+
+fn handle_system_frame(direct_tool: Option<&str>, msg: &Value) {
+    if direct_tool.is_none()
+        || msg.get("subtype").and_then(Value::as_str) != Some("init")
+        || !tracing::enabled!(target: "dyna_acp_cli", tracing::Level::DEBUG)
+    {
+        return;
+    }
+    let session_id = msg
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let version = msg
+        .get("claude_code_version")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    if let Some(tools) = parse_init_tools(msg) {
+        tracing::debug!(
+            target: "dyna_acp_cli",
+            claude_session_id = %session_id,
+            claude_code_version = %version,
+            tools_count = tools.len(),
+            tools = ?tools,
+            "claude stream init advertisement"
+        );
+    } else {
+        tracing::debug!(
+            target: "dyna_acp_cli",
+            claude_session_id = %session_id,
+            claude_code_version = %version,
+            tools_malformed = true,
+            "claude stream init advertisement"
+        );
     }
 }
 
@@ -355,6 +397,7 @@ fn handle_control_response(pending_controls: &PendingControls, msg: &Value) {
 async fn handle_inbound_control(
     writer: &WriterHandle,
     allowed_mcp_servers: &[String],
+    direct_tool: Option<&str>,
     msg: &Value,
 ) {
     let Some(req_id) = msg.get("request_id").and_then(Value::as_str) else {
@@ -371,7 +414,7 @@ async fn handle_inbound_control(
             "response": {
                 "subtype": "success",
                 "request_id": req_id,
-                "response": can_use_tool_decision(request, allowed_mcp_servers),
+                "response": can_use_tool_decision(request, allowed_mcp_servers, direct_tool),
             }
         })
     } else {
@@ -387,12 +430,20 @@ async fn handle_inbound_control(
     let _ = write_frame(writer, &reply).await;
 }
 
-pub(crate) fn can_use_tool_decision(request: &Value, allowed_servers: &[String]) -> Value {
+pub(crate) fn can_use_tool_decision(
+    request: &Value,
+    allowed_servers: &[String],
+    direct_tool: Option<&str>,
+) -> Value {
     let tool_name = request
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if is_allowed_claude_mcp_tool(tool_name, allowed_servers) {
+    let allowed = match direct_tool {
+        Some(tool) => is_allowed_claude_narrow_tool(tool_name, allowed_servers, tool),
+        None => is_allowed_claude_mcp_tool(tool_name, allowed_servers),
+    };
+    if allowed {
         let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
         json!({
             "behavior": "allow",
@@ -404,6 +455,16 @@ pub(crate) fn can_use_tool_decision(request: &Value, allowed_servers: &[String])
             "message": "Built-in tools are disabled. Use only the sandbox and configured MCP tools.",
         })
     }
+}
+
+fn is_allowed_claude_narrow_tool(
+    name: &str,
+    allowed_servers: &[String],
+    direct_tool: &str,
+) -> bool {
+    !direct_tool.is_empty()
+        && allowed_servers.iter().any(|server| server == "sandbox")
+        && name.strip_prefix("mcp__sandbox__") == Some(direct_tool)
 }
 
 pub(crate) fn is_allowed_claude_mcp_tool(name: &str, allowed_servers: &[String]) -> bool {

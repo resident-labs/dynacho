@@ -77,6 +77,7 @@ pub struct LaunchContext<'a> {
     pub system_prompt: &'a str,
     pub mcp_servers: &'a [Value],
     pub resume_session_id: Option<&'a str>,
+    pub direct_tool: Option<&'a str>,
 }
 
 pub trait AcpVendor: Send + Sync {
@@ -103,6 +104,10 @@ pub trait AcpVendor: Send + Sync {
     }
 
     fn supports_mid_turn_steer(&self) -> bool;
+
+    fn check_narrow_ready(&self) -> Result<(), HostError> {
+        Ok(())
+    }
 
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError>;
 

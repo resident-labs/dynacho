@@ -1,4 +1,6 @@
-use dyna_accounts_contracts::{AccountProvider, SessionBindingRes};
+use dyna_accounts_contracts::{
+    AccountProvider, CHECK_NARROW_READY, CheckNarrowReadyReq, SessionBindingRes,
+};
 use dyna_session_contracts::{
     ApiProfileBinding, CodemodeAdmission, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
     StageApiTurnRes, TOPIC_CODEMODE_ADMISSION,
@@ -10,7 +12,7 @@ use crate::account_switch::{self, Continuation};
 use crate::handoff_admission::{self, AccountRequest};
 use crate::handoff_log;
 use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::profile::TurnModel;
 use crate::{handoff_boundary, handoff_context, handoff_transition};
 
@@ -44,6 +46,13 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     .await?;
     let acp_direct_tool =
         crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
+    if acp_direct_tool.is_some() {
+        let provider = handoff_admission::provider(&providers, &target.provider)?;
+        let req = CheckNarrowReadyReq {
+            provider_id: provider.id.clone(),
+        };
+        call_void(host, &provider.service, CHECK_NARROW_READY, &req).await?;
+    }
     let native_direct_tool = select_native_direct_tool(
         host,
         session_id,

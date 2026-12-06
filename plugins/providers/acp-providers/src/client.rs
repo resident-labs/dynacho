@@ -23,7 +23,7 @@ impl SessionClient {
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
-        allowed_mcp_servers: Vec<String>,
+        (allowed_mcp_servers, direct_tool): (Vec<String>, Option<&str>),
     ) -> Result<Self, HostError> {
         let proc = runtime
             .spawn(ProcessSpawnSpec {
@@ -52,7 +52,7 @@ impl SessionClient {
                     proc.stdin,
                     session_id,
                     Some(proc.guard),
-                    allowed_mcp_servers,
+                    (allowed_mcp_servers, direct_tool.map(str::to_owned)),
                 )))
             }
         }

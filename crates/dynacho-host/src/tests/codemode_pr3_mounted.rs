@@ -1,3 +1,7 @@
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountProvider, AuthKind, ProviderCapability, REGISTER_PROVIDER,
+    RegisterProviderReq,
+};
 use nacho_contracts::services;
 use nacho_kernel::Payload;
 use serde_json::{Value, json};
@@ -58,11 +62,34 @@ fn resolved_config(dir: &std::path::Path) -> ResolvedConfig {
     ResolvedConfig::resolve(&args, file, None).unwrap()
 }
 
+async fn register_unsupported_cli_provider(host: &DynachoHost) {
+    let req = RegisterProviderReq {
+        plugin_id: "test.unsupported-cli".to_owned(),
+        provider: AccountProvider {
+            id: "legacy-cli".to_owned(),
+            name: "Legacy CLI".to_owned(),
+            icon: "terminal".to_owned(),
+            service: dyna_acp_providers::SERVICE.to_owned(),
+            runtime_id: Some(dyna_acp_providers::RUNTIME_ID.to_owned()),
+            auth_kind: AuthKind::SignIn,
+            capabilities: vec![ProviderCapability::Preferred],
+        },
+    };
+    call_svc(
+        host,
+        ACCOUNTS_SERVICE,
+        REGISTER_PROVIDER,
+        serde_json::to_value(&req).unwrap(),
+    )
+    .await;
+}
+
 async fn assert_new_profile_defaults(host: &DynachoHost) {
     for (name, provider, model, expected) in [
         ("new-native", "openai", "gpt-5", true),
         ("new-agy", "antigravity", "gemini-3-pro", true),
-        ("new-claude", "claude-code", "claude-sonnet-4-5", false),
+        ("new-claude", "claude-code", "claude-sonnet-4-6", true),
+        ("new-unsupported", "legacy-cli", "legacy-1", false),
     ] {
         let created = call_svc(
             host,
@@ -87,11 +114,13 @@ async fn boot_does_not_silently_flip_and_explicit_rollout_is_idempotent() {
     let host1 = DynachoHost::boot(&cfg).await.unwrap();
     seed_legacy_profile(&host1, "legacy-native", "openai", "gpt-5", false).await;
     seed_legacy_profile(&host1, "legacy-agy", "antigravity", "gemini-3-pro", false).await;
-    seed_legacy_profile(&host1, "legacy-claude", "claude-code", "claude-sonnet-4-5", false).await;
+    seed_legacy_profile(&host1, "legacy-claude", "claude-code", "claude-sonnet-4-6", false).await;
+    seed_legacy_profile(&host1, "legacy-unsupported", "legacy-cli", "legacy-1", false).await;
     seed_legacy_profile(&host1, "legacy-on", "opencode-go", "glm-5", true).await;
     host1.shutdown().await;
 
     let host2 = DynachoHost::boot(&cfg).await.unwrap();
+    register_unsupported_cli_provider(&host2).await;
     let before = call_svc(&host2, dyna_profiles::SERVICE, "list", json!({})).await;
     let flag = |list: &Value, name: &str| {
         list["profiles"]
@@ -106,6 +135,7 @@ async fn boot_does_not_silently_flip_and_explicit_rollout_is_idempotent() {
     assert!(!flag(&before, "legacy-native"));
     assert!(!flag(&before, "legacy-agy"));
     assert!(!flag(&before, "legacy-claude"));
+    assert!(!flag(&before, "legacy-unsupported"));
     assert!(flag(&before, "legacy-on"));
 
     let first = call_svc(&host2, dyna_profiles::SERVICE, "rollout_codemode_only", json!({})).await;
@@ -113,14 +143,10 @@ async fn boot_does_not_silently_flip_and_explicit_rollout_is_idempotent() {
         first["profiles"],
         json!([
             { "name": "legacy-agy", "provider": "antigravity", "status": "switched" },
-            {
-                "name": "legacy-claude",
-                "provider": "claude-code",
-                "status": "unsupported",
-                "reason": "Provider 'claude-code' does not support codemode-only mode."
-            },
+            { "name": "legacy-claude", "provider": "claude-code", "status": "switched" },
             { "name": "legacy-native", "provider": "openai", "status": "switched" },
-            { "name": "legacy-on", "provider": "opencode-go", "status": "already_on" }
+            { "name": "legacy-on", "provider": "opencode-go", "status": "already_on" },
+            { "name": "legacy-unsupported", "provider": "legacy-cli", "status": "unsupported", "reason": "Provider 'legacy-cli' does not support codemode-only mode." }
         ])
     );
 
@@ -129,14 +155,10 @@ async fn boot_does_not_silently_flip_and_explicit_rollout_is_idempotent() {
         second["profiles"],
         json!([
             { "name": "legacy-agy", "provider": "antigravity", "status": "already_on" },
-            {
-                "name": "legacy-claude",
-                "provider": "claude-code",
-                "status": "unsupported",
-                "reason": "Provider 'claude-code' does not support codemode-only mode."
-            },
+            { "name": "legacy-claude", "provider": "claude-code", "status": "already_on" },
             { "name": "legacy-native", "provider": "openai", "status": "already_on" },
-            { "name": "legacy-on", "provider": "opencode-go", "status": "already_on" }
+            { "name": "legacy-on", "provider": "opencode-go", "status": "already_on" },
+            { "name": "legacy-unsupported", "provider": "legacy-cli", "status": "unsupported", "reason": "Provider 'legacy-cli' does not support codemode-only mode." }
         ])
     );
 

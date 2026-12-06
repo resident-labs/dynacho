@@ -78,13 +78,26 @@ impl PauseGate {
     }
 }
 
-struct PolicyAndToolsPlugin {
-    exclusions_by_session: ExclusionsMap,
+pub(super) struct PolicyAndToolsPlugin {
+    pub(super) exclusions_by_session: ExclusionsMap,
     policy_override: PolicyReplyOverride,
     pause_gate: Mutex<Option<Arc<PauseGate>>>,
     pre_invoke_gate: Mutex<Option<Arc<PauseGate>>>,
     tool_pause_gate: Mutex<Option<Arc<PauseGate>>>,
     settles_tx: mpsc::UnboundedSender<Value>,
+}
+
+impl PolicyAndToolsPlugin {
+    pub(super) fn new(settles_tx: mpsc::UnboundedSender<Value>) -> Arc<Self> {
+        Arc::new(Self {
+            exclusions_by_session: Arc::new(Mutex::new(HashMap::new())),
+            policy_override: Arc::new(Mutex::new(None)),
+            pause_gate: Mutex::new(None),
+            pre_invoke_gate: Mutex::new(None),
+            tool_pause_gate: Mutex::new(None),
+            settles_tx,
+        })
+    }
 }
 
 impl PluginInstance for PolicyAndToolsPlugin {
@@ -254,18 +267,18 @@ struct QueuedRun {
     opened_tx: Option<oneshot::Sender<()>>,
 }
 
-struct MultiRunTransport {
+pub(super) struct MultiRunTransport {
     runs: Mutex<VecDeque<QueuedRun>>,
 }
 
 impl MultiRunTransport {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             runs: Mutex::new(VecDeque::new()),
         })
     }
 
-    fn enqueue(&self, frames: Vec<SandboxFrame>) -> mpsc::UnboundedReceiver<HostFrame> {
+    pub(super) fn enqueue(&self, frames: Vec<SandboxFrame>) -> mpsc::UnboundedReceiver<HostFrame> {
         let (tx, rx) = mpsc::unbounded_channel();
         for f in frames {
             tx.send(f).unwrap();
@@ -428,7 +441,7 @@ fn tool_call_frame(id: &str, name: &str) -> SandboxFrame {
     }
 }
 
-async fn call_svc(host: &DynachoHost, svc: &str, method: &str, body: Value) -> Value {
+pub(super) async fn call_svc(host: &DynachoHost, svc: &str, method: &str, body: Value) -> Value {
     let payload = host
         .kernel
         .call_service(svc, method, Payload::json(&body).unwrap())
@@ -441,7 +454,7 @@ async fn call_svc(host: &DynachoHost, svc: &str, method: &str, body: Value) -> V
     }
 }
 
-async fn create_acp_room(host: &DynachoHost, name: &str, profile: &str) -> (String, String) {
+pub(super) async fn create_acp_room(host: &DynachoHost, name: &str, profile: &str) -> (String, String) {
     let room = call_svc(
         host,
         ROOMS,
@@ -508,7 +521,7 @@ fn latest_mcp_creds(dir: &Path, sid: &str) -> (String, String) {
     )
 }
 
-fn probe_frames() -> Vec<SandboxFrame> {
+pub(super) fn probe_frames() -> Vec<SandboxFrame> {
     vec![
         SandboxFrame::ToolReq {
             id: "list".to_owned(),
@@ -542,7 +555,7 @@ fn probe_frames() -> Vec<SandboxFrame> {
     ]
 }
 
-async fn post_mcp(url: &str, auth: &str, body: Value) -> Value {
+pub(super) async fn post_mcp(url: &str, auth: &str, body: Value) -> Value {
     let client = wreq::Client::new();
     let resp = client
         .post(url)
@@ -556,7 +569,7 @@ async fn post_mcp(url: &str, auth: &str, body: Value) -> Value {
     serde_json::from_str(&resp.text().await.unwrap()).unwrap()
 }
 
-async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
+pub(super) async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
     post_mcp(
         url,
         auth,
@@ -573,7 +586,7 @@ async fn post_mcp_code_exec(url: &str, auth: &str) -> Value {
     .await
 }
 
-async fn collect_frames(rx: &mut mpsc::UnboundedReceiver<HostFrame>) -> Vec<HostFrame> {
+pub(super) async fn collect_frames(rx: &mut mpsc::UnboundedReceiver<HostFrame>) -> Vec<HostFrame> {
     let mut out = Vec::new();
     while let Ok(frame) = rx.try_recv() {
         out.push(frame);
@@ -588,7 +601,7 @@ async fn recv_frame(rx: &mut mpsc::UnboundedReceiver<HostFrame>) -> HostFrame {
         .expect("HostFrame channel closed")
 }
 
-fn assert_tool_res_ok(frames: &[HostFrame], id: &str, expected_output: &str) {
+pub(super) fn assert_tool_res_ok(frames: &[HostFrame], id: &str, expected_output: &str) {
     let found = frames.iter().find_map(|f| match f {
         HostFrame::ToolRes {
             id: fid,
@@ -602,7 +615,7 @@ fn assert_tool_res_ok(frames: &[HostFrame], id: &str, expected_output: &str) {
     assert_eq!(res["output"], expected_output, "ToolRes {id}: {res}");
 }
 
-fn assert_tool_res_err(frames: &[HostFrame], id: &str, expected_code: &str) {
+pub(super) fn assert_tool_res_err(frames: &[HostFrame], id: &str, expected_code: &str) {
     let found = frames.iter().find_map(|f| match f {
         HostFrame::ToolRes {
             id: fid,
