@@ -315,7 +315,7 @@ async fn room(kernel: &Kernel) -> (String, Pin) {
         dyna_profiles::SERVICE,
         "create",
         json!({
-            "profile": {"name": PROFILE, "provider": PROVIDER, "model": MODEL}
+            "profile": {"name": PROFILE, "provider": PROVIDER, "model": MODEL, "codemode_only": false}
         }),
     )
     .await;

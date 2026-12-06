@@ -65,6 +65,33 @@ async fn require_account_provider<H: Host + ?Sized>(
         })
 }
 
+pub(crate) fn supports_codemode_only(provider: &AccountProvider) -> bool {
+    let has_runtime = provider
+        .runtime_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty());
+    if has_runtime {
+        provider
+            .capabilities
+            .contains(&ProviderCapability::CliCodemodeOnly)
+    } else {
+        true
+    }
+}
+
+pub(crate) async fn default_codemode_only<H: Host + ?Sized>(
+    host: &H,
+    provider_id: &str,
+) -> Result<bool, HostError> {
+    let provider_id = provider_id.trim();
+    let providers = list_account_providers(host).await?;
+    Ok(providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .is_some_and(supports_codemode_only))
+}
+
 pub(crate) async fn runtime_id<H: Host + ?Sized>(
     host: &H,
     name: &str,

@@ -263,7 +263,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
         dyna_profiles::SERVICE,
         "create",
         json!({
-            "profile": { "name": "mock", "provider": "mock", "model": "mock" }
+            "profile": { "name": "mock", "provider": "mock", "model": "mock", "codemode_only": false }
         }),
     )
     .await;

@@ -54,7 +54,7 @@ async fn room_session(
         kernel,
         dyna_profiles::SERVICE,
         "create",
-        json!({"profile": {"name": "mock", "provider": "mock", "model": "mock", "context_budget": context_budget}}),
+        json!({"profile": {"name": "mock", "provider": "mock", "model": "mock", "context_budget": context_budget, "codemode_only": false}}),
     )
     .await;
     let room: Value = call(

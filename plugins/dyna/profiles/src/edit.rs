@@ -1,10 +1,22 @@
 use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{Edit, Profile, ProfileRes, RemovedRes, valid_name};
 use crate::route;
 use crate::store;
+
+pub(crate) async fn decode_create_profile<H: Host + ?Sized>(
+    host: &H,
+    raw: Value,
+) -> Result<Profile, HostError> {
+    let codemode_omitted = raw.get("codemode_only").is_none_or(Value::is_null);
+    let mut profile: Profile = decode(raw)?;
+    if codemode_omitted {
+        profile.codemode_only = route::default_codemode_only(host, &profile.provider).await?;
+    }
+    Ok(profile)
+}
 
 pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result<Value, HostError> {
     match edit {

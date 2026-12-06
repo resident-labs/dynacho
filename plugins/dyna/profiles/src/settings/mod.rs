@@ -61,6 +61,7 @@ pub(crate) struct Editor {
     pub model: String,
     pub thinking: Option<ReasoningEffort>,
     pub codemode_only: bool,
+    pub codemode_only_touched: bool,
     pub generation: u64,
     pub error: Option<(Field, String)>,
     pub status: EditorStatus,
@@ -81,14 +82,20 @@ impl UiState {
         self.next_generation
     }
 
-    fn open(&mut self, profile: Option<&Profile>, default_provider: Option<String>) {
+    fn open(
+        &mut self,
+        profile: Option<&Profile>,
+        default_provider: Option<String>,
+        default_codemode_only: bool,
+    ) {
         let generation = self.fresh();
         self.editor = Some(Editor {
             existing: profile.map(|p| p.name.clone()),
             provider: profile.map(|p| p.provider.clone()).or(default_provider),
             model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
-            codemode_only: profile.is_some_and(|p| p.codemode_only),
+            codemode_only: profile.map_or(default_codemode_only, |p| p.codemode_only),
+            codemode_only_touched: profile.is_some(),
             generation,
             error: None,
             status: EditorStatus::Editing,

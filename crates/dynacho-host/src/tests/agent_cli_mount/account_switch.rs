@@ -213,7 +213,7 @@ impl SwitchRoom {
             dyna_profiles::SERVICE,
             "create",
             json!({
-                "profile": {"name": PROFILE, "provider": vendor.id, "model": vendor.model}
+                "profile": {"name": PROFILE, "provider": vendor.id, "model": vendor.model, "codemode_only": false}
             }),
         )
         .await;

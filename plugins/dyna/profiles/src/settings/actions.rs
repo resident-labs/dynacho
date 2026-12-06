@@ -76,11 +76,13 @@ async fn apply<H: Host + ?Sized>(
             Ok(())
         }
         ACTION_NEW => {
-            let default_provider = crate::route::list_account_providers(host)
+            let providers = crate::route::list_account_providers(host)
                 .await
-                .ok()
-                .and_then(|providers| providers.into_iter().next().map(|p| p.id));
-            state.open(None, default_provider);
+                .unwrap_or_default();
+            let default_provider = providers.first().map(|p| p.id.clone());
+            let default_codemode =
+                super::codemode_support(default_provider.as_deref(), &providers).is_some();
+            state.open(None, default_provider, default_codemode);
             Ok(())
         }
         ACTION_OPEN => open(host, state, parse(payload)?).await,
@@ -88,15 +90,7 @@ async fn apply<H: Host + ?Sized>(
             state.editor = None;
             Ok(())
         }
-        ACTION_PROVIDER => {
-            let pick: PickProvider = parse(payload)?;
-            edit_current(state, pick.generation, |editor| {
-                if editor.provider.as_deref() != Some(pick.provider.as_str()) {
-                    editor.model.clear();
-                }
-                editor.provider = Some(pick.provider);
-            })
-        }
+        ACTION_PROVIDER => pick_provider(host, state, parse(payload)?).await,
         ACTION_MODEL => pick_model(state, payload),
         ACTION_THINKING => {
             let pick: PickThinking = parse(payload)?;
@@ -153,7 +147,7 @@ async fn open<H: Host + ?Sized>(host: &H, state: &mut UiState, req: Open) -> Res
     }
     match store::get_profile(host, &req.name).await {
         Ok(Some(profile)) => {
-            state.open(Some(&profile), None);
+            state.open(Some(&profile), None, false);
             Ok(())
         }
         Ok(None) => {
@@ -162,6 +156,28 @@ async fn open<H: Host + ?Sized>(host: &H, state: &mut UiState, req: Open) -> Res
         }
         Err(error) => Err(error.message),
     }
+}
+
+async fn pick_provider<H: Host + ?Sized>(
+    host: &H,
+    state: &mut UiState,
+    pick: PickProvider,
+) -> Result<(), String> {
+    let providers = crate::route::list_account_providers(host)
+        .await
+        .unwrap_or_default();
+    let supported = super::codemode_support(Some(&pick.provider), &providers).is_some();
+    edit_current(state, pick.generation, |editor| {
+        if editor.provider.as_deref() != Some(pick.provider.as_str()) {
+            editor.model.clear();
+        }
+        editor.provider = Some(pick.provider);
+        if !supported {
+            editor.codemode_only = false;
+        } else if editor.existing.is_none() && !editor.codemode_only_touched {
+            editor.codemode_only = true;
+        }
+    })
 }
 
 fn pick_model(state: &mut UiState, payload: Value) -> Result<(), String> {
@@ -183,6 +199,7 @@ fn set_codemode_only(state: &mut UiState, payload: Value) -> Result<(), String> 
     let toggle: SetCodemodeOnly = parse(payload)?;
     edit_current(state, toggle.generation, |editor| {
         editor.codemode_only = toggle.checked;
+        editor.codemode_only_touched = true;
         if editor.status == EditorStatus::Saved {
             editor.status = EditorStatus::Editing;
         }
@@ -252,7 +269,7 @@ async fn save<H: Host + ?Sized>(
     };
     if creating {
         if let Ok(Some(profile)) = store::get_profile(host, &name).await {
-            state.open(Some(&profile), None);
+            state.open(Some(&profile), None, false);
         }
         state.notice = Some(format!("Created {name}."));
     } else {

@@ -116,7 +116,7 @@ pub(crate) struct NameReq {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProfileReq {
-    pub profile: Profile,
+    pub profile: Value,
 }
 
 #[derive(Debug, Serialize)]

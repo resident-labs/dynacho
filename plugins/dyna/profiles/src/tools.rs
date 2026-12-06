@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::approval::{Caller, submit_edit};
-use crate::edit::require;
+use crate::edit::{decode_create_profile, require};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Edit, LinkEnvelope, Profile};
@@ -23,7 +23,7 @@ struct ToolArgs {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
-    profile: Option<Profile>,
+    profile: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +62,7 @@ pub(crate) fn tool_def() -> ToolDef {
                         },
                         "max_concurrent": { "type": "integer", "minimum": 0, "description": "Caps concurrent sessions; 0 means unset" },
                         "context_budget": { "type": "integer", "minimum": 0, "description": "Caps the resolved context window in tokens; 0 means unset" },
-                        "codemode_only": { "type": "boolean", "description": "Default false. Expose only code_exec through Dyna on native turns and supported CLI profiles; turns fail closed when no supported Linux session box is available. Keep the current value from get when editing another field." }
+                        "codemode_only": { "type": "boolean", "description": "Default true on supported providers (native API and CliCodemodeOnly runtimes), false on unsupported runtimes. Expose only code_exec through Dyna on native turns and supported CLI profiles; turns fail closed when no supported Linux session box is available. Keep the current value from get when editing another field." }
                     },
                     "required": ["name", "provider", "model"]
                 }
@@ -170,24 +170,18 @@ async fn run_action<H: Host + ?Sized>(
         "list" => json!({ "profiles": store::list_profiles(host).await? }),
         "get" => encode(&require(host, &needed_name(args.name.as_deref())?).await?)?,
         "create" => {
-            submit_edit(
-                host,
-                caller,
-                &Edit::Create {
-                    profile: needed_profile(args.profile)?,
-                },
-            )
-            .await?
+            let raw = args
+                .profile
+                .ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))?;
+            let profile = normalize_limits(decode_create_profile(host, raw).await?);
+            submit_edit(host, caller, &Edit::Create { profile }).await?
         }
         "update" => {
-            submit_edit(
-                host,
-                caller,
-                &Edit::Update {
-                    profile: needed_profile(args.profile)?,
-                },
-            )
-            .await?
+            let raw = args
+                .profile
+                .ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))?;
+            let profile = normalize_limits(decode(raw)?);
+            submit_edit(host, caller, &Edit::Update { profile }).await?
         }
         "remove" => {
             let name = needed_name(args.name.as_deref())?;
@@ -213,12 +207,10 @@ fn needed_name(name: Option<&str>) -> Result<String, HostError> {
         .ok_or_else(|| HostError::new("invalid_input", "this action needs name"))
 }
 
-fn needed_profile(profile: Option<Profile>) -> Result<Profile, HostError> {
-    let mut profile =
-        profile.ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))?;
+fn normalize_limits(mut profile: Profile) -> Profile {
     profile.max_concurrent = profile.max_concurrent.filter(|&cap| cap != 0);
     profile.context_budget = profile.context_budget.filter(|&budget| budget != 0);
-    Ok(profile)
+    profile
 }
 
 fn tool_result(ok: bool, summary: String, output: String) -> InvokeToolRes {

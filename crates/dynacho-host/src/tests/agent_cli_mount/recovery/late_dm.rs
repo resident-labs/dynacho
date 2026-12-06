@@ -173,7 +173,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Value {
             dyna_profiles::SERVICE,
             "create",
             json!({
-                "profile": {"name": name, "provider": provider, "model": model}
+                "profile": {"name": name, "provider": provider, "model": model, "codemode_only": false}
             }),
         )
         .await;
