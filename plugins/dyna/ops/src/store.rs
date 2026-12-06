@@ -261,37 +261,96 @@ pub(crate) async fn list_authority<H: Host + ?Sized>(
     Ok(records)
 }
 
-pub(crate) fn github_op_payload_key(op_id: &str) -> String {
-    format!("gh_op:{op_id}")
+pub(crate) const GITHUB_OP_PAYLOAD_PREFIX: &str = "gh_op:";
+
+pub(crate) fn github_op_payload_key(payload_id: &str) -> String {
+    format!("{GITHUB_OP_PAYLOAD_PREFIX}{payload_id}")
 }
 
 pub(crate) async fn get_github_op_payload<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
-    op_id: &str,
+    payload_id: &str,
 ) -> Result<Option<T>, HostError> {
-    get_kv(host, NS_GITHUB_OP_PAYLOADS, &github_op_payload_key(op_id)).await
+    get_kv(
+        host,
+        NS_GITHUB_OP_PAYLOADS,
+        &github_op_payload_key(payload_id),
+    )
+    .await
 }
 
 pub(crate) async fn put_github_op_payload<H: Host + ?Sized, T: Serialize>(
     host: &H,
-    op_id: &str,
+    payload_id: &str,
     payload: &T,
 ) -> Result<(), HostError> {
     put_kv(
         host,
         NS_GITHUB_OP_PAYLOADS,
-        github_op_payload_key(op_id),
+        github_op_payload_key(payload_id),
         payload,
     )
     .await
 }
 
-pub(crate) async fn delete_github_op_payload<H: Host + ?Sized>(host: &H, op_id: &str) {
+pub(crate) async fn delete_github_op_payload<H: Host + ?Sized>(
+    host: &H,
+    payload_id: &str,
+) -> Result<(), HostError> {
     let req = KvDeleteReq {
         namespace: NS_GITHUB_OP_PAYLOADS.to_owned(),
-        key: github_op_payload_key(op_id),
+        key: github_op_payload_key(payload_id),
     };
-    let _ = call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await;
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn cleanup_github_op_payload<H: Host + ?Sized>(host: &H, op: &Operation) {
+    let Some(payload_id) = op.args.get("payload_id").and_then(Value::as_str) else {
+        return;
+    };
+    if let Err(err) = delete_github_op_payload(host, payload_id).await {
+        host.log(
+            "warn",
+            &format!(
+                "failed to delete github payload '{payload_id}' for op '{}': {}",
+                op.id, err.message
+            ),
+        );
+    }
+}
+
+pub(crate) async fn reclaim_expired_github_payloads<H: Host + ?Sized>(
+    host: &H,
+    now_ms: i64,
+) -> Result<usize, HostError> {
+    let req = KvListReq {
+        namespace: NS_GITHUB_OP_PAYLOADS.to_owned(),
+        prefix: GITHUB_OP_PAYLOAD_PREFIX.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut reclaimed = 0;
+    for entry in res.entries {
+        let Some(payload_id) = entry.key.strip_prefix(GITHUB_OP_PAYLOAD_PREFIX) else {
+            continue;
+        };
+        let expired = entry
+            .value
+            .get("expires_at_ms")
+            .and_then(Value::as_i64)
+            .is_none_or(|exp| exp > 0 && exp <= now_ms);
+        if !expired {
+            continue;
+        }
+        match delete_github_op_payload(host, payload_id).await {
+            Ok(()) => reclaimed += 1,
+            Err(err) => host.log(
+                "warn",
+                &format!("failed to reclaim expired github payload '{payload_id}': {}", err.message),
+            ),
+        }
+    }
+    Ok(reclaimed)
 }
 
 pub(crate) async fn get_active_room<H: Host + ?Sized>(

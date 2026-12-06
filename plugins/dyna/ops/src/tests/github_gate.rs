@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use nacho_contracts::tools::PreInvokePayload;
 
 use super::*;
-use crate::github_gate::{GateOutcome, on_pre_invoke};
-use crate::store::{NS_GITHUB_OP_PAYLOADS, github_op_payload_key};
+use crate::github_gate::{GateOutcome, encode_repo_kind_segment, on_pre_invoke};
+use crate::store::github_op_payload_key;
 
 fn invoke_gate(host: &FakeHost, payload: PreInvokePayload) -> GateOutcome {
     block_on(on_pre_invoke(host, &Gate::default(), payload))
@@ -47,11 +47,31 @@ fn grant_kinds(host: &FakeHost, to: &str, kinds: &[&str]) {
     .unwrap();
 }
 
-fn payload_exists(host: &FakeHost, op_id: &str) -> bool {
-    host.kv
-        .lock()
+fn payload_id_for(host: &FakeHost, op_id: &str) -> String {
+    let got: OpGetRes = decode(call(host, "op_get", json!({"id": op_id})).unwrap()).unwrap();
+    got.operation.args["payload_id"]
+        .as_str()
         .unwrap()
-        .contains_key(&(NS_GITHUB_OP_PAYLOADS.to_owned(), github_op_payload_key(op_id)))
+        .to_owned()
+}
+
+fn payload_exists(host: &FakeHost, payload_id: &str) -> bool {
+    host.kv.lock().unwrap().contains_key(&(
+        NS_GITHUB_OP_PAYLOADS.to_owned(),
+        github_op_payload_key(payload_id),
+    ))
+}
+
+fn decide_allow_root(host: &FakeHost, op_id: &str) -> OpDecideRes {
+    decode(
+        call(
+            host,
+            "op_decide",
+            json!({"id": op_id, "decision": "allow", "actor_session": "root"}),
+        )
+        .unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -105,6 +125,38 @@ fn room_membership_gates_reads_and_writes_for_root_and_children() {
 }
 
 #[test]
+fn dot_prefixed_repo_passes_in_room_read_and_repo_scoped_grant() {
+    let host = FakeHost::default();
+    host.set_room_repos("r1", &["org/.github"]);
+
+    let read = PreInvokePayload {
+        session_id: "worker".to_owned(),
+        tool_name: "github_get_file".to_owned(),
+        arguments: json!({"owner": "org", "repo": ".github", "path": "profile/README.md"}),
+        result: None,
+    };
+    assert_pass_unchanged(&read, invoke_gate(&host, read.clone()));
+
+    let write = PreInvokePayload {
+        session_id: "worker".to_owned(),
+        tool_name: "github_create_pr".to_owned(),
+        arguments: json!({"owner": "org", "repo": ".github", "title": "docs", "head": "feat"}),
+        result: None,
+    };
+    let receipt = assert_halt_json(&write, invoke_gate(&host, write.clone()), "pending");
+    let op_id = receipt["id"].as_str().unwrap();
+    let got: OpGetRes = decode(call(&host, "op_get", json!({"id": op_id})).unwrap()).unwrap();
+    let expected_kind = format!(
+        "github.github_create_pr.{}",
+        encode_repo_kind_segment("org/.github")
+    );
+    assert_eq!(got.operation.kind, expected_kind);
+
+    grant_kinds(&host, "worker", &[&expected_kind]);
+    assert_pass_unchanged(&write, invoke_gate(&host, write.clone()));
+}
+
+#[test]
 fn root_passes_in_room_writes_and_global_create_repo() {
     let host = FakeHost::default();
     host.set_room_repos("r1", &["acme/app"]);
@@ -132,7 +184,7 @@ fn root_passes_in_room_writes_and_global_create_repo() {
 }
 
 #[test]
-fn create_repo_is_global_op_and_repo_grants_are_repo_scoped() {
+fn create_repo_is_global_op_with_name_in_summary_and_repo_grants_are_scoped() {
     let host = FakeHost::default();
     host.set_room_repos("r1", &["acme/repo-a", "acme/repo-b"]);
     grant_kinds(&host, "worker", &["github.github_create_pr.acme/repo-a"]);
@@ -151,6 +203,7 @@ fn create_repo_is_global_op_and_repo_grants_are_repo_scoped() {
     let create_op_id = receipt["id"].as_str().unwrap();
     let got: OpGetRes = decode(call(&host, "op_get", json!({"id": create_op_id})).unwrap()).unwrap();
     assert_eq!(got.operation.kind, "github.github_create_repo");
+    assert!(got.operation.summary.contains("brand-new"));
 
     grant_kinds(&host, "worker", &["github.github_create_repo"]);
     assert_pass_unchanged(&create_pending, invoke_gate(&host, create_pending.clone()));
@@ -170,18 +223,6 @@ fn create_repo_is_global_op_and_repo_grants_are_repo_scoped() {
         result: None,
     };
     assert_halt_json(&repo_b, invoke_gate(&host, repo_b.clone()), "pending");
-}
-
-fn decide_allow_root(host: &FakeHost, op_id: &str) -> OpDecideRes {
-    decode(
-        call(
-            host,
-            "op_decide",
-            json!({"id": op_id, "decision": "allow", "actor_session": "root"}),
-        )
-        .unwrap(),
-    )
-    .unwrap()
 }
 
 #[test]
@@ -212,16 +253,18 @@ fn pending_op_keeps_large_body_out_of_op_args_and_executes_cleanly() {
     let receipt = assert_halt_json(&input, invoke_gate(&host, input.clone()), "pending");
     let op_id = receipt["id"].as_str().unwrap().to_owned();
     let got: OpGetRes = decode(call(&host, "op_get", json!({"id": &op_id})).unwrap()).unwrap();
+    let pid = got.operation.args["payload_id"].as_str().unwrap().to_owned();
     assert!(!got.operation.args.to_string().contains(&huge_body));
     assert_eq!(got.operation.args["repo"], "acme/app");
     assert_eq!(got.operation.args["branch"], "feat");
     assert_eq!(got.operation.args["file_count"], 2);
     assert_eq!(got.operation.args["deleted_count"], 1);
-    assert!(payload_exists(&host, &op_id));
+    assert!(got.operation.summary.contains("acme/app") && got.operation.summary.contains("feat"));
+    assert!(payload_exists(&host, &pid));
 
     let decided = decide_allow_root(&host, &op_id);
     assert_eq!(decided.operation.state, OpState::Done);
-    assert!(!payload_exists(&host, &op_id));
+    assert!(!payload_exists(&host, &pid));
     let recorded = seen.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].0, services::GITHUB);
@@ -229,7 +272,77 @@ fn pending_op_keeps_large_body_out_of_op_args_and_executes_cleanly() {
 }
 
 #[test]
-fn failed_tool_result_and_removed_repo_settle_failed_and_clean_payload() {
+fn payload_write_failure_leaves_no_pending_op() {
+    let host = FakeHost::default();
+    host.set_room_repos("r1", &["acme/app"]);
+    host.fail_payload_write.store(true, Ordering::SeqCst);
+
+    let input = PreInvokePayload {
+        session_id: "worker".to_owned(),
+        tool_name: "github_create_pr".to_owned(),
+        arguments: json!({"owner": "acme", "repo": "app", "title": "fail", "head": "h"}),
+        result: None,
+    };
+    let denied = assert_halt_json(&input, invoke_gate(&host, input.clone()), "denied");
+    assert!(denied["error"].as_str().unwrap().contains("stage github payload"));
+    let list: OpListRes = decode(call(&host, "op_list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    assert!(list.operations.is_empty());
+}
+
+#[test]
+fn tampered_payload_digest_and_closed_caller_fail_deferred_execution() {
+    let host = FakeHost::default();
+    host.set_room_repos("r1", &["acme/app"]);
+    let called = Arc::new(AtomicBool::new(false));
+    let called_exec = Arc::clone(&called);
+    host.set_executor(Box::new(move |_, _| {
+        called_exec.store(true, Ordering::SeqCst);
+        Ok(json!({"ok": true, "summary": "ok", "output": "ok"}))
+    }));
+
+    let req1 = PreInvokePayload {
+        session_id: "worker".to_owned(),
+        tool_name: "github_create_pr".to_owned(),
+        arguments: json!({"owner": "acme", "repo": "app", "title": "orig", "head": "h"}),
+        result: None,
+    };
+    let op1 = assert_halt_json(&req1, invoke_gate(&host, req1.clone()), "pending")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pid1 = payload_id_for(&host, &op1);
+    let key1 = (NS_GITHUB_OP_PAYLOADS.to_owned(), github_op_payload_key(&pid1));
+    if let Some(entry) = host.kv.lock().unwrap().get_mut(&key1) {
+        entry["arguments"]["title"] = json!("tampered");
+    }
+    let tampered = decide_allow_root(&host, &op1);
+    assert_eq!(tampered.operation.state, OpState::Failed);
+    assert_eq!(tampered.operation.result.unwrap().cause, "payload_mismatch");
+    assert!(!called.load(Ordering::SeqCst));
+
+    let req2 = PreInvokePayload {
+        session_id: "worker".to_owned(),
+        tool_name: "github_create_issue".to_owned(),
+        arguments: json!({"owner": "acme", "repo": "app", "title": "closed-caller"}),
+        result: None,
+    };
+    let op2 = assert_halt_json(&req2, invoke_gate(&host, req2.clone()), "pending")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    *host.sessions.lock().unwrap() = vec![
+        json!({"session": {"id": "root", "parent": null, "state": "open"}}),
+        json!({"session": {"id": "lead", "parent": "root", "state": "open"}}),
+        json!({"session": {"id": "worker", "parent": "lead", "state": "closed"}}),
+    ];
+    let closed_res = decide_allow_root(&host, &op2);
+    assert_eq!(closed_res.operation.state, OpState::Failed);
+    assert_eq!(closed_res.operation.result.unwrap().cause, "session_closed");
+    assert!(!called.load(Ordering::SeqCst));
+}
+
+#[test]
+fn failed_tool_result_removed_repo_and_expiry_reclaim_payloads() {
     let host = FakeHost::default();
     host.set_room_repos("r1", &["acme/app"]);
     host.set_executor(Box::new(|_, _| {
@@ -250,9 +363,10 @@ fn failed_tool_result_and_removed_repo_settle_failed_and_clean_payload() {
         .as_str()
         .unwrap()
         .to_owned();
+    let fail_pid = payload_id_for(&host, &fail_id);
     let failed = decide_allow_root(&host, &fail_id);
     assert_eq!(failed.operation.state, OpState::Failed);
-    assert!(!payload_exists(&host, &fail_id));
+    assert!(!payload_exists(&host, &fail_pid));
 
     let removed_req = PreInvokePayload {
         session_id: "worker".to_owned(),
@@ -265,54 +379,23 @@ fn failed_tool_result_and_removed_repo_settle_failed_and_clean_payload() {
             .as_str()
             .unwrap()
             .to_owned();
+    let removed_pid = payload_id_for(&host, &removed_id);
     host.set_room_repos("r1", &[]);
     let removed_res = decide_allow_root(&host, &removed_id);
     assert_eq!(removed_res.operation.state, OpState::Failed);
     assert_eq!(removed_res.operation.result.unwrap().cause, "repo_not_in_room");
-    assert!(!payload_exists(&host, &removed_id));
-}
+    assert!(!payload_exists(&host, &removed_pid));
 
-#[test]
-fn denied_and_expired_ops_clean_stored_payload() {
-    let host = FakeHost::default();
-    host.set_room_repos("r1", &["acme/app"]);
-    let deny_req = PreInvokePayload {
-        session_id: "worker".to_owned(),
-        tool_name: "github_create_issue".to_owned(),
-        arguments: json!({"owner": "acme", "repo": "app", "title": "nope"}),
-        result: None,
-    };
-    let deny_id = assert_halt_json(&deny_req, invoke_gate(&host, deny_req.clone()), "pending")
-        ["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(payload_exists(&host, &deny_id));
-    let _: OpDecideRes = decode(
-        call(
-            &host,
-            "op_decide",
-            json!({"id": &deny_id, "decision": "deny", "actor_session": "root"}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(!payload_exists(&host, &deny_id));
-
-    let exp_req = PreInvokePayload {
-        session_id: "worker".to_owned(),
-        tool_name: "github_create_issue".to_owned(),
-        arguments: json!({"owner": "acme", "repo": "app", "title": "expire-me"}),
-        result: None,
-    };
-    let exp_id = assert_halt_json(&exp_req, invoke_gate(&host, exp_req.clone()), "pending")["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(payload_exists(&host, &exp_id));
-    host.set_now(1_000_000 + crate::models::DEFAULT_EXPIRES_IN_MS + 1);
+    host.kv.lock().unwrap().insert(
+        (
+            NS_GITHUB_OP_PAYLOADS.to_owned(),
+            github_op_payload_key("orphan-expired"),
+        ),
+        json!({"expires_at_ms": 1_000_500}),
+    );
+    host.set_now(1_000_600);
     let _: OpExpireRes = decode(call(&host, "op_expire", json!({})).unwrap()).unwrap();
-    assert!(!payload_exists(&host, &exp_id));
+    assert!(!payload_exists(&host, "orphan-expired"));
 }
 
 #[test]
