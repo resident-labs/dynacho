@@ -222,15 +222,20 @@ async fn read_bounded<R: AsyncRead + Unpin>(pipe: Option<R>) -> String {
 }
 
 fn format_ssh_error(code: i32, stderr: &str) -> String {
-    let first = stderr
+    if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        || stderr.contains("Host key verification failed")
+    {
+        return "Host key does not match the enrolled key".to_owned();
+    }
+    let last = stderr
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .rfind(|line| !line.is_empty())
         .unwrap_or("");
-    if first.is_empty() {
+    if last.is_empty() {
         format!("ssh exited with status {code}")
     } else {
-        truncate_detail(&format!("ssh exited ({code}): {first}"))
+        truncate_detail(&format!("ssh exited ({code}): {last}"))
     }
 }
 

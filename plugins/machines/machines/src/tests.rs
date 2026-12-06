@@ -349,14 +349,60 @@ async fn probe_writes_only_enrolled_host_key_and_fake_peer_rejects_other_key() {
     let bad_probe: ProbeMachineRes =
         call_machines(&kernel, METHOD_PROBE, &ProbeMachineReq { enrollment_id: id }).await;
     assert!(!bad_probe.probe.reachable);
-    assert!(
-        bad_probe
-            .probe
-            .detail
-            .as_deref()
-            .unwrap_or("")
-            .contains("Host key verification failed")
+    assert_eq!(
+        bad_probe.probe.detail.as_deref(),
+        Some("Host key does not match the enrolled key")
     );
+}
+
+#[tokio::test]
+async fn probe_formats_openssh_host_key_mismatch_and_multiline_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-mismatch",
+        "#!/bin/sh\nprintf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\\nHost key verification failed.\\n' >&2\nexit 255\n",
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let probed: ProbeMachineRes = call_machines(
+        &kernel,
+        METHOD_PROBE,
+        &ProbeMachineReq {
+            enrollment_id: enrolled.record.enrollment_id,
+        },
+    )
+    .await;
+    assert!(!probed.probe.reachable);
+    assert_eq!(
+        probed.probe.detail.as_deref(),
+        Some("Host key does not match the enrolled key")
+    );
+
+    let long_reason = "Permission denied (publickey) ".repeat(12);
+    let fake_ssh2 = write_script(
+        dir.path(),
+        "fake-ssh-multiline",
+        &format!(
+            "#!/bin/sh\nprintf 'Warning: banner line\\nsecond line\\n{}\\n\\n' >&2\nexit 255\n",
+            long_reason.trim()
+        ),
+    );
+    let kernel2 = mount_test_kernel(SshBinaries { ssh: fake_ssh2 }).await;
+    let enrolled2: EnrollMachineRes = call_machines(&kernel2, METHOD_ENROLL, &sample_enroll_req()).await;
+    let probed2: ProbeMachineRes = call_machines(
+        &kernel2,
+        METHOD_PROBE,
+        &ProbeMachineReq {
+            enrollment_id: enrolled2.record.enrollment_id,
+        },
+    )
+    .await;
+    assert!(!probed2.probe.reachable);
+    let detail = probed2.probe.detail.as_deref().unwrap();
+    assert!(detail.contains("Permission denied (publickey)"), "unexpected detail: {detail}");
+    assert!(!detail.contains("Warning: banner line"), "must use last non-empty line: {detail}");
+    assert!(detail.chars().count() <= 200, "detail must be capped: {}", detail.chars().count());
 }
 
 #[tokio::test]
