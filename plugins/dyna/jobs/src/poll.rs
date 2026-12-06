@@ -178,7 +178,9 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         return Ok(true);
     };
     if fresh.kind == JobKind::BoxedScript {
-        if has_wake_key(host, &fresh.id).await? || !has_background_key(host, &fresh.id).await? {
+        if has_wake_key(host, &fresh.id).await?
+            || !has_background_key(host, &fresh.session_id, &fresh.id).await?
+        {
             return Ok(true);
         }
     } else if fresh.woken || !fresh.wake_on_completion {
@@ -272,7 +274,7 @@ pub(crate) async fn maybe_wake_stream(host: &dyn Host, id: &str) -> Result<(), H
         return delete_job(host, &row).await;
     }
     if has_terminal(host, id).await?
-        && has_background_key(host, id).await?
+        && has_background_key(host, &row.session_id, id).await?
         && !has_wake_key(host, id).await?
     {
         wake_or_retry(host, &row).await?;
@@ -468,7 +470,7 @@ async fn poll_boxed(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         }
         return Ok(());
     }
-    if job.state.in_flight() && !has_background_key(host, &job.id).await? {
+    if job.state.in_flight() && !has_background_key(host, &job.session_id, &job.id).await? {
         let _ = begin_boxed_background(host, &job.id).await?;
     }
     let terminal = if job.dir.is_some() {

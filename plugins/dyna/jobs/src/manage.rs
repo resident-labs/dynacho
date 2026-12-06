@@ -227,7 +227,7 @@ async fn request_stop_gated(
             return Ok(false);
         };
         let is_bg = if row.kind == JobKind::BoxedScript {
-            has_background_key(host, id).await?
+            has_background_key(host, &row.session_id, id).await?
         } else {
             row.wake_on_completion
         };

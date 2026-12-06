@@ -5,8 +5,7 @@ use serde_json::{Value, json};
 use crate::boxed_tools::StreamTerminal;
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{
-    JOB_PREFIX, NAMESPACE, background_key, job_key, pending_key, pending_prefix, terminal_key,
-    wake_key,
+    JOB_PREFIX, NAMESPACE, background_key, background_prefix, job_key, terminal_key, wake_key,
 };
 use crate::shell::{self, Place};
 
@@ -321,6 +320,16 @@ async fn kv_put_key(host: &dyn Host, key: &str, value: Value) -> Result<(), Host
     .await
 }
 
+#[derive(Deserialize)]
+struct KvListEntry {
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct KvListRes {
+    entries: Vec<KvListEntry>,
+}
+
 pub(crate) async fn begin_boxed_background(
     host: &dyn Host,
     id: &str,
@@ -333,14 +342,12 @@ pub(crate) async fn begin_boxed_background(
         if !job.state.in_flight() || has_terminal(host, id).await? {
             return Ok(None);
         }
-        let wrote = if has_background_key(host, id).await? {
-            false
+        if has_background_key(host, &job.session_id, id).await? {
+            (job, false)
         } else {
-            write_background_key(host, id).await?;
-            true
-        };
-        kv_put_key(host, &pending_key(&job.session_id, id), json!(true)).await?;
-        (job, wrote)
+            write_background_key(host, &job.session_id, id).await?;
+            (job, true)
+        }
     };
     if wrote {
         crate::activity::append(
@@ -357,24 +364,27 @@ pub(crate) async fn pending_background_count(
     host: &dyn Host,
     session_id: &str,
 ) -> Result<usize, HostError> {
-    let res: Value = call_json(
+    let prefix = background_prefix(session_id);
+    let res: KvListRes = call_json(
         host,
         services::STORAGE,
         "kv_list",
-        &json!({ "namespace": NAMESPACE, "prefix": pending_prefix(session_id) }),
+        &json!({ "namespace": NAMESPACE, "prefix": prefix }),
     )
     .await?;
-    Ok(res["entries"].as_array().map_or(0, Vec::len))
-}
-
-async fn delete_pending_key(host: &dyn Host, session_id: &str, id: &str) {
-    let _ = call_void(
-        host,
-        services::STORAGE,
-        "kv_delete",
-        &json!({ "namespace": NAMESPACE, "key": pending_key(session_id, id) }),
-    )
-    .await;
+    let mut count = 0usize;
+    for entry in res.entries {
+        let Some(run_id) = entry.key.strip_prefix(&prefix).filter(|id| !id.is_empty()) else {
+            return Err(HostError::new(
+                "storage",
+                format!("malformed background key '{}'", entry.key),
+            ));
+        };
+        if !has_terminal(host, run_id).await? {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 pub(crate) async fn write_terminal_once(
@@ -383,16 +393,11 @@ pub(crate) async fn write_terminal_once(
     record: &PersistedTerminal,
 ) -> Result<PersistedTerminal, HostError> {
     let _hold = host.gate().hold().await;
-    let winning = if let Some(existing) = read_terminal(host, id).await? {
-        existing
-    } else {
-        kv_put_key(host, &terminal_key(id), encode(record)?).await?;
-        record.clone()
-    };
-    if let Ok(Some(job)) = get_job(host, id).await {
-        delete_pending_key(host, &job.session_id, id).await;
+    if let Some(existing) = read_terminal(host, id).await? {
+        return Ok(existing);
     }
-    Ok(winning)
+    kv_put_key(host, &terminal_key(id), encode(record)?).await?;
+    Ok(record.clone())
 }
 
 pub(crate) async fn read_terminal(
@@ -416,12 +421,20 @@ pub(crate) async fn has_terminal(host: &dyn Host, id: &str) -> Result<bool, Host
     Ok(read_terminal(host, id).await?.is_some())
 }
 
-pub(crate) async fn write_background_key(host: &dyn Host, id: &str) -> Result<(), HostError> {
-    kv_put_key(host, &background_key(id), json!(true)).await
+pub(crate) async fn write_background_key(
+    host: &dyn Host,
+    session_id: &str,
+    id: &str,
+) -> Result<(), HostError> {
+    kv_put_key(host, &background_key(session_id, id), json!(true)).await
 }
 
-pub(crate) async fn has_background_key(host: &dyn Host, id: &str) -> Result<bool, HostError> {
-    kv_exists(host, &background_key(id)).await
+pub(crate) async fn has_background_key(
+    host: &dyn Host,
+    session_id: &str,
+    id: &str,
+) -> Result<bool, HostError> {
+    kv_exists(host, &background_key(session_id, id)).await
 }
 
 pub(crate) async fn write_wake_key(host: &dyn Host, id: &str) -> Result<(), HostError> {
@@ -509,9 +522,8 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         host.boxed_runs().purge(&job.session_id, &job.id);
         for key in [
             terminal_key(&job.id),
-            background_key(&job.id),
+            background_key(&job.session_id, &job.id),
             wake_key(&job.id),
-            pending_key(&job.session_id, &job.id),
         ] {
             let _ = call_void(
                 host,
@@ -541,7 +553,8 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
             break;
         }
         let awaiting_wake = if job.kind == JobKind::BoxedScript {
-            has_background_key(host, &job.id).await? && !has_wake_key(host, &job.id).await?
+            has_background_key(host, &job.session_id, &job.id).await?
+                && !has_wake_key(host, &job.id).await?
         } else {
             job.wake_on_completion && !job.woken
         };

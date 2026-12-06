@@ -113,7 +113,7 @@ async fn foreground_detach_keeps_pump_alive_until_completion_with_paged_output_a
     .await;
     assert!(res.ok && res.output.contains("moved to the background"), "{}", res.output);
     let id = crate::store::session_jobs(host.as_ref(), "s1").await.unwrap()[0].id.clone();
-    assert!(crate::store::has_background_key(host.as_ref(), &id).await.unwrap());
+    assert!(crate::store::has_background_key(host.as_ref(), "s1", &id).await.unwrap());
     assert!(host.notices().is_empty());
 
     let page1 = "a".repeat(8192);
@@ -509,7 +509,7 @@ async fn quick_foreground_exit_with_failed_terminal_kv_write_settles_on_poll_ret
         .id
         .clone();
     assert_eq!(host.row(&id)["state"], "running");
-    assert!(!crate::store::has_background_key(host.as_ref(), &id).await.unwrap());
+    assert!(!crate::store::has_background_key(host.as_ref(), "s1", &id).await.unwrap());
     assert!(!host.timers().is_empty());
 
     host.fail_kv_put(None);
@@ -677,7 +677,7 @@ async fn restart_between_terminal_key_and_row_settlement_preserves_inline_and_de
         .await
         .unwrap();
         if detached {
-            crate::store::write_background_key(host.as_ref(), id)
+            crate::store::write_background_key(host.as_ref(), "s1", id)
                 .await
                 .unwrap();
         }
@@ -694,7 +694,7 @@ async fn restart_between_terminal_key_and_row_settlement_preserves_inline_and_de
             let notice = notices[0]["text"].as_str().unwrap();
             assert!(notice.contains("ended, exit 0") && notice.contains("survived-restart"));
         } else {
-            assert!(!crate::store::has_background_key(host.as_ref(), id).await.unwrap());
+            assert!(!crate::store::has_background_key(host.as_ref(), "s1", id).await.unwrap());
             assert!(host.notices().is_empty());
         }
     }
@@ -717,11 +717,11 @@ async fn reconcile_retries_adoption_before_settling_lost_on_transient_failure() 
     .await;
     assert_eq!(host.row("rec1")["state"], "running");
     assert!(!crate::store::has_terminal(host.as_ref(), "rec1").await.unwrap());
-    assert!(!crate::store::has_background_key(host.as_ref(), "rec1").await.unwrap());
+    assert!(!crate::store::has_background_key(host.as_ref(), "s1", "rec1").await.unwrap());
 
     host.fail_kv_put(None);
     crate::poll::poll(host.as_ref(), "rec1").await.unwrap();
-    assert!(crate::store::has_background_key(host.as_ref(), "rec1").await.unwrap());
+    assert!(crate::store::has_background_key(host.as_ref(), "s1", "rec1").await.unwrap());
     assert_eq!(host.row("rec1")["state"], "lost");
     assert_eq!(host.notices().len(), 1);
     assert!(
@@ -801,22 +801,11 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
     host.put_row(
         "ws0",
         json!({
-            "id": "ws0",
-            "session_id": "s1",
-            "command": "sleep 10",
-            "description": "workspace bg",
-            "started_ms": 980_500,
-            "state": "running",
-            "exit_code": null,
-            "dir": "/tmp/dyna-jobs/ws0",
-            "background": true,
-            "woken": false,
-            "timeout_ms": null,
-            "cause": null,
-            "ended_ms": null,
-            "read_offset": 0,
-            "polls": 0,
-            "sandbox_service": "service.fake.box-a"
+            "id": "ws0", "session_id": "s1", "command": "sleep 10", "description": "ws",
+            "started_ms": 980_500, "state": "running", "exit_code": null,
+            "dir": "/tmp/dyna-jobs/ws0", "background": true, "woken": false,
+            "timeout_ms": null, "cause": null, "ended_ms": null, "read_offset": 0,
+            "polls": 0, "sandbox_service": "service.fake.box-a"
         }),
     );
     let query = (crate::manifest::SERVICE, "has_pending_background");
@@ -842,6 +831,7 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
         .await
         .unwrap();
     assert_eq!(after, json!({ "pending": false, "count": 0 }));
+    assert!(crate::store::has_background_key(host.as_ref(), "s1", "bg0").await.unwrap());
 
     seed_done_boxed_row(&host, "bg0", 980_000);
     for i in 0..=crate::manifest::KEEP_FINISHED {
@@ -850,4 +840,67 @@ async fn pending_background_query_and_pruning_follow_boxed_keys_without_rooms_wa
     crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
     assert!(crate::store::get_job(host.as_ref(), "bg0").await.unwrap().is_some());
     assert!(crate::store::get_job(host.as_ref(), "fin0").await.unwrap().is_none());
+
+    crate::store::write_wake_key(host.as_ref(), "bg0").await.unwrap();
+    seed_done_boxed_row(&host, "fin_extra", 999_000);
+    crate::store::prune_finished(host.as_ref(), "s1").await.unwrap();
+    assert!(crate::store::get_job(host.as_ref(), "bg0").await.unwrap().is_none());
+    assert!(!crate::store::has_background_key(host.as_ref(), "s1", "bg0").await.unwrap());
+}
+
+struct MalformedKvListHost(Arc<crate::tests::mock_host::MockHost>);
+
+impl crate::host::Host for MalformedKvListHost {
+    fn clone_host(&self) -> Arc<dyn crate::host::Host> {
+        Arc::new(Self(Arc::clone(&self.0)))
+    }
+
+    fn gate(&self) -> &crate::host::Gate {
+        self.0.gate()
+    }
+
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: serde_json::Value,
+    ) -> HostFuture<'a, Result<serde_json::Value, HostError>> {
+        if method == "kv_list" {
+            return Box::pin(async { Ok(json!({ "unexpected": [] })) });
+        }
+        self.0.call(service, method, input)
+    }
+
+    fn emit<'a>(
+        &'a self,
+        topic: &'a str,
+        payload: serde_json::Value,
+    ) -> HostFuture<'a, Result<serde_json::Value, HostError>> {
+        self.0.emit(topic, payload)
+    }
+
+    fn job_wait(
+        &self,
+        event: dyna_session_contracts::JobWait,
+    ) -> HostFuture<'_, Result<bool, HostError>> {
+        self.0.job_wait(event)
+    }
+
+    fn boxed_runs(&self) -> &crate::boxed_tools::BoxedRuns {
+        self.0.boxed_runs()
+    }
+
+    fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {
+        self.0.sleep(ms)
+    }
+}
+
+#[tokio::test]
+async fn pending_background_count_rejects_malformed_kv_list_response() {
+    let (_, host) = rig();
+    let bad = MalformedKvListHost(host);
+    let err = crate::store::pending_background_count(&bad, "s1")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "deserialize");
 }

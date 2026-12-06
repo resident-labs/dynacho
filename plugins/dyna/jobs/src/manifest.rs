@@ -50,20 +50,16 @@ pub fn terminal_key(id: &str) -> String {
     format!("terminal/{id}")
 }
 
-pub fn background_key(id: &str) -> String {
-    format!("background/{id}")
+pub fn background_prefix(session_id: &str) -> String {
+    format!("background/{session_id}/")
+}
+
+pub fn background_key(session_id: &str, id: &str) -> String {
+    format!("background/{session_id}/{id}")
 }
 
 pub fn wake_key(id: &str) -> String {
     format!("wake/{id}")
-}
-
-pub fn pending_prefix(session_id: &str) -> String {
-    format!("pending/{session_id}/")
-}
-
-pub fn pending_key(session_id: &str, id: &str) -> String {
-    format!("pending/{session_id}/{id}")
 }
 
 pub fn timer_id(id: &str) -> String {
