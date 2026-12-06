@@ -5,6 +5,7 @@ mod exec;
 pub mod manifest;
 mod models;
 mod native;
+mod settings;
 mod store;
 mod tool;
 

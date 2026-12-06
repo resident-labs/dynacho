@@ -6,6 +6,7 @@ pub const OPS_SERVICE: &str = "service.dyna_ops";
 pub const SESSION_TREE_SERVICE: &str = "service.session_tree";
 pub const TOOLS_SERVICE: &str = "service.tools";
 pub const STORAGE_SERVICE: &str = "service.storage";
+pub const UI_SHELL_SERVICE: &str = "service.ui.shell";
 pub const STORAGE_NAMESPACE: &str = "dyna_machine_tools";
 
 pub const METHOD_SET_ROOM_ELIGIBILITY: &str = "set_room_eligibility";

@@ -1,15 +1,15 @@
 use std::time::Instant;
 
 use dyna_machines_contracts::{
-    ExecShellReq, ExecShellRes, GetMachineReq, GetMachineRes, METHOD_EXEC_SHELL, METHOD_GET,
-    MachineState,
+    ExecShellReq, ExecShellRes, ExecStatus, GetMachineReq, GetMachineRes, METHOD_EXEC_SHELL,
+    METHOD_GET, MachineState,
 };
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SessionTreeNode};
 use nacho_kernel::{Context, KernelError, Payload};
 
 use crate::cache::{CachedOutput, OutputCache};
 use crate::manifest::{ID, MACHINES_SERVICE, SESSION_TREE_SERVICE};
-use crate::models::{ApprovedExecArgs, ExecuteApprovedReq, SafeReceipt, peer_matches_profile};
+use crate::models::{ApprovedExecArgs, ExecuteApprovedReq, SafeReceipt};
 use crate::store;
 
 pub(crate) async fn fetch_open_session(
@@ -86,6 +86,7 @@ pub(crate) async fn execute_approved(
         .call_service(MACHINES_SERVICE, METHOD_EXEC_SHELL, Payload::json(&exec_req)?)
         .await?
         .parse_json()?;
+    let receipt = map_exec_receipt(&res);
     cache.insert(CachedOutput {
         op_id: req.op_id,
         requester_session,
@@ -96,12 +97,38 @@ pub(crate) async fn execute_approved(
         stderr: res.stderr,
         inserted_at: Instant::now(),
     });
-    Ok(SafeReceipt {
-        ok: res.ok,
-        exit_code: res.exit_code,
-        truncated: res.truncated,
-        status: res.status,
-    })
+    receipt
+}
+
+fn map_exec_receipt(res: &ExecShellRes) -> Result<SafeReceipt, KernelError> {
+    match res.status {
+        ExecStatus::Done => Ok(SafeReceipt {
+            ok: res.ok,
+            exit_code: res.exit_code,
+            truncated: res.truncated,
+            status: res.status,
+        }),
+        ExecStatus::CwdUnavailable => Err(KernelError::plugin(
+            "cwd_unavailable",
+            "requested working directory is unavailable; command did not run",
+        )),
+        ExecStatus::Failed => {
+            let code = res
+                .exit_code
+                .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
+            Err(KernelError::plugin(
+                "exec_failed",
+                format!(
+                    "command exited with status {code} (truncated: {}); call hostexec read_output with op_id",
+                    res.truncated
+                ),
+            ))
+        }
+        ExecStatus::UnknownInterrupted => Err(KernelError::plugin(
+            "unknown_interrupted",
+            "command execution was interrupted; remote state is unknown (do not assume it did not run or stopped)",
+        )),
+    }
 }
 
 async fn verify_dispatch_preconditions(
@@ -145,7 +172,7 @@ async fn verify_dispatch_preconditions(
             "machine is not active",
         ));
     }
-    if !peer_matches_profile(&args.expected_peer, &view.record.exec_ssh) {
+    if !view.record.exec_ssh.matches_peer(&args.expected_peer) {
         return Err(KernelError::plugin(
             "peer_mismatch",
             "machine SSH target changed since approval",

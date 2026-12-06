@@ -1,6 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use dyna_machines_contracts::{EnrollMachineReq, ExpectedPeer, MachineState, SshProfile};
+use dyna_machines_contracts::{EnrollMachineReq, MachineState, SshProfile};
 use nacho_kernel::KernelError;
 use sha2::{Digest, Sha256};
 
@@ -174,20 +174,13 @@ pub(crate) fn validate_exec_cwd(raw: Option<String>) -> Result<Option<String>, K
     let Some(dir) = raw else {
         return Ok(None);
     };
-    if dir.trim().is_empty() {
-        return Err(invalid("cwd must not be empty when set"));
+    if !dir.starts_with('/') {
+        return Err(invalid("cwd must be an absolute path"));
     }
     if dir.chars().any(char::is_control) {
         return Err(invalid("cwd must not contain control characters"));
     }
     Ok(Some(dir))
-}
-
-pub(crate) fn peer_matches(expected: &ExpectedPeer, profile: &SshProfile) -> bool {
-    expected.destination == profile.destination
-        && expected.port == profile.port
-        && expected.user == profile.user
-        && expected.host_key == profile.host_key
 }
 
 fn invalid(message: &str) -> KernelError {

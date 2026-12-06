@@ -10,6 +10,7 @@ description = "Room-eligible, ops-gated hostexec tool and bounded output cache f
 dyna-machines-contracts = { workspace = true }
 dyna-room = { workspace = true }
 dyna-session-contracts = { workspace = true }
+dyna-ui-nodes = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }

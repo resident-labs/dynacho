@@ -2,9 +2,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dyna_machines_contracts::{ExecShellRes, ExecStatus, MachineProbe, MachineRecord, SshProfile};
+use nacho_kernel::KernelError;
 use tempfile::{Builder, NamedTempFile};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -21,6 +23,7 @@ const MAX_EXEC_TIMEOUT_MS: u64 = 60_000;
 const DEFAULT_EXEC_MAX_OUTPUT_BYTES: usize = 32_768;
 const MIN_EXEC_MAX_OUTPUT_BYTES: usize = 1;
 const MAX_EXEC_MAX_OUTPUT_BYTES: usize = 65_536;
+const CWD_UNAVAILABLE_EXIT_CODE: i32 = 97;
 
 pub(crate) struct ExecParams<'a> {
     pub command: &'a str,
@@ -64,7 +67,7 @@ impl SshTransport {
         let spawn_check = unmount_rx.clone();
         tokio::select! {
             biased;
-            _ = wait_unmount(&mut unmount_rx) => None,
+            _ = wait_signal(&mut unmount_rx) => None,
             res = tokio::time::timeout(PROBE_TIMEOUT, self.run_probe(record, checked_at_ms, spawn_check)) => {
                 match res {
                     Ok(Some(probe)) => Some(probe),
@@ -114,7 +117,11 @@ impl SshTransport {
         record: &MachineRecord,
         params: &ExecParams<'_>,
         mut unmount_rx: watch::Receiver<bool>,
-    ) -> ExecShellRes {
+        mut exec_cancel_rx: watch::Receiver<bool>,
+    ) -> Result<ExecShellRes, KernelError> {
+        let Ok(_permit) = self.dial_semaphore.try_acquire() else {
+            return Err(KernelError::plugin("machine_busy", "machine is busy"));
+        };
         let timeout_ms = params
             .timeout_ms
             .unwrap_or(DEFAULT_EXEC_TIMEOUT_MS)
@@ -123,37 +130,44 @@ impl SshTransport {
             .max_output_bytes
             .unwrap_or(DEFAULT_EXEC_MAX_OUTPUT_BYTES)
             .clamp(MIN_EXEC_MAX_OUTPUT_BYTES, MAX_EXEC_MAX_OUTPUT_BYTES);
+        let has_cwd = params.cwd.is_some();
         let remote_command = build_remote_command(params.command, params.cwd);
-        let cancel_rx = unmount_rx.clone();
-        tokio::select! {
+        let unmount_check = unmount_rx.clone();
+        let cancel_check = exec_cancel_rx.clone();
+        let res = tokio::select! {
             biased;
-            _ = wait_unmount(&mut unmount_rx) => {
+            _ = wait_signal(&mut unmount_rx) => {
                 interrupted_exec("machine plugin unmounted while command was running")
+            }
+            _ = wait_signal(&mut exec_cancel_rx) => {
+                interrupted_exec("machine was disabled or removed while command was running")
             }
             res = tokio::time::timeout(
                 Duration::from_millis(timeout_ms),
-                self.run_exec(record, &remote_command, max_output_bytes, cancel_rx),
+                self.run_exec(RunExecSpec {
+                    record,
+                    remote_command: &remote_command,
+                    has_cwd,
+                    max_output_bytes,
+                    unmount_rx: unmount_check,
+                    exec_cancel_rx: cancel_check,
+                }),
             ) => match res {
                 Ok(exec_res) => exec_res,
                 Err(_) => interrupted_exec(format!("command timed out after {timeout_ms}ms")),
             }
-        }
+        };
+        Ok(res)
     }
 
-    async fn run_exec(
-        &self,
-        record: &MachineRecord,
-        remote_command: &str,
-        max_output_bytes: usize,
-        cancel_rx: watch::Receiver<bool>,
-    ) -> ExecShellRes {
-        let Ok(_permit) = self.dial_semaphore.acquire().await else {
-            return interrupted_exec("dial semaphore closed");
-        };
-        if *cancel_rx.borrow() {
+    async fn run_exec(&self, spec: RunExecSpec<'_>) -> ExecShellRes {
+        if *spec.unmount_rx.borrow() {
             return interrupted_exec("machine plugin unmounted before command started");
         }
-        let pinned_file = match write_pinned_known_hosts(&record.exec_ssh) {
+        if *spec.exec_cancel_rx.borrow() {
+            return interrupted_exec("machine was disabled or removed before command started");
+        }
+        let pinned_file = match write_pinned_known_hosts(&spec.record.exec_ssh) {
             Ok(file) => file,
             Err(err) => return interrupted_exec(err),
         };
@@ -161,12 +175,28 @@ impl SshTransport {
             Ok(path) => path,
             Err(err) => return interrupted_exec(err),
         };
-        let args = build_ssh_args(&record.exec_ssh, Path::new(&known_hosts_path), remote_command);
-        if *cancel_rx.borrow() {
-            return interrupted_exec("machine plugin unmounted before command started");
+        let args = build_ssh_args(
+            &spec.record.exec_ssh,
+            Path::new(&known_hosts_path),
+            spec.remote_command,
+        );
+        if *spec.unmount_rx.borrow() || *spec.exec_cancel_rx.borrow() {
+            return interrupted_exec("command cancelled before ssh started");
         }
-        map_exec_outcome(run_captured(&self.binaries.ssh, &args, max_output_bytes).await)
+        map_exec_outcome(
+            run_captured(&self.binaries.ssh, &args, spec.max_output_bytes).await,
+            spec.has_cwd,
+        )
     }
+}
+
+struct RunExecSpec<'a> {
+    record: &'a MachineRecord,
+    remote_command: &'a str,
+    has_cwd: bool,
+    max_output_bytes: usize,
+    unmount_rx: watch::Receiver<bool>,
+    exec_cancel_rx: watch::Receiver<bool>,
 }
 
 fn interrupted_exec(stderr: impl Into<String>) -> ExecShellRes {
@@ -180,7 +210,10 @@ fn interrupted_exec(stderr: impl Into<String>) -> ExecShellRes {
     }
 }
 
-fn map_exec_outcome(outcome: Result<(i32, String, String, bool), String>) -> ExecShellRes {
+fn map_exec_outcome(
+    outcome: Result<(i32, String, String, bool), String>,
+    has_cwd: bool,
+) -> ExecShellRes {
     match outcome {
         Ok((0, stdout, stderr, truncated)) => ExecShellRes {
             ok: true,
@@ -190,6 +223,16 @@ fn map_exec_outcome(outcome: Result<(i32, String, String, bool), String>) -> Exe
             truncated,
             status: ExecStatus::Done,
         },
+        Ok((code, stdout, stderr, truncated)) if has_cwd && code == CWD_UNAVAILABLE_EXIT_CODE => {
+            ExecShellRes {
+                ok: false,
+                exit_code: Some(code),
+                stdout,
+                stderr,
+                truncated,
+                status: ExecStatus::CwdUnavailable,
+            }
+        }
         Ok((code, stdout, stderr, truncated)) if code == 255 || code < 0 => ExecShellRes {
             ok: false,
             exit_code: None,
@@ -226,12 +269,16 @@ pub(crate) fn posix_single_quote(value: &str) -> String {
 
 pub(crate) fn build_remote_command(command: &str, cwd: Option<&str>) -> String {
     match cwd {
-        Some(dir) => format!("cd {} && {command}", posix_single_quote(dir)),
+        Some(dir) => format!(
+            "cd -- {} || exit {CWD_UNAVAILABLE_EXIT_CODE}; sh -c {}",
+            posix_single_quote(dir),
+            posix_single_quote(command),
+        ),
         None => command.to_owned(),
     }
 }
 
-async fn wait_unmount(rx: &mut watch::Receiver<bool>) {
+async fn wait_signal(rx: &mut watch::Receiver<bool>) {
     if *rx.borrow() {
         return;
     }
@@ -338,9 +385,10 @@ async fn run_captured(
         .map_err(|err| format!("failed to spawn {program}: {err}"))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+    let budget = Arc::new(AtomicUsize::new(max_output_bytes));
     let ((stdout, stdout_trunc), (stderr, stderr_trunc), status) = tokio::join!(
-        read_bounded(stdout_pipe, max_output_bytes),
-        read_bounded(stderr_pipe, max_output_bytes),
+        read_bounded(stdout_pipe, Arc::clone(&budget)),
+        read_bounded(stderr_pipe, budget),
         child.wait()
     );
     let code = status
@@ -350,7 +398,19 @@ async fn run_captured(
     Ok((code, stdout, stderr, stdout_trunc || stderr_trunc))
 }
 
-async fn read_bounded<R: AsyncRead + Unpin>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
+fn claim_budget(remaining: &AtomicUsize, want: usize) -> usize {
+    let mut claimed = 0;
+    let _ = remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |avail| {
+        claimed = avail.min(want);
+        Some(avail - claimed)
+    });
+    claimed
+}
+
+async fn read_bounded<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    remaining: Arc<AtomicUsize>,
+) -> (String, bool) {
     let Some(mut reader) = pipe else {
         return (String::new(), false);
     };
@@ -361,13 +421,11 @@ async fn read_bounded<R: AsyncRead + Unpin>(pipe: Option<R>, max_bytes: usize) -
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if buf.len() < max_bytes {
-                    let take = (max_bytes - buf.len()).min(n);
+                let take = claim_budget(&remaining, n);
+                if take > 0 {
                     buf.extend_from_slice(&chunk[..take]);
-                    if take < n {
-                        truncated = true;
-                    }
-                } else {
+                }
+                if take < n {
                     truncated = true;
                 }
             }

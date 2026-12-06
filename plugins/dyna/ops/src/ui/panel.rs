@@ -171,7 +171,27 @@ fn humanize_key(key: &str) -> String {
     }
 }
 
+fn needs_verbatim_code(value: &str) -> bool {
+    value.contains("  ") || value.contains('\t') || value.contains('\n')
+}
+
 fn detail_kv_row(key: &str, value: &str) -> UiNode {
+    if needs_verbatim_code(value) {
+        return nodes::boxed(
+            NodeStyle {
+                axis: Axis::Vertical,
+                gap: Some(4),
+                ..NodeStyle::default()
+            },
+            vec![
+                nodes::text(format!("{}:", humanize_key(key)), TextSize::Xs, UiTone::Muted),
+                UiNode::Code {
+                    value: value.to_owned(),
+                    language: None,
+                },
+            ],
+        );
+    }
     nodes::row(
         6,
         vec![

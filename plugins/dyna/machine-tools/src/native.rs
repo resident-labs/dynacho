@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
+use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::json;
 
@@ -15,6 +16,7 @@ use crate::models::{
     ExecuteApprovedReq, ListRoomEligibilityReq, ListRoomEligibilityRes, SetRoomEligibilityReq,
     SetRoomEligibilityRes,
 };
+use crate::settings;
 use crate::store;
 use crate::tool;
 
@@ -45,7 +47,7 @@ impl DynaMachineToolsNativePlugin {
             .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.machine-tools is not mounted"))
     }
 
-    async fn set_room_eligibility(
+    pub(crate) async fn set_room_eligibility(
         &self,
         req: SetRoomEligibilityReq,
     ) -> Result<SetRoomEligibilityRes, KernelError> {
@@ -105,6 +107,14 @@ impl DynaMachineToolsNativePlugin {
                 let req: ExecuteApprovedReq = input.parse_json()?;
                 Payload::json(&exec::execute_approved(&ctx, &self.cache, req).await?)
             }
+            "render_ui" => {
+                let ctx = self.context()?;
+                Payload::json(&settings::render_surface(&ctx, input).await?)
+            }
+            "ui_action" => {
+                let req: UiActionReq = input.parse_json()?;
+                Payload::json(&settings::handle_action(self, req).await)
+            }
             other => Err(KernelError::plugin(
                 "unknown_method",
                 format!("unknown method '{other}' on {SERVICE}"),
@@ -128,6 +138,7 @@ impl PluginInstance for DynaMachineToolsNativePlugin {
             ctx.provide_service(SERVICE)?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
             tool::register(&ctx).await;
+            settings::register(&ctx).await;
             Ok(())
         })
     }
@@ -136,6 +147,7 @@ impl PluginInstance for DynaMachineToolsNativePlugin {
         Box::pin(async move {
             let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(ctx) = ctx {
+                settings::unregister(&ctx).await;
                 tool::unregister(&ctx).await;
             }
             Ok(())

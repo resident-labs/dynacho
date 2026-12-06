@@ -1,4 +1,4 @@
-use dyna_machines_contracts::{ExecStatus, ExpectedPeer, SshProfile};
+use dyna_machines_contracts::{ExecStatus, ExpectedPeer};
 use dyna_room::types::Principal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,20 +80,4 @@ pub(crate) struct OpResultView {
     pub cause: String,
     #[serde(default)]
     pub output: Value,
-}
-
-pub(crate) fn expected_peer_from_profile(profile: &SshProfile) -> ExpectedPeer {
-    ExpectedPeer {
-        destination: profile.destination.clone(),
-        port: profile.port,
-        user: profile.user.clone(),
-        host_key: profile.host_key.clone(),
-    }
-}
-
-pub(crate) fn peer_matches_profile(expected: &ExpectedPeer, profile: &SshProfile) -> bool {
-    expected.destination == profile.destination
-        && expected.port == profile.port
-        && expected.user == profile.user
-        && expected.host_key == profile.host_key
 }

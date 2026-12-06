@@ -13,7 +13,6 @@ use crate::rooms::RoomView;
 use crate::shell::{self, SETTINGS_PROVIDER_ID};
 use crate::store::{self, StudioView};
 
-pub(crate) mod room_machines;
 pub(crate) mod room_repos;
 pub(crate) mod rooms;
 pub(crate) mod runtimes;
@@ -64,9 +63,6 @@ pub(crate) async fn handle<H: Host + ?Sized>(
         room_repos::ACTION_ADD => Some(room_repos::add(host, payload).await),
         room_repos::ACTION_SET_PR_EVENTS => Some(room_repos::set_pr_events(host, payload).await),
         room_repos::ACTION_REMOVE => Some(room_repos::remove(host, payload).await),
-        room_machines::ACTION_SET_ELIGIBILITY => {
-            Some(room_machines::set_eligibility(host, payload).await)
-        }
         _ => None,
     }
 }

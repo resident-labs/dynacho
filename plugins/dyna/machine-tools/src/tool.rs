@@ -11,16 +11,14 @@ use serde_json::{Value, json};
 use crate::cache::OutputCache;
 use crate::exec::fetch_open_session;
 use crate::manifest::{ID, MACHINES_SERVICE, OPS_SERVICE, SERVICE, TOOLS_SERVICE};
-use crate::models::{
-    ApprovedExecArgs, OpSubmitRes, SafeReceipt, expected_peer_from_profile,
-};
+use crate::models::{ApprovedExecArgs, OpSubmitRes, SafeReceipt};
 use crate::store;
 
 pub(crate) const TOOL_NAME: &str = "hostexec";
 const ACTIONS: [&str; 3] = ["list", "run", "read_output"];
 const MAX_COMMAND_BYTES: usize = 16_384;
 
-const DESCRIPTION: &str = "Run bounded shell commands on enrolled machines that are eligible for this room. Actions: list (show active machines eligible for this room), run (submit a command on a machine by enrollment_id or slug; requires room eligibility and approval of kind machine.exec.<enrollment_id>; returns output inline on immediate approval or pending op_id when waiting), read_output (read cached stdout/stderr for a completed op_id requested by this session; cached in memory for 15 minutes and cleared on host restart).";
+const DESCRIPTION: &str = "Run bounded shell commands on enrolled machines that are eligible for this room. Commands and cwd are persisted in room-visible op cards; never pass secrets in command or cwd; only raw output is requester-scoped. Actions: list (show active machines eligible for this room), run (submit a command on a machine by enrollment_id or slug; requires room eligibility and approval of kind machine.exec.<enrollment_id>; returns output inline on immediate approval or pending op_id when waiting), read_output (read cached stdout/stderr for a completed or failed op_id requested by this session; cached in memory for 15 minutes and cleared on host restart).";
 
 #[derive(Debug, Deserialize)]
 struct ToolArgs {
@@ -194,8 +192,8 @@ fn validate_run_args(args: &ToolArgs) -> Result<(String, String, Option<String>)
         return Err(tool_err("invalid_args", "command must not contain NUL bytes"));
     }
     let cwd = match args.cwd.as_deref() {
-        Some(dir) if dir.trim().is_empty() => {
-            return Err(tool_err("invalid_args", "cwd must not be empty when set"));
+        Some(dir) if !dir.starts_with('/') => {
+            return Err(tool_err("invalid_args", "cwd must be an absolute path"));
         }
         Some(dir) if dir.chars().any(char::is_control) => {
             return Err(tool_err(
@@ -294,7 +292,7 @@ async fn submit_exec_op(
     let args = ApprovedExecArgs {
         enrollment_id: record.enrollment_id.clone(),
         slug: record.slug.clone(),
-        expected_peer: expected_peer_from_profile(&record.exec_ssh),
+        expected_peer: record.exec_ssh.expected_peer(),
         command: spec.command.to_owned(),
         cwd: spec.cwd.clone(),
         timeout_ms: spec.timeout_ms,
@@ -336,7 +334,7 @@ fn format_submit_outcome(
     match op.state.as_str() {
         "done" => format_done_outcome(cache, session_id, op),
         "pending" => format_pending_outcome(&op.id, enrollment_id),
-        _ => format_other_outcome(op),
+        _ => format_other_outcome(cache, session_id, op),
     }
 }
 
@@ -345,10 +343,16 @@ fn format_done_outcome(
     session_id: &str,
     op: crate::models::OperationView,
 ) -> InvokeToolRes {
-    let receipt = op
+    let Some(receipt) = op
         .result
         .as_ref()
-        .and_then(|r| serde_json::from_value::<SafeReceipt>(r.output.clone()).ok());
+        .and_then(|r| serde_json::from_value::<SafeReceipt>(r.output.clone()).ok())
+    else {
+        return tool_err(
+            "invalid_receipt",
+            format!("operation {} finished without a valid execution receipt", op.id),
+        );
+    };
     let cached = cache
         .get(&op.id)
         .filter(|entry| entry.requester_session == session_id);
@@ -357,29 +361,25 @@ fn format_done_outcome(
         .map_or((String::new(), String::new()), |e| {
             (e.stdout.clone(), e.stderr.clone())
         });
-    let (ok, exit_code, truncated, status_val) = match receipt {
-        Some(r) => (r.ok, r.exit_code, r.truncated, json!(r.status)),
-        None => (true, None, false, json!("done")),
-    };
     let body = json!({
         "op_id": op.id,
         "state": "done",
-        "ok": ok,
-        "status": status_val,
-        "exit_code": exit_code,
-        "truncated": truncated,
+        "ok": receipt.ok,
+        "status": receipt.status,
+        "exit_code": receipt.exit_code,
+        "truncated": receipt.truncated,
         "stdout": stdout,
         "stderr": stderr,
     });
     InvokeToolRes {
-        ok,
+        ok: receipt.ok,
         summary: format!("hostexec done ({})", op.id),
         output: body.to_string(),
         file_path: None,
         additions: 0,
         deletions: 0,
         backend_used: None,
-        exit_code,
+        exit_code: receipt.exit_code,
     }
 }
 
@@ -401,16 +401,34 @@ fn format_pending_outcome(op_id: &str, enrollment_id: &str) -> InvokeToolRes {
     }
 }
 
-fn format_other_outcome(op: crate::models::OperationView) -> InvokeToolRes {
+fn format_other_outcome(
+    cache: &OutputCache,
+    session_id: &str,
+    op: crate::models::OperationView,
+) -> InvokeToolRes {
     let (summary, cause) = op
         .result
         .map_or((String::new(), String::new()), |r| (r.summary, r.cause));
-    let output = json!({
+    let cached = cache
+        .get(&op.id)
+        .filter(|entry| entry.requester_session == session_id);
+    let mut output = json!({
         "op_id": op.id,
         "state": op.state,
+        "ok": false,
         "summary": summary,
         "cause": cause,
     });
+    let exit_code = if let Some(entry) = cached {
+        output["status"] = json!(entry.status);
+        output["exit_code"] = json!(entry.exit_code);
+        output["truncated"] = json!(entry.truncated);
+        output["stdout"] = json!(entry.stdout);
+        output["stderr"] = json!(entry.stderr);
+        entry.exit_code
+    } else {
+        None
+    };
     InvokeToolRes {
         ok: false,
         summary: format!("hostexec {} ({})", op.state, op.id),
@@ -419,7 +437,7 @@ fn format_other_outcome(op: crate::models::OperationView) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: None,
-        exit_code: None,
+        exit_code,
     }
 }
 

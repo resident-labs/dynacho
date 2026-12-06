@@ -19,8 +19,8 @@ use crate::settings::{self, SettingsUi};
 use crate::ssh::{ExecParams, SshBinaries, SshTransport};
 use crate::store;
 use crate::validate::{
-    new_enrollment_id, peer_matches, validate_enrollment, validate_enrollment_id,
-    validate_exec_command, validate_exec_cwd,
+    new_enrollment_id, validate_enrollment, validate_enrollment_id, validate_exec_command,
+    validate_exec_cwd,
 };
 
 pub struct DynaMachinesNativePlugin {
@@ -28,6 +28,7 @@ pub struct DynaMachinesNativePlugin {
     transport: SshTransport,
     ui: SettingsUi,
     gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    exec_cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     unmounted_tx: watch::Sender<bool>,
 }
 
@@ -49,6 +50,7 @@ impl DynaMachinesNativePlugin {
             transport: SshTransport::new(binaries),
             ui: SettingsUi::default(),
             gates: Mutex::new(HashMap::new()),
+            exec_cancels: Mutex::new(HashMap::new()),
             unmounted_tx,
         }
     }
@@ -70,6 +72,20 @@ impl DynaMachinesNativePlugin {
             map.entry(enrollment_id.to_owned())
                 .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
         )
+    }
+
+    fn exec_cancel_rx(&self, enrollment_id: &str) -> watch::Receiver<bool> {
+        let mut map = self.exec_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(enrollment_id.to_owned())
+            .or_insert_with(|| watch::channel(false).0)
+            .subscribe()
+    }
+
+    fn set_exec_cancel(&self, enrollment_id: &str, cancelled: bool) {
+        let mut map = self.exec_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(enrollment_id.to_owned())
+            .or_insert_with(|| watch::channel(cancelled).0)
+            .send_replace(cancelled);
     }
 
     pub(crate) async fn enroll(&self, req: EnrollMachineReq) -> Result<EnrollMachineRes, KernelError> {
@@ -112,6 +128,9 @@ impl DynaMachinesNativePlugin {
         req: SetMachineStateReq,
     ) -> Result<MachineRecord, KernelError> {
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
+        if req.state == MachineState::Disabled {
+            self.set_exec_cancel(&enrollment_id, true);
+        }
         let gate = self.gate(&enrollment_id);
         let _guard = gate.lock().await;
         let ctx = self.context()?;
@@ -120,16 +139,24 @@ impl DynaMachinesNativePlugin {
         };
         record.state = req.state;
         store::put_machine(&ctx, &record).await?;
+        if req.state == MachineState::Active {
+            self.set_exec_cancel(&enrollment_id, false);
+        }
         emit_updated(&ctx, "state_changed", &enrollment_id).await;
         Ok(record)
     }
 
     pub(crate) async fn remove(&self, req: RemoveMachineReq) -> Result<(), KernelError> {
         let enrollment_id = validate_enrollment_id(&req.enrollment_id)?;
+        self.set_exec_cancel(&enrollment_id, true);
         let gate = self.gate(&enrollment_id);
         let _guard = gate.lock().await;
         let ctx = self.context()?;
         store::delete_machine(&ctx, &enrollment_id).await?;
+        self.exec_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&enrollment_id);
         emit_updated(&ctx, "removed", &enrollment_id).await;
         Ok(())
     }
@@ -177,7 +204,9 @@ impl DynaMachinesNativePlugin {
         let command = validate_exec_command(&req.command)?;
         let cwd = validate_exec_cwd(req.cwd)?;
         let gate = self.gate(&enrollment_id);
-        let _guard = gate.lock().await;
+        let Ok(_guard) = gate.try_lock() else {
+            return Err(KernelError::plugin("machine_busy", "machine is busy"));
+        };
         if *cancel_rx.borrow() {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
         }
@@ -189,19 +218,22 @@ impl DynaMachinesNativePlugin {
             return Err(KernelError::plugin("not_mounted", "dyna.machines is unmounted"));
         }
         ensure_active(record.state)?;
-        if !peer_matches(&req.expected_peer, &record.exec_ssh) {
+        if !record.exec_ssh.matches_peer(&req.expected_peer) {
             return Err(KernelError::plugin(
                 "peer_mismatch",
                 "enrolled machine SSH target does not match expected_peer",
             ));
         }
+        let exec_cancel_rx = self.exec_cancel_rx(&enrollment_id);
         let params = ExecParams {
             command: &command,
             cwd: cwd.as_deref(),
             timeout_ms: req.timeout_ms,
             max_output_bytes: req.max_output_bytes,
         };
-        Ok(self.transport.exec_shell(&record, &params, cancel_rx).await)
+        self.transport
+            .exec_shell(&record, &params, cancel_rx, exec_cancel_rx)
+            .await
     }
 
     pub(crate) async fn emit_ui_updated(&self) {

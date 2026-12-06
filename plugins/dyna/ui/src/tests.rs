@@ -32,8 +32,8 @@ struct FakeHost {
     kernel_status: Mutex<Option<Value>>,
     marketplace: Mutex<Option<Value>>,
     marketplace_calls: Mutex<usize>,
-    machines: Mutex<Option<Value>>,
-    machine_eligibility: Mutex<BTreeMap<String, Vec<String>>>,
+    slot_providers: Mutex<Vec<Value>>,
+    slot_provider_surfaces: Mutex<BTreeMap<String, Value>>,
     failing: Mutex<BTreeMap<String, String>>,
 }
 
@@ -107,7 +107,8 @@ impl FakeHost {
             }
             "list_extensions" => {
                 let sections = self.settings_sections.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(json!({ "settings_sections": *sections }))
+                let providers = self.slot_providers.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({ "settings_sections": *sections, "slot_providers": *providers }))
             }
             "get_state" => {
                 let studio = self.studio.lock().unwrap_or_else(|e| e.into_inner());
@@ -282,59 +283,14 @@ impl FakeHost {
             .unwrap_or_else(|| json!({ "plugins": [], "bundles": [] })))
     }
 
-    fn handle_machines(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
-        match (service, method) {
-            ("service.machines", "list") => {
-                if let Some(message) = self
-                    .failing
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get("machines_list")
-                    .cloned()
-                {
-                    return Err(HostError::new("failed", message));
-                }
-                let machines = self.machines.lock().unwrap_or_else(|e| e.into_inner());
-                match machines.clone() {
-                    Some(list) => Ok(json!({ "machines": list })),
-                    None => Err(HostError::new("service_not_found", "service.machines.list")),
-                }
-            }
-            ("service.dyna_machine_tools", "list_room_eligibility") => {
-                let room_id = input["room_id"].as_str().unwrap_or_default();
-                let ids = self
-                    .machine_eligibility
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(room_id)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok(json!({ "enrollment_ids": ids }))
-            }
-            ("service.dyna_machine_tools", "set_room_eligibility") => {
-                self.record(service, method, input.clone())?;
-                let room_id = input["room_id"].as_str().unwrap_or_default().to_owned();
-                let enrollment_id = input["enrollment_id"].as_str().unwrap_or_default().to_owned();
-                let eligible = input["eligible"].as_bool().unwrap_or(false);
-                let mut map = self
-                    .machine_eligibility
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let entry = map.entry(room_id).or_default();
-                if eligible {
-                    if !entry.contains(&enrollment_id) {
-                        entry.push(enrollment_id);
-                    }
-                } else {
-                    entry.retain(|id| id != &enrollment_id);
-                }
-                Ok(json!({ "ok": true }))
-            }
-            _ => Err(HostError::new(
-                "service_not_found",
-                format!("{service}.{method}"),
-            )),
-        }
+    fn render_slot_provider(&self, svc: &str, input: Value) -> Result<Value, HostError> {
+        self.record(svc, "render_ui", input)?;
+        self.slot_provider_surfaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(svc)
+            .cloned()
+            .ok_or_else(|| HostError::new("service_not_found", format!("{svc}.render_ui")))
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
@@ -374,9 +330,7 @@ impl FakeHost {
             (ROOMS_SERVICE, "register_repo") => self.repo_register(input),
             (ROOMS_SERVICE, "set_repo_pr_events") => self.repo_set_pr_events(input),
             (ROOMS_SERVICE, "unregister_repo") => self.repo_unregister(input),
-            ("service.machines" | "service.dyna_machine_tools", m) => {
-                self.handle_machines(service, m, input)
-            }
+            (svc, "render_ui") => self.render_slot_provider(svc, input),
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },

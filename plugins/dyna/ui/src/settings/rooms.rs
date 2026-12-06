@@ -3,23 +3,66 @@ use dyna_ui_nodes::{
 };
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
-    UiNode, UiTone,
+    UiNode, UiSurface, UiTone,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ToggleRowSpec, room_machines, room_repos, toggle_setting_row};
+use super::{ToggleRowSpec, room_repos, toggle_setting_row};
 use crate::api::{emit_selection_updated, invalid_action, required_str};
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{ID, ROOMS_SERVICE, ROOMS_UI_SERVICE, SERVICE};
+use crate::manifest::{ID, ROOMS_SERVICE, ROOMS_UI_SERVICE, SERVICE, UI_SHELL};
 use crate::repos::{self, RoomRepo};
 use crate::rooms::RoomView;
 use crate::store;
 
+pub(crate) const SLOT_ROOM_SETTINGS: &str = "room_settings";
 pub(crate) const ACTION_OPEN_ROOM: &str = "ui.open_room_settings";
 pub(crate) const ACTION_RENAME: &str = "ui.rename_room";
 pub(crate) const ACTION_APPROVAL: &str = "ui.set_room_approval";
 pub(crate) const ACTION_RUNTIME: &str = "ui.set_room_runtime";
+
+#[derive(Deserialize)]
+struct ShellExtRes {
+    #[serde(default)]
+    slot_providers: Vec<SlotProviderEntry>,
+}
+
+#[derive(Deserialize)]
+struct SlotProviderEntry {
+    id: String,
+    service: String,
+    slot: String,
+    #[serde(default)]
+    priority: i32,
+}
+
+async fn room_settings_sections<H: Host + ?Sized>(host: &H, room_id: &str) -> Vec<UiNode> {
+    let Ok(ext) =
+        call_json::<_, _, ShellExtRes>(host, UI_SHELL, "list_extensions", &Value::Null).await
+    else {
+        return Vec::new();
+    };
+    let mut providers: Vec<SlotProviderEntry> = ext
+        .slot_providers
+        .into_iter()
+        .filter(|p| p.slot == SLOT_ROOM_SETTINGS)
+        .collect();
+    providers.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+    let req = json!({
+        "slot": SLOT_ROOM_SETTINGS,
+        "room_id": room_id,
+    });
+    let mut sections = Vec::new();
+    for provider in providers {
+        if let Ok(surface) =
+            call_json::<_, _, UiSurface>(host, &provider.service, "render_ui", &req).await
+        {
+            sections.push(surface.root);
+        }
+    }
+    sections
+}
 
 #[derive(Deserialize)]
 struct RoomDetail {
@@ -73,7 +116,7 @@ async fn room_group<H: Host + ?Sized>(host: &H, rooms: &[RoomView]) -> UiNode {
             let room_info = room_detail(host, &room.id).await;
             let room_repos_res = repos::list(host, &room.id).await;
             let repo_ui = room_repos::load_state(host).await;
-            let machines_res = room_machines::load(host, &room.id).await;
+            let extra_sections = room_settings_sections(host, &room.id).await;
             Some(detail(
                 room,
                 &RoomPanelData {
@@ -81,7 +124,7 @@ async fn room_group<H: Host + ?Sized>(host: &H, rooms: &[RoomView]) -> UiNode {
                     runtimes: runtimes.as_ref(),
                     repos: room_repos_res.as_deref(),
                     repo_ui: &repo_ui,
-                    machines: machines_res.as_ref(),
+                    extra_sections,
                 },
             ))
         } else {
@@ -152,7 +195,7 @@ struct RoomPanelData<'a> {
     runtimes: Option<&'a nacho_contracts::runtime::ListRuntimesRes>,
     repos: Result<&'a [RoomRepo], &'a HostError>,
     repo_ui: &'a room_repos::RepoUiState,
-    machines: Result<&'a room_machines::RoomMachinesData, &'a HostError>,
+    extra_sections: Vec<UiNode>,
 }
 
 fn detail(room: &RoomView, data: &RoomPanelData<'_>) -> UiNode {
@@ -190,7 +233,7 @@ fn detail(room: &RoomView, data: &RoomPanelData<'_>) -> UiNode {
         )),
     }
     children.push(room_repos::section(&room.id, data.repos, data.repo_ui));
-    children.push(room_machines::section(&room.id, data.machines));
+    children.extend(data.extra_sections.iter().cloned());
     children.push(pause_row(room));
     nodes::boxed(
         NodeStyle {

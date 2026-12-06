@@ -1150,6 +1150,7 @@ dependencies = [
  "dyna-machines-contracts",
  "dyna-room",
  "dyna-session-contracts",
+ "dyna-ui-nodes",
  "nacho-contracts",
  "nacho-kernel",
  "serde",

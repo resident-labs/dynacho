@@ -17,60 +17,42 @@ fn settings(host: &FakeHost) -> Value {
 }
 
 #[test]
-fn room_settings_shows_empty_machines_state_when_none_enrolled() {
+fn room_settings_renders_contributed_slot_provider_and_removes_when_unregistered() {
     let host = FakeHost::default();
-    open_room(&host, "r1");
-    let tree = settings(&host);
-    assert!(find(&tree, "value", "Machines").is_some());
-    assert_eq!(
-        find(&tree, "value", "No machines enrolled yet.").unwrap()["tone"],
-        "muted"
-    );
-}
-
-#[test]
-fn room_settings_renders_machines_badges_and_toggles_eligibility() {
-    let host = FakeHost::default();
-    *host.machines.lock().unwrap() = Some(json!([
-        {
-            "record": {
-                "enrollment_id": "mch_1",
-                "slug": "ovh-rise5",
-                "label": "OVH Rise 5",
-                "state": "active",
-                "exec_ssh": { "destination": "100.64.0.10", "port": 22, "user": "dyna" }
-            }
-        },
-        {
-            "record": {
-                "enrollment_id": "mch_2",
-                "slug": "mac-studio",
-                "label": "Mac Studio",
-                "state": "draining",
-                "exec_ssh": { "destination": "100.64.0.11", "port": 2222, "user": "aria" }
-            }
-        }
-    ]));
-    open_room(&host, "r1");
-    let tree = settings(&host);
-    assert!(find(&tree, "value", "OVH Rise 5").is_some());
-    assert!(find(&tree, "value", "ovh-rise5 · dyna@100.64.0.10:22").is_some());
-    assert!(find(&tree, "label", "Draining").is_some());
-
-    let toggle_id = "dyna.ui.settings.room-machine.r1.mch_1";
-    let toggle = find(&tree, "id", toggle_id).unwrap();
-    assert_eq!(toggle["checked"], false);
-    assert_eq!(toggle["action_id"], "ui.set_room_machine_eligibility");
-
-    act(
-        &host,
-        "ui.set_room_machine_eligibility",
+    host.slot_providers.lock().unwrap().push(json!({
+        "id": "ext.room-machines",
+        "service": "service.ext_room_machines",
+        "slot": "room_settings",
+        "priority": 10
+    }));
+    host.slot_provider_surfaces.lock().unwrap().insert(
+        "service.ext_room_machines".to_owned(),
         json!({
-            "room_id": "r1",
-            "enrollment_id": "mch_1",
-            "checked": true
+            "id": "ext.room-machines",
+            "plugin_id": "ext.room-machines",
+            "service": "service.ext_room_machines",
+            "priority": 10,
+            "root": {
+                "type": "text",
+                "value": "Contributed Machines Section",
+                "size": "xs",
+                "tone": "default",
+                "bold": false,
+                "mono": false
+            }
         }),
     );
-    let updated = settings(&host);
-    assert_eq!(find(&updated, "id", toggle_id).unwrap()["checked"], true);
+    open_room(&host, "r1");
+    let tree = settings(&host);
+    assert!(find(&tree, "value", "Contributed Machines Section").is_some());
+    let calls = host.owner_calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|(name, payload)| {
+        name == "service.ext_room_machines.render_ui"
+            && payload["slot"] == "room_settings"
+            && payload["room_id"] == "r1"
+    }));
+
+    host.slot_providers.lock().unwrap().clear();
+    let without_provider = settings(&host);
+    assert!(find(&without_provider, "value", "Contributed Machines Section").is_none());
 }

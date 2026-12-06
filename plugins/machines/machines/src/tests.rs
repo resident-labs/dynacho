@@ -884,7 +884,7 @@ fn posix_cwd_quoting_escapes_single_quotes_and_metacharacters() {
     assert_eq!(build_remote_command("uname -a", None), "uname -a");
     assert_eq!(
         build_remote_command("pwd", Some("/tmp/a'b c")),
-        "cd '/tmp/a'\\''b c' && pwd"
+        "cd -- '/tmp/a'\\''b c' || exit 97; sh -c 'pwd'"
     );
 }
 
@@ -977,7 +977,10 @@ async fn exec_shell_maps_exit_codes_timeout_and_output_truncation() {
     let ok_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &ok_req).await;
     assert!(ok_res.ok && ok_res.status == ExecStatus::Done && ok_res.exit_code == Some(0));
     assert_eq!((ok_res.stdout.as_str(), ok_res.stderr.as_str(), ok_res.truncated), ("hello\n", "warn\n", false));
-    assert_eq!(fs::read_to_string(&captured_cmd).unwrap(), "cd '/srv/my'\\''dir' && EXIT_OK");
+    assert_eq!(
+        fs::read_to_string(&captured_cmd).unwrap(),
+        "cd -- '/srv/my'\\''dir' || exit 97; sh -c 'EXIT_OK'"
+    );
 
     let fail_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &exec_req(&id, &peer, "EXIT_FAIL")).await;
     assert!(!fail_res.ok && fail_res.status == ExecStatus::Failed && fail_res.exit_code == Some(7));
@@ -996,4 +999,123 @@ async fn exec_shell_maps_exit_codes_timeout_and_output_truncation() {
     let capped: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &cap_req).await;
     assert!(capped.ok && capped.status == ExecStatus::Done && capped.truncated);
     assert_eq!(capped.stdout, "0123456789abcdef");
+}
+
+#[tokio::test]
+async fn exec_shell_unavailable_cwd_gates_multiline_command_and_rejects_relative_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let sentinel = dir.path().join("should-not-run.txt");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-real-sh",
+        "#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n",
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+    let peer = enrolled.record.exec_ssh.expected_peer();
+
+    let mut rel_req = exec_req(&id, &peer, "pwd");
+    rel_req.cwd = Some("relative/path".to_owned());
+    assert_eq!(exec_shell_err(&kernel, &rel_req).await, "invalid_args");
+
+    let missing_dir = dir.path().join("does-not-exist");
+    let mut bad_cwd = exec_req(
+        &id,
+        &peer,
+        &format!("echo line1\necho ran > \"{}\"\n", sentinel.display()),
+    );
+    bad_cwd.cwd = Some(missing_dir.to_string_lossy().into_owned());
+    let res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &bad_cwd).await;
+    assert!(!res.ok);
+    assert_eq!(res.status, ExecStatus::CwdUnavailable);
+    assert_eq!(res.exit_code, Some(97));
+    assert!(!sentinel.exists(), "multiline command ran after cd failure");
+
+    let spaced_dir = dir.path().join("my  spaced  dir");
+    fs::create_dir(&spaced_dir).unwrap();
+    let mut ok_spaced = exec_req(&id, &peer, "pwd");
+    ok_spaced.cwd = Some(spaced_dir.to_string_lossy().into_owned());
+    let ok_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &ok_spaced).await;
+    assert!(ok_res.ok && ok_res.status == ExecStatus::Done);
+    assert!(ok_res.stdout.trim().ends_with("my  spaced  dir"));
+}
+
+#[tokio::test]
+async fn exec_shell_enforces_combined_stdout_stderr_output_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-both-streams",
+        "#!/bin/sh\nprintf '0123456789abcdefghij'\nprintf 'ABCDEFGHIJ0123456789' >&2\nexit 0\n",
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let mut req = exec_req(
+        &enrolled.record.enrollment_id,
+        &enrolled.record.exec_ssh.expected_peer(),
+        "both",
+    );
+    req.max_output_bytes = Some(24);
+    let res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &req).await;
+    assert!(res.ok && res.truncated);
+    assert!(
+        res.stdout.len() + res.stderr.len() <= 24,
+        "combined len {} exceeded 24",
+        res.stdout.len() + res.stderr.len()
+    );
+}
+
+fn spawn_exec(
+    kernel: &Arc<Kernel>,
+    id: &str,
+    peer: &ExpectedPeer,
+    cmd: &str,
+) -> tokio::task::JoinHandle<ExecShellRes> {
+    let k = Arc::clone(kernel);
+    let req = exec_req(id, peer, cmd);
+    tokio::spawn(async move { call_machines(&k, METHOD_EXEC_SHELL, &req).await })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_shell_rejects_busy_and_cancels_on_disable_or_remove_but_not_draining() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let fake_ssh = write_script(
+        dir.path(),
+        "fake-ssh-hold",
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\ntouch \"{}\"\ncase \"$last\" in\n  *SHORT*) sleep 0.25; echo done; exit 0 ;;\n  *) sleep 10; exit 0 ;;\nesac\n",
+            started.display()
+        ),
+    );
+    let kernel = mount_test_kernel(SshBinaries { ssh: fake_ssh }).await;
+    let enrolled: EnrollMachineRes = call_machines(&kernel, METHOD_ENROLL, &sample_enroll_req()).await;
+    let id = enrolled.record.enrollment_id;
+    let peer = enrolled.record.exec_ssh.expected_peer();
+
+    let inflight = spawn_exec(&kernel, &id, &peer, "LONG");
+    wait_for_file(&started).await;
+    assert_eq!(exec_shell_err(&kernel, &exec_req(&id, &peer, "SECOND")).await, "machine_busy");
+
+    set_machine_state(&kernel, &id, MachineState::Disabled).await;
+    let cancelled = inflight.await.unwrap();
+    assert!(!cancelled.ok && cancelled.status == ExecStatus::UnknownInterrupted && cancelled.exit_code.is_none());
+
+    set_machine_state(&kernel, &id, MachineState::Active).await;
+    let _ = fs::remove_file(&started);
+    let draining_exec = spawn_exec(&kernel, &id, &peer, "SHORT");
+    wait_for_file(&started).await;
+    set_machine_state(&kernel, &id, MachineState::Draining).await;
+    let finished = draining_exec.await.unwrap();
+    assert!(finished.ok && finished.status == ExecStatus::Done);
+    assert_eq!(exec_shell_err(&kernel, &exec_req(&id, &peer, "AFTER_DRAIN")).await, "machine_draining");
+
+    set_machine_state(&kernel, &id, MachineState::Active).await;
+    let _ = fs::remove_file(&started);
+    let rm_exec = spawn_exec(&kernel, &id, &peer, "LONG_RM");
+    wait_for_file(&started).await;
+    let _: Value = call_machines(&kernel, METHOD_REMOVE, &RemoveMachineReq { enrollment_id: id }).await;
+    let rm_res = rm_exec.await.unwrap();
+    assert!(!rm_res.ok && rm_res.status == ExecStatus::UnknownInterrupted);
 }

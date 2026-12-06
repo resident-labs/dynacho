@@ -119,7 +119,6 @@ async fn session_tools_cannot_see_or_invoke_machines() {
         "service.dyna_machine_tools",
         "service.dyna_machine_tools::execute_approved",
         "service.dyna_machine_tools::set_room_eligibility",
-        "hostexec",
     ] {
         let res: InvokeToolRes = host
             .kernel
@@ -139,6 +138,11 @@ async fn session_tools_cannot_see_or_invoke_machines() {
             .parse_json()
             .unwrap();
         assert!(!res.ok, "tool {name} must not succeed: {res:?}");
+        assert_eq!(
+            res.output,
+            format!("tool {name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for {name}, got: {res:?}"
+        );
     }
     host.shutdown().await;
 }
@@ -381,17 +385,24 @@ fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
             .any(|name| name.to_ascii_lowercase().contains("machine")),
         "codemode tools/list exposed machine tool: {listed_names:?}"
     );
-    for frame in &frames[1..] {
+    let expected_names = [
+        "service.machines",
+        "service.machines::exec_shell",
+        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::set_room_eligibility",
+    ];
+    for (frame, name) in frames[1..].iter().zip(expected_names) {
         let HostFrame::ToolRes { result, error, .. } = frame else {
             panic!("expected ToolRes, got {frame:?}");
         };
-        let failed = error.is_some()
-            || result
-                .as_ref()
-                .and_then(|v| v.get("ok"))
-                .and_then(Value::as_bool)
-                == Some(false);
-        assert!(failed, "codemode call to machines must fail: {frame:?}");
+        assert!(error.is_none(), "unexpected transport error: {frame:?}");
+        let res = result.as_ref().expect("missing ToolRes result");
+        assert_eq!(res["ok"], false, "codemode call to {name} must fail: {frame:?}");
+        assert_eq!(
+            res["output"],
+            format!("tool {name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for {name}, got: {frame:?}"
+        );
     }
 }
 
@@ -508,9 +519,12 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
             }),
         )
         .await;
-        let rejected = call_body.get("error").is_some()
-            || call_body["result"]["isError"].as_bool() == Some(true);
-        assert!(rejected, "MCP call to {tool_name} must fail: {call_body}");
+        assert_eq!(call_body["result"]["isError"], true, "{call_body}");
+        assert_eq!(
+            call_body["result"]["content"][0]["text"],
+            format!("tool {tool_name} is not registered"),
+            "expected exact unregistered-tool boundary refusal for MCP call to {tool_name}, got: {call_body}"
+        );
     }
 
     host.shutdown().await;
@@ -775,16 +789,13 @@ async fn start_child_session(router: &axum::Router, room_id: &str, root_id: &str
     resp["session"]["id"].as_str().unwrap().to_owned()
 }
 
-async fn setup_hostexec_fixture() -> HostexecFixture {
+async fn setup_hostexec_fixture_with_ssh(ssh_script: &str) -> HostexecFixture {
     let dir = tempfile::tempdir().unwrap();
     let dial_log = dir.path().join("hostexec-dials.log");
     let fake_ssh = dir.path().join("fake-ssh-hostexec");
     fs::write(
         &fake_ssh,
-        format!(
-            "#!/bin/sh\necho dialed >> \"{}\"\nprintf 'TOP_SECRET_STDOUT_42\\n'\nprintf 'TOP_SECRET_STDERR_99\\n' >&2\nexit 0\n",
-            dial_log.display()
-        ),
+        ssh_script.replace("__DIAL_LOG__", &dial_log.display().to_string()),
     )
     .unwrap();
     fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o700)).unwrap();
@@ -837,6 +848,13 @@ async fn setup_hostexec_fixture() -> HostexecFixture {
         sibling_id,
         machine_id: enrolled.record.enrollment_id,
     }
+}
+
+async fn setup_hostexec_fixture() -> HostexecFixture {
+    setup_hostexec_fixture_with_ssh(
+        "#!/bin/sh\necho dialed >> \"__DIAL_LOG__\"\nprintf 'TOP_SECRET_STDOUT_42\\n'\nprintf 'TOP_SECRET_STDERR_99\\n' >&2\nexit 0\n",
+    )
+    .await
 }
 
 async fn assert_safe_receipt_and_scoped_read(fx: &HostexecFixture, op_id: &str) {
@@ -940,4 +958,133 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
 
     assert_safe_receipt_and_scoped_read(&fx, &op_id).await;
     fx.host.shutdown().await;
+}
+
+async fn enable_room_machine_and_approve_child_run(fx: &HostexecFixture) -> (String, Value) {
+    let (elig_status, _) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK);
+
+    let pending = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
+    )
+    .await;
+    assert!(!pending.ok);
+    let op_id = serde_json::from_str::<Value>(&pending.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let decided: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "approved for failure test",
+                "actor_session": fx.root_id,
+                "grant": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    (op_id, decided)
+}
+
+async fn assert_failed_read_and_direct_root(
+    fx: &HostexecFixture,
+    op_id: &str,
+    expected_status: &str,
+    expected_exit: Value,
+) {
+    let read = invoke_hostexec(
+        &fx.host,
+        &fx.child_id,
+        json!({ "action": "read_output", "op_id": op_id }),
+    )
+    .await;
+    assert!(read.ok, "{read:?}");
+    let out: Value = serde_json::from_str(&read.output).unwrap();
+    assert_eq!(out["status"], expected_status);
+    assert_eq!(out["exit_code"], expected_exit);
+    assert_eq!(out["stdout"], "SECRET_FAIL_OUT\n");
+    assert_eq!(out["stderr"], "SECRET_FAIL_ERR\n");
+
+    let root_direct = invoke_hostexec(
+        &fx.host,
+        &fx.root_id,
+        json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
+    )
+    .await;
+    assert!(!root_direct.ok, "direct root failed exec must return ok=false: {root_direct:?}");
+    let root_out: Value = serde_json::from_str(&root_direct.output).unwrap();
+    assert_eq!(root_out["state"], "failed");
+    assert_eq!(root_out["status"], expected_status);
+    assert_eq!(root_out["stdout"], "SECRET_FAIL_OUT\n");
+}
+
+async fn assert_failed_approval_path(
+    ssh_script: &str,
+    expected_status: &str,
+    expected_exit: Value,
+    expected_cause_part: &str,
+) {
+    let fx = setup_hostexec_fixture_with_ssh(ssh_script).await;
+    let (op_id, decided) = enable_room_machine_and_approve_child_run(&fx).await;
+    assert_eq!(decided["operation"]["state"], "failed", "{decided}");
+    assert_eq!(decided["operation"]["result"]["ok"], false, "{decided}");
+    let stored_text = decided.to_string();
+    assert!(stored_text.contains(expected_cause_part), "{stored_text}");
+    assert!(!stored_text.contains("SECRET_FAIL_OUT"), "stdout leaked: {stored_text}");
+    assert!(!stored_text.contains("SECRET_FAIL_ERR"), "stderr leaked: {stored_text}");
+    let log: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_rooms",
+            "read_feed",
+            Payload::json(&json!({ "room_id": fx.room_id, "limit": 50 })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let log_text = log.to_string();
+    assert!(log_text.contains("but failed:"), "expected failure notice in room log: {log_text}");
+    assert!(!log_text.contains("and completed"), "must not announce failed op as completed: {log_text}");
+    assert!(!log_text.contains("SECRET_FAIL_OUT") && !log_text.contains("SECRET_FAIL_ERR"));
+    assert_failed_read_and_direct_root(&fx, &op_id, expected_status, expected_exit).await;
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_e2e_records_nonzero_exit_and_interrupted_as_failed_without_leaking_output() {
+    assert_failed_approval_path(
+        "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 42\n",
+        "failed",
+        json!(42),
+        "exec_failed",
+    )
+    .await;
+    assert_failed_approval_path(
+        "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 255\n",
+        "unknown_interrupted",
+        Value::Null,
+        "unknown_interrupted",
+    )
+    .await;
 }

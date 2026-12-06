@@ -25,6 +25,24 @@ pub struct SshProfile {
     pub host_key: String,
 }
 
+impl SshProfile {
+    pub fn expected_peer(&self) -> ExpectedPeer {
+        ExpectedPeer {
+            destination: self.destination.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            host_key: self.host_key.clone(),
+        }
+    }
+
+    pub fn matches_peer(&self, peer: &ExpectedPeer) -> bool {
+        self.destination == peer.destination
+            && self.port == peer.port
+            && self.user == peer.user
+            && self.host_key == peer.host_key
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MachineState {
@@ -131,6 +149,7 @@ pub struct ExpectedPeer {
 pub enum ExecStatus {
     Done,
     Failed,
+    CwdUnavailable,
     UnknownInterrupted,
 }
 

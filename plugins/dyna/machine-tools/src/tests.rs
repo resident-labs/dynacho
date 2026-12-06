@@ -467,3 +467,155 @@ async fn run_refuses_ineligible_before_submitting_op_and_execute_approved_keeps_
 
     assert_approved_receipt_and_scoped_reads(&kernel, submitted[0]["args"].clone()).await;
 }
+
+#[tokio::test]
+async fn room_settings_slot_renders_machines_and_toggles_eligibility() {
+    let (kernel, env) = setup().await;
+    let empty_surface: Value = kernel
+        .call_service(
+            SERVICE,
+            "render_ui",
+            Payload::json(&json!({ "slot": "room_settings", "room_id": "room_1" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(empty_surface.to_string().contains("No machines enrolled yet."));
+
+    env.add_machine("mch_1", "ovh-rise5", MachineState::Active);
+    env.add_machine("mch_2", "mac-studio", MachineState::Draining);
+    let surface: Value = kernel
+        .call_service(
+            SERVICE,
+            "render_ui",
+            Payload::json(&json!({ "slot": "room_settings", "room_id": "room_1" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let rendered = surface.to_string();
+    assert!(rendered.contains("ovh-rise5"));
+    assert!(rendered.contains("Draining"));
+
+    let action_res: Value = kernel
+        .call_service(
+            SERVICE,
+            "ui_action",
+            Payload::json(&json!({
+                "surface_id": "dyna.machine-tools.room-settings",
+                "plugin_id": ID,
+                "service": SERVICE,
+                "action_id": "machine_tools.set_room_eligibility",
+                "payload": { "room_id": "room_1", "enrollment_id": "mch_1", "checked": true }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(action_res["ok"], true);
+    let listed: Value = kernel
+        .call_service(
+            SERVICE,
+            METHOD_LIST_ROOM_ELIGIBILITY,
+            Payload::json(&json!({ "room_id": "room_1" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(listed["enrollment_ids"], json!(["mch_1"]));
+}
+
+async fn assert_exec_failure_case(
+    kernel: &Kernel,
+    env: &FakeEnv,
+    op_id: &str,
+    res: ExecShellRes,
+    expected_code: &str,
+) {
+    let args = json!({
+        "enrollment_id": "mch_1",
+        "slug": "ovh-rise5",
+        "expected_peer": {
+            "destination": "100.64.0.10",
+            "port": 22,
+            "user": "dyna",
+            "host_key": KEY_A
+        },
+        "command": "exit 7"
+    });
+    *env.next_exec_res.lock().unwrap() = Some(res);
+    let err = kernel
+        .call_service(
+            SERVICE,
+            METHOD_EXECUTE_APPROVED,
+            Payload::json(&json!({
+                "op_id": op_id,
+                "kind": "machine.exec.mch_1",
+                "room_id": "room_1",
+                "actor": { "kind": "session", "session": "s_child" },
+                "args": args,
+                "requested_by": ID
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        KernelError::Plugin { code, message } => {
+            assert_eq!(code, expected_code);
+            assert!(!message.contains("RAW_SECRET_OUT"));
+            assert!(!message.contains("RAW_SECRET_ERR"));
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+    let read = call_hostexec(
+        kernel,
+        "s_child",
+        json!({ "action": "read_output", "op_id": op_id }),
+    )
+    .await;
+    assert!(read.ok, "cached output must remain readable: {read:?}");
+    assert!(read.output.contains("RAW_SECRET_OUT"));
+}
+
+#[tokio::test]
+async fn execute_approved_propagates_failed_cwd_and_interrupted_without_leaking_output() {
+    let (kernel, env) = setup().await;
+    env.add_session("s_child", "room_1", true);
+    env.add_machine("mch_1", "ovh-rise5", MachineState::Active);
+    kernel
+        .call_service(
+            SERVICE,
+            METHOD_SET_ROOM_ELIGIBILITY,
+            Payload::json(&json!({
+                "room_id": "room_1",
+                "enrollment_id": "mch_1",
+                "eligible": true
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    for (op_id, status, exit_code, expected_code) in [
+        ("op_fail", ExecStatus::Failed, Some(7), "exec_failed"),
+        ("op_cwd", ExecStatus::CwdUnavailable, Some(97), "cwd_unavailable"),
+        ("op_int", ExecStatus::UnknownInterrupted, None, "unknown_interrupted"),
+    ] {
+        let res = ExecShellRes {
+            ok: false,
+            exit_code,
+            stdout: "RAW_SECRET_OUT".to_owned(),
+            stderr: "RAW_SECRET_ERR".to_owned(),
+            truncated: false,
+            status,
+        };
+        assert_exec_failure_case(&kernel, &env, op_id, res, expected_code).await;
+    }
+    assert!(crate::tool::tool_def().description.contains("never pass secrets"));
+}
