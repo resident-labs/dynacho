@@ -56,8 +56,11 @@ struct FakeHost {
     fail_put_key: Mutex<Option<String>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+    log_read_page_limit: Option<usize>,
+    log_read_calls: Mutex<usize>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
-    pending_background_jobs: Mutex<BTreeMap<String, u32>>,
+    pending_background_jobs: Mutex<BTreeMap<String, Value>>,
+    pending_background_calls: Mutex<Vec<String>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
     resume_reqs: Mutex<Vec<ResumeReq>>,
@@ -503,14 +506,18 @@ impl FakeHost {
 
     fn has_pending_background(&self, input: &Value) -> Result<Value, HostError> {
         let sid = input["session_id"].as_str().unwrap_or_default();
-        let count = self
+        self.pending_background_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sid.to_owned());
+        let entry = self
             .pending_background_jobs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(sid)
-            .copied();
-        match count {
-            Some(count) => Ok(json!({ "pending": count > 0, "count": count })),
+            .cloned();
+        match entry {
+            Some(val) => Ok(val),
             None => Err(HostError::new(
                 "service_not_found",
                 "service.dyna_jobs.has_pending_background",
@@ -821,6 +828,10 @@ impl FakeHost {
     }
 
     fn log_read(&self, input: Value) -> Result<Value, HostError> {
+        *self
+            .log_read_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
         let req: LogReadReq = decode(input)?;
         let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let mut entries: Vec<LogEntry> = guard
@@ -832,7 +843,11 @@ impl FakeHost {
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(limit) = req.limit {
+        let cap = match (req.limit, self.log_read_page_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(limit) = cap {
             entries.truncate(limit);
         }
         encode(&LogReadRes { entries })

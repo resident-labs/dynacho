@@ -21,9 +21,6 @@ const OWED_REPLY_NOTICE_TEXT: &str = "What you were waiting for is gone without 
 
 #[derive(Deserialize)]
 struct PendingBackgroundRes {
-    #[serde(default)]
-    pending: bool,
-    #[serde(default)]
     count: u32,
 }
 
@@ -39,8 +36,7 @@ pub(crate) async fn pending_background_jobs<H: Host + ?Sized>(
     )
     .await
     {
-        Ok(res) if res.pending => Ok(usize::try_from(res.count).unwrap_or(usize::MAX).max(1)),
-        Ok(_) => Ok(0),
+        Ok(res) => Ok(usize::try_from(res.count).unwrap_or(usize::MAX)),
         Err(err) if err.code == "service_not_found" => Ok(0),
         Err(err) => Err(err),
     }
@@ -65,7 +61,11 @@ pub(crate) async fn compute_waits<H: Host + ?Sized>(
         }
         let busy = standing(host, &sess.id).await?.busy;
         let holds = resp::list_holds(host, &sess.id).await?;
-        let boxed_jobs = pending_background_jobs(host, &sess.id).await?;
+        let boxed_jobs = if busy {
+            0
+        } else {
+            pending_background_jobs(host, &sess.id).await?
+        };
         facts.push(wait_fact(sess, busy, &holds, boxed_jobs));
     }
     Ok(session_waits(&facts))

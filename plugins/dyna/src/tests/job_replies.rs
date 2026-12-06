@@ -483,7 +483,7 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
     host.pending_background_jobs
         .lock()
         .unwrap()
-        .insert(sid.clone(), 1);
+        .insert(sid.clone(), json!({ "pending": true, "count": 1 }));
     settle(&state, &host, (room, sid), "turn1", "Waiting for build.").await;
 
     let rt = load_session(&state, &host, room, sid).await.unwrap().value;
@@ -516,7 +516,7 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
     host.pending_background_jobs
         .lock()
         .unwrap()
-        .insert(sid.clone(), 0);
+        .insert(sid.clone(), json!({ "pending": false, "count": 0 }));
     job_notice(&restarted, &host, sid, "job_box_1", JobCompletionStatus::Finished).await;
     wake_with_answer(&restarted, &host, (room, sid), 2, "Build finished.").await;
 
@@ -528,4 +528,29 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
     let replies = session_replies(&host, (room, sid)).await;
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].post.text, "Build finished.");
+}
+
+#[tokio::test]
+async fn compute_waits_skips_jobs_query_for_busy_session_and_rejects_malformed_count() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+
+    set_active_turn(&state, &host, room, sid, "busy_turn").await;
+    host.pending_background_jobs
+        .lock()
+        .unwrap()
+        .insert(sid.clone(), json!({ "pending": true }));
+    host.pending_background_calls.lock().unwrap().clear();
+
+    let tree = ops::load_tree(&host, room).await.unwrap();
+    let waits = crate::waiting::compute_waits(&host, &tree).await.unwrap();
+    assert!(waits.is_empty());
+    assert!(host.pending_background_calls.lock().unwrap().is_empty());
+
+    let err = crate::waiting::pending_background_jobs(&host, sid)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "deserialize");
 }

@@ -86,7 +86,7 @@ async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails(
         "dedupe_key": "j_fail"
     });
     assert!(inbox_call(&state, &host, METHOD_DELIVER, missing).await.is_err());
-    let key = "completion/scope:room_missing/j_fail";
+    let key = "inbox_dedupe:scope:room_missing:j_fail";
     assert!(
         store::get_kv::<_, Value>(&host, store::NS_INDEX, key)
             .await
@@ -96,7 +96,7 @@ async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails(
 }
 
 #[tokio::test]
-async fn job_completion_retry_after_dedupe_kv_failure_does_not_duplicate_or_rewake() {
+async fn job_completion_writes_receipt_first_and_dedupes_without_reading_feed() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -110,30 +110,27 @@ async fn job_completion_retry_after_dedupe_kv_failure_does_not_duplicate_or_rewa
         "immediate": true,
         "job_completion": { "id": "j_kv", "status": "finished" }
     });
-
     let key = format!("completion/{}/j_kv", lead.session.id);
+
     *host.fail_put_key.lock().unwrap() = Some(key.clone());
+    *host.log_read_calls.lock().unwrap() = 0;
     let err = inbox_call(&state, &host, METHOD_DELIVER, req.clone())
         .await
         .unwrap_err();
     assert_eq!(err.code, "put_failed");
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
+    assert!(host.wakes.lock().unwrap().is_empty());
+
+    let first: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req.clone()).await.unwrap()).unwrap();
+    assert_eq!(first, DeliverRes { delivered: true, woke: true });
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
     assert_eq!(host.wakes.lock().unwrap().len(), 1);
-    assert!(
-        store::get_kv::<_, Value>(&host, store::NS_INDEX, &key)
-            .await
-            .unwrap()
-            .is_none()
-    );
 
     let retry: DeliverRes =
         decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
-    assert_eq!(
-        retry,
-        DeliverRes {
-            delivered: false,
-            woke: false,
-        }
-    );
+    assert_eq!(retry, DeliverRes { delivered: false, woke: false });
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
     assert_eq!(host.wakes.lock().unwrap().len(), 1);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert_eq!(
@@ -148,6 +145,91 @@ async fn job_completion_retry_after_dedupe_kv_failure_does_not_duplicate_or_rewa
             .unwrap()
             .is_some()
     );
+}
+
+fn legacy_completion_entry(session_id: &str, job_id: &str) -> crate::models::FeedEntry {
+    crate::models::FeedEntry {
+        id: "evt_legacy_random_123".to_owned(),
+        seq: 0,
+        from: dyna_room::types::Principal::Engine,
+        surface: dyna_room::types::Surface::Engine,
+        post: dyna_room::types::PostCreated {
+            text: format!("job {job_id} ended"),
+            home: dyna_room::types::Conversation::Feed,
+            mentions: vec![dyna_room::types::Principal::session(session_id)],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: 1,
+        deliveries: vec![crate::models::EntryDelivery::wake_with_timing(
+            session_id,
+            dyna_room::types::Surface::Engine,
+            dyna_room::types::ReplyChannel::none(),
+            true,
+        )],
+        end_turn: false,
+        notice_kind: Some(dyna_room::settle::NoticeKind::JobCompletion(
+            dyna_session_contracts::JobCompletion {
+                id: job_id.to_owned(),
+                status: dyna_session_contracts::JobCompletionStatus::Finished,
+            },
+        )),
+        attachments: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn startup_migration_recognizes_legacy_receipt_and_paginated_random_id_feed_completion() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost {
+        log_read_page_limit: Some(2),
+        ..FakeHost::default()
+    };
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+
+    let legacy_receipt = format!("inbox_dedupe:{}:j_pre_kv", lead.session.id);
+    store::put_kv(&host, store::NS_INDEX, &legacy_receipt, &true)
+        .await
+        .unwrap();
+    for i in 0..5 {
+        let _ = owner_call(
+            &state,
+            &host,
+            "owner_post",
+            json!({ "room_id": room_id, "text": format!("filler {i}") }),
+        )
+        .await
+        .unwrap();
+    }
+    let legacy_entry = legacy_completion_entry(&lead.session.id, "j_pre_feed");
+    store::append_post(&host, room_id, &legacy_entry)
+        .await
+        .unwrap();
+
+    crate::wake::reconcile_startup(&state, &host).await.unwrap();
+    host.wakes.lock().unwrap().clear();
+    *host.log_read_calls.lock().unwrap() = 0;
+
+    for job_id in ["j_pre_kv", "j_pre_feed"] {
+        let req = json!({
+            "session_id": lead.session.id,
+            "text": format!("job {job_id} ended"),
+            "kind": "job",
+            "wake": true,
+            "immediate": true,
+            "job_completion": { "id": job_id, "status": "finished" }
+        });
+        let res: DeliverRes =
+            decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
+        assert_eq!(res, DeliverRes { delivered: false, woke: false });
+    }
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
+    assert!(host.wakes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
