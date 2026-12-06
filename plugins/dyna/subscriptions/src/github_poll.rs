@@ -4,7 +4,7 @@ use dyna_room::repo::split_repo;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::github_deliver::deliver_pending_transitions;
+use crate::github_deliver::deliver_transitions_best_effort;
 use crate::github_observe::observe_repo;
 use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{cancel_github_poll_timer, try_schedule_github_poll_timer};
@@ -138,27 +138,40 @@ pub(crate) async fn poll_github<H: Host + ?Sized>(
     }
     let mut res = PollGithubRes::default();
     for (canon, watch) in &watched {
-        match observe_repo(host, canon, watch, &subs).await {
-            Ok(outcome) => {
-                res.repos_polled += 1;
-                if outcome.seeded {
-                    res.seeded += 1;
-                }
-            }
-            Err(err) => {
-                host.log(
-                    "warn",
-                    &format!("github observe failed for {}: {}", watch.display_repo, err.message),
-                );
-                res.errors += 1;
-            }
-        }
+        poll_one_repo(host, canon, watch, &subs, &mut res).await;
     }
-    let delivered = deliver_pending_transitions(host, &watched, &subs).await;
-    res.events_emitted += delivered.delivered;
-    res.errors += delivered.errors;
     schedule_next_cycle(host, gate).await;
     Ok(res)
+}
+
+async fn poll_one_repo<H: Host + ?Sized>(
+    host: &H,
+    canon: &str,
+    watch: &RepoWatch,
+    subs: &[SubscriptionRecord],
+    res: &mut PollGithubRes,
+) {
+    match observe_repo(host, canon, &watch.display_repo).await {
+        Ok(outcome) => {
+            res.repos_polled += 1;
+            if outcome.seeded {
+                res.seeded += 1;
+            }
+            if !outcome.transitions.is_empty() {
+                let delivered =
+                    deliver_transitions_best_effort(host, watch, subs, &outcome.transitions).await;
+                res.events_emitted += delivered.delivered;
+                res.errors += delivered.errors;
+            }
+        }
+        Err(err) => {
+            host.log(
+                "warn",
+                &format!("github observe failed for {}: {}", watch.display_repo, err.message),
+            );
+            res.errors += 1;
+        }
+    }
 }
 
 async fn prune_unwatched_snapshots<H: Host + ?Sized>(

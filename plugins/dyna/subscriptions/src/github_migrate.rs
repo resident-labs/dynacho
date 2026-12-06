@@ -239,7 +239,8 @@ async fn seed_migrated_snapshots<H: Host + ?Sized>(
             Some(existing) => existing,
             None => GithubRepoSnapshot {
                 seeded: false,
-                point_read_cursor: 0,
+                pr_point_read_cursor: 0,
+                issue_point_read_cursor: 0,
                 prs: BTreeMap::new(),
                 issues: BTreeMap::new(),
             },

@@ -16,7 +16,7 @@ use crate::host::{Host, HostError, decode, encode};
 use crate::interrupt::{self, InterruptReq, Sender};
 use crate::link::LinkEnvelope;
 use crate::ops::{self, PostNoticeReq};
-use crate::store::{self, CONSUMED_EXTRA_TTL_MS, InboxEventRecord, NS_INDEX, SINK_TTL_MS};
+use crate::store::{self, NS_INDEX};
 
 #[derive(Debug, Deserialize)]
 struct LinkDeliverPayload {
@@ -104,12 +104,6 @@ async fn resolve_deliver_target<H: Host + ?Sized>(
                 "session_id or scope_id and text or attachments are required",
             )
         })?;
-    if store::get_meta(host, scope_id).await?.is_none() {
-        return Err(HostError::new(
-            "room_not_found",
-            format!("room '{scope_id}' not found"),
-        ));
-    }
     Ok((scope_id.to_owned(), None, format!("scope:{scope_id}")))
 }
 
@@ -132,126 +126,55 @@ async fn deliver<H: Host + ?Sized>(
             ));
         }
         let dedupe_key = format!("inbox_dedupe:{}:{}", req.session_id, job.id);
-        return deliver_job_once(state, host, &req.session_id, &dedupe_key, async {
+        return deliver_once(state, host, &req.session_id, Some(&dedupe_key), async {
             crate::job_wait::post_completion(state, host, &req, job).await
         })
         .await;
     }
     let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
-    let tx_id = req
+    let dedupe_key = req
         .dedupe_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .map(str::to_owned);
-    if let Some(tx_id) = tx_id {
-        let now = host.now_ms();
-        store::prune_expired_inbox_events(host, &dedupe_scope, now).await;
-        let record = InboxEventRecord {
-            room_id,
-            target_session_id,
-            text: req.text,
-            wake: req.wake,
-            immediate: req.immediate,
-            attachments: req.attachments,
-            expires_at_ms: now.saturating_add(SINK_TTL_MS),
-        };
-        store::put_inbox_event(host, &dedupe_scope, &tx_id, &record).await?;
-        return consume_inbox_event(state, host, &dedupe_scope, &tx_id).await;
-    }
-    let has_target = target_session_id.is_some();
-    post_inbox_notice(state, host, (room_id, target_session_id), (req.text, req.immediate, req.attachments)).await?;
-    Ok(DeliverRes {
-        delivered: true,
-        woke: has_target && req.wake,
+        .map(|id| format!("inbox_dedupe:{dedupe_scope}:{id}"));
+    deliver_once(state, host, &dedupe_scope, dedupe_key.as_deref(), async {
+        let has_target = target_session_id.is_some();
+        ops::post_notice(
+            state,
+            host,
+            PostNoticeReq {
+                room_id,
+                target_session_id,
+                text: req.text,
+                notice_kind: None,
+                client_id: None,
+                immediate: req.immediate,
+                attachments: req.attachments,
+            },
+        )
+        .await?;
+        Ok(DeliverRes {
+            delivered: true,
+            woke: has_target && req.wake,
+        })
     })
+    .await
 }
 
-async fn post_inbox_notice<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    target: (String, Option<String>),
-    content: (String, bool, Vec<AttachmentRef>),
-) -> Result<(), HostError> {
-    let (room_id, target_session_id) = target;
-    let (text, immediate, attachments) = content;
-    ops::post_notice(
-        state,
-        host,
-        PostNoticeReq {
-            room_id,
-            target_session_id,
-            text,
-            notice_kind: None,
-            client_id: None,
-            immediate,
-            attachments,
-        },
-    )
-    .await?;
-    Ok(())
-}
-
-pub(crate) async fn consume_inbox_event<H: Host + ?Sized>(
+async fn deliver_once<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     scope: &str,
-    tx_id: &str,
-) -> Result<DeliverRes, HostError> {
-    let _guard = state
-        .gate(&format!("inbox_consume:{scope}"))
-        .hold_owned()
-        .await;
-    let now = host.now_ms();
-    store::prune_expired_inbox_consumed(host, scope, now).await;
-    let Some(record) = store::get_inbox_event(host, scope, tx_id).await? else {
-        return Ok(DeliverRes {
-            delivered: false,
-            woke: false,
-        });
-    };
-    if record.expires_at_ms <= now || store::is_inbox_consumed(host, scope, tx_id, now).await? {
-        return Ok(DeliverRes {
-            delivered: false,
-            woke: false,
-        });
-    }
-    let consumed_expires = record.expires_at_ms.saturating_add(CONSUMED_EXTRA_TTL_MS);
-    store::mark_inbox_consumed(host, scope, tx_id, consumed_expires).await?;
-    let has_target = record.target_session_id.is_some();
-    ops::post_notice(
-        state,
-        host,
-        PostNoticeReq {
-            room_id: record.room_id,
-            target_session_id: record.target_session_id,
-            text: record.text,
-            notice_kind: None,
-            client_id: None,
-            immediate: record.immediate,
-            attachments: record.attachments,
-        },
-    )
-    .await?;
-    Ok(DeliverRes {
-        delivered: true,
-        woke: has_target && record.wake,
-    })
-}
-
-async fn deliver_job_once<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    scope: &str,
-    key: &str,
+    key: Option<&str>,
     deliver: impl Future<Output = Result<DeliverRes, HostError>>,
 ) -> Result<DeliverRes, HostError> {
+    let Some(key) = key else { return deliver.await };
     let _guard = state
         .gate(&format!("inbox_dedupe:{scope}"))
         .hold_owned()
         .await;
-    let existing = store::get_kv::<H, Value>(host, NS_INDEX, key).await?;
-    if matches!(existing, Some(val) if !val.is_null()) {
+    if has_dedupe(host, key).await? {
         return Ok(DeliverRes {
             delivered: false,
             woke: false,
@@ -262,6 +185,11 @@ async fn deliver_job_once<H: Host + ?Sized>(
         store::put_kv(host, NS_INDEX, key, &true).await?;
     }
     Ok(res)
+}
+
+async fn has_dedupe<H: Host + ?Sized>(host: &H, key: &str) -> Result<bool, HostError> {
+    let existing = store::get_kv::<H, Value>(host, NS_INDEX, key).await?;
+    Ok(matches!(existing, Some(val) if !val.is_null()))
 }
 
 async fn link_deliver<H: Host + ?Sized>(

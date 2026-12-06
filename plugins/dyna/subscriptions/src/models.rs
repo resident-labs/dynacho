@@ -163,6 +163,8 @@ pub struct DigestEntry {
     #[serde(default)]
     pub received_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_wake: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_deliver_service: Option<String>,

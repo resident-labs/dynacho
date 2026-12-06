@@ -72,7 +72,6 @@ pub(crate) struct WorkflowEngine {
     running_steps: Mutex<HashMap<(String, String), broadcast::Sender<ScriptReply>>>,
     worker_waiters: Mutex<HashMap<String, mpsc::UnboundedSender<TurnSettledEvent>>>,
     settled_buffer: Mutex<HashMap<String, Vec<TurnSettledEvent>>>,
-    queue_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pause_notify: Arc<Notify>,
     owner: String,
     handler_deadline: Duration,
@@ -90,7 +89,6 @@ impl WorkflowEngine {
             running_steps: Mutex::new(HashMap::new()),
             worker_waiters: Mutex::new(HashMap::new()),
             settled_buffer: Mutex::new(HashMap::new()),
-            queue_locks: Mutex::new(HashMap::new()),
             pause_notify: Arc::new(Notify::new()),
             owner: store::generate_id("host").unwrap_or_else(|_| "host_0".to_owned()),
             handler_deadline: Duration::from_secs(u64::from(DEFAULT_WORKFLOW_TIMEOUT_SECS)),
@@ -109,15 +107,6 @@ impl WorkflowEngine {
 
     pub(crate) fn notify_pause_changed(&self) {
         self.pause_notify.notify_waiters();
-    }
-
-    pub(crate) fn queue_lock(&self, sub_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.queue_locks.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            locks
-                .entry(sub_id.to_owned())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
     }
 
     pub(crate) fn worker_semaphore(&self, run_id: &str) -> Option<Arc<Semaphore>> {

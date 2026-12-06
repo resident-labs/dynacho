@@ -6,10 +6,8 @@ use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::github_deliver::{PlannedDestination, plan_destinations_for_tx};
-use crate::github_poll::RepoWatch;
 use crate::host::{Host, HostError, call_json};
-use crate::models::{EventFields, SubscriptionRecord};
+use crate::models::EventFields;
 use crate::store;
 
 const MAX_OPEN_PAGES: u32 = 20;
@@ -25,7 +23,9 @@ pub(crate) struct GithubRepoSnapshot {
     #[serde(default = "default_true")]
     pub seeded: bool,
     #[serde(default)]
-    pub point_read_cursor: u64,
+    pub pr_point_read_cursor: u64,
+    #[serde(default)]
+    pub issue_point_read_cursor: u64,
     #[serde(default)]
     pub prs: BTreeMap<u64, PrSnapshot>,
     #[serde(default)]
@@ -36,7 +36,8 @@ impl Default for GithubRepoSnapshot {
     fn default() -> Self {
         Self {
             seeded: true,
-            point_read_cursor: 0,
+            pr_point_read_cursor: 0,
+            issue_point_read_cursor: 0,
             prs: BTreeMap::new(),
             issues: BTreeMap::new(),
         }
@@ -58,6 +59,8 @@ pub(crate) struct PrSnapshot {
     pub head: String,
     #[serde(default)]
     pub head_sha: String,
+    #[serde(default)]
+    pub merge_commit_sha: String,
     #[serde(default)]
     pub base: String,
     #[serde(default)]
@@ -83,26 +86,20 @@ pub(crate) struct IssueSnapshot {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ObservedTransition {
     pub id: String,
     pub canon_repo: String,
-    pub repo: String,
     pub event_type: String,
     pub fields: Vec<EventFields>,
     pub summary: String,
     pub payload: Value,
     pub is_pr: bool,
-    #[serde(default)]
-    pub observed_at_ms: i64,
-    #[serde(default)]
-    pub expires_at_ms: i64,
-    #[serde(default)]
-    pub destinations: Vec<PlannedDestination>,
 }
 
 pub(crate) struct ObserveOutcome {
     pub seeded: bool,
+    pub transitions: Vec<ObservedTransition>,
 }
 
 struct OpenFetch {
@@ -115,52 +112,52 @@ struct OpenFetch {
 pub(crate) async fn observe_repo<H: Host + ?Sized>(
     host: &H,
     canon: &str,
-    watch: &RepoWatch,
-    subs: &[SubscriptionRecord],
+    display_repo: &str,
 ) -> Result<ObserveOutcome, HostError> {
-    let display_repo = &watch.display_repo;
     let Some((owner, name)) = split_repo(display_repo) else {
-        return Ok(ObserveOutcome { seeded: false });
+        return Ok(ObserveOutcome {
+            seeded: false,
+            transitions: Vec::new(),
+        });
     };
     let mut fetched = fetch_open_state(host, owner, name).await?;
     let prev = store::get_github_snap(host, canon).await?;
     let Some(prev) = prev else {
         let seed = GithubRepoSnapshot {
             seeded: true,
-            point_read_cursor: 0,
+            pr_point_read_cursor: 0,
+            issue_point_read_cursor: 0,
             prs: fetched.prs,
             issues: fetched.issues,
         };
         store::put_github_snap(host, canon, &seed).await?;
-        return Ok(ObserveOutcome { seeded: true });
+        return Ok(ObserveOutcome {
+            seeded: true,
+            transitions: Vec::new(),
+        });
     };
-    let mut cursor = prev.point_read_cursor;
-    let now_ms = host.now_ms();
-    let mut transitions = compute_transitions(
+    let mut pr_cursor = prev.pr_point_read_cursor;
+    let mut issue_cursor = prev.issue_point_read_cursor;
+    let transitions = compute_transitions(
         host,
         (owner, name, display_repo),
-        (&prev, &mut cursor, now_ms),
+        (&prev, &mut pr_cursor, &mut issue_cursor),
         (&mut fetched.prs, fetched.prs_truncated),
         (&mut fetched.issues, fetched.issues_truncated),
     )
     .await?;
-    let mut roots = BTreeMap::new();
-    for tx in &mut transitions {
-        tx.destinations = plan_destinations_for_tx(host, tx, watch, subs, &mut roots).await?;
-    }
-    for tx in &transitions {
-        if !tx.destinations.is_empty() {
-            store::put_github_transition(host, tx).await?;
-        }
-    }
     let next = GithubRepoSnapshot {
         seeded: true,
-        point_read_cursor: cursor,
+        pr_point_read_cursor: pr_cursor,
+        issue_point_read_cursor: issue_cursor,
         prs: fetched.prs,
         issues: fetched.issues,
     };
     store::put_github_snap(host, canon, &next).await?;
-    Ok(ObserveOutcome { seeded: false })
+    Ok(ObserveOutcome {
+        seeded: false,
+        transitions,
+    })
 }
 
 async fn fetch_open_state<H: Host + ?Sized>(
@@ -229,36 +226,36 @@ async fn fetch_open_issues<H: Host + ?Sized>(
 async fn compute_transitions<H: Host + ?Sized>(
     host: &H,
     repo_id: (&str, &str, &str),
-    obs: (&GithubRepoSnapshot, &mut u64, i64),
+    obs: (&GithubRepoSnapshot, &mut u64, &mut u64),
     prs_state: (&mut BTreeMap<u64, PrSnapshot>, bool),
     issues_state: (&mut BTreeMap<u64, IssueSnapshot>, bool),
 ) -> Result<Vec<ObservedTransition>, HostError> {
     let (owner, name, display_repo) = repo_id;
-    let (prev, cursor, now_ms) = obs;
+    let (prev, pr_cursor, issue_cursor) = obs;
     let (next_prs, prs_truncated) = prs_state;
     let (next_issues, issues_truncated) = issues_state;
     let mut out = Vec::new();
     if prev.seeded {
-        out.extend(diff_open_prs(display_repo, &prev.prs, next_prs, now_ms));
+        out.extend(diff_open_prs(display_repo, &prev.prs, next_prs));
     }
     out.extend(
         resolve_missing_prs(
             host,
             (owner, name, display_repo),
             (&prev.prs, next_prs, prs_truncated),
-            (prev.seeded, cursor, now_ms),
+            (prev.seeded, pr_cursor),
         )
         .await?,
     );
     if prev.seeded {
-        out.extend(diff_open_issues(display_repo, &prev.issues, next_issues, now_ms));
+        out.extend(diff_open_issues(display_repo, &prev.issues, next_issues));
     }
     out.extend(
         resolve_missing_issues(
             host,
             (owner, name, display_repo),
             (&prev.issues, next_issues, issues_truncated),
-            (prev.seeded, cursor, now_ms),
+            (prev.seeded, issue_cursor),
         )
         .await?,
     );
@@ -269,14 +266,13 @@ fn diff_open_prs(
     repo: &str,
     prev: &BTreeMap<u64, PrSnapshot>,
     next: &BTreeMap<u64, PrSnapshot>,
-    now_ms: i64,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
         match prev.get(num) {
-            None => events.push(pr_transition(repo, "pr.opened", cur, now_ms)),
+            None => events.push(pr_transition(repo, "pr.opened", cur)),
             Some(old) if pr_updated(old, cur) => {
-                events.push(pr_transition(repo, "pr.updated", cur, now_ms));
+                events.push(pr_transition(repo, "pr.updated", cur));
             }
             Some(_) => {}
         }
@@ -324,11 +320,11 @@ async fn resolve_missing_prs<H: Host + ?Sized>(
     host: &H,
     repo_id: (&str, &str, &str),
     state: (&BTreeMap<u64, PrSnapshot>, &mut BTreeMap<u64, PrSnapshot>, bool),
-    ctx: (bool, &mut u64, i64),
+    ctx: (bool, &mut u64),
 ) -> Result<Vec<ObservedTransition>, HostError> {
     let (owner, name, repo) = repo_id;
     let (prev, next, truncated) = state;
-    let (seeded, cursor, now_ms) = ctx;
+    let (seeded, cursor) = ctx;
     let missing: Vec<PrSnapshot> = prev
         .iter()
         .filter(|(num, old)| old.state == "open" && !next.contains_key(num))
@@ -359,13 +355,13 @@ async fn resolve_missing_prs<H: Host + ?Sized>(
         let resolved = resolve_one_pr(host, (owner, name), &closed, &old).await?;
         if resolved.state == "open" {
             if seeded && pr_updated(&old, &resolved) {
-                events.push(pr_transition(repo, "pr.updated", &resolved, now_ms));
+                events.push(pr_transition(repo, "pr.updated", &resolved));
             }
             next.insert(resolved.number, resolved);
         } else if resolved.merged {
-            events.push(pr_transition(repo, "pr.merged", &resolved, now_ms));
+            events.push(pr_transition(repo, "pr.merged", &resolved));
         } else {
-            events.push(pr_transition(repo, "pr.closed", &resolved, now_ms));
+            events.push(pr_transition(repo, "pr.closed", &resolved));
         }
     }
     Ok(events)
@@ -390,14 +386,13 @@ fn diff_open_issues(
     repo: &str,
     prev: &BTreeMap<u64, IssueSnapshot>,
     next: &BTreeMap<u64, IssueSnapshot>,
-    now_ms: i64,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
         match prev.get(num) {
-            None => events.push(issue_transition(repo, "issue.opened", cur, now_ms)),
+            None => events.push(issue_transition(repo, "issue.opened", cur)),
             Some(old) if old.title != cur.title || old.labels != cur.labels => {
-                events.push(issue_transition(repo, "issue.updated", cur, now_ms));
+                events.push(issue_transition(repo, "issue.updated", cur));
             }
             Some(_) => {}
         }
@@ -413,11 +408,11 @@ async fn resolve_missing_issues<H: Host + ?Sized>(
         &mut BTreeMap<u64, IssueSnapshot>,
         bool,
     ),
-    ctx: (bool, &mut u64, i64),
+    ctx: (bool, &mut u64),
 ) -> Result<Vec<ObservedTransition>, HostError> {
     let (owner, name, repo) = repo_id;
     let (prev, next, truncated) = state;
-    let (seeded, cursor, now_ms) = ctx;
+    let (seeded, cursor) = ctx;
     let missing: Vec<IssueSnapshot> = prev
         .iter()
         .filter(|(num, old)| old.state == "open" && !next.contains_key(num))
@@ -444,11 +439,11 @@ async fn resolve_missing_issues<H: Host + ?Sized>(
         let resolved = parse_single_issue(&raw).unwrap_or_else(|| old.clone());
         if resolved.state == "open" {
             if seeded && (old.title != resolved.title || old.labels != resolved.labels) {
-                events.push(issue_transition(repo, "issue.updated", &resolved, now_ms));
+                events.push(issue_transition(repo, "issue.updated", &resolved));
             }
             next.insert(resolved.number, resolved);
         } else {
-            events.push(issue_transition(repo, "issue.closed", &resolved, now_ms));
+            events.push(issue_transition(repo, "issue.closed", &resolved));
         }
     }
     Ok(events)
@@ -476,6 +471,7 @@ fn parse_single_pr(item: &Value) -> Option<PrSnapshot> {
         html_url: parse_url(item),
         head: parse_ref_field(item, "head"),
         head_sha: parse_head_sha(item),
+        merge_commit_sha: str_field(item, "merge_commit_sha"),
         base: parse_ref_field(item, "base"),
         author: parse_author(item),
         labels: parse_labels(item),
@@ -581,7 +577,9 @@ fn pr_version(pr: &PrSnapshot) -> String {
     if !pr.updated_at.trim().is_empty() {
         parts.push(pr.updated_at.trim().to_owned());
     }
-    if !pr.head_sha.trim().is_empty() {
+    if !pr.merge_commit_sha.trim().is_empty() {
+        parts.push(pr.merge_commit_sha.trim().to_owned());
+    } else if !pr.head_sha.trim().is_empty() {
         parts.push(pr.head_sha.trim().to_owned());
     }
     if parts.is_empty() {
@@ -599,12 +597,7 @@ fn issue_version(issue: &IssueSnapshot) -> String {
     }
 }
 
-fn pr_transition(
-    repo: &str,
-    event_type: &str,
-    pr: &PrSnapshot,
-    now_ms: i64,
-) -> ObservedTransition {
+fn pr_transition(repo: &str, event_type: &str, pr: &PrSnapshot) -> ObservedTransition {
     let canon = repo.to_ascii_lowercase();
     let version = pr_version(pr);
     let id = format!("{canon}:{event_type}:{}:{version}", pr.number);
@@ -612,7 +605,6 @@ fn pr_transition(
     ObservedTransition {
         id,
         canon_repo: canon,
-        repo: repo.to_owned(),
         event_type: event_type.to_owned(),
         fields: vec![EventFields {
             repo: repo.to_owned(),
@@ -636,24 +628,17 @@ fn pr_transition(
             "url": pr.html_url,
             "head": pr.head,
             "head_sha": pr.head_sha,
+            "merge_commit_sha": pr.merge_commit_sha,
             "base": pr.base,
             "author": pr.author,
             "labels": pr.labels,
             "updated_at": pr.updated_at,
         }),
         is_pr: true,
-        observed_at_ms: now_ms,
-        expires_at_ms: now_ms.saturating_add(store::SINK_TTL_MS),
-        destinations: Vec::new(),
     }
 }
 
-fn issue_transition(
-    repo: &str,
-    event_type: &str,
-    issue: &IssueSnapshot,
-    now_ms: i64,
-) -> ObservedTransition {
+fn issue_transition(repo: &str, event_type: &str, issue: &IssueSnapshot) -> ObservedTransition {
     let canon = repo.to_ascii_lowercase();
     let version = issue_version(issue);
     let id = format!("{canon}:{event_type}:{}:{version}", issue.number);
@@ -661,7 +646,6 @@ fn issue_transition(
     ObservedTransition {
         id,
         canon_repo: canon,
-        repo: repo.to_owned(),
         event_type: event_type.to_owned(),
         fields: vec![EventFields {
             repo: repo.to_owned(),
@@ -686,8 +670,5 @@ fn issue_transition(
             "updated_at": issue.updated_at,
         }),
         is_pr: false,
-        observed_at_ms: now_ms,
-        expires_at_ms: now_ms.saturating_add(store::SINK_TTL_MS),
-        destinations: Vec::new(),
     }
 }

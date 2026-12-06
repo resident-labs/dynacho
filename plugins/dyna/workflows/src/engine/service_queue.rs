@@ -23,10 +23,6 @@ impl WorkflowEngine {
     }
 
     async fn claim_and_spawn(self: &Arc<Self>, host: Arc<dyn Host>, sub_id: &str) {
-        let lock = self.queue_lock(sub_id);
-        let _guard = lock.lock().await;
-        let now = host.now_ms();
-        let _ = store::ingest_wfq_events(&*host, sub_id, now).await;
         let Ok(Some(run_id)) = store::get_run_by_sub(&*host, sub_id).await else {
             return;
         };
@@ -39,6 +35,7 @@ impl WorkflowEngine {
         if run_v.state != WorkflowState::Running {
             return;
         }
+        let now = host.now_ms();
         let req = ClaimRequest {
             owner: &self.owner,
             now_ms: now,

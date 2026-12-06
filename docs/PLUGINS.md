@@ -36,7 +36,7 @@ Incus `sandbox_invoke_tool` checks readiness before file operations even when th
 
 ### `dyna.subscriptions` GitHub delivery semantics
 
-Each destination side effect (digest entry, workflow queue event, or rooms inbox notice) is attempted at most once and is not guaranteed to run, because consumption is recorded under the consumer's key before acting.
+GitHub PR and issue wakes are **best-effort**: each poll advances the repo snapshot first and makes a single bounded delivery attempt to currently authorized recipients. There is no replay of missed changes across crashes or delivery failures, no ordering guarantee across failures, and no exactly-once workflow execution guarantee. Buffered digest flushes and waiting counts always check live room repository authorization and drop entries whose repository was removed or whose subscription target changed.
 
 ### `service.dyna_accounts` `list_models`
 

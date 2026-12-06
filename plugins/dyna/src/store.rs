@@ -19,10 +19,6 @@ pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
 pub(crate) const NS_SESS: &str = "dyna_rooms_sess";
 pub(crate) const NS_INDEX: &str = "dyna_rooms_index";
 pub(crate) const NS_CLIENT_POST: &str = "dyna_rooms_client_post";
-pub(crate) const NS_INBOX_EVENTS: &str = "dyna_rooms_inbox_events";
-pub(crate) const NS_INBOX_CONSUMED: &str = "dyna_rooms_inbox_consumed";
-pub(crate) const SINK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-pub(crate) const CONSUMED_EXTRA_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub(crate) fn client_post_key(room_id: &str, from: &Principal, client_id: &str) -> String {
     let from_key = match from {
@@ -344,116 +340,5 @@ fn push_tail(kept: &mut VecDeque<FeedEntry>, page: Vec<FeedEntry>, spec: TailSpe
             kept.pop_front();
         }
         kept.push_back(entry);
-    }
-}
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct InboxEventRecord {
-    pub room_id: String,
-    #[serde(default)]
-    pub target_session_id: Option<String>,
-    pub text: String,
-    pub wake: bool,
-    pub immediate: bool,
-    #[serde(default)]
-    pub attachments: Vec<dyna_room::types::AttachmentRef>,
-    pub expires_at_ms: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ConsumedMarker {
-    expires_at_ms: i64,
-}
-
-pub(crate) fn inbox_event_key(scope: &str, tx_id: &str) -> String {
-    format!("inbox/{scope}/{tx_id}")
-}
-
-pub(crate) fn inbox_consumed_key(scope: &str, tx_id: &str) -> String {
-    format!("consumed/{scope}/{tx_id}")
-}
-
-pub(crate) async fn get_inbox_event<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    tx_id: &str,
-) -> Result<Option<InboxEventRecord>, HostError> {
-    get_kv(host, NS_INBOX_EVENTS, &inbox_event_key(scope, tx_id)).await
-}
-
-pub(crate) async fn put_inbox_event<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    tx_id: &str,
-    record: &InboxEventRecord,
-) -> Result<(), HostError> {
-    let mut to_store = record.clone();
-    if let Some(existing) = get_inbox_event(host, scope, tx_id).await?
-        && existing.expires_at_ms > 0
-    {
-        to_store.expires_at_ms = existing.expires_at_ms;
-    }
-    put_kv(host, NS_INBOX_EVENTS, &inbox_event_key(scope, tx_id), &to_store).await
-}
-
-pub(crate) async fn is_inbox_consumed<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    tx_id: &str,
-    now_ms: i64,
-) -> Result<bool, HostError> {
-    let marker: Option<ConsumedMarker> =
-        get_kv(host, NS_INBOX_CONSUMED, &inbox_consumed_key(scope, tx_id)).await?;
-    Ok(marker.is_some_and(|m| m.expires_at_ms > now_ms))
-}
-
-pub(crate) async fn mark_inbox_consumed<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    tx_id: &str,
-    expires_at_ms: i64,
-) -> Result<(), HostError> {
-    let marker = ConsumedMarker { expires_at_ms };
-    put_kv(host, NS_INBOX_CONSUMED, &inbox_consumed_key(scope, tx_id), &marker).await
-}
-
-pub(crate) async fn prune_expired_inbox_events<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    now_ms: i64,
-) {
-    let req = KvListReq {
-        namespace: NS_INBOX_EVENTS.to_owned(),
-        prefix: format!("inbox/{scope}/"),
-    };
-    let Ok(res) = call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await else {
-        return;
-    };
-    for entry in res.entries {
-        if let Ok(rec) = decode::<InboxEventRecord>(entry.value)
-            && rec.expires_at_ms <= now_ms
-        {
-            let _ = del_kv(host, NS_INBOX_EVENTS, &entry.key).await;
-        }
-    }
-}
-
-pub(crate) async fn prune_expired_inbox_consumed<H: Host + ?Sized>(
-    host: &H,
-    scope: &str,
-    now_ms: i64,
-) {
-    let req = KvListReq {
-        namespace: NS_INBOX_CONSUMED.to_owned(),
-        prefix: format!("consumed/{scope}/"),
-    };
-    let Ok(res) = call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await else {
-        return;
-    };
-    for entry in res.entries {
-        if let Ok(m) = decode::<ConsumedMarker>(entry.value)
-            && m.expires_at_ms <= now_ms
-        {
-            let _ = del_kv(host, NS_INBOX_CONSUMED, &entry.key).await;
-        }
     }
 }

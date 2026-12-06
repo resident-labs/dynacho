@@ -235,7 +235,7 @@ async fn handle_update<H: Host + ?Sized>(
         call_deliver_lifecycle(host, &prev_sub, "remove").await;
     }
     call_deliver_lifecycle(host, &sub, "update").await;
-    let waiting = store::count_waiting_digest(host, &req.id, now).await?;
+    let waiting = crate::github_deliver::count_live_digest_entries(host, &sub).await?;
     Ok(UpdateRes {
         subscription: sub.to_info(waiting),
     })
@@ -324,7 +324,7 @@ async fn handle_set_enabled<H: Host + ?Sized>(
     rearm_timer(host, now).await;
     crate::github_poll::rearm_github_timer(host, gate).await;
     call_deliver_lifecycle(host, &sub, "set_enabled").await;
-    let waiting = store::count_waiting_digest(host, &req.id, now).await?;
+    let waiting = crate::github_deliver::count_live_digest_entries(host, &sub).await?;
     Ok(SetEnabledRes {
         subscription: sub.to_info(waiting),
     })
@@ -446,7 +446,7 @@ async fn handle_list<H: Host + ?Sized>(
             continue;
         }
         let waiting = if !sub.on.is_empty() && sub.every_ms > 0 {
-            store::count_waiting_digest(host, &sub.id, host.now_ms()).await?
+            crate::github_deliver::count_live_digest_entries(host, &sub).await?
         } else {
             0
         };
@@ -640,6 +640,7 @@ async fn append_digest_entry<H: Host + ?Sized>(
         summary: req.summary.clone(),
         payload: req.payload.clone(),
         received_at_ms: now_ms,
+        repo: None,
         pinned_wake: None,
         pinned_deliver_service: None,
     };
@@ -788,15 +789,17 @@ async fn advance_due<H: Host + ?Sized>(
     let (missed_slots, late_by_ms, next_due) =
         compute_missed_catchup(sub.due_at_ms, sub.every_ms, now_ms);
     let is_digest = !sub.on.is_empty();
-    let (raw_entries, had_legacy_buffer) = if is_digest {
-        store::drain_digest_entries(host, sub_id, now_ms).await?
+    let raw_entries = if is_digest {
+        store::get_digest(host, sub_id).await?.entries
     } else {
-        (Vec::new(), false)
+        Vec::new()
     };
-    let entries: Vec<DigestEntry> = raw_entries
-        .into_iter()
-        .filter(|e| e.matches_target(&sub))
-        .collect();
+    let had_buffered = !raw_entries.is_empty();
+    let entries = if had_buffered {
+        crate::github_deliver::filter_live_digest_entries(host, &sub, raw_entries).await
+    } else {
+        Vec::new()
+    };
     let notify = !is_digest || !entries.is_empty();
     sub.due_at_ms = next_due;
     sub.updated_at_ms = now_ms;
@@ -807,7 +810,7 @@ async fn advance_due<H: Host + ?Sized>(
             .saturating_add(missed_slots.saturating_sub(1));
     }
     store::put_sub(host, &sub).await?;
-    if had_legacy_buffer {
+    if had_buffered {
         store::put_digest(host, sub_id, &DigestBuffer::default()).await?;
     }
     Ok(Advance::Fired(Box::new(DueFire {

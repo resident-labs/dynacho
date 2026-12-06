@@ -801,31 +801,6 @@ async fn handle_sub_event(
     } else {
         req.key
     };
-    if let Some(tx_id) = sub_event_id(&req.event) {
-        store::prune_expired_wfq_events(&*host, &req.subscription_id, now).await;
-        let expires_at_ms = req
-            .event
-            .get("expires_at_ms")
-            .and_then(Value::as_i64)
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| now.saturating_add(store::SINK_TTL_MS));
-        let created_at_ms = req
-            .event
-            .get("observed_at_ms")
-            .and_then(Value::as_i64)
-            .filter(|&v| v > 0)
-            .unwrap_or(now);
-        let record = store::WfqEventRecord {
-            key,
-            event: req.event.clone(),
-            latest: req.latest,
-            created_at_ms,
-            expires_at_ms,
-        };
-        store::put_wfq_event(&*host, &req.subscription_id, tx_id, &record).await?;
-        engine.pump_service_queue(host, &req.subscription_id).await;
-        return Ok(json!({ "enqueued": true, "event_id": tx_id }));
-    }
     let row_id = store::update_service_queue(&*host, &req.subscription_id, |q| {
         q.next_row_id = q.next_row_id.saturating_add(1);
         let id = q.next_row_id;
@@ -843,15 +818,6 @@ async fn handle_sub_event(
     .await?;
     engine.pump_service_queue(host, &req.subscription_id).await;
     Ok(json!({ "enqueued": true, "row_id": row_id }))
-}
-
-fn sub_event_id(event: &Value) -> Option<&str> {
-    event
-        .get("event_id")
-        .or_else(|| event.get("dedupe_key"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 async fn handle_sub_lifecycle(
