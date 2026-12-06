@@ -4,7 +4,8 @@ use serde_json::Value;
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -48,7 +49,9 @@ impl Host for WasmHost {
 }
 
 #[derive(Default)]
-struct DynaSubscriptionsPlugin;
+struct DynaSubscriptionsPlugin {
+    gate: Gate,
+}
 
 impl NachoPlugin for DynaSubscriptionsPlugin {
     fn describe(&self) -> Manifest {
@@ -64,9 +67,18 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
+        let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
+        let _ = ctx.subscribe(TOPIC_ROOM_REPOS_UPDATED)?;
         let host = WasmHost { ctx };
-        let _ = block_on(api::reconcile_storage(&host, &Gate));
-        let _ = block_on(api::reconcile_due(&host, &Gate, host.now_ms()));
+        self.gate.clear_github_due_at();
+        let _ = block_on(api::reconcile_storage(&host, &self.gate));
+        block_on(crate::github_migrate::migrate_legacy_github_watches(
+            &host,
+            &self.gate,
+        ))
+        .map_err(plugin_error)?;
+        let _ = block_on(api::reconcile_due(&host, &self.gate, host.now_ms()));
+        block_on(crate::github_poll::rearm_github_timer(&host, &self.gate));
         Ok(())
     }
 
@@ -83,14 +95,15 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
             service,
             method,
         };
-        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
+        let output =
+            block_on(api::dispatch(&host, &self.gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
         let value = request_json(&data).unwrap_or(Value::Null);
         let host = WasmHost { ctx };
-        block_on(api::on_event(&host, &Gate, topic, value));
+        block_on(api::on_event(&host, &self.gate, topic, value));
         Ok(())
     }
 }

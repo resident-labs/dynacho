@@ -14,9 +14,6 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "post",
     "session",
     "history",
-    "pr",
-    "issue",
-    "github",
     "op",
     "profile",
     "skill",
@@ -90,7 +87,7 @@ async fn room_session_exposes_exactly_the_dyna_tool_set() {
             .active_services
             .iter()
             .any(|service| service == services::GITHUB),
-        "Dyna's GitHub tools still need the stock GitHub service"
+        "upstream nacho.github service should be active"
     );
     assert_tools_allowed("local room session", &names);
     assert_eq!(

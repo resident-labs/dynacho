@@ -24,8 +24,6 @@ dynacho/
 └── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
     ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
     │   ├── context/
-    │   ├── github/
-    │   │   └── core/           # Pure GitHub logic (single-owner sub-crate)
     │   ├── goals/
     │   ├── jobs/
     │   ├── ops/
@@ -67,7 +65,7 @@ dynacho/
 
 ## Host Boot & Plugin Loading
 
-`crates/dynacho-host` builds the `dynacho-host` binary. It starts the standard Nacho kernel, unloads the stock plugins listed below, and unregisters `nacho.github`'s tools from `service.tools` without unloading that plugin. It then loads local WASM plugins unless safe mode is enabled, and mounts the native stack: Dyna core services, runtimes and attachments (including `nacho-file-store-local` and `nacho-media-viewer`), Connect, room coordination, prompt hooks, and the internal owner bridge. At shutdown it unloads the plugins it added in reverse order. The standalone `dyna.session-adapter` is not mounted; `dyna.rooms` provides `service.session_tree` and `service.session_inbox`.
+`crates/dynacho-host` builds the `dynacho-host` binary. It starts the standard Nacho kernel (keeping the upstream `nacho.github` service mounted while hiding its model-facing tools via `service.tools.hide_plugin_tools`) and unloads the stock plugins listed below. It then loads local WASM plugins unless safe mode is enabled, and mounts the native stack: Dyna core services, runtimes and attachments (including `nacho-file-store-local` and `nacho-media-viewer`), Connect, room coordination, prompt hooks, and the internal owner bridge. At shutdown it unloads the plugins it added in reverse order. The standalone `dyna.session-adapter` is not mounted; `dyna.rooms` provides `service.session_tree` and `service.session_inbox`.
 
 `dyna.home`, `dyna.ui`, and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 

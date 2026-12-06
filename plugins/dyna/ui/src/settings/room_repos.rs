@@ -19,7 +19,7 @@ pub(crate) const ACTION_SET_PR_EVENTS: &str = "ui.set_room_repo_pr_events";
 pub(crate) const ACTION_REMOVE: &str = "ui.remove_room_repo";
 
 const STATE_KEY: &str = "settings_room_repos";
-const REPOS_HELPER: &str = "Sessions check out these repositories. Turn on PR events to watch pull request updates for this room.";
+const REPOS_HELPER: &str = "Configured repositories for this room. Turn on PR events to watch pull request updates for this room.";
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct RepoUiState {

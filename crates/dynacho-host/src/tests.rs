@@ -2,10 +2,12 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use nacho_contracts::tools::{InvokeToolReq, ListToolsReq};
 use nacho_kernel::{Payload, PluginState};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -35,7 +37,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.rooms",
     "dyna.jobs",
     "dyna.ops",
-    "dyna.github",
     "dyna.subscriptions",
     "dyna.workflows",
     "dyna.goals",
@@ -305,14 +306,73 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
         assert!(!names.contains(gone), "{gone} is still offered");
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
+    assert!(ids.contains("nacho.github"));
     assert!(
         !names.iter().any(|name| name.starts_with("github_")),
-        "stock nacho.github tools should be stripped: {names:?}"
+        "model-facing nacho.github tools should be hidden: {names:?}"
     );
+    assert_github_tools_hidden_after_reload(&host).await;
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     assert!(!ids.contains("nacho.plugin-devtools"));
     host.shutdown().await;
+}
+
+async fn assert_github_tools_hidden_after_reload(host: &DynachoHost) {
+    host.kernel
+        .reload_plugin(
+            "nacho.github",
+            Arc::new(nacho_github::GithubNativePlugin::new()),
+            None,
+        )
+        .await
+        .unwrap();
+    for parent_call_id in [None, Some("call-1")] {
+        let list_req = ListToolsReq {
+            session_id: Some("s1".to_owned()),
+            parent_call_id: parent_call_id.map(str::to_owned),
+        };
+        let after_reload: Value = host
+            .kernel
+            .call_service("service.tools", "list_defs", Payload::json(&list_req).unwrap())
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        assert!(
+            !after_reload["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .any(|name| name.starts_with("github_")),
+            "nacho.github tools must stay hidden after reload (parent_call_id={parent_call_id:?})"
+        );
+        let invoke_req = InvokeToolReq {
+            session_id: "s1".to_owned(),
+            tool_name: "github_create_pr".to_owned(),
+            arguments: json!({}),
+            parent_call_id: parent_call_id.map(str::to_owned),
+        };
+        let invoke_res: Value = host
+            .kernel
+            .call_service("service.tools", "invoke", Payload::json(&invoke_req).unwrap())
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        assert_eq!(
+            invoke_res["ok"], false,
+            "expected invoke failure (parent_call_id={parent_call_id:?}): {invoke_res:?}"
+        );
+        assert!(
+            invoke_res["output"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("is disabled"),
+            "expected tool_disabled output (parent_call_id={parent_call_id:?}), got: {invoke_res:?}"
+        );
+    }
 }
 
 #[tokio::test]
