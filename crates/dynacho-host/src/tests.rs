@@ -33,6 +33,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.office-preview",
     "dyna.acp-agent",
     "dyna.marketplace",
+    "dyna.machines",
     "dyna.connect",
     "dyna.rooms",
     "dyna.jobs",
@@ -849,6 +850,7 @@ mod durable_context_events;
 mod foreground_stop;
 mod hydrate_archive;
 mod launcher_routes;
+mod machines_boundary;
 mod marketplace;
 mod office_preview;
 mod optional_local_services;

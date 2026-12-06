@@ -11,6 +11,7 @@ use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
+use dyna_machines::DynaMachinesNativePlugin;
 use dyna_marketplace::DynaMarketplacePlugin;
 use dyna_model_usage::ModelUsageNativePlugin;
 use dyna_provider_pool::DynaProviderPoolPlugin;
@@ -352,6 +353,13 @@ async fn mount_stage_3_infra(
     register(
         kernel,
         Arc::new(DynaMarketplacePlugin::default()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaMachinesNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

@@ -41,7 +41,7 @@ pub(crate) fn dyna_leaks(plugins: &[PluginInfo]) -> BTreeSet<String> {
 pub(crate) fn ssh_leaks(plugins: &[PluginInfo]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for p in plugins {
-        if p.dir == "plugins/machines/hosts" {
+        if p.dir == "plugins/machines/machines" {
             continue;
         }
         for signal in &p.ssh_signals {
@@ -221,7 +221,7 @@ fn ssh_leaks_catches_non_hosts_ssh_usage() {
         machinery: BTreeSet::new(),
     };
     let plugins = vec![
-        make("plugins/machines/hosts", &["ssh_target", "ssh_spawn"]),
+        make("plugins/machines/machines", &["ssh_target", "ssh_spawn"]),
         make("plugins/machines/runtime-podman", &["ssh_target"]),
         make("plugins/files/sharedfs", &["ssh_spawn"]),
     ];

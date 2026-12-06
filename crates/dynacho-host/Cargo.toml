@@ -26,6 +26,7 @@ dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
+dyna-machines = { path = "../../plugins/machines/machines" }
 dyna-marketplace = { path = "../../plugins/ui/marketplace", features = ["native"] }
 dyna-model-usage = { path = "../../plugins/providers/model-usage", features = ["native"] }
 dyna-provider-pool = { path = "../../plugins/providers/provider-pool" }
@@ -64,6 +65,7 @@ url = "2"
 wreq = { workspace = true }
 
 [dev-dependencies]
+dyna-machines-contracts = { workspace = true }
 dyna-session-contracts = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
