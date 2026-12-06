@@ -406,29 +406,35 @@ fn format_other_outcome(
     session_id: &str,
     op: crate::models::OperationView,
 ) -> InvokeToolRes {
+    let receipt = op
+        .result
+        .as_ref()
+        .and_then(|r| serde_json::from_value::<SafeReceipt>(r.output.clone()).ok());
     let (summary, cause) = op
         .result
         .map_or((String::new(), String::new()), |r| (r.summary, r.cause));
     let cached = cache
         .get(&op.id)
         .filter(|entry| entry.requester_session == session_id);
+    let (status_val, exit_code, truncated) = match (&receipt, &cached) {
+        (Some(r), _) => (json!(r.status), r.exit_code, r.truncated),
+        (None, Some(e)) => (json!(e.status), e.exit_code, e.truncated),
+        (None, None) => (json!("unknown_interrupted"), None, false),
+    };
     let mut output = json!({
         "op_id": op.id,
         "state": op.state,
         "ok": false,
+        "status": status_val,
+        "exit_code": exit_code,
+        "truncated": truncated,
         "summary": summary,
         "cause": cause,
     });
-    let exit_code = if let Some(entry) = cached {
-        output["status"] = json!(entry.status);
-        output["exit_code"] = json!(entry.exit_code);
-        output["truncated"] = json!(entry.truncated);
+    if let Some(entry) = cached {
         output["stdout"] = json!(entry.stdout);
         output["stderr"] = json!(entry.stderr);
-        entry.exit_code
-    } else {
-        None
-    };
+    }
     InvokeToolRes {
         ok: false,
         summary: format!("hostexec {} ({})", op.state, op.id),

@@ -1037,6 +1037,54 @@ async fn assert_failed_read_and_direct_root(
     assert_eq!(root_out["stdout"], "SECRET_FAIL_OUT\n");
 }
 
+async fn assert_durable_receipt_after_cache_clear(
+    fx: &HostexecFixture,
+    op_id: &str,
+    expected_status: &str,
+    expected_exit: Value,
+) {
+    fx.host
+        .kernel
+        .reload_plugin(
+            dyna_machine_tools::ID,
+            Arc::new(dyna_machine_tools::DynaMachineToolsNativePlugin::new()),
+            None,
+        )
+        .await
+        .unwrap();
+    let durable: Value = fx
+        .host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_get",
+            Payload::json(&json!({ "id": op_id, "room_id": fx.room_id })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(durable["operation"]["result"]["output"]["status"], expected_status);
+    assert_eq!(
+        durable["operation"]["result"]["output"]
+            .get("exit_code")
+            .cloned()
+            .unwrap_or(Value::Null),
+        expected_exit
+    );
+    assert!(!durable.to_string().contains("SECRET_FAIL_OUT"));
+}
+
+fn assert_sanitized_receipt(receipt: &Value, expected_status: &str, expected_exit: &Value) {
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["status"], expected_status);
+    assert_eq!(
+        receipt.get("exit_code").cloned().unwrap_or(Value::Null),
+        *expected_exit
+    );
+    assert_eq!(receipt["truncated"], false);
+}
+
 async fn assert_failed_approval_path(
     ssh_script: &str,
     expected_status: &str,
@@ -1047,10 +1095,10 @@ async fn assert_failed_approval_path(
     let (op_id, decided) = enable_room_machine_and_approve_child_run(&fx).await;
     assert_eq!(decided["operation"]["state"], "failed", "{decided}");
     assert_eq!(decided["operation"]["result"]["ok"], false, "{decided}");
+    assert_eq!(decided["operation"]["result"]["cause"], expected_cause_part, "{decided}");
+    assert_sanitized_receipt(&decided["operation"]["result"]["output"], expected_status, &expected_exit);
     let stored_text = decided.to_string();
-    assert!(stored_text.contains(expected_cause_part), "{stored_text}");
-    assert!(!stored_text.contains("SECRET_FAIL_OUT"), "stdout leaked: {stored_text}");
-    assert!(!stored_text.contains("SECRET_FAIL_ERR"), "stderr leaked: {stored_text}");
+    assert!(!stored_text.contains("SECRET_FAIL_OUT") && !stored_text.contains("SECRET_FAIL_ERR"));
     let log: Value = fx
         .host
         .kernel
@@ -1064,10 +1112,10 @@ async fn assert_failed_approval_path(
         .parse_json()
         .unwrap();
     let log_text = log.to_string();
-    assert!(log_text.contains("but failed:"), "expected failure notice in room log: {log_text}");
-    assert!(!log_text.contains("and completed"), "must not announce failed op as completed: {log_text}");
+    assert!(log_text.contains("but failed:") && !log_text.contains("and completed"));
     assert!(!log_text.contains("SECRET_FAIL_OUT") && !log_text.contains("SECRET_FAIL_ERR"));
-    assert_failed_read_and_direct_root(&fx, &op_id, expected_status, expected_exit).await;
+    assert_failed_read_and_direct_root(&fx, &op_id, expected_status, expected_exit.clone()).await;
+    assert_durable_receipt_after_cache_clear(&fx, &op_id, expected_status, expected_exit).await;
     fx.host.shutdown().await;
 }
 
@@ -1077,7 +1125,7 @@ async fn hostexec_e2e_records_nonzero_exit_and_interrupted_as_failed_without_lea
         "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 42\n",
         "failed",
         json!(42),
-        "exec_failed",
+        "failed",
     )
     .await;
     assert_failed_approval_path(

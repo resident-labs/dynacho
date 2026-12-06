@@ -535,7 +535,7 @@ async fn assert_exec_failure_case(
     env: &FakeEnv,
     op_id: &str,
     res: ExecShellRes,
-    expected_code: &str,
+    expected_status: &str,
 ) {
     let args = json!({
         "enrollment_id": "mch_1",
@@ -549,7 +549,7 @@ async fn assert_exec_failure_case(
         "command": "exit 7"
     });
     *env.next_exec_res.lock().unwrap() = Some(res);
-    let err = kernel
+    let receipt: Value = kernel
         .call_service(
             SERVICE,
             METHOD_EXECUTE_APPROVED,
@@ -564,15 +564,13 @@ async fn assert_exec_failure_case(
             .unwrap(),
         )
         .await
-        .unwrap_err();
-    match err {
-        KernelError::Plugin { code, message } => {
-            assert_eq!(code, expected_code);
-            assert!(!message.contains("RAW_SECRET_OUT"));
-            assert!(!message.contains("RAW_SECRET_ERR"));
-        }
-        other => panic!("unexpected error: {other}"),
-    }
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["status"], expected_status);
+    let text = receipt.to_string();
+    assert!(!text.contains("RAW_SECRET_OUT") && !text.contains("RAW_SECRET_ERR"));
     let read = call_hostexec(
         kernel,
         "s_child",
@@ -584,7 +582,7 @@ async fn assert_exec_failure_case(
 }
 
 #[tokio::test]
-async fn execute_approved_propagates_failed_cwd_and_interrupted_without_leaking_output() {
+async fn execute_approved_returns_sanitized_failed_and_interrupted_receipts_without_leaking_output() {
     let (kernel, env) = setup().await;
     env.add_session("s_child", "room_1", true);
     env.add_machine("mch_1", "ovh-rise5", MachineState::Active);
@@ -602,9 +600,8 @@ async fn execute_approved_propagates_failed_cwd_and_interrupted_without_leaking_
         .await
         .unwrap();
 
-    for (op_id, status, exit_code, expected_code) in [
-        ("op_fail", ExecStatus::Failed, Some(7), "exec_failed"),
-        ("op_cwd", ExecStatus::CwdUnavailable, Some(97), "cwd_unavailable"),
+    for (op_id, status, exit_code, expected_status) in [
+        ("op_fail", ExecStatus::Failed, Some(7), "failed"),
         ("op_int", ExecStatus::UnknownInterrupted, None, "unknown_interrupted"),
     ] {
         let res = ExecShellRes {
@@ -615,7 +612,7 @@ async fn execute_approved_propagates_failed_cwd_and_interrupted_without_leaking_
             truncated: false,
             status,
         };
-        assert_exec_failure_case(&kernel, &env, op_id, res, expected_code).await;
+        assert_exec_failure_case(&kernel, &env, op_id, res, expected_status).await;
     }
     assert!(crate::tool::tool_def().description.contains("never pass secrets"));
 }

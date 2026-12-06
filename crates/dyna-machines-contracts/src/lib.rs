@@ -149,7 +149,6 @@ pub struct ExpectedPeer {
 pub enum ExecStatus {
     Done,
     Failed,
-    CwdUnavailable,
     UnknownInterrupted,
 }
 

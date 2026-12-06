@@ -661,6 +661,7 @@ fn recover_interrupted_running_and_approved_ops() {
         .unwrap()
         .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), encode(&bucket).unwrap());
 
+    *host.executor.lock().unwrap() = Some(Box::new(|_, _| panic!("recovery must never replay")));
     let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
     assert_eq!(recovered, vec![sub.operation.id.clone()]);
     let got: OpGetRes = decode(
@@ -668,7 +669,29 @@ fn recover_interrupted_running_and_approved_ops() {
     )
     .unwrap();
     assert_eq!(got.operation.state, OpState::Failed);
-    assert_eq!(got.operation.result.unwrap().cause, "interrupted");
+    let result = got.operation.result.unwrap();
+    assert!(!result.ok && result.cause == "unknown_interrupted");
+    assert_eq!(
+        result.output,
+        json!({ "ok": false, "status": "unknown_interrupted", "exit_code": null, "truncated": false })
+    );
+    let events = host.events.lock().unwrap().clone();
+    assert!(events.iter().any(|(topic, payload)| {
+        topic == crate::manifest::TOPIC_OP_RAN
+            && payload["op_id"] == sub.operation.id
+            && payload["state"] == "failed"
+            && payload["result"]["cause"] == "unknown_interrupted"
+    }));
+    let notices = host.notices.lock().unwrap().clone();
+    assert!(
+        notices.iter().any(|p| {
+            p["session_id"] == "lead"
+                && p["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("but failed:") && t.contains("remote state unknown"))
+        }),
+        "expected requester failure notice on recovery: {notices:?}"
+    );
 }
 
 #[test]

@@ -1,9 +1,6 @@
 use std::time::Instant;
 
-use dyna_machines_contracts::{
-    ExecShellReq, ExecShellRes, ExecStatus, GetMachineReq, GetMachineRes, METHOD_EXEC_SHELL,
-    METHOD_GET, MachineState,
-};
+use dyna_machines_contracts::{ExecShellReq, ExecShellRes, METHOD_EXEC_SHELL};
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SessionTreeNode};
 use nacho_kernel::{Context, KernelError, Payload};
 
@@ -86,7 +83,12 @@ pub(crate) async fn execute_approved(
         .call_service(MACHINES_SERVICE, METHOD_EXEC_SHELL, Payload::json(&exec_req)?)
         .await?
         .parse_json()?;
-    let receipt = map_exec_receipt(&res);
+    let receipt = SafeReceipt {
+        ok: res.ok,
+        exit_code: res.exit_code,
+        truncated: res.truncated,
+        status: res.status,
+    };
     cache.insert(CachedOutput {
         op_id: req.op_id,
         requester_session,
@@ -97,38 +99,7 @@ pub(crate) async fn execute_approved(
         stderr: res.stderr,
         inserted_at: Instant::now(),
     });
-    receipt
-}
-
-fn map_exec_receipt(res: &ExecShellRes) -> Result<SafeReceipt, KernelError> {
-    match res.status {
-        ExecStatus::Done => Ok(SafeReceipt {
-            ok: res.ok,
-            exit_code: res.exit_code,
-            truncated: res.truncated,
-            status: res.status,
-        }),
-        ExecStatus::CwdUnavailable => Err(KernelError::plugin(
-            "cwd_unavailable",
-            "requested working directory is unavailable; command did not run",
-        )),
-        ExecStatus::Failed => {
-            let code = res
-                .exit_code
-                .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
-            Err(KernelError::plugin(
-                "exec_failed",
-                format!(
-                    "command exited with status {code} (truncated: {}); call hostexec read_output with op_id",
-                    res.truncated
-                ),
-            ))
-        }
-        ExecStatus::UnknownInterrupted => Err(KernelError::plugin(
-            "unknown_interrupted",
-            "command execution was interrupted; remote state is unknown (do not assume it did not run or stopped)",
-        )),
-    }
+    Ok(receipt)
 }
 
 async fn verify_dispatch_preconditions(
@@ -148,34 +119,6 @@ async fn verify_dispatch_preconditions(
         return Err(KernelError::plugin(
             "not_eligible",
             "machine is not eligible for this room",
-        ));
-    }
-    let fetched: GetMachineRes = ctx
-        .call_service(
-            MACHINES_SERVICE,
-            METHOD_GET,
-            Payload::json(&GetMachineReq {
-                enrollment_id: args.enrollment_id.clone(),
-            })?,
-        )
-        .await?
-        .parse_json()?;
-    let Some(view) = fetched.machine else {
-        return Err(KernelError::plugin(
-            "not_found",
-            "machine enrollment no longer exists",
-        ));
-    };
-    if view.record.state != MachineState::Active {
-        return Err(KernelError::plugin(
-            "machine_inactive",
-            "machine is not active",
-        ));
-    }
-    if !view.record.exec_ssh.matches_peer(&args.expected_peer) {
-        return Err(KernelError::plugin(
-            "peer_mismatch",
-            "machine SSH target changed since approval",
         ));
     }
     Ok(())

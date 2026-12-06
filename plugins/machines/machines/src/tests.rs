@@ -884,7 +884,7 @@ fn posix_cwd_quoting_escapes_single_quotes_and_metacharacters() {
     assert_eq!(build_remote_command("uname -a", None), "uname -a");
     assert_eq!(
         build_remote_command("pwd", Some("/tmp/a'b c")),
-        "cd -- '/tmp/a'\\''b c' || exit 97; sh -c 'pwd'"
+        "cd -- '/tmp/a'\\''b c' && sh -c 'pwd'"
     );
 }
 
@@ -979,7 +979,7 @@ async fn exec_shell_maps_exit_codes_timeout_and_output_truncation() {
     assert_eq!((ok_res.stdout.as_str(), ok_res.stderr.as_str(), ok_res.truncated), ("hello\n", "warn\n", false));
     assert_eq!(
         fs::read_to_string(&captured_cmd).unwrap(),
-        "cd -- '/srv/my'\\''dir' || exit 97; sh -c 'EXIT_OK'"
+        "cd -- '/srv/my'\\''dir' && sh -c 'EXIT_OK'"
     );
 
     let fail_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &exec_req(&id, &peer, "EXIT_FAIL")).await;
@@ -1028,8 +1028,8 @@ async fn exec_shell_unavailable_cwd_gates_multiline_command_and_rejects_relative
     bad_cwd.cwd = Some(missing_dir.to_string_lossy().into_owned());
     let res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &bad_cwd).await;
     assert!(!res.ok);
-    assert_eq!(res.status, ExecStatus::CwdUnavailable);
-    assert_eq!(res.exit_code, Some(97));
+    assert_eq!(res.status, ExecStatus::Failed);
+    assert!(res.exit_code.is_some_and(|c| c != 0));
     assert!(!sentinel.exists(), "multiline command ran after cd failure");
 
     let spaced_dir = dir.path().join("my  spaced  dir");
@@ -1039,6 +1039,12 @@ async fn exec_shell_unavailable_cwd_gates_multiline_command_and_rejects_relative
     let ok_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &ok_spaced).await;
     assert!(ok_res.ok && ok_res.status == ExecStatus::Done);
     assert!(ok_res.stdout.trim().ends_with("my  spaced  dir"));
+
+    let mut exit97_req = exec_req(&id, &peer, "exit 97");
+    exit97_req.cwd = Some(spaced_dir.to_string_lossy().into_owned());
+    let exit97_res: ExecShellRes = call_machines(&kernel, METHOD_EXEC_SHELL, &exit97_req).await;
+    assert!(!exit97_res.ok && exit97_res.status == ExecStatus::Failed);
+    assert_eq!(exit97_res.exit_code, Some(97));
 }
 
 #[tokio::test]

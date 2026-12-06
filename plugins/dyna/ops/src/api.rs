@@ -413,26 +413,8 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
             args: running.args.clone(),
             requested_by: running.requested_by.clone(),
         };
-        match invoke_execute_approved(host, &running.execute_service, &exec_req).await {
-            Ok(output) => (
-                OpState::Done,
-                OpResult {
-                    ok: true,
-                    summary: "ok".to_owned(),
-                    cause: String::new(),
-                    output,
-                },
-            ),
-            Err(err) => (
-                OpState::Failed,
-                OpResult {
-                    ok: false,
-                    summary: err.message,
-                    cause: err.code,
-                    output: Value::Null,
-                },
-            ),
-        }
+        let res = invoke_execute_approved(host, &running.execute_service, &exec_req).await;
+        op_result_from_exec(res)
     };
     let finished =
         transition_op(host, gate, (room_id, op_id), (final_state, Some(result))).await?;
@@ -448,6 +430,46 @@ pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     )
     .await;
     Ok(finished)
+}
+
+fn op_result_from_exec(outcome: Result<Value, HostError>) -> (OpState, OpResult) {
+    match outcome {
+        Ok(output) if output.get("ok").and_then(Value::as_bool) == Some(false) => {
+            let cause = output
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_owned();
+            let summary = format!("operation {cause}");
+            (
+                OpState::Failed,
+                OpResult {
+                    ok: false,
+                    summary,
+                    cause,
+                    output,
+                },
+            )
+        }
+        Ok(output) => (
+            OpState::Done,
+            OpResult {
+                ok: true,
+                summary: "ok".to_owned(),
+                cause: String::new(),
+                output,
+            },
+        ),
+        Err(err) => (
+            OpState::Failed,
+            OpResult {
+                ok: false,
+                summary: err.message,
+                cause: err.code,
+                output: Value::Null,
+            },
+        ),
+    }
 }
 
 async fn transition_op<H: Host + ?Sized>(
@@ -614,12 +636,29 @@ pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
     let now = host.now_ms();
     let mut recovered = Vec::new();
     for (room_id, _) in list_op_buckets(host).await? {
-        let _hold = gate.hold().await;
-        let mut bucket = get_op_bucket(host, &room_id).await?;
-        let mut ids = recover_interrupted_in_bucket(&mut bucket, now);
-        if !ids.is_empty() {
-            put_op_bucket(host, &room_id, &bucket).await?;
-            recovered.append(&mut ids);
+        let recovered_ops = {
+            let _hold = gate.hold().await;
+            let mut bucket = get_op_bucket(host, &room_id).await?;
+            let ops = recover_interrupted_in_bucket(&mut bucket, now);
+            if !ops.is_empty() {
+                put_op_bucket(host, &room_id, &bucket).await?;
+            }
+            ops
+        };
+        for op in recovered_ops {
+            emit_event(
+                host,
+                TOPIC_OP_RAN,
+                json!({
+                    "op_id": &op.id,
+                    "room_id": &op.room_id,
+                    "state": op.state,
+                    "result": &op.result
+                }),
+            )
+            .await;
+            crate::decide::notify_op_outcome(host, &op).await;
+            recovered.push(op.id);
         }
     }
     Ok(recovered)

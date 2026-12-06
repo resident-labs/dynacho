@@ -23,7 +23,6 @@ const MAX_EXEC_TIMEOUT_MS: u64 = 60_000;
 const DEFAULT_EXEC_MAX_OUTPUT_BYTES: usize = 32_768;
 const MIN_EXEC_MAX_OUTPUT_BYTES: usize = 1;
 const MAX_EXEC_MAX_OUTPUT_BYTES: usize = 65_536;
-const CWD_UNAVAILABLE_EXIT_CODE: i32 = 97;
 
 pub(crate) struct ExecParams<'a> {
     pub command: &'a str,
@@ -130,7 +129,6 @@ impl SshTransport {
             .max_output_bytes
             .unwrap_or(DEFAULT_EXEC_MAX_OUTPUT_BYTES)
             .clamp(MIN_EXEC_MAX_OUTPUT_BYTES, MAX_EXEC_MAX_OUTPUT_BYTES);
-        let has_cwd = params.cwd.is_some();
         let remote_command = build_remote_command(params.command, params.cwd);
         let unmount_check = unmount_rx.clone();
         let cancel_check = exec_cancel_rx.clone();
@@ -147,7 +145,6 @@ impl SshTransport {
                 self.run_exec(RunExecSpec {
                     record,
                     remote_command: &remote_command,
-                    has_cwd,
                     max_output_bytes,
                     unmount_rx: unmount_check,
                     exec_cancel_rx: cancel_check,
@@ -183,17 +180,13 @@ impl SshTransport {
         if *spec.unmount_rx.borrow() || *spec.exec_cancel_rx.borrow() {
             return interrupted_exec("command cancelled before ssh started");
         }
-        map_exec_outcome(
-            run_captured(&self.binaries.ssh, &args, spec.max_output_bytes).await,
-            spec.has_cwd,
-        )
+        map_exec_outcome(run_captured(&self.binaries.ssh, &args, spec.max_output_bytes).await)
     }
 }
 
 struct RunExecSpec<'a> {
     record: &'a MachineRecord,
     remote_command: &'a str,
-    has_cwd: bool,
     max_output_bytes: usize,
     unmount_rx: watch::Receiver<bool>,
     exec_cancel_rx: watch::Receiver<bool>,
@@ -210,10 +203,7 @@ fn interrupted_exec(stderr: impl Into<String>) -> ExecShellRes {
     }
 }
 
-fn map_exec_outcome(
-    outcome: Result<(i32, String, String, bool), String>,
-    has_cwd: bool,
-) -> ExecShellRes {
+fn map_exec_outcome(outcome: Result<(i32, String, String, bool), String>) -> ExecShellRes {
     match outcome {
         Ok((0, stdout, stderr, truncated)) => ExecShellRes {
             ok: true,
@@ -223,16 +213,6 @@ fn map_exec_outcome(
             truncated,
             status: ExecStatus::Done,
         },
-        Ok((code, stdout, stderr, truncated)) if has_cwd && code == CWD_UNAVAILABLE_EXIT_CODE => {
-            ExecShellRes {
-                ok: false,
-                exit_code: Some(code),
-                stdout,
-                stderr,
-                truncated,
-                status: ExecStatus::CwdUnavailable,
-            }
-        }
         Ok((code, stdout, stderr, truncated)) if code == 255 || code < 0 => ExecShellRes {
             ok: false,
             exit_code: None,
@@ -270,7 +250,7 @@ pub(crate) fn posix_single_quote(value: &str) -> String {
 pub(crate) fn build_remote_command(command: &str, cwd: Option<&str>) -> String {
     match cwd {
         Some(dir) => format!(
-            "cd -- {} || exit {CWD_UNAVAILABLE_EXIT_CODE}; sh -c {}",
+            "cd -- {} && sh -c {}",
             posix_single_quote(dir),
             posix_single_quote(command),
         ),

@@ -183,7 +183,7 @@ pub(crate) fn expire_pending_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Ve
     expired
 }
 
-pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Vec<String> {
+pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Vec<Operation> {
     let mut recovered = Vec::new();
     for op in &mut bucket.ops {
         if matches!(op.state, OpState::Approved | OpState::Running) {
@@ -191,11 +191,16 @@ pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) 
             op.updated_at_ms = now_ms;
             op.result = Some(OpResult {
                 ok: false,
-                summary: "operation interrupted before completion".to_owned(),
-                cause: "interrupted".to_owned(),
-                output: Value::Null,
+                summary: "operation interrupted before completion; remote state unknown".to_owned(),
+                cause: "unknown_interrupted".to_owned(),
+                output: serde_json::json!({
+                    "ok": false,
+                    "status": "unknown_interrupted",
+                    "exit_code": null,
+                    "truncated": false
+                }),
             });
-            recovered.push(op.id.clone());
+            recovered.push(op.clone());
         }
     }
     recovered
