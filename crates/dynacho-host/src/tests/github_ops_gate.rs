@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{
-    GetSessionToolModeReq, InvokeToolReq, InvokeToolRes, ListToolsRes, RegisterToolReq,
-    SessionToolModeRes, SetSessionToolModeReq, ToolMode,
+    GetSessionToolModeReq, InvokeToolReq, InvokeToolRes, RegisterToolReq, SessionToolModeRes,
+    SetSessionToolModeReq, ToolMode,
 };
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 
@@ -379,48 +379,86 @@ async fn mounted_host_refuses_direct_github_write_in_codemode_only_mode() {
 }
 
 #[tokio::test]
-async fn unloading_dyna_ops_removes_github_tools_from_registry() {
-    let harness = boot_gate_harness().await;
-    let before: ListToolsRes = harness
-        .host
-        .kernel
-        .call_service(services::TOOLS, "list_defs", Payload::empty())
+async fn host_guard_fails_closed_across_safe_mode_and_plugin_reloads() {
+    let safe_host = DynachoHost::boot_in_memory(&PluginsConfig::default(), true)
         .await
-        .unwrap()
-        .parse_json()
         .unwrap();
-    assert!(
-        before
-            .tools
-            .iter()
-            .any(|tool| tool.name == "github_create_pr")
-    );
+    let safe_github = Arc::new(FakeGithubPlugin::default());
+    safe_host
+        .kernel
+        .reload_plugin(FAKE_GITHUB_PLUGIN_ID, safe_github.clone(), None)
+        .await
+        .unwrap();
+    safe_host.kernel.unload(dyna_ops::ID).await.unwrap();
+    let safe_res = invoke_direct(
+        &safe_host,
+        "safe-session",
+        "github_create_pr",
+        pr_args("repo-a", "safe-blocked"),
+    )
+    .await;
+    assert!(!safe_res.ok);
+    let safe_body: Value = serde_json::from_str(&safe_res.output).unwrap();
+    assert_eq!(safe_body["error"], "github_gate_unavailable");
+    assert_eq!(safe_body["state"], "denied");
+    assert!(safe_github.calls().is_empty());
+    safe_host.shutdown().await;
 
+    assert_reload_orders_preserve_fail_closed_gate().await;
+}
+
+async fn assert_reload_orders_preserve_fail_closed_gate() {
+    let harness = boot_gate_harness().await;
     harness.host.kernel.unload(dyna_ops::ID).await.unwrap();
 
-    let after: ListToolsRes = harness
+    let reloaded_github = Arc::new(FakeGithubPlugin::default());
+    harness
         .host
         .kernel
-        .call_service(services::TOOLS, "list_defs", Payload::empty())
+        .reload_plugin(FAKE_GITHUB_PLUGIN_ID, reloaded_github.clone(), None)
         .await
-        .unwrap()
-        .parse_json()
         .unwrap();
-    assert!(
-        after
-            .tools
-            .iter()
-            .all(|tool| !tool.name.starts_with("github_"))
-    );
-    let refused = invoke_direct(
+    let blocked = invoke_direct(
         &harness.host,
         &harness.root_a_id,
         "github_create_pr",
-        pr_args("repo-a", "after-unload"),
+        pr_args("repo-a", "while-ops-unloaded"),
     )
     .await;
-    assert!(!refused.ok);
-    assert!(refused.output.contains("not registered"));
-    assert!(harness.github.calls().is_empty());
+    assert!(!blocked.ok);
+    let blocked_body: Value = serde_json::from_str(&blocked.output).unwrap();
+    assert_eq!(blocked_body["error"], "github_gate_unavailable");
+    assert!(reloaded_github.calls().is_empty());
+
+    harness
+        .host
+        .kernel
+        .register_plugin(
+            Arc::new(dyna_ops::DynaOpsNativePlugin::new()),
+            Payload::empty(),
+        )
+        .await
+        .unwrap();
+    let restored_root = invoke_direct(
+        &harness.host,
+        &harness.root_a_id,
+        "github_create_pr",
+        pr_args("repo-a", "after-ops-restore"),
+    )
+    .await;
+    assert!(restored_root.ok);
+    assert_eq!(reloaded_github.calls().len(), 1);
+
+    let restored_child = invoke_direct(
+        &harness.host,
+        &harness.child_a_id,
+        "github_create_pr",
+        pr_args("repo-a", "child-after-restore"),
+    )
+    .await;
+    assert!(!restored_child.ok);
+    let child_body: Value = serde_json::from_str(&restored_child.output).unwrap();
+    assert_eq!(child_body["state"], "pending");
+    assert_eq!(reloaded_github.calls().len(), 1);
     harness.host.shutdown().await;
 }

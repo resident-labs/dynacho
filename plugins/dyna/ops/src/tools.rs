@@ -71,15 +71,13 @@ pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn unregister_tools<H: Host + ?Sized>(host: &H) {
-    for plugin_id in [ID, "nacho.github"] {
-        let _ = host
-            .call(
-                services::TOOLS,
-                "unregister_plugin",
-                json!({ "plugin_id": plugin_id }),
-            )
-            .await;
-    }
+    let _ = host
+        .call(
+            services::TOOLS,
+            "unregister_plugin",
+            json!({ "plugin_id": ID }),
+        )
+        .await;
 }
 
 fn tool_result(ok: bool, summary: String, output: String) -> InvokeToolRes {

@@ -29,9 +29,9 @@ use crate::models::{
 };
 use crate::question_climb;
 use crate::store::{
-    delete_github_op_payload, get_op_bucket, get_op_index, get_operation, get_question_index,
+    cleanup_github_op_payload, get_op_bucket, get_op_index, get_operation, get_question_index,
     get_room_questions, list_op_buckets, list_room_questions, put_op_bucket, put_op_index,
-    put_question_index, put_room_questions, replay_key,
+    put_question_index, put_room_questions, reclaim_expired_github_payloads, replay_key,
 };
 use crate::tools;
 use crate::ui;
@@ -93,6 +93,7 @@ async fn dispatch_method<H: Host + ?Sized>(
             tools::dispatch(host, gate, method, input).await
         }
         "link_question" => handle_link_question(host, gate, decode(input)?).await,
+        "gate_active" => Ok(json!({ "active": true })),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SERVICE}.{method}"),
@@ -481,7 +482,7 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
     let snapshot = withdraw_op(host, gate, &idx.room_id, (&req, &actor)).await?;
-    delete_github_op_payload(host, &snapshot.id).await;
+    cleanup_github_op_payload(host, &snapshot).await;
     emit_event(
         host,
         TOPIC_OP_DECIDED,
@@ -598,11 +599,17 @@ pub(crate) async fn handle_op_expire<H: Host + ?Sized>(
         if !ids.is_empty() {
             put_op_bucket(host, &room_id, &bucket).await?;
             for op in bucket.ops.iter().filter(|op| ids.contains(&op.id)) {
-                delete_github_op_payload(host, &op.id).await;
+                cleanup_github_op_payload(host, op).await;
                 notify_op_outcome(host, op).await;
             }
             expired.append(&mut ids);
         }
+    }
+    if let Err(err) = reclaim_expired_github_payloads(host, now).await {
+        host.log(
+            "warn",
+            &format!("failed to scan expired github payloads: {}", err.message),
+        );
     }
     Ok(OpExpireRes { expired })
 }
@@ -619,8 +626,8 @@ pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
         let mut ids = recover_interrupted_in_bucket(&mut bucket, now);
         if !ids.is_empty() {
             put_op_bucket(host, &room_id, &bucket).await?;
-            for id in &ids {
-                delete_github_op_payload(host, id).await;
+            for op in bucket.ops.iter().filter(|op| ids.contains(&op.id)) {
+                cleanup_github_op_payload(host, op).await;
             }
             recovered.append(&mut ids);
         }
@@ -867,13 +874,13 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
-    for op_id in withdrawn_ops {
-        delete_github_op_payload(host, &op_id).await;
+    for op in withdrawn_ops {
+        cleanup_github_op_payload(host, &op).await;
         emit_event(
             host,
             TOPIC_OP_DECIDED,
             json!({
-                "op_id": op_id,
+                "op_id": op.id,
                 "room_id": &event.room_id,
                 "state": OpState::Withdrawn,
                 "reason": "session_closed"
@@ -916,7 +923,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
-) -> Result<Vec<String>, HostError> {
+) -> Result<Vec<Operation>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, room_id).await?;
     let now = host.now_ms();
@@ -926,7 +933,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
             op.state = OpState::Withdrawn;
             op.updated_at_ms = now;
             op.decision_reason = "session_closed".to_owned();
-            withdrawn.push(op.id.clone());
+            withdrawn.push(op.clone());
         }
     }
     if !withdrawn.is_empty() {

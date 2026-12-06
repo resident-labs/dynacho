@@ -20,13 +20,14 @@ use crate::models::{
     OpBucket, OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
     Operation, QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
 };
-use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
+use crate::store::{NS_GITHUB_OP_PAYLOADS, NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
 
 type ExecFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_op_write: AtomicBool,
+    fail_payload_write: AtomicBool,
     now: AtomicI64,
     sessions: Mutex<Vec<Value>>,
     room_repos: Mutex<BTreeMap<String, Vec<String>>>,
@@ -43,6 +44,7 @@ impl Default for FakeHost {
         Self {
             kv: Mutex::new(BTreeMap::new()),
             fail_op_write: AtomicBool::new(false),
+            fail_payload_write: AtomicBool::new(false),
             now: AtomicI64::new(1_000_000),
             sessions: Mutex::new(default_tree_sessions()),
             room_repos: Mutex::new(BTreeMap::new()),
@@ -194,6 +196,10 @@ impl FakeHost {
         let req: KvPutReq = decode(input)?;
         if req.namespace == NS_ROOM_OPS && self.fail_op_write.load(Ordering::SeqCst) {
             return Err(HostError::new("storage_error", "failed to write op bucket"));
+        }
+        if req.namespace == NS_GITHUB_OP_PAYLOADS && self.fail_payload_write.load(Ordering::SeqCst)
+        {
+            return Err(HostError::new("storage_error", "failed to write github payload"));
         }
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert((req.namespace, req.key), req.value);
