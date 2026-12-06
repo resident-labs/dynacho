@@ -268,12 +268,12 @@ fn legacy_codemode_staged_turn_without_direct_tool_fails_closed_while_ordinary_t
     let mut req = complete_req(Some(SESSION));
     req["config"] = config.clone();
     assert_eq!(call(&host, "complete", req).unwrap_err().code, "codemode_unavailable");
-    assert_eq!(
-        call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION }))
+    let verify_err = |cfg: &Value| {
+        call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION, "model_config": cfg }))
             .unwrap_err()
-            .code,
-        "codemode_unavailable"
-    );
+            .code
+    };
+    assert_eq!(verify_err(&config), "codemode_unavailable");
     let pre = block_on(route::on_pre_turn(
         &host,
         &Mutex::default(),
@@ -284,7 +284,8 @@ fn legacy_codemode_staged_turn_without_direct_tool_fails_closed_while_ordinary_t
     assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
 
     let ordinary = staged_config(&host, "sol", "turn_ord", "o1");
-    call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION })).unwrap();
+    call(&host, METHOD_VERIFY_STAGED_TURN, json!({ "session_id": SESSION, "model_config": ordinary })).unwrap();
+    assert_eq!(verify_err(&config), "staged_turn_not_found");
     let mut ord_req = complete_req(Some(SESSION));
     ord_req["config"] = ordinary;
     ord_req["tools"] = json!([{"name": "post", "description": "Message", "parameters": {}}]);

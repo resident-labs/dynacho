@@ -144,10 +144,8 @@ pub(crate) async fn verify<H: Host + ?Sized>(
     host: &H,
     req: VerifyStagedTurnReq,
 ) -> Result<(), HostError> {
-    let Some(turn) = store::get_staged_turn(host, &req.session_id).await? else {
-        return Ok(());
-    };
-    ensure_direct_tool_valid(&turn)
+    load(host, Some(&req.session_id), &req.model_config).await?;
+    Ok(())
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(

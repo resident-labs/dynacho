@@ -180,28 +180,35 @@ async fn boot_profile_rig(
     }
 }
 
-async fn seed_parked_pending_exec(kernel: &Kernel, room: &str, sid: &str, codemode_only: bool) {
-    let alias = format!("turn:{sid}:parked-1");
-    call_void(
-        kernel,
-        services::STORAGE,
-        "kv_put",
-        serde_json::to_value(KvPutReq {
-            namespace: "dyna_profiles".to_owned(),
-            key: format!("staged_api_turn:{sid}"),
-            value: json!({
-                "alias": alias,
-                "binding": { "provider_id": "mock", "model": "mock", "codemode_only": codemode_only },
-                "account_id": ACCOUNT, "target_service": MOCK_MODEL_SVC
-            }),
-        })
-        .unwrap(),
-    )
-    .await;
+async fn seed_parked_pending_exec_with_config(
+    kernel: &Kernel,
+    (room, sid): (&str, &str),
+    staged_codemode: Option<bool>,
+    model_config: Value,
+) {
+    if let Some(codemode_only) = staged_codemode {
+        let alias = format!("turn:{sid}:parked-1");
+        call_void(
+            kernel,
+            services::STORAGE,
+            "kv_put",
+            serde_json::to_value(KvPutReq {
+                namespace: "dyna_profiles".to_owned(),
+                key: format!("staged_api_turn:{sid}"),
+                value: json!({
+                    "alias": alias,
+                    "binding": { "provider_id": "mock", "model": "mock", "codemode_only": codemode_only },
+                    "account_id": ACCOUNT, "target_service": MOCK_MODEL_SVC
+                }),
+            })
+            .unwrap(),
+        )
+        .await;
+    }
     let checkpoint: LoopCheckpoint = serde_json::from_value(json!({
         "session_id": sid, "turn_id": 1, "step": 1, "max_steps": 32,
         "phase": { "phase": "pending_exec", "call_id": "tc_1", "code": "", "language": "tool", "backend": "auto" },
-        "model_config": { "provider": dyna_profiles::SERVICE, "model": alias, "account_id": ACCOUNT },
+        "model_config": model_config,
         "messages": [
             { "role": "user", "content": "run probe_tool" },
             { "role": "assistant", "content": "", "tool_calls": [{ "id": "tc_1", "name": "probe_tool", "arguments": "{}" }] }
@@ -214,6 +221,16 @@ async fn seed_parked_pending_exec(kernel: &Kernel, room: &str, sid: &str, codemo
     let mut rt = call_json::<KvGetRes>(kernel, services::STORAGE, "kv_get", json!({ "namespace": "dyna_rooms_sess", "key": key })).await.value.unwrap();
     rt["active_turn"] = json!({ "turn_id": "parked-1", "started_at_ms": 1, "start_feed_seq": 0, "parked": true, "steps_completed": 1 });
     call_void(kernel, services::STORAGE, "kv_put", json!({ "namespace": "dyna_rooms_sess", "key": key, "value": rt })).await;
+}
+
+async fn seed_parked_pending_exec(kernel: &Kernel, room: &str, sid: &str, codemode_only: bool) {
+    let model_config = json!({
+        "provider": dyna_profiles::SERVICE,
+        "model": format!("turn:{sid}:parked-1"),
+        "account_id": ACCOUNT
+    });
+    seed_parked_pending_exec_with_config(kernel, (room, sid), Some(codemode_only), model_config)
+        .await;
 }
 
 async fn wait_active_turn_cleared(kernel: &Kernel, sid: &str) {
@@ -283,6 +300,65 @@ async fn parked_pending_exec_rejects_legacy_narrow_record_and_resumes_ordinary_r
         "valid frozen ordinary turn must resume and invoke its pending tool"
     );
     ordinary.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn parked_missing_staged_record_refuses_while_non_profiles_route_skips_stale_record() {
+    let missing = boot_profile_rig(true, Vec::new(), Vec::new()).await;
+    let missing_cfg = json!({
+        "provider": dyna_profiles::SERVICE,
+        "model": format!("turn:{}:missing", missing.sid),
+        "account_id": ACCOUNT
+    });
+    seed_parked_pending_exec_with_config(&missing.host.kernel, (&missing.room, &missing.sid), None, missing_cfg).await;
+    call_void(
+        &missing.host.kernel,
+        "service.dyna_rooms",
+        "set_session_paused",
+        json!({ "room_id": missing.room, "session_id": missing.sid, "paused": false }),
+    )
+    .await;
+    wait_active_turn_cleared(&missing.host.kernel, &missing.sid).await;
+    assert_eq!(
+        missing.tool.calls.load(Ordering::SeqCst),
+        0,
+        "parked staged alias with missing staged record must not invoke pending tools"
+    );
+    missing.host.shutdown().await;
+
+    let non_profiles = boot_profile_rig(
+        false,
+        vec![CompleteRes {
+            content: "direct-route-resumed".to_owned(),
+            tool_calls: Vec::new(),
+            finish_reason: "stop".to_owned(),
+            usage: None,
+        }],
+        Vec::new(),
+    )
+    .await;
+    let direct_cfg = json!({ "provider": MOCK_MODEL_SVC, "model": "mock" });
+    seed_parked_pending_exec_with_config(
+        &non_profiles.host.kernel,
+        (&non_profiles.room, &non_profiles.sid),
+        Some(true),
+        direct_cfg,
+    )
+    .await;
+    call_void(
+        &non_profiles.host.kernel,
+        "service.dyna_rooms",
+        "set_session_paused",
+        json!({ "room_id": non_profiles.room, "session_id": non_profiles.sid, "paused": false }),
+    )
+    .await;
+    wait_active_turn_cleared(&non_profiles.host.kernel, &non_profiles.sid).await;
+    assert_eq!(
+        non_profiles.tool.calls.load(Ordering::SeqCst),
+        1,
+        "parked non-Profiles route must ignore obsolete staged record and resume normally"
+    );
+    non_profiles.host.shutdown().await;
 }
 
 async fn wait_feed_text(kernel: &Kernel, room: &str, expected: &str) {

@@ -49,4 +49,5 @@ pub struct StageApiTurnRes {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VerifyStagedTurnReq {
     pub session_id: String,
+    pub model_config: ModelConfig,
 }
