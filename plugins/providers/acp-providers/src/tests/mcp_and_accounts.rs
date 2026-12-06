@@ -294,6 +294,7 @@ fn recorded_output(output: &str, duration_ms: u64) -> ToolCallTelemetry {
         ok: true,
         output: Some(output.to_owned()),
         backend_used: Some("incus".to_owned()),
+        run_id: None,
         duration_ms,
         mcp_started_at_ms: 1_000,
         mcp_finished_at_ms: 1_000 + duration_ms,
@@ -509,40 +510,106 @@ async fn two_open_acp_calls_cannot_share_the_only_completed_bridge_reply() {
     }
 }
 
+struct RunIdHost {
+    host: FakeHost,
+    run_id: &'static str,
+}
+
+impl Host for RunIdHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        Box::pin(async move {
+            if service == TOOLS_SERVICE && method == "invoke" {
+                return Ok(serde_json::to_value(nacho_contracts::tools::InvokeToolRes {
+                    ok: true,
+                    summary: "done".to_owned(),
+                    output: "host-out".to_owned(),
+                    file_path: None,
+                    additions: 0,
+                    deletions: 0,
+                    backend_used: Some("sandbox".to_owned()),
+                    run_id: Some(self.run_id.to_owned()),
+                    exit_code: Some(0),
+                })
+                .unwrap());
+            }
+            self.host.call(service, method, input).await
+        })
+    }
+
+    fn emit<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.host.emit(topic, data)
+    }
+}
+
 #[tokio::test]
-async fn acp_tool_result_preserves_host_backend_used_strips_vendor_spoof_and_omits_when_absent_or_ambiguous() {
-    let host = FakeHost::new();
-    let telemetry = Arc::new(ToolTelemetry::default());
-    let mut projection = TurnProjection::with_mcp(Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true));
-    let code_inv = |code: &str| Invocation { name: "code_exec".to_owned(), arguments: json!({ "code": code }) };
-    let record = |backend: &str| ToolCallTelemetry {
-        ok: true, duration_ms: 42, mcp_started_at_ms: 1_000, mcp_finished_at_ms: 1_042,
-        output: Some("host-out".to_owned()), backend_used: Some(backend.to_owned()),
-    };
-    telemetry.begin(code_inv("one")).unwrap().set(record("sandbox:job_acp_1")).unwrap();
-    let spoof = json!({ "rawOutput": { "ok": true, "output": "done", "backend_used": "sandbox:spoofed" } });
+async fn acp_post_mcp_propagates_run_id_strips_vendor_spoof_and_omits_when_absent_or_ambiguous() {
+    let inner = Arc::new(RunIdHost {
+        host: FakeHost::new(),
+        run_id: "j_acp_1",
+    });
+    let registry = Arc::new(McpRegistry::default());
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&inner), Arc::clone(&registry)).await;
+    registry.insert("ses_r".to_owned(), make_mcp_auth());
+    let telemetry = registry.session_telemetry("ses_r").unwrap();
+    let url = format!("http://{}/mcp/ses_r/sandbox", server.addr);
+
+    let (_, reply) = post_mcp(
+        &url,
+        "secret123",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "code_exec", "arguments": { "code": "one" } }
+        }),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false);
+
+    let mut projection =
+        TurnProjection::with_mcp(Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true));
+    let spoof = json!({
+        "rawOutput": { "ok": true, "output": "done", "backend_used": "spoofed", "run_id": "j_spoofed" }
+    });
     let tool = "Run mcp__sandbox__code_exec";
-    project_results(&host, &mut projection, [
+    project_results(&inner.host, &mut projection, [
         call("c_ok", tool, json!({ "code": "one" })),
         completion("c_ok", spoof.clone()),
         call("c_absent", tool, json!({ "code": "two" })),
         completion("c_absent", spoof.clone()),
     ]).await;
 
-    let dup = telemetry.begin(code_inv("dup")).unwrap();
-    assert!(telemetry.begin(code_inv("dup")).is_none());
-    dup.set(record("sandbox:job_dup")).unwrap();
-    project_results(&host, &mut projection, [
+    let dup_inv = Invocation { name: "code_exec".to_owned(), arguments: json!({ "code": "dup" }) };
+    let dup = telemetry.begin(dup_inv.clone()).unwrap();
+    assert!(telemetry.begin(dup_inv).is_none());
+    dup.set(ToolCallTelemetry {
+        ok: true, duration_ms: 10, mcp_started_at_ms: 1_000, mcp_finished_at_ms: 1_010,
+        output: Some("dup".to_owned()), backend_used: Some("sandbox".to_owned()),
+        run_id: Some("j_dup".to_owned()),
+    }).unwrap();
+    project_results(&inner.host, &mut projection, [
         call("c_dup_1", tool, json!({ "code": "dup" })),
         completion("c_dup_1", spoof),
     ]).await;
 
-    let results = saved_results(&host);
+    let results = saved_results(&inner.host);
     assert_eq!(results.len(), 3);
-    assert_eq!(results[0]["backend_used"], "sandbox:job_acp_1");
+    assert_eq!(results[0]["run_id"], "j_acp_1");
+    assert_eq!(results[0]["backend_used"], "sandbox");
+    assert!(results[0]["result"].get("run_id").is_none());
     assert!(results[0]["result"].get("backend_used").is_none());
-    assert!(results[1].get("backend_used").is_none() && results[1]["result"].get("backend_used").is_none());
-    assert!(results[2].get("backend_used").is_none() && results[2]["result"].get("backend_used").is_none());
+    assert!(results[1].get("run_id").is_none() && results[1]["result"].get("run_id").is_none());
+    assert!(results[2].get("run_id").is_none() && results[2]["result"].get("run_id").is_none());
 }
 
 #[test]

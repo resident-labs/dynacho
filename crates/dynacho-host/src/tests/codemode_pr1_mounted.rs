@@ -226,6 +226,7 @@ impl PluginInstance for CountingTool {
                 additions: 0,
                 deletions: 0,
                 backend_used: None,
+                run_id: None,
                 exit_code: None,
             })
         })

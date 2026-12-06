@@ -110,6 +110,7 @@ pub(crate) async fn invoke_tool(
         additions: 0,
         deletions: 0,
         backend_used: None,
+        run_id: None,
         exit_code: None,
     });
     encode(&res)

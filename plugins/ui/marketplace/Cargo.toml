@@ -8,7 +8,7 @@ description = "Read-only access to Nacho's signed official plugin catalog."
 [dependencies]
 nacho-contracts = { workspace = true, optional = true }
 nacho-kernel = { workspace = true, optional = true }
-nacho-plugin-repos = { git = "https://github.com/resident-labs/nacho.git", rev = "fbd591d93d4b65882f6914201d3e56c83c900477", features = ["native"], optional = true }
+nacho-plugin-repos = { git = "https://github.com/resident-labs/nacho.git", rev = "d09b1195c4a056efd941a7da1f33af04643b7f53", features = ["native"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 

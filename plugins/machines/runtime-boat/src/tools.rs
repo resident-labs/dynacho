@@ -97,6 +97,7 @@ async fn run_command<H: Host>(
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(exit_code),
     })
 }
@@ -125,6 +126,7 @@ async fn read_file<H: Host>(
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(0),
     })
 }
@@ -150,6 +152,7 @@ async fn write_file<H: Host>(
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(0),
     })
 }
@@ -174,6 +177,7 @@ async fn list_files<H: Host>(
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(exit_code),
     })
 }
@@ -222,6 +226,7 @@ async fn search_files<H: Host>(
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(exit_code),
     })
 }
@@ -243,6 +248,7 @@ fn tool_err(message: String) -> InvokeToolRes {
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
+        run_id: None,
         exit_code: Some(1),
     }
 }

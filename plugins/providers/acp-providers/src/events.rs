@@ -302,6 +302,9 @@ fn build_tool_result_payload(
             if let Some(backend) = info.backend_used.filter(|b| !b.is_empty()) {
                 obj.insert("backend_used".to_owned(), json!(backend));
             }
+            if let Some(run_id) = info.run_id.filter(|id| !id.trim().is_empty()) {
+                obj.insert("run_id".to_owned(), json!(run_id));
+            }
         }
     }
     payload
@@ -311,6 +314,7 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
     match raw {
         Value::Object(mut map) if map.contains_key("output") || map.contains_key("summary") => {
             map.remove("backend_used");
+            map.remove("run_id");
             map.entry("ok".to_owned()).or_insert(Value::Bool(ok));
             Value::Object(map)
         }

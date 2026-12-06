@@ -126,13 +126,13 @@ fn native_code_exec_result(
     sid: &str,
     call_id: &str,
     output: &str,
-    backend_used: Option<&str>,
+    run_id: Option<&str>,
 ) -> Value {
-    let mut result = json!({ "ok": true, "output": output });
-    if let Some(backend) = backend_used
+    let mut result = json!({ "ok": true, "output": output, "backend_used": "sandbox" });
+    if let Some(id) = run_id
         && let Some(obj) = result.as_object_mut()
     {
-        obj.insert("backend_used".to_owned(), json!(backend));
+        obj.insert("run_id".to_owned(), json!(id));
     }
     event(
         seq,
@@ -147,19 +147,20 @@ fn acp_code_exec_result(
     sid: &str,
     call_id: &str,
     output: &str,
-    backend_used: Option<&str>,
+    run_id: Option<&str>,
 ) -> Value {
     let mut payload = json!({
         "call_id": call_id,
         "ok": true,
+        "backend_used": "sandbox",
         "mcp_started_at_ms": 1_000,
         "mcp_finished_at_ms": 2_000,
         "result": { "ok": true, "output": output }
     });
-    if let Some(backend) = backend_used
+    if let Some(id) = run_id
         && let Some(obj) = payload.as_object_mut()
     {
-        obj.insert("backend_used".to_owned(), json!(backend));
+        obj.insert("run_id".to_owned(), json!(id));
     }
     event(seq, sid, "tool_result", payload)
 }
@@ -183,10 +184,10 @@ async fn two_code_exec_scripts_in_one_group_keep_subcalls_inside_own_tool_childr
         code_exec_call(2, &sid, "ce_a"),
         ok_subcall(3, &sid, "j_a", "read_file", (1_100, 42)),
         ok_subcall(4, &sid, "j_a", "hostexec", (1_200, 1_200)),
-        native_code_exec_result(5, &sid, "ce_a", "done a", Some("sandbox:j_a")),
+        native_code_exec_result(5, &sid, "ce_a", "done a", Some("j_a")),
         code_exec_call(6, &sid, "ce_b"),
         ok_subcall(7, &sid, "j_b", "list_files", (2_500, 30)),
-        native_code_exec_result(8, &sid, "ce_b", "done b", Some("sandbox:j_b")),
+        native_code_exec_result(8, &sid, "ce_b", "done b", Some("j_b")),
         event(9, &sid, "assistant_message", json!({ "content": "done" })),
     ];
 
@@ -238,7 +239,7 @@ fn detached_bg_events(sid: &str) -> Vec<Value> {
             sid,
             "ce_bg",
             "[job job_bg_a] moved to the background",
-            Some("sandbox:job_bg_a"),
+            Some("job_bg_a"),
         ),
         event(
             5,
@@ -249,7 +250,7 @@ fn detached_bg_events(sid: &str) -> Vec<Value> {
         code_exec_call(6, sid, "ce_fg"),
         ok_subcall(7, sid, "job_bg_a", "hostexec", (5_000, 200)),
         ok_subcall(8, sid, "job_fg_b", "read_file", (4_100, 30)),
-        native_code_exec_result(9, sid, "ce_fg", "fg ok", Some("sandbox:job_fg_b")),
+        native_code_exec_result(9, sid, "ce_fg", "fg ok", Some("job_fg_b")),
         event(10, sid, "assistant_message", json!({ "content": "all done" })),
         ok_subcall(11, sid, "job_bg_a", "search_files", (5_100, 100)),
     ]
@@ -316,16 +317,29 @@ async fn spoofed_output_absent_and_ambiguous_run_bindings_claim_zero_subcalls() 
         native_code_exec_result(2, &sid, "ce_spoof", "[job j_other] fake output", None),
         ok_subcall(3, &sid, "j_other", "spoofed_tool", (1_000, 10)),
         code_exec_call(4, &sid, "ce_dup_1"),
-        native_code_exec_result(5, &sid, "ce_dup_1", "ok", Some("sandbox:j_dup")),
+        native_code_exec_result(5, &sid, "ce_dup_1", "ok", Some("j_dup")),
         code_exec_call(6, &sid, "ce_dup_2"),
-        native_code_exec_result(7, &sid, "ce_dup_2", "ok", Some("sandbox:j_dup")),
+        native_code_exec_result(7, &sid, "ce_dup_2", "ok", Some("j_dup")),
         ok_subcall(8, &sid, "j_dup", "ambiguous_tool", (2_000, 20)),
-        event(9, &sid, "assistant_message", json!({ "content": "done" })),
+        event(
+            9,
+            &sid,
+            "tool_call",
+            json!({
+                "call_id": "rc_1",
+                "name": "run_command",
+                "arguments": { "command": "echo hi" }
+            }),
+        ),
+        native_code_exec_result(10, &sid, "rc_1", "hi", Some("j_non_code_exec")),
+        ok_subcall(11, &sid, "j_non_code_exec", "non_code_exec_subcall", (3_000, 15)),
+        event(12, &sid, "assistant_message", json!({ "content": "done" })),
     ];
 
     let (_, raw) = render_session(&host).await;
     assert!(!raw.contains("spoofed_tool"));
     assert!(!raw.contains("ambiguous_tool"));
+    assert!(!raw.contains("non_code_exec_subcall"));
     assert_eq!(raw.matches("\"width\":36").count(), 0);
 }
 
@@ -361,7 +375,7 @@ async fn error_denied_and_malformed_subcalls_render_inside_tool_and_skip_invalid
                 outcome: BoxedSubcallOutcome::Denied, started_at_ms: 1_020, duration_ms: 0,
             },
         ),
-        native_code_exec_result(6, &sid, "ce1", "ok", Some("sandbox:j_err")),
+        native_code_exec_result(6, &sid, "ce1", "ok", Some("j_err")),
         event(7, &sid, "assistant_message", json!({ "content": "done" })),
     ];
 

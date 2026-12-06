@@ -441,13 +441,11 @@ fn collect_results(events: &[SessionEvent]) -> BTreeMap<String, ToolResult> {
                 .payload
                 .get("mcp_finished_at_ms")
                 .and_then(Value::as_u64);
-            let backend = event
+            parsed.boxed_run_id = event
                 .payload
-                .get("backend_used")
+                .get("run_id")
                 .and_then(Value::as_str)
-                .unwrap_or(&parsed.backend_used);
-            parsed.boxed_run_id = backend
-                .strip_prefix("sandbox:")
+                .or_else(|| result.get("run_id").and_then(Value::as_str))
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned);

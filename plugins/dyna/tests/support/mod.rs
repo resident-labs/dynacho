@@ -285,6 +285,7 @@ impl PluginInstance for MockCodeModePlugin {
                             additions: 0,
                             deletions: 0,
                             backend_used: Some("mock".to_owned()),
+                            run_id: None,
                             exit_code: Some(0),
                         })
                     } else {

@@ -1,23 +1,41 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use dyna_session_contracts::{BoxedSubcallOutcome, BoxedSubcallRecord, EVENT_BOXED_SUBCALL};
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{TextSize, UiNode, UiTone};
+use serde_json::Value;
 
 use crate::chat::nodes;
 
-use super::tools::tool_icon;
+use super::tools::{tool_icon, tool_name};
 use super::{ToolResult, work};
 
 const MONO_SIZE_PX: u16 = 11;
 const SUBCALL_INDENT_PX: u16 = 22;
 
+fn is_code_exec_tool(name: &str) -> bool {
+    let name = name.strip_prefix("Run ").unwrap_or(name);
+    matches!(
+        name,
+        "code_exec" | "mcp__sandbox__code_exec" | "mcp_sandbox_code_exec" | "sandbox/code_exec"
+    )
+}
+
 pub(super) fn collect(
     events: &[SessionEvent],
     results: &BTreeMap<String, ToolResult>,
 ) -> BTreeMap<String, Vec<BoxedSubcallRecord>> {
+    let code_exec_calls: HashSet<&str> = events
+        .iter()
+        .filter(|event| event.kind == "tool_call" && is_code_exec_tool(&tool_name(event)))
+        .filter_map(|event| event.payload.get("call_id").and_then(Value::as_str))
+        .collect();
+
     let mut run_to_call: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (call_id, res) in results {
+        if !code_exec_calls.contains(call_id.as_str()) {
+            continue;
+        }
         let Some(run_id) = res.boxed_run_id.as_deref() else {
             continue;
         };

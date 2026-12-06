@@ -474,7 +474,8 @@ async fn assert_native_boxed_subcall_bound_in_session_and_ui(
         .iter()
         .find(|e| e["kind"] == "tool_result" && e["payload"]["call_id"] == "call_1")
         .unwrap();
-    assert_eq!(tool_res["payload"]["result"]["backend_used"], format!("sandbox:{run_id}"));
+    assert_eq!(tool_res["payload"]["result"]["backend_used"], "sandbox");
+    assert_eq!(tool_res["payload"]["result"]["run_id"], run_id);
 
     kernel
         .register_plugin(Arc::new(dyna_rooms_ui::DynaRoomsUiNativePlugin::new()), Payload::empty())
