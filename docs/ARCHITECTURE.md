@@ -17,6 +17,7 @@ dynacho/
 ├── crates/                     # Host binary + shared cross-plugin libraries/contracts ONLY
 │   ├── dynacho-host/           # Native host binary mounting Nacho + Dyna plugins
 │   ├── dyna-accounts-contracts/
+│   ├── dyna-machines-contracts/
 │   ├── dyna-room/
 │   ├── dyna-session-contracts/
 │   ├── dyna-ui-nodes/
@@ -39,6 +40,7 @@ dynacho/
     ├── files/
     │   └── office-preview/
     ├── machines/
+    │   ├── machines/
     │   ├── runtime-boat/
     │   └── runtime-incus/
     ├── prompts/

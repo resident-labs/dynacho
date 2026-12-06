@@ -11,6 +11,7 @@ use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
+use dyna_machines::DynaMachinesNativePlugin;
 use dyna_marketplace::DynaMarketplacePlugin;
 use dyna_model_usage::ModelUsageNativePlugin;
 use dyna_provider_pool::DynaProviderPoolPlugin;
@@ -76,6 +77,7 @@ const HIDDEN_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 const RETIRED_DYNA_TOOL_PLUGINS: [&str; 1] = ["dyna.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 static EPHEMERAL_FILES_SEQ: AtomicU64 = AtomicU64::new(1);
+static EPHEMERAL_MACHINES_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -98,6 +100,7 @@ pub struct DynachoHost {
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
+    ephemeral_machines_dir: Option<PathBuf>,
     sandbox_mcp_shutdown: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     mounted_ids: Vec<String>,
 }
@@ -196,6 +199,7 @@ impl DynachoHost {
             app_path: crate::http::app_path(),
             ephemeral_connect_dir: core.ephemeral_connect_dir,
             ephemeral_files_dir: core.ephemeral_files_dir,
+            ephemeral_machines_dir: core.ephemeral_machines_dir,
             sandbox_mcp_shutdown: std::sync::Mutex::new(core.sandbox_mcp_shutdown),
             mounted_ids,
         })
@@ -220,6 +224,9 @@ impl DynachoHost {
         if let Some(dir) = self.ephemeral_files_dir.as_deref() {
             let _ = std::fs::remove_dir_all(dir);
         }
+        if let Some(dir) = self.ephemeral_machines_dir.as_deref() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -227,12 +234,14 @@ struct MountedCore {
     connect: Arc<DynaConnectNativePlugin>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
+    ephemeral_machines_dir: Option<PathBuf>,
     owner: Arc<OwnerBridgePlugin>,
     sandbox_mcp_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 struct Stage3Infra {
     ephemeral_files_dir: Option<PathBuf>,
+    ephemeral_machines_dir: Option<PathBuf>,
     cf_runtime: Arc<RuntimeCloudflareNativePlugin>,
     sandbox_mcp_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -272,6 +281,7 @@ async fn mount_all_stages(
         connect,
         ephemeral_connect_dir,
         ephemeral_files_dir: stage3.ephemeral_files_dir,
+        ephemeral_machines_dir: stage3.ephemeral_machines_dir,
         owner,
         sandbox_mcp_shutdown: stage3.sandbox_mcp_shutdown,
     })
@@ -356,8 +366,18 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
+    let seq = EPHEMERAL_MACHINES_SEQ.fetch_add(1, Ordering::Relaxed);
+    let machines_dir = std::env::temp_dir().join(format!("dm-{}-{seq}", std::process::id()));
+    register(
+        kernel,
+        Arc::new(DynaMachinesNativePlugin::new(machines_dir.clone())),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
     Ok(Stage3Infra {
         ephemeral_files_dir,
+        ephemeral_machines_dir: Some(machines_dir),
         cf_runtime,
         sandbox_mcp_shutdown: agent_cli.sandbox_mcp_shutdown,
     })

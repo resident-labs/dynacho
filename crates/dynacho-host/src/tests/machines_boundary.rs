@@ -1,0 +1,668 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use dyna_accounts_contracts::{ACCOUNTS_SERVICE, AccountState, UPSERT_ACCOUNT, UpsertAccountReq};
+use dyna_jobs::{
+    BoxedStream, BoxedStreamOpen, BoxedStreamTransport, DynaJobsNativePlugin, HostError,
+    HostFrame, HostFuture, SandboxFrame,
+};
+use dyna_machines::{DynaMachinesNativePlugin, SshBinaries};
+use dyna_machines_contracts::{
+    EnrollMachineReq, EnrollMachineRes, GetMachineReq, GetMachineRes, ListMachinesRes,
+    MACHINES_SERVICE, METHOD_ENROLL, METHOD_GET, METHOD_LIST, SshProfile,
+};
+use nacho_contracts::compute::{
+    ComputeCapacityRes, ComputeCapability, ComputeEnsureReq, ComputeEnsureRes, ComputeProvider,
+    ComputeTier, ProviderAdmission, RegisterComputeProviderReq,
+};
+use nacho_contracts::services;
+use nacho_contracts::tools::{
+    InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes, SetSessionToolModeReq, ToolMode,
+};
+use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::http::{build_connect_router, build_router};
+
+use super::*;
+
+const TEST_COMPUTE_SVC: &str = "service.test_machines_boundary_compute";
+const CODEMODE_SESSION_ID: &str = "s_machines_boundary_codemode";
+
+const FAKE_ACP_CLI: &str = r#"#!/bin/sh
+root=${0%/*}
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$root/acp-wire.jsonl"
+    id=${line#*\"id\":}
+    id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) result='{"protocolVersion":1}' ;;
+        *'"method":"session/new"'*) result='{"sessionId":"s_mcp_m"}' ;;
+        *'"method":"session/set_config_option"'*) result='{}' ;;
+        *'"method":"session/prompt"'*)
+            printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s_mcp_m","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+            result='{"stopReason":"end_turn"}' ;;
+        *) continue ;;
+    esac
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done
+"#;
+
+fn sample_enroll_body() -> Value {
+    json!({
+        "slug": "ovh-rise5",
+        "label": "OVH Rise 5",
+        "exec_ssh": {
+            "destination": "192.0.2.10",
+            "port": 22,
+            "user": "dyna",
+            "identity_file": "/etc/dynacho/keys/id_ed25519",
+            "known_hosts_file": "/etc/dynacho/known_hosts",
+            "host_key_fingerprint": "SHA256:boundaryTestFingerprint"
+        }
+    })
+}
+
+fn sample_enroll_req() -> EnrollMachineReq {
+    EnrollMachineReq {
+        slug: "ovh-rise5".to_owned(),
+        label: "OVH Rise 5".to_owned(),
+        state: None,
+        exec_ssh: SshProfile {
+            destination: "192.0.2.10".to_owned(),
+            port: 22,
+            user: "dyna".to_owned(),
+            identity_file: "/etc/dynacho/keys/id_ed25519".to_owned(),
+            known_hosts_file: "/etc/dynacho/known_hosts".to_owned(),
+            host_key_fingerprint: "SHA256:boundaryTestFingerprint".to_owned(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn session_tools_cannot_see_or_invoke_machines() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let listed: ListToolsRes = host
+        .kernel
+        .call_service(
+            services::TOOLS,
+            "list_defs",
+            Payload::json(&ListToolsReq {
+                session_id: Some("s_machines_check".to_owned()),
+                parent_call_id: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    for tool in &listed.tools {
+        let lower = tool.name.to_ascii_lowercase();
+        assert!(
+            !lower.contains("machine") && !lower.contains("hostexec") && !lower.contains("ssh"),
+            "unexpected machine tool exposed: {}",
+            tool.name
+        );
+    }
+    for name in ["machines", "service.machines", "machine_probe", "hostexec"] {
+        let res: InvokeToolRes = host
+            .kernel
+            .call_service(
+                services::TOOLS,
+                "invoke",
+                Payload::json(&InvokeToolReq {
+                    session_id: "s_machines_check".to_owned(),
+                    tool_name: name.to_owned(),
+                    arguments: json!({}),
+                    parent_call_id: None,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        assert!(!res.ok, "tool {name} must not succeed: {res:?}");
+    }
+    host.shutdown().await;
+}
+
+struct MockBoundaryCompute;
+
+impl PluginInstance for MockBoundaryCompute {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.machines-boundary-compute".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![TEST_COMPUTE_SVC.to_owned()],
+            requires: vec![services::COMPUTE.to_owned()],
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.provide_service(TEST_COMPUTE_SVC)?;
+            let req = RegisterComputeProviderReq {
+                provider: ComputeProvider {
+                    id: "test-boundary-box".to_owned(),
+                    plugin_id: "test.machines-boundary-compute".to_owned(),
+                    service: TEST_COMPUTE_SVC.to_owned(),
+                    label: "Boundary Box".to_owned(),
+                    description: "Mock compute for machines boundary test".to_owned(),
+                    tier: ComputeTier::Container,
+                    priority: 100,
+                    admission: ProviderAdmission::Open,
+                    capabilities: vec![
+                        ComputeCapability::WorkspaceFiles,
+                        ComputeCapability::Shell,
+                        ComputeCapability::CodeExec,
+                        ComputeCapability::ExecStream,
+                    ],
+                    container_capabilities: None,
+                    status_detail: None,
+                },
+            };
+            ctx.call_service(services::COMPUTE, "register", Payload::json(&req)?)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            match method {
+                "capacity" => Payload::json(&ComputeCapacityRes {
+                    admission: ProviderAdmission::Open,
+                    available_slots: Some(4),
+                    active_sessions: 0,
+                }),
+                "ensure" => {
+                    let req: ComputeEnsureReq = input.parse_json()?;
+                    Payload::json(&ComputeEnsureRes {
+                        session_id: req.session_id,
+                        provider_id: "test-boundary-box".to_owned(),
+                        service: TEST_COMPUTE_SVC.to_owned(),
+                        tier: ComputeTier::Container,
+                        generation: Some("gen-1".to_owned()),
+                        workspace_id: Some("ws-1".to_owned()),
+                        capabilities: vec![
+                            ComputeCapability::WorkspaceFiles,
+                            ComputeCapability::Shell,
+                            ComputeCapability::CodeExec,
+                            ComputeCapability::ExecStream,
+                        ],
+                        detail: None,
+                    })
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
+struct MockBoundaryStream {
+    frames: VecDeque<SandboxFrame>,
+    sent: Arc<Mutex<Vec<HostFrame>>>,
+}
+
+impl BoxedStream for MockBoundaryStream {
+    fn next_frame(&mut self) -> HostFuture<'_, Result<Option<SandboxFrame>, HostError>> {
+        let next = self.frames.pop_front();
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn send_frame(&mut self, frame: HostFrame) -> HostFuture<'_, Result<(), HostError>> {
+        self.sent.lock().unwrap().push(frame);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn close(&mut self) -> HostFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct MockBoundaryTransport {
+    sent: Arc<Mutex<Vec<HostFrame>>>,
+}
+
+impl BoxedStreamTransport for MockBoundaryTransport {
+    fn open_stream<'a>(
+        &'a self,
+        _: BoxedStreamOpen,
+    ) -> HostFuture<'a, Result<Box<dyn BoxedStream>, HostError>> {
+        let frames = VecDeque::from([
+            SandboxFrame::ToolReq {
+                id: "1".to_owned(),
+                method: "tools/list".to_owned(),
+                params: json!({}),
+            },
+            SandboxFrame::ToolReq {
+                id: "2".to_owned(),
+                method: "tools/call".to_owned(),
+                params: json!({
+                    "name": "service.machines",
+                    "arguments": { "method": "list" }
+                }),
+            },
+            SandboxFrame::ToolReq {
+                id: "3".to_owned(),
+                method: "tools/call".to_owned(),
+                params: json!({
+                    "name": "machines",
+                    "arguments": {}
+                }),
+            },
+            SandboxFrame::Exit {
+                code: 0,
+                output_truncated: false,
+            },
+        ]);
+        let stream: Box<dyn BoxedStream> = Box::new(MockBoundaryStream {
+            frames,
+            sent: Arc::clone(&self.sent),
+        });
+        Box::pin(async move { Ok(stream) })
+    }
+}
+
+#[tokio::test]
+async fn boxed_codemode_callbacks_cannot_list_or_invoke_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(None, true)
+        .await
+        .unwrap();
+    let _ = kernel.unload("nacho.compute.local").await;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport = Arc::new(MockBoundaryTransport {
+        sent: Arc::clone(&sent),
+    });
+    for plugin in [
+        Arc::new(MockBoundaryCompute) as Arc<dyn PluginInstance>,
+        Arc::new(DynaMachinesNativePlugin::new(dir.path().join("sock"))) as Arc<dyn PluginInstance>,
+        Arc::new(dyna_rooms::DynaRoomsNativePlugin::new()) as Arc<dyn PluginInstance>,
+        Arc::new(DynaJobsNativePlugin::with_boxed_transport(transport)) as Arc<dyn PluginInstance>,
+    ] {
+        kernel
+            .register_plugin(plugin, Payload::empty())
+            .await
+            .unwrap();
+    }
+    kernel
+        .call_service(
+            services::TOOLS,
+            "set_session_tool_mode",
+            Payload::json(&SetSessionToolModeReq {
+                session_id: CODEMODE_SESSION_ID.to_owned(),
+                mode: ToolMode::CodemodeOnly,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let code_res: InvokeToolRes = kernel
+        .call_service(
+            services::TOOLS,
+            "invoke",
+            Payload::json(&InvokeToolReq {
+                session_id: CODEMODE_SESSION_ID.to_owned(),
+                tool_name: "code_exec".to_owned(),
+                arguments: json!({
+                    "code": "return 0;",
+                    "description": "probe machines boundary",
+                    "language": "js"
+                }),
+                parent_call_id: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(code_res.ok, "{code_res:?}");
+
+    let frames = sent.lock().unwrap();
+    assert_eq!(frames.len(), 3);
+    let HostFrame::ToolRes {
+        id, result, error, ..
+    } = &frames[0]
+    else {
+        panic!("expected tools/list ToolRes");
+    };
+    assert_eq!(id, "1");
+    assert!(error.is_none());
+    let listed_names: Vec<&str> = result.as_ref().unwrap()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        !listed_names
+            .iter()
+            .any(|name| name.to_ascii_lowercase().contains("machine")),
+        "codemode tools/list exposed machine tool: {listed_names:?}"
+    );
+    for frame in &frames[1..] {
+        let HostFrame::ToolRes { result, error, .. } = frame else {
+            panic!("expected ToolRes, got {frame:?}");
+        };
+        let failed = error.is_some()
+            || result
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(Value::as_bool)
+                == Some(false);
+        assert!(failed, "codemode call to machines must fail: {frame:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("fake-acp");
+    fs::write(&binary, FAKE_ACP_CLI).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut file = HostFileConfig::default();
+    file.plugins.connect.no_tunnel = true;
+    file.plugins.agent_cli.agy_binary = Some(binary.clone());
+    file.plugins.agent_cli.vibe_binary = Some(binary);
+    file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
+    let args = ServeArgs {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..ServeArgs::default()
+    };
+    let config = ResolvedConfig::resolve(&args, file, None).unwrap();
+    let host = DynachoHost::boot(&config).await.unwrap();
+
+    host.kernel
+        .call_service(
+            ACCOUNTS_SERVICE,
+            UPSERT_ACCOUNT,
+            Payload::json(&UpsertAccountReq {
+                id: "agy-machines-boundary".to_owned(),
+                provider_id: "antigravity".to_owned(),
+                label: "agy-machines-boundary".to_owned(),
+                identity: "agy@test".to_owned(),
+                state: AccountState::Active,
+                reason: None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let turn_req = json!({
+        "session_id": "ses_mcp_machines",
+        "turn_id": 1,
+        "prompt": "hello",
+        "images": [],
+        "system_prompt": null,
+        "model_config": {
+            "provider": "antigravity",
+            "model": "gemini-3-pro",
+            "account_id": "agy-machines-boundary"
+        },
+    });
+    host.kernel
+        .call_service(
+            dyna_acp_providers::SERVICE,
+            "run_external_turn",
+            Payload::json(&turn_req).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let wire: Vec<Value> = fs::read_to_string(dir.path().join("acp-wire.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let new_session = wire
+        .iter()
+        .find(|f| f["method"] == "session/new")
+        .expect("missing session/new frame");
+    let server = &new_session["params"]["mcpServers"][0];
+    let url = server["url"].as_str().unwrap();
+    let auth = server["headers"][0]["value"].as_str().unwrap();
+
+    let client = wreq::Client::new();
+    let list_body: Value = serde_json::from_str(
+        &client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("authorization", auth)
+            .body(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let tools = list_body["result"]["tools"].as_array().unwrap();
+    assert!(
+        !tools.iter().any(|t| {
+            t["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("machine")
+        }),
+        "MCP tools/list exposed machine tool: {tools:?}"
+    );
+
+    let call_body: Value = serde_json::from_str(
+        &client
+            .post(url)
+            .header("content-type", "application/json")
+            .header("authorization", auth)
+            .body(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": { "name": "service.machines", "arguments": {} }
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let rejected = call_body.get("error").is_some()
+        || call_body["result"]["isError"].as_bool() == Some(true);
+    assert!(rejected, "MCP call to service.machines must fail: {call_body}");
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn connect_browser_router_rejects_owner_machines_routes_with_404() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let connect_router = build_connect_router(&host);
+    for method in ["enroll", "list", "probe"] {
+        let resp = connect_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/owner/service/{MACHINES_SERVICE}/{method}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "connect router must return 404 for {method}"
+        );
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let router = build_router(&host, Some("top-secret".to_owned()));
+
+    for method in ["enroll", "list", "probe"] {
+        let unauth = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/owner/service/{MACHINES_SERVICE}/{method}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unauth.status(),
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated {method} must return 401"
+        );
+    }
+
+    let (enroll_status, enrolled) = send_owner_post(
+        &router,
+        "top-secret",
+        MACHINES_SERVICE,
+        "enroll",
+        sample_enroll_body(),
+    )
+    .await;
+    assert_eq!(enroll_status, StatusCode::OK, "{enrolled}");
+    let enrollment_id = enrolled["record"]["enrollment_id"].as_str().unwrap().to_owned();
+
+    let (list_status, listed) = send_owner_post(
+        &router,
+        "top-secret",
+        MACHINES_SERVICE,
+        "list",
+        json!({}),
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["machines"].as_array().unwrap().len(), 1);
+
+    let (probe_status, probed) = send_owner_post(
+        &router,
+        "top-secret",
+        MACHINES_SERVICE,
+        "probe",
+        json!({ "enrollment_id": enrollment_id }),
+    )
+    .await;
+    assert_eq!(probe_status, StatusCode::OK, "{probed}");
+    assert!(probed.get("probe").is_some());
+
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_with_persisted_machine_record_never_dials_ssh_at_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ServeArgs {
+        data_dir: Some(dir.path().to_path_buf()),
+        no_tunnel: true,
+        ..ServeArgs::default()
+    };
+    let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
+
+    let first = DynachoHost::boot(&config).await.unwrap();
+    let enrolled: EnrollMachineRes = first
+        .kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_ENROLL,
+            Payload::json(&sample_enroll_req()).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    first.shutdown().await;
+
+    let rebooted = DynachoHost::boot(&config).await.unwrap();
+    let fetched: GetMachineRes = rebooted
+        .kernel
+        .call_service(
+            MACHINES_SERVICE,
+            METHOD_GET,
+            Payload::json(&GetMachineReq {
+                enrollment_id: enrolled.record.enrollment_id.clone(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let machine = fetched.machine.expect("persisted machine must survive reboot");
+    assert_eq!(machine.record.slug, "ovh-rise5");
+    assert!(machine.probe.is_none(), "boot must never probe at mount");
+
+    let sentinel = dir.path().join("ssh-dialed.txt");
+    let fake_bin = dir.path().join("fake-ssh-sentinel");
+    fs::write(
+        &fake_bin,
+        format!("#!/bin/sh\necho dialed > \"{}\"\nexit 0\n", sentinel.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let binaries = SshBinaries {
+        ssh: fake_bin.to_string_lossy().into_owned(),
+        ssh_keygen: fake_bin.to_string_lossy().into_owned(),
+    };
+    rebooted
+        .kernel
+        .reload_plugin(
+            dyna_machines::ID,
+            Arc::new(DynaMachinesNativePlugin::with_ssh_binaries(
+                dir.path().join("sock2"),
+                binaries,
+            )),
+            None,
+        )
+        .await
+        .unwrap();
+    let listed: ListMachinesRes = rebooted
+        .kernel
+        .call_service(MACHINES_SERVICE, METHOD_LIST, Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(listed.machines.len(), 1);
+    assert!(!sentinel.exists(), "remounting with persisted machine must never dial ssh");
+
+    rebooted.shutdown().await;
+}

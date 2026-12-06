@@ -1,0 +1,24 @@
+[package]
+name = "dyna-machines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "SSH machine registry, on-demand health probes, and Settings > Machines UI."
+
+[dependencies]
+dyna-machines-contracts = { workspace = true }
+dyna-ui-nodes = { workspace = true }
+getrandom = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
