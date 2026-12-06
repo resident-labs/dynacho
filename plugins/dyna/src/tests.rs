@@ -83,6 +83,8 @@ struct FakeHost {
     session_computes: Mutex<Vec<(String, Option<String>)>>,
     native_compute_pins: Mutex<BTreeMap<String, String>>,
     compute_clears: Mutex<Vec<String>>,
+    cf_compute_clears: Mutex<Vec<String>>,
+    cf_compute_clear_error: Mutex<Option<String>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -224,6 +226,7 @@ impl FakeHost {
             (services::RUNTIMES, "list") => Ok(self.list_test_runtimes()),
             (services::COMPUTE, "set_session_compute") => Ok(self.record_session_compute(&input)),
             (services::COMPUTE, "ensure") => self.record_compute_ensure(&input),
+            ("service.compute.cloudflare", "clear") => self.record_cf_compute_clear(&input),
             (services::COMPUTE, "clear") => {
                 if let Some(sid) = input["session_id"].as_str() {
                     self.compute_clears
@@ -540,6 +543,24 @@ impl FakeHost {
             "runtime_id": self.effective_runtime_id(sid),
             "assigned_runtime_id": assigned
         })
+    }
+
+    fn record_cf_compute_clear(&self, input: &Value) -> Result<Value, HostError> {
+        if let Some(sid) = input["session_id"].as_str() {
+            self.cf_compute_clears
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sid.to_owned());
+        }
+        if let Some(msg) = self
+            .cf_compute_clear_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(HostError::new("cf_clear_failed", msg));
+        }
+        Ok(Value::Null)
     }
 
     fn record_session_compute(&self, input: &Value) -> Value {

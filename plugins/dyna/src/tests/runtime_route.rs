@@ -126,7 +126,7 @@ async fn global_and_room_default_changes_only_affect_new_sessions() {
 }
 
 #[tokio::test]
-async fn remote_close_reports_unsupported_disposal_with_zero_native_writes() {
+async fn cloudflare_close_delegates_to_cf_compute_clear_and_surfaces_failure() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created: CreateRoomRes = decode(
@@ -141,40 +141,35 @@ async fn remote_close_reports_unsupported_disposal_with_zero_native_writes() {
     )
     .unwrap();
     let (room_id, root_id) = (&created.room.id, &created.root_session.id);
-    let child: StartSessionRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "owner_start_session",
-            json!({ "room_id": room_id, "name": "worker", "parent": root_id, "profile": "test" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
+    let worker_a = start_child(&state, &host, room_id, "worker-a", root_id).await;
     owner_call(
         &state,
         &host,
         "owner_close_session",
-        json!({ "room_id": room_id, "session_id": child.session.id }),
+        json!({ "room_id": room_id, "session_id": worker_a.session.id }),
     )
     .await
     .unwrap();
-    let assignment = crate::runtime_route::resolve_session_assignment(&host, &child.session.id)
-        .await
-        .unwrap();
-    let direct_err =
-        crate::workspace::clear_bound_sandbox(&host, &child.session.id, &assignment)
-        .await
-        .unwrap_err();
-    assert_eq!(direct_err.code, "remote_compute_clear_unsupported");
+    assert!(host.compute_clears.lock().unwrap().is_empty());
+    assert_eq!(*host.cf_compute_clears.lock().unwrap(), vec![worker_a.session.id.clone()]);
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert!(!feed.iter().any(|ev| ev.post.text.contains("could not release their sandboxes")));
+
+    let worker_b = start_child(&state, &host, room_id, "worker-b", root_id).await;
+    *host.cf_compute_clear_error.lock().unwrap() = Some("do unreachable".to_owned());
+    owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": worker_b.session.id }),
+    )
+    .await
+    .unwrap();
     assert!(host.compute_clears.lock().unwrap().is_empty());
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|ev| {
-        ev.post
-            .text
-            .contains("could not release their sandboxes")
-            && ev.post.text.contains(&child.session.id)
+        ev.post.text.contains("could not release their sandboxes")
+            && ev.post.text.contains(&worker_b.session.id)
     }));
 }
 
@@ -210,7 +205,7 @@ async fn missing_runtimes_authority_fails_closed_without_native_pin() {
     let feed = store::read_feed(&base, room_id, 0, None).await.unwrap();
     assert!(
         feed.iter()
-            .any(|ev| ev.post.text.contains("service.runtimes not mounted"))
+            .any(|ev| ev.post.text.contains("service.runtimes is unavailable"))
     );
 }
 

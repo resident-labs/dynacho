@@ -310,7 +310,7 @@ async fn disabled_cloudflare_binding_fails_closed_on_wake_and_close_with_real_re
     )
     .await
     .unwrap();
-    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "cloudflare")
+    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "no active assigned loop runtime")
         .await
         .unwrap();
     assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
@@ -328,4 +328,53 @@ async fn disabled_cloudflare_binding_fails_closed_on_wake_and_close_with_real_re
         .await
         .unwrap();
     assert_eq!(harness.compute.clears.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn unbound_session_fails_closed_on_wake_without_dispatch_or_persisting_assignment() {
+    let harness = mount_real_registry_harness().await;
+    let created: Value = call_json(
+        &harness.kernel,
+        SERVICE_ROOMS,
+        "create_room",
+        json!({ "name": "unbound-real", "root_profile": "mock", "runtime": "local" }),
+    )
+    .await
+    .unwrap();
+    let room_id = created["room"]["id"].as_str().unwrap().to_owned();
+    let root_id = created["root_session"]["id"].as_str().unwrap().to_owned();
+
+    let _: Value = call_json(
+        &harness.kernel,
+        services::STORAGE,
+        "kv_delete",
+        json!({ "namespace": "runtime_threads", "key": root_id }),
+    )
+    .await
+    .unwrap();
+    harness.llm.push("should never run", Vec::new());
+
+    let _: Value = call_json(
+        &harness.kernel,
+        SERVICE_ROOMS,
+        "owner_post",
+        json!({ "room_id": room_id, "text": "wake unbound" }),
+    )
+    .await
+    .unwrap();
+    let _ = super::wait_for_feed_text(&harness.kernel, &room_id, "no active assigned loop runtime")
+        .await
+        .unwrap();
+    assert!(harness.llm.recorded().is_empty());
+    assert_eq!(harness.compute.ensures.load(Ordering::SeqCst), 0);
+    assert!(session_pin(&harness.kernel, &root_id).await.pin.is_none());
+    let listed: Value = call_json(
+        &harness.kernel,
+        services::RUNTIMES,
+        "list_thread_runtimes",
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert!(listed["assignments"].get(&root_id).is_none());
 }
