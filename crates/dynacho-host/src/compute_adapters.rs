@@ -49,30 +49,18 @@ impl BoxedStreamTransport for CloudflareBoxedTransport {
                     ),
                 ));
             }
-            let expected_generation = match req
+            let expected_generation = req
                 .generation
                 .as_deref()
                 .map(str::trim)
                 .filter(|g| !g.is_empty())
-            {
-                Some(gen_id) => gen_id.to_owned(),
-                None => self
-                    .plugin
-                    .session_identity(&req.session_id)
-                    .await
-                    .map_err(kernel_to_jobs_err)?
-                    .generation
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|g| !g.is_empty())
-                    .ok_or_else(|| {
-                        JobsHostError::new(
-                            "sandbox_generation_changed",
-                            "sandbox generation is required to open exec stream",
-                        )
-                    })?
-                    .to_owned(),
-            };
+                .ok_or_else(|| {
+                    JobsHostError::new(
+                        "sandbox_generation_changed",
+                        "sandbox generation is required to open exec stream",
+                    )
+                })?
+                .to_owned();
             let timeout_ms = u64::try_from(req.ttl_ms).ok().filter(|&ms| ms > 0);
             let open_req = StreamExecOpenReq {
                 session_id: req.session_id,

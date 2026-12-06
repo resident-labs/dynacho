@@ -1,11 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::process::Command;
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request as WsReq, Response as WsResp};
@@ -24,7 +28,7 @@ use nacho_contracts::runtime::{
     GetThreadRuntimeReq, ListRuntimesRes, SetThreadRuntimeReq, ThreadRuntimeRes,
 };
 use nacho_contracts::services;
-use nacho_contracts::storage::KvPutReq;
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
@@ -106,16 +110,40 @@ impl PluginInstance for AdmissionComputeProvider {
     }
 }
 
-#[derive(Default)]
 struct MockCfExportHttp {
     export_bodies: Mutex<Vec<Value>>,
     status_calls: Mutex<usize>,
     shell_exec_calls: Mutex<usize>,
     drift_on_second_export: AtomicBool,
-    files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    ensure_generation: Mutex<Option<String>>,
+    live_generation: Mutex<String>,
+    workspace_dir: Mutex<Option<PathBuf>>,
+}
+
+impl Default for MockCfExportHttp {
+    fn default() -> Self {
+        Self {
+            export_bodies: Mutex::new(Vec::new()),
+            status_calls: Mutex::new(0),
+            shell_exec_calls: Mutex::new(0),
+            drift_on_second_export: AtomicBool::new(false),
+            ensure_generation: Mutex::new(None),
+            live_generation: Mutex::new("gen-cold".to_owned()),
+            workspace_dir: Mutex::new(None),
+        }
+    }
 }
 
 impl MockCfExportHttp {
+    fn set_generation(&self, generation: &str) {
+        *self.ensure_generation.lock().unwrap() = Some(generation.to_owned());
+        *self.live_generation.lock().unwrap() = generation.to_owned();
+    }
+
+    fn current_generation(&self) -> String {
+        self.live_generation.lock().unwrap().clone()
+    }
+
     fn handle_export(&self, body: &Value) -> (u16, Value) {
         let mut exports = self.export_bodies.lock().unwrap();
         exports.push(body.clone());
@@ -131,8 +159,8 @@ impl MockCfExportHttp {
             );
         }
         let path = body["path"].as_str().unwrap();
-        let raw = if let Some(bytes) = self.files.lock().unwrap().get(path).cloned() {
-            bytes
+        let raw = if let Some(dir) = self.workspace_dir.lock().unwrap().clone() {
+            std::fs::read(dir.join(path)).unwrap_or_else(|e| panic!("missing exported file {path}: {e}"))
         } else {
             match path {
                 "notes/a.txt" => b"alpha-content".to_vec(),
@@ -140,12 +168,13 @@ impl MockCfExportHttp {
                 other => panic!("unexpected export path {other}"),
             }
         };
+        let generation = self.current_generation();
         (
             200,
             json!({
                 "bytes_base64": STANDARD.encode(&raw),
                 "size_bytes": raw.len(),
-                "generation": "gen-cold",
+                "generation": generation,
                 "workspace_id": "ws-cold",
             }),
         )
@@ -174,24 +203,25 @@ impl MockCfExportHttp {
                 json!({
                     "session_id": sid,
                     "state": "awake",
-                    "generation": "gen-cold",
+                    "generation": self.current_generation(),
                     "workspace_id": "ws-cold",
                 }),
             );
         }
         if req.url.ends_with("/ensure") {
             let sid = body["session_id"].as_str().unwrap_or_default();
-            return (
-                200,
-                json!({
-                    "session_id": sid,
-                    "provider_id": "cf-container",
-                    "service": CF_COMPUTE_SVC,
-                    "tier": "container",
-                    "capabilities": ["workspace_files", "shell", "code_exec", "exec_stream"],
-                    "detail": "ready",
-                }),
-            );
+            let mut resp = json!({
+                "session_id": sid,
+                "provider_id": "cf-container",
+                "service": CF_COMPUTE_SVC,
+                "tier": "container",
+                "capabilities": ["workspace_files", "shell", "code_exec", "exec_stream"],
+                "detail": "ready",
+            });
+            if let Some(gen_id) = self.ensure_generation.lock().unwrap().clone() {
+                resp["generation"] = json!(gen_id);
+            }
+            return (200, resp);
         }
         if req.url.ends_with("/export") {
             return self.handle_export(body);
@@ -571,12 +601,40 @@ async fn strict_dispatch_refuses_runtime_mismatch_on_run_turn_and_resume() {
     host.shutdown().await;
 }
 
-async fn seed_legacy_runtimes_on_disk(config: &ResolvedConfig) {
+async fn kv_get_value(host: &DynachoHost, namespace: &str, key: &str) -> Value {
+    host.kernel
+        .call_service(
+            services::STORAGE,
+            "kv_get",
+            Payload::json(&KvGetReq {
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json::<KvGetRes>()
+        .unwrap()
+        .value
+        .unwrap()
+}
+
+async fn seed_legacy_runtimes_on_disk(config: &ResolvedConfig) -> (String, String) {
     let first = DynachoHost::boot(config).await.unwrap();
+    let (room_id, root_sid) = create_room_session(&first, "legacy-room").await;
+    let room_key = format!("room:{room_id}");
+    let mut meta = kv_get_value(&first, "dyna_rooms_meta", &room_key).await;
+    meta["runtime"] = json!("incus");
+    let mut tree = kv_get_value(&first, "dyna_rooms_tree", &room_key).await;
+    tree["sessions"][&root_sid]["runtime"] = json!("cloudflare");
+
     for (ns, key, val) in [
         ("runtimes", "default", json!("incus")),
         ("runtime_threads", "s_legacy_podman", json!("podman")),
         ("runtime_threads", "s_legacy_cf", json!("cloudflare")),
+        ("dyna_rooms_meta", room_key.as_str(), meta),
+        ("dyna_rooms_tree", room_key.as_str(), tree),
     ] {
         first
             .kernel
@@ -594,6 +652,47 @@ async fn seed_legacy_runtimes_on_disk(config: &ResolvedConfig) {
             .unwrap();
     }
     first.shutdown().await;
+    (room_id, root_sid)
+}
+
+async fn assert_legacy_room_migrated_and_starts_session(
+    host: &DynachoHost,
+    room_id: &str,
+    root_sid: &str,
+) {
+    let started: Value = host
+        .kernel
+        .call_service(
+            "service.dyna_rooms",
+            "start_session",
+            Payload::json(&json!({
+                "room_id": room_id,
+                "name": "post-migration-worker",
+                "parent": root_sid,
+                "profile": "smoke",
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let child_sid = started["session"]["id"].as_str().unwrap();
+    let rt: ThreadRuntimeRes = host
+        .kernel
+        .call_service(
+            services::RUNTIMES,
+            "get_thread_runtime",
+            Payload::json(&GetThreadRuntimeReq {
+                session_id: child_sid.to_owned(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(rt.assigned_runtime_id.as_deref(), Some("local"));
 }
 
 #[tokio::test]
@@ -605,7 +704,7 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
         ..ServeArgs::default()
     };
     let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
-    seed_legacy_runtimes_on_disk(&config).await;
+    let (room_id, root_sid) = seed_legacy_runtimes_on_disk(&config).await;
 
     let host = DynachoHost::boot(&config).await.unwrap();
     let listed: ListRuntimesRes = host
@@ -636,6 +735,7 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
             .unwrap();
         assert_eq!(rt.assigned_runtime_id.as_deref(), Some("local"), "{sid}");
     }
+    assert_legacy_room_migrated_and_starts_session(&host, &room_id, &root_sid).await;
 
     let http = Arc::new(MockCfExportHttp::default());
     configure_cf_compute_provider(&host, http).await;
@@ -659,107 +759,198 @@ async fn boot_migrates_legacy_runtimes_to_local_and_cf_refresh_never_registers_t
     host.shutdown().await;
 }
 
-async fn spawn_cold_js_ws_server(
-    files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
-) -> (std::net::SocketAddr, tokio::task::JoinHandle<Value>) {
+const NODE_WS_BRIDGE_JS: &str = r#"
+const { spawn } = require('node:child_process');
+const child = spawn('sh', ['-c', process.argv[1]], {
+  stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  env: { ...process.env, NACHO_TOOL_FD: '3' },
+});
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+child.stdout.on('data', (d) => emit({ type: 'stdout', chunk: d.toString('utf8') }));
+child.stderr.on('data', (d) => emit({ type: 'stderr', chunk: d.toString('utf8') }));
+const ipc = child.stdio[3];
+ipc.setEncoding('utf8');
+let ipcBuf = '';
+ipc.on('data', (chunk) => {
+  ipcBuf += chunk;
+  for (;;) {
+    const nl = ipcBuf.indexOf('\n');
+    if (nl === -1) break;
+    const line = ipcBuf.slice(0, nl).trim();
+    ipcBuf = ipcBuf.slice(nl + 1);
+    if (line) process.stdout.write(line + '\n');
+  }
+});
+process.stdin.setEncoding('utf8');
+let inBuf = '';
+process.stdin.on('data', (chunk) => {
+  inBuf += chunk;
+  for (;;) {
+    const nl = inBuf.indexOf('\n');
+    if (nl === -1) break;
+    const line = inBuf.slice(0, nl).trim();
+    inBuf = inBuf.slice(nl + 1);
+    if (line) ipc.write(line + '\n');
+  }
+});
+child.on('exit', (code) => {
+  emit({ type: 'exit', code: code ?? 1 });
+  process.exit(0);
+});
+"#;
+
+async fn handle_real_js_ws_conn(
+    tcp: tokio::net::TcpStream,
+    workspace_dir: PathBuf,
+    expected_gen: String,
+) {
+    let mut ws = accept_hdr_async(tcp, |req: &WsReq, mut resp: WsResp| {
+        let header = req
+            .headers()
+            .get("x-nacho-expected-generation")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(header, expected_gen);
+        resp.headers_mut()
+            .insert("x-nacho-sandbox-generation", header.parse().unwrap());
+        Ok(resp)
+    })
+    .await
+    .unwrap();
+    let start_msg = ws.next().await.unwrap().unwrap();
+    let start: Value = serde_json::from_str(start_msg.to_text().unwrap()).unwrap();
+    let command = start["command"].as_str().unwrap().to_owned();
+
+    let mut child = Command::new("node")
+        .args(["-e", NODE_WS_BRIDGE_JS, &command])
+        .current_dir(&workspace_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut child_in = child.stdin.take().unwrap();
+    let mut child_out = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    loop {
+        tokio::select! {
+            line = child_out.next_line() => {
+                let Some(line) = line.unwrap() else { break };
+                ws.send(Message::Text(line.into())).await.unwrap();
+            }
+            msg = ws.next() => {
+                let Some(Ok(msg)) = msg else { break };
+                if let Message::Text(text) = msg {
+                    child_in.write_all(text.as_bytes()).await.unwrap();
+                    child_in.write_all(b"\n").await.unwrap();
+                    child_in.flush().await.unwrap();
+                } else if matches!(msg, Message::Close(_)) {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = child.wait().await;
+}
+
+async fn spawn_real_js_ws_server(
+    workspace_dir: PathBuf,
+    http: Arc<MockCfExportHttp>,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = accept_hdr_async(tcp, |req: &WsReq, mut resp: WsResp| {
-            let expected = req
-                .headers()
-                .get("x-nacho-expected-generation")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_owned();
-            assert_eq!(expected, "gen-cold");
-            resp.headers_mut().insert(
-                "x-nacho-sandbox-generation",
-                expected.parse().unwrap(),
-            );
-            Ok(resp)
-        })
-        .await
-        .unwrap();
-        let _start = ws.next().await.unwrap().unwrap();
-        let prepared = {
-            let mut map = files.lock().unwrap();
-            let input = String::from_utf8(map["input/brief.txt"].clone()).unwrap();
-            map.insert("out/summary.txt".to_owned(), format!("summary:{input}").into_bytes());
-            map.insert("out/details.txt".to_owned(), format!("details:{input}").into_bytes());
-            input
-        };
-        let tool_req = json!({
-            "type": "tool_req",
-            "id": "req-post",
-            "method": "tools/call",
-            "params": {
-                "name": "post",
-                "arguments": {
-                    "text": format!("Posted from cold JS ({prepared})"),
-                    "paths": ["out/summary.txt", "out/details.txt"],
-                }
-            }
-        });
-        ws.send(Message::Text(tool_req.to_string().into())).await.unwrap();
-        let reply = ws.next().await.unwrap().unwrap();
-        let reply_json: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
-        let stdout = json!({ "type": "stdout", "chunk": "cold-js-ok\n" });
-        ws.send(Message::Text(stdout.to_string().into())).await.unwrap();
-        let exit = json!({ "type": "exit", "code": 0 });
-        ws.send(Message::Text(exit.to_string().into())).await.unwrap();
-        reply_json
+        for _ in 0..2 {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let gen_now = http.current_generation();
+            handle_real_js_ws_conn(tcp, workspace_dir.clone(), gen_now).await;
+        }
     });
     (addr, task)
 }
 
+async fn run_js_code_exec(host: &DynachoHost, sid: &str, code: &str) -> InvokeToolRes {
+    let req = InvokeToolReq {
+        session_id: sid.to_owned(),
+        tool_name: "code_exec".to_owned(),
+        arguments: json!({
+            "language": "js",
+            "description": "real js workspace read and post",
+            "code": code,
+        }),
+        parent_call_id: None,
+    };
+    host.kernel
+        .call_service(services::TOOLS, "invoke", Payload::json(&req).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn cold_first_js_code_exec_reads_workspace_file_and_posts_outputs_without_shell_warmup() {
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join("input")).unwrap();
+    std::fs::write(workspace.path().join("input/brief.txt"), "prepared-input").unwrap();
+
     let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
         .await
         .unwrap();
     let http = Arc::new(MockCfExportHttp::default());
-    http.files
-        .lock()
-        .unwrap()
-        .insert("input/brief.txt".to_owned(), b"prepared-input".to_vec());
-    let (addr, ws_task) = spawn_cold_js_ws_server(Arc::clone(&http.files)).await;
+    *http.workspace_dir.lock().unwrap() = Some(workspace.path().to_path_buf());
+    http.set_generation("gen-cold-1");
+
+    let (addr, ws_task) =
+        spawn_real_js_ws_server(workspace.path().to_path_buf(), Arc::clone(&http)).await;
     let worker_url = format!("http://127.0.0.1:{}", addr.port());
     configure_cf_compute_provider_at(&host, Arc::clone(&http), &worker_url).await;
     let (_, sid) = create_room_session(&host, "cold-first-js").await;
 
-    let invoke_req = InvokeToolReq {
-        session_id: sid,
-        tool_name: "code_exec".to_owned(),
-        arguments: json!({
-            "language": "js",
-            "description": "read prepared file and post outputs",
-            "code": "const raw = await read_file('input/brief.txt'); await write_file('out/summary.txt', raw); await tools.post({ text: 'ok', paths: ['out/summary.txt', 'out/details.txt'] });",
-        }),
-        parent_call_id: None,
-    };
-    let res: InvokeToolRes = host
-        .kernel
-        .call_service(services::TOOLS, "invoke", Payload::json(&invoke_req).unwrap())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert!(res.ok, "{res:?}");
-    assert!(res.output.contains("cold-js-ok"), "{res:?}");
+    let cold_js = r#"
+        const raw = read_file('input/brief.txt');
+        write_file('out/summary.txt', `summary:${raw}`);
+        write_file('out/details.txt', `details:${raw}`);
+        const posted = await tools.post({
+            text: `Cold JS (${raw})`,
+            paths: ['out/summary.txt', 'out/details.txt'],
+        });
+        if (!posted.ok) throw new Error(`cold post failed: ${JSON.stringify(posted)}`);
+        return 'cold-js-ok';
+    "#;
+    let cold_res = run_js_code_exec(&host, &sid, cold_js).await;
+    assert!(cold_res.ok, "{cold_res:?}");
+    assert!(cold_res.output.contains("cold-js-ok"), "{cold_res:?}");
 
-    let tool_res = ws_task.await.unwrap();
-    assert_eq!(tool_res["id"], "req-post");
-    assert!(tool_res.get("error").is_none(), "{tool_res:?}");
-    assert_eq!(tool_res["result"]["ok"], true, "{tool_res:?}");
+    http.set_generation("gen-wake-2");
+    let wake_js = r#"
+        const prev = read_file('out/summary.txt');
+        write_file('out/wake-a.txt', `wakeA:${prev}`);
+        write_file('out/wake-b.txt', `wakeB:${prev}`);
+        const posted = await tools.post({
+            text: `Wake JS (${prev})`,
+            paths: ['out/wake-a.txt', 'out/wake-b.txt'],
+        });
+        if (!posted.ok) throw new Error(`wake post failed: ${JSON.stringify(posted)}`);
+        return 'wake-js-ok';
+    "#;
+    let wake_res = run_js_code_exec(&host, &sid, wake_js).await;
+    assert!(wake_res.ok, "{wake_res:?}");
+    assert!(wake_res.output.contains("wake-js-ok"), "{wake_res:?}");
+
+    ws_task.await.unwrap();
     assert_eq!(*http.shell_exec_calls.lock().unwrap(), 0);
-
     let exports = http.export_bodies.lock().unwrap().clone();
-    assert_eq!(exports.len(), 2, "{exports:?}");
-    for (body, path) in exports.iter().zip(["out/summary.txt", "out/details.txt"]) {
+    assert_eq!(exports.len(), 4, "{exports:?}");
+    for (body, (path, expected_gen)) in exports.iter().zip([
+        ("out/summary.txt", "gen-cold-1"),
+        ("out/details.txt", "gen-cold-1"),
+        ("out/wake-a.txt", "gen-wake-2"),
+        ("out/wake-b.txt", "gen-wake-2"),
+    ]) {
         assert_eq!(body["path"], path);
-        assert_eq!(body["expected_generation"], "gen-cold");
+        assert_eq!(body["expected_generation"], expected_gen);
         assert_eq!(body["expected_workspace_id"], "ws-cold");
     }
     host.shutdown().await;

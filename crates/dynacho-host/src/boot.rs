@@ -481,6 +481,99 @@ async fn migrate_runtime_storage_to_local(
                 .await?;
         }
     }
+    migrate_rooms_runtime_storage_to_local(kernel, local_id).await
+}
+
+async fn migrate_rooms_runtime_storage_to_local(
+    kernel: &Kernel,
+    local_id: &str,
+) -> Result<(), BootError> {
+    let metas: KvListRes = kernel
+        .call_service(
+            "service.storage",
+            "kv_list",
+            json_payload(&KvListReq {
+                namespace: "dyna_rooms_meta".to_owned(),
+                prefix: String::new(),
+            })?,
+        )
+        .await?
+        .parse_json()?;
+    for mut entry in metas.entries {
+        if let Some(obj) = entry.value.as_object_mut()
+            && obj
+                .get("runtime")
+                .and_then(|v| v.as_str())
+                .is_some_and(|rt| rt != local_id)
+        {
+            obj.remove("runtime");
+            kernel
+                .call_service(
+                    "service.storage",
+                    "kv_put",
+                    json_payload(&KvPutReq {
+                        namespace: "dyna_rooms_meta".to_owned(),
+                        key: entry.key,
+                        value: entry.value,
+                    })?,
+                )
+                .await?;
+        }
+    }
+    migrate_room_trees_runtime_to_local(kernel, local_id).await
+}
+
+async fn migrate_room_trees_runtime_to_local(
+    kernel: &Kernel,
+    local_id: &str,
+) -> Result<(), BootError> {
+    let trees: KvListRes = kernel
+        .call_service(
+            "service.storage",
+            "kv_list",
+            json_payload(&KvListReq {
+                namespace: "dyna_rooms_tree".to_owned(),
+                prefix: String::new(),
+            })?,
+        )
+        .await?
+        .parse_json()?;
+    for mut entry in trees.entries {
+        let mut changed = false;
+        if let Some(sessions) = entry
+            .value
+            .get_mut("sessions")
+            .and_then(|s| s.as_object_mut())
+        {
+            for session in sessions.values_mut() {
+                if let Some(obj) = session.as_object_mut()
+                    && obj
+                        .get("runtime")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|rt| rt != local_id)
+                {
+                    obj.insert(
+                        "runtime".to_owned(),
+                        serde_json::Value::String(local_id.to_owned()),
+                    );
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            kernel
+                .call_service(
+                    "service.storage",
+                    "kv_put",
+                    json_payload(&KvPutReq {
+                        namespace: "dyna_rooms_tree".to_owned(),
+                        key: entry.key,
+                        value: entry.value,
+                    })?,
+                )
+                .await?;
+        }
+    }
     Ok(())
 }
 
