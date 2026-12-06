@@ -249,23 +249,7 @@ async fn save<H: Host + ?Sized>(
     };
     let creating = editor.existing.is_none();
     let touched = editor.codemode_only_touched;
-    let saved = if creating {
-        apply_edit(host, Edit::Create { profile }).await
-    } else {
-        let kept = store::get_profile(host, &profile.name)
-            .await
-            .map_err(|error| error.message)?;
-        let merged = Profile {
-            max_concurrent: kept.as_ref().and_then(|p| p.max_concurrent),
-            context_budget: kept.as_ref().and_then(|p| p.context_budget),
-            ..profile
-        };
-        if touched {
-            apply_edit(host, Edit::Update { profile: merged }).await
-        } else {
-            crate::edit::update_without_codemode(host, merged).await
-        }
-    };
+    let saved = persist_editor(host, creating, touched, profile).await?;
     let name = match saved {
         Ok(value) => saved_name(&value),
         Err(error) => {
@@ -281,10 +265,38 @@ async fn save<H: Host + ?Sized>(
         }
         state.notice = Some(format!("Created {name}."));
     } else {
+        if let Ok(Some(stored)) = store::get_profile(host, &name).await {
+            editor.codemode_only = stored.codemode_only;
+        }
+        editor.codemode_only_touched = false;
         editor.error = None;
         editor.status = EditorStatus::Saved;
     }
     Ok(())
+}
+
+async fn persist_editor<H: Host + ?Sized>(
+    host: &H,
+    creating: bool,
+    touched: bool,
+    profile: Profile,
+) -> Result<Result<Value, crate::host::HostError>, String> {
+    if creating {
+        return Ok(apply_edit(host, Edit::Create { profile }).await);
+    }
+    let kept = store::get_profile(host, &profile.name)
+        .await
+        .map_err(|error| error.message)?;
+    let merged = Profile {
+        max_concurrent: kept.as_ref().and_then(|p| p.max_concurrent),
+        context_budget: kept.as_ref().and_then(|p| p.context_budget),
+        ..profile
+    };
+    if touched {
+        Ok(apply_edit(host, Edit::Update { profile: merged }).await)
+    } else {
+        Ok(crate::edit::update_without_codemode(host, merged).await)
+    }
 }
 
 fn saved_name(value: &Value) -> String {

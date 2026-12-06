@@ -1,8 +1,6 @@
-use std::collections::HashMap;
-
 use dyna_accounts_contracts::AccountProvider;
-use nacho_contracts::storage::KvEntry;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::host::{Host, HostError, decode};
 use crate::models::Profile;
@@ -35,10 +33,9 @@ pub(crate) struct RolloutReport {
 pub(crate) async fn run<H: Host + ?Sized>(host: &H) -> Result<RolloutReport, HostError> {
     let providers = route::list_account_providers(host).await?;
     let raw_entries = store::list_profile_entries(host).await?;
-    let flags = store::list_codemode_flags(host).await?;
     let mut entries = Vec::with_capacity(raw_entries.len());
     for raw in raw_entries {
-        if let Some(entry) = rollout_entry(host, raw, &flags, &providers).await? {
+        if let Some(entry) = rollout_key(host, &raw.key, &providers).await? {
             entries.push(entry);
         }
     }
@@ -46,35 +43,55 @@ pub(crate) async fn run<H: Host + ?Sized>(host: &H) -> Result<RolloutReport, Hos
     Ok(RolloutReport { profiles: entries })
 }
 
-async fn rollout_entry<H: Host + ?Sized>(
+fn malformed(name: String, provider: String, reason: String) -> ProfileRolloutEntry {
+    ProfileRolloutEntry {
+        name,
+        provider,
+        status: ProfileRolloutStatus::Malformed,
+        reason: Some(reason),
+    }
+}
+
+async fn rollout_key<H: Host + ?Sized>(
     host: &H,
-    raw: KvEntry,
-    flags: &HashMap<String, bool>,
+    key: &str,
     providers: &[AccountProvider],
 ) -> Result<Option<ProfileRolloutEntry>, HostError> {
-    let profile: Profile = match decode(raw.value) {
+    let alias = key.strip_prefix(store::PROFILE_PREFIX).unwrap_or(key);
+    let Some(raw_profile) = store::get_raw_profile(host, key).await? else {
+        return Ok(None);
+    };
+    let profile: Profile = match decode(raw_profile) {
         Ok(profile) => profile,
         Err(err) => {
-            let name = raw
-                .key
-                .strip_prefix(store::PROFILE_PREFIX)
-                .unwrap_or(&raw.key)
-                .to_owned();
-            return Ok(Some(ProfileRolloutEntry {
-                name,
-                provider: String::new(),
-                status: ProfileRolloutStatus::Malformed,
-                reason: Some(format!(
-                    "Malformed profile record '{}': {}",
-                    raw.key, err.message
-                )),
-            }));
+            return Ok(Some(malformed(
+                alias.to_owned(),
+                String::new(),
+                format!("Malformed profile record '{key}': {}", err.message),
+            )));
         }
     };
-    let effective = flags
-        .get(&profile.name)
-        .copied()
-        .unwrap_or(profile.codemode_only);
+    if profile.name != alias {
+        return Ok(Some(malformed(
+            alias.to_owned(),
+            profile.provider,
+            format!(
+                "Profile record '{key}' has mismatched name '{}'.",
+                profile.name
+            ),
+        )));
+    }
+    let effective = match store::get_raw_codemode(host, alias).await? {
+        None => profile.codemode_only,
+        Some(Value::Bool(flag)) => flag,
+        Some(_) => {
+            return Ok(Some(malformed(
+                profile.name,
+                profile.provider,
+                format!("Malformed codemode flag 'profile_codemode:{alias}': expected boolean."),
+            )));
+        }
+    };
     rollout_valid(host, profile, effective, providers).await
 }
 
@@ -112,9 +129,6 @@ async fn rollout_valid<H: Host + ?Sized>(
             status: ProfileRolloutStatus::AlreadyOn,
             reason: None,
         }));
-    }
-    if !store::has_profile_record(host, &profile.name).await? {
-        return Ok(None);
     }
     store::put_codemode_only(host, &profile.name, true).await?;
     if store::get_codemode_only(host, &profile.name).await? != Some(true) {

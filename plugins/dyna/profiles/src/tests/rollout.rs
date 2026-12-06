@@ -454,3 +454,128 @@ fn settings_provider_change_preserves_narrow_and_warns_while_resolve_fails_close
     ));
     assert!(ui_new.get().editor.unwrap().codemode_only);
 }
+
+#[test]
+fn settings_save_resets_touched_so_later_description_save_preserves_rollout() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    call(
+        &host,
+        "create",
+        json!({ "profile": profile("toggle-save", "anthropic", "claude-opus-4-5") }),
+    )
+    .unwrap();
+
+    let ui = Ui::default();
+    assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "toggle-save" })));
+    let g = ui.get().editor.unwrap().generation;
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_CODEMODE_ONLY,
+        json!({ "generation": g, "checked": false })
+    ));
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_SAVE,
+        json!({ "generation": g, "fields": { field_id("description", g): "turned off" } })
+    ));
+    assert!(!ui.get().editor.unwrap().codemode_only_touched);
+
+    let report = call(&host, "rollout_codemode_only", json!({})).unwrap();
+    assert_eq!(report["profiles"][0]["status"], "switched");
+
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_SAVE,
+        json!({ "generation": g, "fields": { field_id("description", g): "second save" } })
+    ));
+    let got = call(&host, "get", json!({ "name": "toggle-save" })).unwrap();
+    assert_eq!(got["profile"]["description"], "second save");
+    assert_eq!(got["profile"]["codemode_only"], true);
+}
+
+#[test]
+fn rollout_rereads_fresh_provider_when_switched_to_unsupported_mid_run() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    seed_legacy_kv(&host, "moving", "anthropic", false);
+
+    let racer = InterleavingHost {
+        inner: &host,
+        fired: AtomicBool::new(false),
+        on_profile_list: Box::new(|h| {
+            let mut moved = profile("moving", "claude", "claude-3");
+            moved["codemode_only"] = json!(false);
+            h.kv
+                .lock()
+                .unwrap()
+                .insert((NAMESPACE.to_owned(), "profile:moving".to_owned()), moved);
+        }),
+    };
+    let report = block_on(crate::api::dispatch(
+        &racer,
+        "rollout_codemode_only",
+        json!({}),
+    ))
+    .unwrap();
+    assert_eq!(
+        report["profiles"],
+        json!([{
+            "name": "moving",
+            "provider": "claude",
+            "status": "unsupported",
+            "reason": "Provider 'claude' does not support codemode-only mode."
+        }])
+    );
+    assert!(
+        !host
+            .kv
+            .lock()
+            .unwrap()
+            .contains_key(&(NAMESPACE.to_owned(), "profile_codemode:moving".to_owned()))
+    );
+}
+
+#[test]
+fn rollout_reports_malformed_flag_and_key_name_mismatch_without_writing() {
+    let host = FakeHost::new();
+    host.set_account_providers(mixed_providers());
+    seed_legacy_kv(&host, "bad-flag", "anthropic", false);
+    host.kv.lock().unwrap().insert(
+        (NAMESPACE.to_owned(), "profile_codemode:bad-flag".to_owned()),
+        json!("not-a-bool"),
+    );
+    host.kv.lock().unwrap().insert(
+        (NAMESPACE.to_owned(), "profile:alias-a".to_owned()),
+        profile("alias-b", "anthropic", "claude-opus-4-5"),
+    );
+
+    let writes_before = host
+        .calls_to(nacho_contracts::services::STORAGE, "kv_put")
+        .len();
+    let report = call(&host, "rollout_codemode_only", json!({})).unwrap();
+    let writes_after = host
+        .calls_to(nacho_contracts::services::STORAGE, "kv_put")
+        .len();
+    assert_eq!(writes_before, writes_after);
+
+    let profiles = report["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2, "{report}");
+    assert_eq!(profiles[0]["name"], "alias-a");
+    assert_eq!(profiles[0]["status"], "malformed");
+    assert!(
+        profiles[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("mismatched name"))
+    );
+    assert_eq!(profiles[1]["name"], "bad-flag");
+    assert_eq!(profiles[1]["status"], "malformed");
+    assert!(
+        profiles[1]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("profile_codemode:bad-flag"))
+    );
+}

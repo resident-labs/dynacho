@@ -75,16 +75,28 @@ pub(crate) async fn put_staged_turn<H: Host + ?Sized>(
     put_kv(host, format!("{STAGED_TURN_PREFIX}{session_id}"), turn).await
 }
 
-pub(crate) async fn has_profile_record<H: Host + ?Sized>(
+pub(crate) async fn get_raw_profile<H: Host + ?Sized>(
     host: &H,
-    name: &str,
-) -> Result<bool, HostError> {
+    key: &str,
+) -> Result<Option<Value>, HostError> {
     let req = KvGetReq {
         namespace: NAMESPACE.to_owned(),
-        key: profile_key(name),
+        key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    Ok(res.value.is_some())
+    Ok(res.value)
+}
+
+pub(crate) async fn get_raw_codemode<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<Option<Value>, HostError> {
+    let req = KvGetReq {
+        namespace: NAMESPACE.to_owned(),
+        key: codemode_key(name),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    Ok(res.value)
 }
 
 pub(crate) async fn get_codemode_only<H: Host + ?Sized>(
