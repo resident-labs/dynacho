@@ -53,10 +53,9 @@ type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + S
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_put: Mutex<Option<String>>,
-    fail_put_key: Mutex<Option<String>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
-    log_read_page_limit: Option<usize>,
+    fail_next_log_append: Mutex<bool>,
     log_read_calls: Mutex<usize>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
     pending_background_jobs: Mutex<BTreeMap<String, Value>>,
@@ -776,16 +775,6 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
-        {
-            let mut failing_key = self
-                .fail_put_key
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if failing_key.as_deref() == Some(req.key.as_str()) {
-                *failing_key = None;
-                return Err(HostError::new("put_failed", "injected kv_put key failure"));
-            }
-        }
         let mut failing = self.fail_put.lock().unwrap_or_else(|e| e.into_inner());
         if failing.as_deref() == Some(req.namespace.as_str()) {
             *failing = None;
@@ -813,6 +802,15 @@ impl FakeHost {
     }
 
     fn log_append(&self, input: Value) -> Result<Value, HostError> {
+        let mut fail = self
+            .fail_next_log_append
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *fail {
+            *fail = false;
+            return Err(HostError::new("append_failed", "injected log_append failure"));
+        }
+        drop(fail);
         let req: LogAppendReq = decode(input)?;
         let id = req.data.get("id").and_then(Value::as_str).unwrap_or("");
         self.mark(format!("append:{id}"));
@@ -843,11 +841,7 @@ impl FakeHost {
                     .collect()
             })
             .unwrap_or_default();
-        let cap = match (req.limit, self.log_read_page_limit) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        if let Some(limit) = cap {
+        if let Some(limit) = req.limit {
             entries.truncate(limit);
         }
         encode(&LogReadRes { entries })

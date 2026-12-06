@@ -248,11 +248,6 @@ async fn cancelled_result_keeps_the_wait_while_paused_and_does_not_leak_into_the
     assert!(has_wait(&state, &host, &event).await);
     let res = job_notice(&state, &host, sid, "a", JobCompletionStatus::Cancelled).await;
     assert!(res.delivered && !res.woke);
-    assert!(
-        !job_notice(&state, &host, sid, "a", JobCompletionStatus::Cancelled)
-            .await
-            .delivered
-    );
     assert!(has_wait(&state, &host, &event).await);
     pause_session(&state, &host, (room, sid), false).await;
     wake_with_answer(&state, &host, (room, sid), 2, "The job was cancelled.").await;
@@ -358,11 +353,6 @@ async fn a_handler_receives_a_natural_result_by_id_without_a_wait_or_runtime_wak
 
     let result = job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished).await;
     assert!(result.delivered && !result.woke);
-    assert!(
-        !job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished)
-            .await
-            .delivered
-    );
     assert!(
         !job_notice(&state, &host, sid, "b", JobCompletionStatus::Cancelled)
             .await
@@ -531,25 +521,37 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
 }
 
 #[tokio::test]
-async fn compute_waits_skips_jobs_query_for_busy_session_and_rejects_malformed_count() {
+async fn pre_model_skips_jobs_query_with_idle_sibling_and_malformed_count_fails() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
-    let (room, sid) = (&created.room.id, &created.root_session.id);
+    let (room, root_id) = (&created.room.id, &created.root_session.id);
+    let viewer = start_child(&state, &host, room, "viewer", root_id).await;
+    let idle_sibling = start_child(&state, &host, room, "idle", root_id).await;
 
-    set_active_turn(&state, &host, room, sid, "busy_turn").await;
-    host.pending_background_jobs
-        .lock()
-        .unwrap()
-        .insert(sid.clone(), json!({ "pending": true }));
+    set_active_turn(&state, &host, room, &viewer.session.id, "busy_turn").await;
+    {
+        let mut jobs = host.pending_background_jobs.lock().unwrap();
+        jobs.insert(viewer.session.id.clone(), json!({ "pending": true }));
+        jobs.insert(
+            idle_sibling.session.id.clone(),
+            json!({ "pending": true, "count": 2 }),
+        );
+    }
     host.pending_background_calls.lock().unwrap().clear();
 
-    let tree = ops::load_tree(&host, room).await.unwrap();
-    let waits = crate::waiting::compute_waits(&host, &tree).await.unwrap();
-    assert!(waits.is_empty());
+    let payload = PreModelPayload {
+        session_id: viewer.session.id.clone(),
+        turn_id: 1,
+        step: 1,
+        messages: Vec::new(),
+    };
+    let _ = pre_model::on_pre_model_local(&state, &host, payload)
+        .await
+        .unwrap();
     assert!(host.pending_background_calls.lock().unwrap().is_empty());
 
-    let err = crate::waiting::pending_background_jobs(&host, sid)
+    let err = crate::waiting::pending_background_jobs(&host, &viewer.session.id)
         .await
         .unwrap_err();
     assert_eq!(err.code, "deserialize");

@@ -37,9 +37,11 @@ pub(crate) async fn render_live_context<H: Host + ?Sized>(
             .collect();
         sections.push(format!("Holds: {}", labels.join(", ")));
     }
-    let waits = compute_waits(host, room_tree).await?;
-    if let Some(wait) = waits.get(session_id) {
-        sections.push(format!("Waiting: {}", wait.label()));
+    if turn_started.is_none() {
+        let waits = compute_waits(host, room_tree).await?;
+        if let Some(wait) = waits.get(session_id) {
+            sections.push(format!("Waiting: {}", wait.label()));
+        }
     }
     sections.extend(turn_started);
     Ok(sections.join("\n"))
