@@ -1,6 +1,7 @@
 use dyna_accounts_contracts::{AccountProvider, SessionBindingRes};
 use dyna_session_contracts::{
-    ApiProfileBinding, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq, StageApiTurnRes,
+    ApiProfileBinding, CodemodeAdmission, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
+    StageApiTurnRes, TOPIC_CODEMODE_ADMISSION,
 };
 use nacho_contracts::agent::{LoopCheckpoint, RunTurnReq};
 use nacho_contracts::providers::non_default_account_id;
@@ -9,7 +10,7 @@ use crate::account_switch::{self, Continuation};
 use crate::handoff_admission::{self, AccountRequest};
 use crate::handoff_log;
 use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::profile::TurnModel;
 use crate::{handoff_boundary, handoff_context, handoff_transition};
 
@@ -29,10 +30,9 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     let providers = handoff_admission::providers(host).await?;
     let checkpoint = handoff_admission::checkpoint(host, session_id).await?;
     let source = outgoing(&providers, previous.as_ref(), checkpoint.as_ref(), &profile)?;
-    let native = if let Some(source) = source {
-        handoff_state::native(host, session_id, source).await?
-    } else {
-        SessionBindingRes::default()
+    let native = match source {
+        Some(source) => handoff_state::native(host, session_id, source).await?,
+        None => SessionBindingRes::default(),
     };
     let target = resolve_target(
         host,
@@ -44,6 +44,12 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     .await?;
     let acp_direct_tool =
         crate::acp_admission::select(host, session_id, profile.acp_codemode_only).await?;
+    let native_direct_tool = select_native_direct_tool(
+        host,
+        session_id,
+        profile.api_binding.as_ref().is_some_and(|b| b.codemode_only),
+    )
+    .await?;
     let prefix_bytes = prepare_handoff(
         host,
         request,
@@ -52,11 +58,8 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         cutoff,
     )
     .await?;
-    let had_prefix = prefix_bytes > 0;
-    let proposed = checkpoint
-        .as_ref()
-        .map_or(1, |cp| cp.turn_id.saturating_add(1));
-    stage(host, request, room_turn_id, profile.api_binding, &target).await?;
+    let proposed = checkpoint.as_ref().map_or(1, |cp| cp.turn_id.saturating_add(1));
+    stage(host, request, room_turn_id, (profile.api_binding, native_direct_tool), &target).await?;
     let turn = AdmittedTurn {
         binding: target,
         room_turn_id: room_turn_id.to_owned(),
@@ -65,7 +68,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         route_model: request.model_config.model.clone(),
         acp_direct_tool,
         delivery: Delivery::Pending,
-        had_prefix,
+        had_prefix: prefix_bytes > 0,
     };
     handoff_state::save(host, session_id, &turn).await?;
     Ok(prefix_bytes)
@@ -217,11 +220,35 @@ async fn prepare_handoff<H: Host + ?Sized>(
     Ok(inline.prefix_bytes)
 }
 
+async fn select_native_direct_tool<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    requested: bool,
+) -> Result<Option<String>, HostError> {
+    if !requested {
+        return Ok(None);
+    }
+    let admission = CodemodeAdmission {
+        session_id: session_id.to_owned(),
+        direct_tool: None,
+    };
+    let result = host
+        .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
+        .await?;
+    let declared = decode::<CodemodeAdmission>(result)?;
+    declared.validated_tool(session_id).map(Some).ok_or_else(|| {
+        HostError::new(
+            "codemode_unavailable",
+            "This profile requires codemode-only mode, but no working boxed tool bridge is available for this session.",
+        )
+    })
+}
+
 async fn stage<H: Host + ?Sized>(
     host: &H,
     request: &mut RunTurnReq,
     room_turn_id: &str,
-    api: Option<ApiProfileBinding>,
+    (api, direct_tool): (Option<ApiProfileBinding>, Option<String>),
     target: &BoundModel,
 ) -> Result<(), HostError> {
     if let Some(binding) = api {
@@ -230,6 +257,7 @@ async fn stage<H: Host + ?Sized>(
             turn_id: room_turn_id.to_owned(),
             binding,
             account_id: target.account.clone(),
+            direct_tool,
         };
         let res: StageApiTurnRes =
             call_json(host, PROFILES_SERVICE, METHOD_STAGE_API_TURN, &req).await?;

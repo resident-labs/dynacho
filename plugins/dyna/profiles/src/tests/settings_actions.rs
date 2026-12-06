@@ -585,8 +585,8 @@ fn editor_footer_uses_wrapping_row_with_spacer_before_delete() {
     assert_eq!(new_footer["children"].as_array().unwrap().len(), 2);
 }
 
-const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a Linux session box and the host's tool bridge; otherwise the session keeps its normal tools.";
-const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge; scripts call the other Dyna tools. Needs a Linux session box, otherwise the session keeps its normal tools.";
+const NATIVE_CODEMODE_COPY: &str = "The model gets only code_exec and calls other tools from a script. Needs a supported Linux session box; the turn won't start when none is available.";
+const CLI_CODEMODE_COPY: &str = "Dyna exposes only code_exec through the CLI bridge; scripts call the other Dyna tools. Needs a supported Linux session box; the turn won't start when none is available.";
 
 fn test_provider(
     id: &str,

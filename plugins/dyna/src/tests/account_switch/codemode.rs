@@ -90,6 +90,7 @@ async fn codemode_switch_fixture() -> (RoomsState, FakeHost, CreateRoomRes) {
     );
     *host.sandbox_instance_id.lock().unwrap() = Some("fixture-box".into());
     *host.selected_account.lock().unwrap() = Some("acc-a".into());
+    *host.codemode_admission_tool.lock().unwrap() = Some("code_exec".into());
     (state, host, created)
 }
 
@@ -164,7 +165,112 @@ fn assert_staged(request: &Value, sid: &str, turn: &AdmittedTurn, account: &str,
     assert_eq!(request["account_id"], account);
     assert_eq!(request["binding"]["codemode_only"], codemode);
     assert_eq!(
+        request.get("direct_tool").and_then(Value::as_str),
+        codemode.then_some("code_exec")
+    );
+    assert_eq!(
         turn.route_model,
         format!("turn:{sid}:{}", turn.room_turn_id)
     );
+}
+
+async fn commit_switch_to_codemode_b(
+    state: &RoomsState,
+    host: &FakeHost,
+    (room, sid): (&str, &str),
+    first: &AdmittedTurn,
+) {
+    account_switch::on_account_switch(
+        state,
+        host,
+        AccountSwitchEvent {
+            session_id: sid.to_owned(),
+            provider_id: "codex".into(),
+            from_account_id: "acc-a".into(),
+            loop_turn_id: Some(first.loop_turn_id),
+        },
+    )
+    .await
+    .unwrap();
+    wake::wake_session(state, host, room, sid).await.unwrap();
+    host.profile_api_bindings
+        .lock()
+        .unwrap()
+        .get_mut("test")
+        .unwrap()
+        .codemode_only = true;
+    *host.selected_account.lock().unwrap() = Some("acc-b".into());
+}
+
+#[tokio::test]
+async fn account_switch_with_unavailable_codemode_fails_closed_before_clearing_checkpoint_or_alias() {
+    let (state, host, created) = codemode_switch_fixture().await;
+    let (room, sid) = (created.room.id, created.root_session.id);
+
+    let first = failed_api_turn(&state, &host, (&room, &sid)).await;
+    commit_switch_to_codemode_b(&state, &host, (&room, &sid), &first).await;
+    assert_eq!(host.profiles_calls_to(METHOD_STAGE_API_TURN).len(), 1);
+    *host.codemode_admission_tool.lock().unwrap() = None;
+
+    let prepared = prepare_turn(
+        &host,
+        &sid,
+        WakeAction::Start {
+            turn_id: "turn-2".into(),
+            prompt: INPUT.into(),
+            direct_steers: Vec::new(),
+            images: Vec::new(),
+            attachments: Vec::new(),
+            step_budget: None,
+            provenance: None,
+        },
+    )
+    .await;
+    assert!(!prepared.deferred_pre_dispatch);
+    let err = prepared.run(&host, &sid).await.unwrap_err();
+    assert_eq!(err.code, "codemode_unavailable");
+    assert!(host.handoff_checkpoint.lock().unwrap().is_some());
+    assert!(host.clears.lock().unwrap().is_empty());
+    assert_eq!(host.profiles_calls_to(METHOD_STAGE_API_TURN).len(), 1);
+    assert_eq!(
+        handoff_state::read(&host, &sid)
+            .await
+            .unwrap()
+            .unwrap()
+            .route_model,
+        first.route_model
+    );
+}
+
+#[tokio::test]
+async fn admission_probe_flip_after_preflight_keeps_carried_selection_without_reprobing() {
+    let (state, host, created) = codemode_switch_fixture().await;
+    let (room, sid) = (created.room.id, created.root_session.id);
+
+    let first = failed_api_turn(&state, &host, (&room, &sid)).await;
+    commit_switch_to_codemode_b(&state, &host, (&room, &sid), &first).await;
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: sid.clone(),
+        turn_id: first.loop_turn_id + 1,
+        step: 1,
+        steps_executed: 1,
+        phase: LoopPhase::Completed {
+            answer: "Continued with carried direct_tool.".into(),
+        },
+    }));
+
+    let barrier = host.barrier("service.dyna_profiles.stage_api_turn");
+    let host_ref = &host;
+    let wake_fut = wake::wake_session(&state, host_ref, &room, &sid);
+    let flip_fut = async {
+        barrier.entered.notified().await;
+        assert_eq!(host_ref.codemode_admission_calls.lock().unwrap().len(), 1);
+        *host_ref.codemode_admission_tool.lock().unwrap() = None;
+        barrier.release.notify_one();
+    };
+    let (wake_res, ()) = tokio::join!(wake_fut, flip_fut);
+    wake_res.unwrap();
+
+    assert_eq!(host.codemode_admission_calls.lock().unwrap().len(), 1);
+    assert_re_admitted(&host, &sid, &first).await;
 }

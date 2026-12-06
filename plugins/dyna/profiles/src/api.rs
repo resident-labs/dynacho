@@ -1,4 +1,4 @@
-use dyna_session_contracts::METHOD_STAGE_API_TURN;
+use dyna_session_contracts::{METHOD_STAGE_API_TURN, METHOD_VERIFY_STAGED_TURN};
 use serde_json::Value;
 
 use crate::approval;
@@ -42,6 +42,10 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     match method {
         "complete" => encode(&route::complete(host, decode(input)?).await?),
         METHOD_STAGE_API_TURN => encode(&staged::stage(host, decode(input)?).await?),
+        METHOD_VERIFY_STAGED_TURN => {
+            staged::verify(host, decode(input)?).await?;
+            Ok(Value::Null)
+        }
         "link_complete" => encode(&route::link_complete(host, decode(input)?).await?),
         "resolve" => {
             let req: NameReq = decode(input)?;
