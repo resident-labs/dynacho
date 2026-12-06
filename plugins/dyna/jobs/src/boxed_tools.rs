@@ -4,23 +4,21 @@ mod pump;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use dyna_session_contracts::{
+    BoxedToolExclusions, BoxedToolExclusionsQuery, BoxedToolExclusionsStatus,
+    METHOD_SESSION_RUNTIME_KIND, SESSION_TREE, SessionRuntimeKind, SessionRuntimeKindReq,
+    SessionRuntimeKindRes, TOPIC_BOXED_TOOL_EXCLUSIONS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS, TOPIC_BOXED_TOOL_EXCLUSIONS};
+use crate::manifest::{RESULT_TAIL, TIMEOUT_CAP_MS};
 use crate::store::{Job, JobKind, LaunchSpec};
 
 pub(crate) const EXCLUDED_TOOLS: [&str; 2] = [crate::code::CODE_EXEC, crate::manifest::RUN_COMMAND];
 const MAX_STREAM_OUTPUT_BYTES: usize = RESULT_TAIL * 32;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoxedToolExclusions {
-    pub session_id: String,
-    #[serde(default)]
-    pub excluded_tools: Vec<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -342,22 +340,60 @@ pub(crate) fn available(host: &dyn Host) -> bool {
         .is_some_and(|transport| transport.available())
 }
 
+async fn session_runtime_kind(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<SessionRuntimeKind, HostError> {
+    let req = SessionRuntimeKindReq {
+        session_id: session_id.to_owned(),
+    };
+    let val = host
+        .call(SESSION_TREE, METHOD_SESSION_RUNTIME_KIND, encode(&req)?)
+        .await?;
+    let res: SessionRuntimeKindRes = decode(val)?;
+    Ok(res.kind)
+}
+
 pub(crate) async fn tool_exclusions(
     host: &dyn Host,
     session_id: &str,
 ) -> Result<Vec<String>, HostError> {
-    let query = BoxedToolExclusions {
+    if session_runtime_kind(host, session_id).await? == SessionRuntimeKind::Native {
+        return Ok(Vec::new());
+    }
+    let query = BoxedToolExclusionsQuery {
         session_id: session_id.to_owned(),
-        excluded_tools: Vec::new(),
     };
     let reply = host
         .emit(TOPIC_BOXED_TOOL_EXCLUSIONS, encode(&query)?)
-        .await?;
-    if reply.is_null() {
-        return Ok(Vec::new());
+        .await
+        .map_err(|err| {
+            HostError::new(
+                "acp_policy_unavailable",
+                format!("Failed to load ACP boxed tool exclusions: {}", err.message),
+            )
+        })?;
+    let response: BoxedToolExclusions = decode(reply).map_err(|err| {
+        HostError::new(
+            "acp_policy_unavailable",
+            format!(
+                "Incomplete or invalid ACP boxed tool exclusions reply: {}",
+                err.message
+            ),
+        )
+    })?;
+    if response.session_id != session_id {
+        return Err(HostError::new(
+            "acp_policy_unavailable",
+            "ACP boxed tool exclusions reply did not match this session.",
+        ));
     }
-    let response: BoxedToolExclusions = decode(reply)?;
-    Ok(response.excluded_tools)
+    match response.status {
+        BoxedToolExclusionsStatus::Bound { policy_exclusions } => Ok(policy_exclusions),
+        BoxedToolExclusionsStatus::Denied { reason } => {
+            Err(HostError::new("acp_policy_unavailable", reason))
+        }
+    }
 }
 
 pub(crate) fn revoke(host: &dyn Host, job: &Job) {

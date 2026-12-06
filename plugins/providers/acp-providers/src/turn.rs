@@ -223,7 +223,7 @@ pub(crate) async fn clear<H: Host + ?Sized>(
     host: &H,
     req: ClearReq,
 ) -> Result<ClearRes, HostError> {
-    state.mcp_registry.remove(&req.session_id);
+    state.mcp_registry.revoke_or_remove(&req.session_id);
     cleanup_session_files(&state.data_dir.join("sessions").join(&req.session_id));
     events::clear_stream(host, &req.session_id).await;
     let res = state.supervisor.clear(host, &req.session_id).await;

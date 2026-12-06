@@ -243,7 +243,7 @@ async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTu
         .unwrap()
 }
 
-async fn boot_with_fake_cli(dir: &Path, cli: &str) -> DynachoHost {
+pub(super) async fn boot_with_fake_cli(dir: &Path, cli: &str) -> DynachoHost {
     boot_with_fake_clis(dir, cli, None).await
 }
 
@@ -270,7 +270,7 @@ async fn boot_with_fake_clis(dir: &Path, cli: &str, claude: Option<&str>) -> Dyn
     DynachoHost::boot(&config).await.unwrap()
 }
 
-const SANDBOX_MCP_PING_CLI: &str = r#"#!/bin/sh
+pub(super) const SANDBOX_MCP_PING_CLI: &str = r#"#!/bin/sh
 root=${0%/*}
 while IFS= read -r line; do
     printf '%s\n' "$line" >> "$root/acp-wire.jsonl"
@@ -352,7 +352,7 @@ async fn host_owned_sandbox_mcp_listener_serves_on_loopback() {
     host.shutdown().await;
 }
 
-fn wire_requests(dir: &Path) -> Vec<Value> {
+pub(super) fn wire_requests(dir: &Path) -> Vec<Value> {
     fs::read_to_string(dir.join("acp-wire.jsonl"))
         .unwrap()
         .lines()

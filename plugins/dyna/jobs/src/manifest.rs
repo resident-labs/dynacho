@@ -19,7 +19,7 @@ pub const REQUIRES: [&str; 7] = [
 
 pub const TOPIC_POLL: &str = "dyna.jobs.poll";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
-pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
+pub use dyna_session_contracts::TOPIC_BOXED_TOOL_EXCLUSIONS;
 
 pub const RUN_COMMAND: &str = "run_command";
 pub const JOB: &str = "job";

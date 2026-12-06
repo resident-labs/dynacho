@@ -14,6 +14,7 @@ pub const TOPIC_JOB_WAIT: &str = "dyna.jobs.wait";
 pub const TOPIC_CODEMODE_ADMISSION: &str = "dyna.tools.codemode_admission";
 pub const TOPIC_TOOL_DECLARATIONS: &str = "dyna.tools.declarations";
 pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
+pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
 pub const TOPIC_COMPUTE_READY: &str = "dyna.compute.ready";
 
@@ -81,12 +82,50 @@ pub struct BoxedToolCall {
     pub denial: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedToolExclusionsQuery {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BoxedToolExclusionsStatus {
+    Bound { policy_exclusions: Vec<String> },
+    Denied { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxedToolExclusions {
+    pub session_id: String,
+    #[serde(flatten)]
+    pub status: BoxedToolExclusionsStatus,
+}
+
 pub const METHOD_DELIVER: &str = "deliver";
 pub const METHOD_INTERRUPT_PENDING: &str = "interrupt_pending";
 pub const METHOD_LINK_DELIVER: &str = "link_deliver";
 pub const METHOD_LINK_INTERRUPT: &str = "link_interrupt";
 pub const METHOD_GET_NODE: &str = "get_node";
 pub const METHOD_LIST_NODES: &str = "list_nodes";
+pub const METHOD_SESSION_RUNTIME_KIND: &str = "session_runtime_kind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRuntimeKind {
+    Native,
+    Acp,
+    Unmanaged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRuntimeKindReq {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRuntimeKindRes {
+    pub kind: SessionRuntimeKind,
+}
 pub const UNBOUNDED_TURN_MAX_STEPS: u32 = u32::MAX;
 
 pub use nacho_contracts::file_store::AttachmentRef;

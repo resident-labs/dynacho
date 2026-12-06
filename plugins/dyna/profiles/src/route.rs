@@ -65,6 +65,18 @@ async fn require_account_provider<H: Host + ?Sized>(
         })
 }
 
+pub(crate) async fn runtime_id<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<Option<String>, HostError> {
+    let profile = require(host, name.trim()).await?;
+    let provider = require_account_provider(host, &profile.provider).await?;
+    Ok(provider
+        .runtime_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty()))
+}
+
 pub(crate) async fn resolve<H: Host + ?Sized>(
     host: &H,
     name: &str,
@@ -80,9 +92,23 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         (Some(window), Some(budget)) => Some(window.min(budget)),
         (window, budget) => window.or(budget),
     };
-    let acp_codemode_only = profile.codemode_only
-        && runtime_id.is_some()
-        && provider.capabilities.contains(&ProviderCapability::CliCodemodeOnly);
+    let acp_codemode_only = if profile.codemode_only && runtime_id.is_some() {
+        if !provider
+            .capabilities
+            .contains(&ProviderCapability::CliCodemodeOnly)
+        {
+            return Err(HostError::new(
+                "codemode_unsupported_provider",
+                format!(
+                    "Provider '{}' does not support codemode-only mode.",
+                    profile.provider
+                ),
+            ));
+        }
+        true
+    } else {
+        false
+    };
     let (provider, model, api_binding) = if runtime_id.is_some() {
         (profile.provider, profile.model, None)
     } else {

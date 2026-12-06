@@ -95,15 +95,13 @@ fn resolve_carries_the_cli_request_only_for_opted_in_capable_providers() {
         data["codemode_only"] = json!(true);
         create(&host, data);
     }
-    for (name, expected) in [
-        ("default-cli", false),
-        ("narrow-cli", true),
-        ("other-cli", false),
-    ] {
+    for (name, expected) in [("default-cli", false), ("narrow-cli", true)] {
         let resolved = call(&host, "resolve", json!({ "name": name })).unwrap();
         assert_eq!(resolved["acp_codemode_only"], expected);
         assert!(resolved.get("api_binding").is_none());
     }
+    let err = call(&host, "resolve", json!({ "name": "other-cli" })).unwrap_err();
+    assert_eq!(err.code, "codemode_unsupported_provider");
 }
 
 #[test]

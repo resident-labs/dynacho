@@ -136,13 +136,23 @@ async fn ordinary_follow_up(stopped_prompt: &str, prompt_outcome: PromptOutcome)
     );
     assert_eq!(mcp(&old, "ping", Value::Null).await.0, 200);
 
-    let frames =
-        follow_up_while_read_is_held(&host, dir.path(), &mut rx, (room_id, sid), &rpc).await;
+    let frames = replace_after_held_read(&host, dir.path(), &mut rx, (room_id, sid), (&read, rpc)).await;
     let current = replacement_descriptor(&frames, stopped_prompt, prompt_outcome);
     assert_bearer_replaced(&old, current).await;
-    finish_held_read(&read, rpc).await;
     assert!(rx.try_recv().is_err());
     host.shutdown().await;
+}
+
+async fn replace_after_held_read(
+    host: &DynachoHost,
+    dir: &std::path::Path,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    ids: (&str, &str),
+    (read, rpc): (&HeldRead, tokio::task::JoinHandle<(u16, Value)>),
+) -> Vec<Value> {
+    assert_follow_up_refused_while_held(host, rx, ids, &rpc).await;
+    finish_held_read(read, rpc).await;
+    follow_up_after_release(host, dir, rx, ids).await
 }
 
 async fn mount_with_held_read(
@@ -164,20 +174,31 @@ async fn mount_with_held_read(
     (host, read, rx, room)
 }
 
-async fn follow_up_while_read_is_held(
+async fn assert_follow_up_refused_while_held(
+    host: &DynachoHost,
+    rx: &mut mpsc::UnboundedReceiver<Value>,
+    (room_id, sid): (&str, &str),
+    rpc: &tokio::task::JoinHandle<(u16, Value)>,
+) {
+    dm(host, room_id, sid, "Blocked while MCP call is held.").await;
+    let blocked = next_settle(rx).await;
+    assert!(
+        !rpc.is_finished(),
+        "held request must remain live while replacement is refused"
+    );
+    assert_eq!(blocked["outcome"], "failed", "{blocked}");
+    assert_eq!(blocked["error"], "CLI work is still in flight.", "{blocked}");
+}
+
+async fn follow_up_after_release(
     host: &DynachoHost,
     dir: &std::path::Path,
     rx: &mut mpsc::UnboundedReceiver<Value>,
     (room_id, sid): (&str, &str),
-    rpc: &tokio::task::JoinHandle<(u16, Value)>,
 ) -> Vec<Value> {
     dm(host, room_id, sid, FOLLOW_UP).await;
     let follow_up = next_settle(rx).await;
     let frames = wire_requests(dir);
-    assert!(
-        !rpc.is_finished(),
-        "follow-up must settle while the old request is held"
-    );
     assert_eq!(follow_up["outcome"], "completed", "{follow_up}");
     frames
 }

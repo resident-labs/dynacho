@@ -1,29 +1,47 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use dyna_accounts_contracts::NativeSessionOwner;
+use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
 
 use crate::host::HostError;
 use crate::tool_telemetry::ToolTelemetry;
 use crate::vendor::AcpVendor;
 
-use super::constant_time_eq;
+use super::{constant_time_eq, tool_is_excluded};
 
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
     pub bearer: Option<String>,
     pub vendor: Arc<dyn AcpVendor>,
     pub in_flight: Arc<AtomicUsize>,
-    pub excluded_tools: Vec<String>,
+    pub policy_exclusions: Vec<String>,
+    pub discovered_extra_mcp_tools: Vec<String>,
     pub direct_tool: Option<String>,
     pub owner: Option<NativeSessionOwner>,
     pub telemetry: Option<Arc<ToolTelemetry>>,
 }
 
+impl SessionMcpAuth {
+    pub(crate) fn is_mcp_excluded(&self, name: &str) -> bool {
+        tool_is_excluded(name, &self.policy_exclusions)
+            || tool_is_excluded(name, &self.discovered_extra_mcp_tools)
+    }
+
+    pub(crate) fn mcp_exclusions(&self) -> Vec<String> {
+        self.policy_exclusions
+            .iter()
+            .chain(self.discovered_extra_mcp_tools.iter())
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct McpRegistry {
-    sessions: RwLock<HashMap<String, SessionMcpAuth>>,
+    sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+    closing: AtomicBool,
 }
 
 impl McpRegistry {
@@ -35,9 +53,65 @@ impl McpRegistry {
             .insert(session_id, auth);
     }
 
-    pub(crate) fn remove(&self, session_id: &str) {
+    pub(crate) fn begin_unmount(&self) {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        sessions.remove(session_id);
+        self.closing.store(true, Ordering::SeqCst);
+        sessions.retain(|_, auth| {
+            if auth.in_flight.load(Ordering::SeqCst) == 0 {
+                false
+            } else {
+                auth.bearer = None;
+                true
+            }
+        });
+    }
+
+    pub(crate) fn revoke_or_remove(&self, session_id: &str) {
+        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        if let Some(auth) = sessions.get_mut(session_id) {
+            if auth.in_flight.load(Ordering::SeqCst) == 0 {
+                sessions.remove(session_id);
+            } else {
+                auth.bearer = None;
+            }
+        }
+    }
+
+    pub(crate) fn boxed_tool_exclusions(&self, session_id: &str) -> BoxedToolExclusions {
+        let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
+        let Some(auth) = sessions.get(session_id) else {
+            return BoxedToolExclusions {
+                session_id: session_id.to_owned(),
+                status: BoxedToolExclusionsStatus::Denied {
+                    reason: "No active CLI session registration exists for this session."
+                        .to_owned(),
+                },
+            };
+        };
+        if auth.bearer.is_none() {
+            return BoxedToolExclusions {
+                session_id: session_id.to_owned(),
+                status: BoxedToolExclusionsStatus::Denied {
+                    reason: "The CLI session registration was revoked before boxed tool launch."
+                        .to_owned(),
+                },
+            };
+        }
+        if auth.in_flight.load(Ordering::SeqCst) == 0 {
+            return BoxedToolExclusions {
+                session_id: session_id.to_owned(),
+                status: BoxedToolExclusionsStatus::Denied {
+                    reason: "No authenticated CLI tool call is in flight for this session."
+                        .to_owned(),
+                },
+            };
+        }
+        BoxedToolExclusions {
+            session_id: session_id.to_owned(),
+            status: BoxedToolExclusionsStatus::Bound {
+                policy_exclusions: auth.policy_exclusions.clone(),
+            },
+        }
     }
 
     pub(crate) fn reuse_exclusions(
@@ -55,7 +129,7 @@ impl McpRegistry {
                     && Arc::ptr_eq(&auth.in_flight, in_flight)
                     && auth.direct_tool.as_deref() == direct_tool
             })
-            .map(|auth| auth.excluded_tools.clone())
+            .map(SessionMcpAuth::mcp_exclusions)
     }
 
     pub(crate) fn resume_matches(
@@ -86,7 +160,15 @@ impl McpRegistry {
     ) -> Result<(), HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
         if let Some(auth) = sessions.get_mut(session_id) {
-            check_turnover(auth, None)?;
+            if auth.direct_tool.is_some()
+                && ((auth.bearer.is_some() && auth.owner.is_none())
+                    || auth.in_flight.load(Ordering::SeqCst) > 0)
+            {
+                return Err(HostError::new(
+                    "provider_in_flight",
+                    "CLI work is still in flight.",
+                ));
+            }
             if auth.owner.is_some() && auth.owner.as_ref() != owner {
                 return Err(HostError::new(
                     "conversation_owner_mismatch",
@@ -108,6 +190,12 @@ impl McpRegistry {
         auth: SessionMcpAuth,
     ) -> Result<PendingMcp<'a>, HostError> {
         let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(HostError::new(
+                "provider_unmounting",
+                "The CLI provider is shutting down.",
+            ));
+        }
         if let Some(old) = sessions.get(session_id) {
             check_turnover(old, auth.direct_tool.as_deref())?;
         }
@@ -121,17 +209,23 @@ impl McpRegistry {
         })
     }
 
-    pub(super) fn enter_cli(
+    pub(crate) fn enter_cli(
         &self,
         sid: &str,
         token: &str,
     ) -> Option<(SessionMcpAuth, InFlightGuard)> {
         let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
+        if self.closing.load(Ordering::SeqCst) {
+            return None;
+        }
         let auth = sessions.get(sid)?;
         if !constant_time_eq(token.as_bytes(), auth.bearer.as_deref()?.as_bytes()) {
             return None;
         }
-        Some((auth.clone(), InFlightGuard::enter(&auth.in_flight)))
+        Some((
+            auth.clone(),
+            InFlightGuard::enter(&self.sessions, sid, &auth.in_flight),
+        ))
     }
 
     #[cfg(test)]
@@ -153,9 +247,10 @@ impl McpRegistry {
 }
 
 fn check_turnover(auth: &SessionMcpAuth, incoming_tool: Option<&str>) -> Result<(), HostError> {
-    if (auth.direct_tool.is_some() || incoming_tool.is_some())
-        && ((auth.bearer.is_some() && auth.owner.is_none())
-            || auth.in_flight.load(Ordering::SeqCst) > 0)
+    if auth.in_flight.load(Ordering::SeqCst) > 0
+        || ((auth.direct_tool.is_some() || incoming_tool.is_some())
+            && auth.bearer.is_some()
+            && auth.owner.is_none())
     {
         return Err(HostError::new(
             "provider_in_flight",
@@ -204,25 +299,51 @@ impl Drop for PendingMcp<'_> {
             .sessions
             .write()
             .unwrap_or_else(|err| err.into_inner());
-        if sessions.get(self.session_id).is_some_and(|auth| {
-            auth.bearer.is_some() && Arc::ptr_eq(&auth.in_flight, &self.in_flight)
-        }) {
-            sessions.remove(self.session_id);
+        if let Some(auth) = sessions.get_mut(self.session_id)
+            && auth.bearer.is_some()
+            && Arc::ptr_eq(&auth.in_flight, &self.in_flight)
+        {
+            if auth.in_flight.load(Ordering::SeqCst) == 0 {
+                sessions.remove(self.session_id);
+            } else {
+                auth.bearer = None;
+            }
         }
     }
 }
 
-pub(super) struct InFlightGuard(Arc<AtomicUsize>);
+pub(crate) struct InFlightGuard {
+    sessions: Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+    session_id: String,
+    in_flight: Arc<AtomicUsize>,
+}
 
 impl InFlightGuard {
-    fn enter(counter: &Arc<AtomicUsize>) -> Self {
+    fn enter(
+        sessions: &Arc<RwLock<HashMap<String, SessionMcpAuth>>>,
+        session_id: &str,
+        counter: &Arc<AtomicUsize>,
+    ) -> Self {
         counter.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(counter))
+        Self {
+            sessions: Arc::clone(sessions),
+            session_id: session_id.to_owned(),
+            in_flight: Arc::clone(counter),
+        }
     }
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        if self.in_flight.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+            if sessions.get(&self.session_id).is_some_and(|auth| {
+                auth.bearer.is_none()
+                    && Arc::ptr_eq(&auth.in_flight, &self.in_flight)
+                    && auth.in_flight.load(Ordering::SeqCst) == 0
+            }) {
+                sessions.remove(&self.session_id);
+            }
+        }
     }
 }

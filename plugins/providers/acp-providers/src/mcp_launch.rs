@@ -31,12 +31,13 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         })
     });
     let payload = json!({ "session_id": session_id, "servers": local.as_slice() });
-    let (mut servers, excluded_tools) = if let Some(tool) = direct_tool {
+    let (mut servers, policy_exclusions, discovered_extra_mcp_tools) = if let Some(tool) = direct_tool
+    {
         let local = local.as_ref().ok_or_else(bridge_unavailable)?;
         let excluded = narrow_exclusions(host, (session_id, tool), payload, local).await?;
-        (vec![local.clone()], excluded)
+        (vec![local.clone()], excluded, Vec::new())
     } else {
-        ordinary_servers(host, payload).await
+        ordinary_servers(host, payload).await?
     };
     let only_local = local
         .as_ref()
@@ -45,7 +46,8 @@ pub(crate) async fn prepare<'a, H: Host + ?Sized>(
         bearer: Some(bearer),
         vendor: Arc::clone(vendor),
         in_flight: Arc::default(),
-        excluded_tools,
+        policy_exclusions,
+        discovered_extra_mcp_tools,
         direct_tool: direct_tool.map(str::to_owned),
         owner: None,
         telemetry: only_local.then(Arc::default),
@@ -77,7 +79,7 @@ async fn narrow_exclusions<H: Host + ?Sized>(
     payload: Value,
     local: &Value,
 ) -> Result<Vec<String>, HostError> {
-    let resolved: NarrowServers = decode(host.emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload).await?)?;
+    let resolved: McpServersReply = decode(host.emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload).await?)?;
     if !resolved
         .servers
         .iter()
@@ -90,7 +92,7 @@ async fn narrow_exclusions<H: Host + ?Sized>(
     {
         return Err(bridge_unavailable());
     }
-    let excluded = resolved.exclude_sandbox_tools;
+    let excluded = trim_exclusions(resolved.exclude_sandbox_tools);
     if tool_is_excluded(tool, &excluded) {
         return Err(HostError::new(
             "tool_excluded",
@@ -102,10 +104,17 @@ async fn narrow_exclusions<H: Host + ?Sized>(
 }
 
 #[derive(Deserialize)]
-struct NarrowServers {
+struct McpServersReply {
     servers: Vec<Value>,
     #[serde(default)]
     exclude_sandbox_tools: Vec<String>,
+}
+
+fn trim_exclusions(raw: Vec<String>) -> Vec<String> {
+    raw.into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 fn bridge_unavailable() -> HostError {
@@ -115,27 +124,16 @@ fn bridge_unavailable() -> HostError {
     )
 }
 
-async fn ordinary_servers<H: Host + ?Sized>(host: &H, payload: Value) -> (Vec<Value>, Vec<String>) {
-    let resolved = host
-        .emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone())
-        .await
-        .unwrap_or(payload);
-    let servers = resolved
-        .get("servers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut excluded: Vec<String> = resolved
-        .get("exclude_sandbox_tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    excluded.extend(discover_extra_mcp_tools(&servers).await);
-    (servers, excluded)
+async fn ordinary_servers<H: Host + ?Sized>(
+    host: &H,
+    payload: Value,
+) -> Result<(Vec<Value>, Vec<String>, Vec<String>), HostError> {
+    let resolved: McpServersReply = decode(host.emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload).await?)?;
+    let policy_exclusions = trim_exclusions(resolved.exclude_sandbox_tools);
+    let discovered_extra_mcp_tools = discover_extra_mcp_tools(&resolved.servers).await;
+    Ok((
+        resolved.servers,
+        policy_exclusions,
+        discovered_extra_mcp_tools,
+    ))
 }
