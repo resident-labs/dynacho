@@ -79,10 +79,7 @@ pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(
     let request = ComputeSessionReq {
         session_id: session_id.to_owned(),
     };
-    match call_void(host, services::COMPUTE, "clear", &request).await {
-        Err(err) if err.code == "service_not_found" => Ok(()),
-        result => result,
-    }
+    call_void(host, services::COMPUTE, "clear", &request).await
 }
 
 async fn session_name_in_room<H: Host + ?Sized>(

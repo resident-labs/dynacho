@@ -52,7 +52,8 @@ mod workspace;
 mod tests;
 
 pub use attachments::{
-    ExportWorkspaceFileReq, ExportWorkspaceFileRes, METHOD_EXPORT_WORKSPACE_FILE,
+    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes,
 };
 pub use manifest::{TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 pub use native::DynaRoomsNativePlugin;

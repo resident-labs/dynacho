@@ -83,13 +83,7 @@ pub(crate) async fn start_session_inner<H: Host + ?Sized>(
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
-    runtime_route::bind_session_runtime(
-        host,
-        &res.session,
-        room_runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
+    runtime_route::bind_session_runtime(host, &res.session, room_runtime.as_deref()).await?;
     if should_wake {
         host.spawn_wake(req.room_id, res.session.id.clone());
     }

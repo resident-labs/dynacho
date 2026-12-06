@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::account_switch;
 use crate::api::{self, CallMeta, RoomsState};
+use crate::attachments::ComputeExportTransfer;
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
@@ -32,13 +33,20 @@ struct MountedState {
 
 pub struct DynaRoomsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
+    compute_export: Option<Arc<dyn ComputeExportTransfer>>,
 }
 
 impl DynaRoomsNativePlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
+            compute_export: None,
         }
+    }
+
+    pub fn with_compute_export(mut self, transfer: Arc<dyn ComputeExportTransfer>) -> Self {
+        self.compute_export = Some(transfer);
+        self
     }
 
     fn mounted_pair(&self) -> Result<(Context, Arc<RoomsState>), KernelError> {
@@ -148,7 +156,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
-            let state = Arc::new(RoomsState::new(cfg));
+            let state = Arc::new(
+                RoomsState::new(cfg).with_compute_export(self.compute_export.clone()),
+            );
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
                 state: Arc::clone(&state),

@@ -10,7 +10,7 @@ use nacho_contracts::runtime::{RegisterRuntimeReq, RuntimeReadiness};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
-use crate::api::{
+use sandbox_binding::{
     METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
     METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
 };

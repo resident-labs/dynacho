@@ -122,7 +122,6 @@ async fn prepare_input<H: Host + ?Sized>(
     if let Some(binding) = model.api_binding.as_mut() {
         binding.codemode_only &= input.has_box;
     }
-    model.acp_codemode_only &= input.has_box;
     let mut request = RunTurnReq {
         session_id: session_id.to_owned(),
         prompt: input.prompt,

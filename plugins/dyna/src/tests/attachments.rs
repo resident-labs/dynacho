@@ -9,10 +9,47 @@ use nacho_contracts::file_store::{DeleteFileReq, PutFileReq};
 
 use super::*;
 use crate::attachments::{
-    ExportWorkspaceFileReq, ExportWorkspaceFileRes, MAX_BATCH_ENCODED_BYTES, MAX_BATCH_RAW_BYTES,
-    MAX_FILE_RAW_BYTES, MAX_PATH_BYTES, MAX_PATHS_PER_POST, METHOD_EXPORT_WORKSPACE_FILE,
-    WorkspaceRelPath, detect_mime_type,
+    ComputeExportError, ComputeExportTransfer, ExportFuture, ExportWorkspaceFileReq,
+    ExportWorkspaceFileRes, MAX_BATCH_ENCODED_BYTES, MAX_BATCH_RAW_BYTES, MAX_FILE_RAW_BYTES,
+    MAX_PATH_BYTES, MAX_PATHS_PER_POST, WorkspaceRelPath, detect_mime_type,
 };
+
+#[derive(Default)]
+struct FakeExportTransfer {
+    calls: Mutex<Vec<ExportWorkspaceFileReq>>,
+    replies: Mutex<VecDeque<Result<ExportWorkspaceFileRes, ComputeExportError>>>,
+    barrier: Mutex<Option<Arc<Barrier>>>,
+}
+
+impl FakeExportTransfer {
+    fn queue_file(&self, bytes: &[u8], generation: &str, workspace_id: &str) {
+        self.replies.lock().unwrap().push_back(Ok(ExportWorkspaceFileRes {
+            bytes_base64: STANDARD.encode(bytes),
+            size_bytes: bytes.len(),
+            generation: generation.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+        }));
+    }
+}
+
+impl ComputeExportTransfer for FakeExportTransfer {
+    fn export_workspace_file<'a>(&'a self, req: ExportWorkspaceFileReq) -> ExportFuture<'a> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(req);
+            let barrier = self.barrier.lock().unwrap().take();
+            if let Some(barrier) = barrier {
+                let released = barrier.release.notified();
+                barrier.entered.notify_one();
+                released.await;
+            }
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| ComputeExportError::new("no_reply", "no queued export reply"))?
+        })
+    }
+}
 
 struct AttachmentHost {
     inner: FakeHost,
@@ -22,14 +59,10 @@ struct AttachmentHost {
     ensure_calls: AtomicUsize,
     fs_local_calls: AtomicUsize,
     projects_calls: AtomicUsize,
-    export_calls: Mutex<Vec<ExportWorkspaceFileReq>>,
-    export_replies: Mutex<VecDeque<Result<ExportWorkspaceFileRes, HostError>>>,
-    export_barrier: Mutex<Option<Arc<Barrier>>>,
     puts: Mutex<Vec<PutFileReq>>,
     stored_bytes: Mutex<BTreeMap<String, Vec<u8>>>,
     deleted_ids: Mutex<Vec<String>>,
     next_file_id: AtomicUsize,
-    fail_put_at: Mutex<Option<usize>>,
     fail_log_append: Mutex<bool>,
     fail_client_post_put: Mutex<bool>,
 }
@@ -50,14 +83,10 @@ impl Default for AttachmentHost {
             ensure_calls: AtomicUsize::new(0),
             fs_local_calls: AtomicUsize::new(0),
             projects_calls: AtomicUsize::new(0),
-            export_calls: Mutex::new(Vec::new()),
-            export_replies: Mutex::new(VecDeque::new()),
-            export_barrier: Mutex::new(None),
             puts: Mutex::new(Vec::new()),
             stored_bytes: Mutex::new(BTreeMap::new()),
             deleted_ids: Mutex::new(Vec::new()),
             next_file_id: AtomicUsize::new(1),
-            fail_put_at: Mutex::new(None),
             fail_log_append: Mutex::new(false),
             fail_client_post_put: Mutex::new(false),
         }
@@ -65,15 +94,6 @@ impl Default for AttachmentHost {
 }
 
 impl AttachmentHost {
-    fn queue_file(&self, bytes: &[u8], generation: Option<&str>) {
-        self.export_replies.lock().unwrap().push_back(Ok(ExportWorkspaceFileRes {
-            bytes_base64: STANDARD.encode(bytes),
-            size_bytes: bytes.len(),
-            generation: generation.map(str::to_owned),
-            workspace_id: Some("ws-1".to_owned()),
-        }));
-    }
-
     fn handle_compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
         if *self.compute_absent.lock().unwrap() {
             return Err(HostError::new("service_not_found", "service.compute not mounted"));
@@ -113,9 +133,6 @@ impl AttachmentHost {
             "put" => {
                 let req: PutFileReq = decode(input)?;
                 let idx = self.next_file_id.fetch_add(1, Ordering::SeqCst);
-                if *self.fail_put_at.lock().unwrap() == Some(idx) {
-                    return Err(HostError::new("store_failed", "file_store put failed"));
-                }
                 let raw = STANDARD
                     .decode(req.bytes_base64.as_deref().unwrap_or_default())
                     .unwrap_or_default();
@@ -160,23 +177,6 @@ impl Host for AttachmentHost {
                 (services::COMPUTE, "get_session_compute" | "status" | "ensure") => {
                     self.handle_compute(method, input)
                 }
-                (_, METHOD_EXPORT_WORKSPACE_FILE) => {
-                    let req: ExportWorkspaceFileReq = decode(input)?;
-                    self.export_calls.lock().unwrap().push(req);
-                    let barrier = self.export_barrier.lock().unwrap().take();
-                    if let Some(barrier) = barrier {
-                        let released = barrier.release.notified();
-                        barrier.entered.notify_one();
-                        released.await;
-                    }
-                    let reply = self
-                        .export_replies
-                        .lock()
-                        .unwrap()
-                        .pop_front()
-                        .ok_or_else(|| HostError::new("no_reply", "no queued export reply"))?;
-                    encode(&reply?)
-                }
                 (services::FILE_STORE, _) => self.handle_file_store(method, input),
                 (services::STORAGE, "log_append") if *self.fail_log_append.lock().unwrap() => {
                     Err(HostError::new("storage_error", "append failed after attempt"))
@@ -205,6 +205,13 @@ impl Host for AttachmentHost {
     }
 }
 
+fn state_with_export() -> (RoomsState, Arc<FakeExportTransfer>) {
+    let transfer = Arc::new(FakeExportTransfer::default());
+    let state = RoomsState::new(RoomsConfig::default())
+        .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>));
+    (state, transfer)
+}
+
 async fn invoke_post(
     state: &RoomsState,
     host: &AttachmentHost,
@@ -228,7 +235,7 @@ async fn invoke_post(
 
 #[tokio::test]
 async fn workspace_rel_path_rejects_invalid_paths_before_touching_services() {
-    let state = RoomsState::new(RoomsConfig::default());
+    let (state, transfer) = state_with_export();
     let host = AttachmentHost::default();
     let created = setup_room(&state, &host.inner).await;
     let (room_id, sid) = (&created.room.id, &created.root_session.id);
@@ -265,39 +272,29 @@ async fn workspace_rel_path_rejects_invalid_paths_before_touching_services() {
         .collect();
     let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": too_many })).await;
     assert!(!res.ok);
-    assert!(host.export_calls.lock().unwrap().is_empty());
+    assert!(transfer.calls.lock().unwrap().is_empty());
     assert!(host.puts.lock().unwrap().is_empty());
     assert_eq!(host.ensure_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn post_paths_hard_fails_without_remote_sandbox_and_never_touches_local_fs() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let cases = [
-        (None, false),
-        (
-            Some(ComputePin {
-                session_id: String::new(),
-                provider_id: "local".to_owned(),
-                service: "service.compute.local".to_owned(),
-                tier: ComputeTier::Container,
-                generation: None,
-            }),
-            false,
-        ),
-        (
-            Some(ComputePin {
-                session_id: String::new(),
-                provider_id: "host_fallback".to_owned(),
-                service: "service.compute.local".to_owned(),
-                tier: ComputeTier::Container,
-                generation: None,
-            }),
-            false,
-        ),
-        (None, true),
-    ];
-    for (pin, compute_absent) in cases {
+async fn post_paths_hard_fails_without_transfer_or_pin_and_never_touches_local_fs() {
+    let host = AttachmentHost::default();
+    let unconfigured = RoomsState::new(RoomsConfig::default());
+    let created = setup_room(&unconfigured, &host.inner).await;
+    let res = invoke_post(
+        &unconfigured,
+        &host,
+        &created.room.id,
+        &created.root_session.id,
+        json!({ "paths": ["out/shot.png"] }),
+    )
+    .await;
+    assert!(!res.ok);
+    assert!(res.summary.contains("compute_unavailable"));
+
+    let (state, _) = state_with_export();
+    for (pin, compute_absent) in [(None, false), (None, true)] {
         let host = AttachmentHost::default();
         *host.pin.lock().unwrap() = pin;
         *host.compute_absent.lock().unwrap() = compute_absent;
@@ -320,51 +317,79 @@ async fn post_paths_hard_fails_without_remote_sandbox_and_never_touches_local_fs
 }
 
 #[tokio::test]
-async fn post_paths_requires_active_compute_without_ensure_and_rejects_generation_change() {
-    let state = RoomsState::new(RoomsConfig::default());
+async fn post_paths_requires_awake_live_identity_and_rejects_omitted_or_changed_identity() {
+    let (state, transfer) = state_with_export();
     let host = AttachmentHost::default();
-    *host.compute_state.lock().unwrap() = ComputeState::None;
     let created = setup_room(&state, &host.inner).await;
-    let res = invoke_post(
-        &state,
-        &host,
-        &created.room.id,
-        &created.root_session.id,
-        json!({ "paths": ["a.bin"] }),
-    )
-    .await;
-    assert!(!res.ok);
-    assert!(res.summary.contains("compute_unavailable"));
+    let (room_id, sid) = (&created.room.id, &created.root_session.id);
+
+    for non_awake in [
+        ComputeState::None,
+        ComputeState::IsolateOnly,
+        ComputeState::Sleeping,
+        ComputeState::Waking,
+    ] {
+        *host.compute_state.lock().unwrap() = non_awake;
+        let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["a.bin"] })).await;
+        assert!(!res.ok);
+        assert!(res.summary.contains("compute_unavailable"));
+    }
     assert_eq!(host.ensure_calls.load(Ordering::SeqCst), 0);
 
     *host.compute_state.lock().unwrap() = ComputeState::Awake;
-    host.queue_file(b"first", Some("gen-1"));
-    host.queue_file(b"second", Some("gen-2"));
+    host.pin.lock().unwrap().as_mut().unwrap().generation = None;
+    let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["a.bin"] })).await;
+    assert!(!res.ok);
+    assert!(res.summary.contains("compute_unavailable"));
+
+    host.pin.lock().unwrap().as_mut().unwrap().generation = Some("gen-1".to_owned());
+    transfer.queue_file(b"first", "gen-1", "");
+    let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["a.bin"] })).await;
+    assert!(!res.ok);
+    assert!(res.summary.contains("sandbox_generation_changed"));
+
+    transfer.queue_file(b"first", "gen-1", "ws-1");
+    transfer.queue_file(b"second", "gen-2", "ws-1");
     let res = invoke_post(
         &state,
         &host,
-        &created.room.id,
-        &created.root_session.id,
+        room_id,
+        sid,
         json!({ "paths": ["a.bin", "b.bin"] }),
     )
     .await;
     assert!(!res.ok);
     assert!(res.summary.contains("sandbox_generation_changed"));
     assert_eq!(host.deleted_ids.lock().unwrap().as_slice(), &["att_1"]);
-    assert!(store::read_feed(&host.inner, &created.room.id, 0, None).await.unwrap().is_empty());
+
+    host.deleted_ids.lock().unwrap().clear();
+    transfer.queue_file(b"first", "gen-1", "ws-1");
+    transfer.queue_file(b"second", "gen-1", "ws-2");
+    let res = invoke_post(
+        &state,
+        &host,
+        room_id,
+        sid,
+        json!({ "paths": ["a.bin", "b.bin"] }),
+    )
+    .await;
+    assert!(!res.ok);
+    assert!(res.summary.contains("sandbox_generation_changed"));
+    assert_eq!(host.deleted_ids.lock().unwrap().as_slice(), &["att_2"]);
+    assert!(store::read_feed(&host.inner, room_id, 0, None).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn post_paths_attaches_binary_fidelity_and_passive_magic_byte_mime() {
-    let state = RoomsState::new(RoomsConfig::default());
+    let (state, transfer) = state_with_export();
     let host = AttachmentHost::default();
     let created = setup_room(&state, &host.inner).await;
     let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xFE, 0x00, 0x80];
     let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
     let bin_bytes = vec![0x00, 0xFF, 0x10, 0x20];
-    host.queue_file(&png_bytes, Some("gen-1"));
-    host.queue_file(svg_bytes, Some("gen-1"));
-    host.queue_file(&bin_bytes, Some("gen-1"));
+    transfer.queue_file(&png_bytes, "gen-1", "ws-1");
+    transfer.queue_file(svg_bytes, "gen-1", "ws-1");
+    transfer.queue_file(&bin_bytes, "gen-1", "ws-1");
 
     let res = invoke_post(
         &state,
@@ -396,13 +421,13 @@ async fn post_paths_attaches_binary_fidelity_and_passive_magic_byte_mime() {
 
 #[tokio::test]
 async fn post_paths_enforces_per_file_batch_raw_and_encoded_caps() {
-    let state = RoomsState::new(RoomsConfig::default());
+    let (state, transfer) = state_with_export();
     let host = AttachmentHost::default();
     let created = setup_room(&state, &host.inner).await;
     let (room_id, sid) = (&created.room.id, &created.root_session.id);
 
     let oversize = vec![0u8; MAX_FILE_RAW_BYTES + 1];
-    host.queue_file(&oversize, Some("gen-1"));
+    transfer.queue_file(&oversize, "gen-1", "ws-1");
     let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["big.bin"] })).await;
     assert!(!res.ok);
     assert!(res.summary.contains("payload_too_large"));
@@ -410,8 +435,8 @@ async fn post_paths_enforces_per_file_batch_raw_and_encoded_caps() {
 
     let nine_mib = vec![1u8; 9 * 1024 * 1024];
     let eight_mib = vec![2u8; 8 * 1024 * 1024];
-    host.queue_file(&nine_mib, Some("gen-1"));
-    host.queue_file(&eight_mib, Some("gen-1"));
+    transfer.queue_file(&nine_mib, "gen-1", "ws-1");
+    transfer.queue_file(&eight_mib, "gen-1", "ws-1");
     let res = invoke_post(
         &state,
         &host,
@@ -422,16 +447,16 @@ async fn post_paths_enforces_per_file_batch_raw_and_encoded_caps() {
     .await;
     assert!(!res.ok);
     assert!(res.summary.contains("payload_too_large"));
-    let calls = host.export_calls.lock().unwrap().clone();
+    let calls = transfer.calls.lock().unwrap().clone();
     assert_eq!(calls[1].max_bytes, MAX_FILE_RAW_BYTES);
     assert_eq!(calls[2].max_bytes, MAX_BATCH_RAW_BYTES - nine_mib.len());
     assert_eq!(host.deleted_ids.lock().unwrap().as_slice(), &["att_1"]);
 
-    host.export_replies.lock().unwrap().push_back(Ok(ExportWorkspaceFileRes {
+    transfer.replies.lock().unwrap().push_back(Ok(ExportWorkspaceFileRes {
         bytes_base64: "A".repeat(MAX_BATCH_ENCODED_BYTES + 4),
         size_bytes: 12,
-        generation: Some("gen-1".to_owned()),
-        workspace_id: Some("ws-1".to_owned()),
+        generation: "gen-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
     }));
     let puts_before = host.puts.lock().unwrap().len();
     let res = invoke_post(&state, &host, room_id, sid, json!({ "paths": ["inflated.bin"] })).await;
@@ -442,14 +467,15 @@ async fn post_paths_enforces_per_file_batch_raw_and_encoded_caps() {
 
 #[tokio::test]
 async fn post_paths_dedupes_concurrent_client_id_without_reexport() {
-    let state = Arc::new(RoomsState::new(RoomsConfig::default()));
+    let (state, transfer) = state_with_export();
+    let state = Arc::new(state);
     let host = Arc::new(AttachmentHost::default());
     let created = setup_room(&state, &host.inner).await;
     let (room_id, sid) = (created.room.id.clone(), created.root_session.id.clone());
 
     let barrier = Arc::new(Barrier::default());
-    *host.export_barrier.lock().unwrap() = Some(Arc::clone(&barrier));
-    host.queue_file(b"hello", Some("gen-1"));
+    *transfer.barrier.lock().unwrap() = Some(Arc::clone(&barrier));
+    transfer.queue_file(b"hello", "gen-1", "ws-1");
     let args = json!({ "text": "once", "paths": ["a.txt"], "client_id": "cid-1" });
 
     let (s1, h1, r1, sid1, a1) = (
@@ -462,13 +488,7 @@ async fn post_paths_dedupes_concurrent_client_id_without_reexport() {
     let first = tokio::spawn(async move { invoke_post(&s1, &h1, &r1, &sid1, a1).await });
     barrier.entered.notified().await;
 
-    let (s2, h2, r2, sid2, a2) = (
-        Arc::clone(&state),
-        Arc::clone(&host),
-        room_id,
-        sid,
-        args,
-    );
+    let (s2, h2, r2, sid2, a2) = (Arc::clone(&state), Arc::clone(&host), room_id, sid, args);
     let second = tokio::spawn(async move { invoke_post(&s2, &h2, &r2, &sid2, a2).await });
     tokio::task::yield_now().await;
     barrier.release.notify_one();
@@ -477,18 +497,18 @@ async fn post_paths_dedupes_concurrent_client_id_without_reexport() {
     let (res1, res2) = (res1.unwrap(), res2.unwrap());
     assert!(res1.ok && res2.ok);
     assert_eq!(res1.output, res2.output);
-    assert_eq!(host.export_calls.lock().unwrap().len(), 1);
+    assert_eq!(transfer.calls.lock().unwrap().len(), 1);
     assert_eq!(host.puts.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn post_paths_cleans_up_pre_append_failures_and_preserves_post_append_blobs() {
-    let state = RoomsState::new(RoomsConfig::default());
+    let (state, transfer) = state_with_export();
     let host = AttachmentHost::default();
     let created = setup_room(&state, &host.inner).await;
     let (room_id, sid) = (&created.room.id, &created.root_session.id);
 
-    host.queue_file(b"pre-fail", Some("gen-1"));
+    transfer.queue_file(b"pre-fail", "gen-1", "ws-1");
     let bad_mention = invoke_post(
         &state,
         &host,
@@ -501,7 +521,7 @@ async fn post_paths_cleans_up_pre_append_failures_and_preserves_post_append_blob
     assert_eq!(host.deleted_ids.lock().unwrap().as_slice(), &["att_1"]);
 
     host.deleted_ids.lock().unwrap().clear();
-    host.queue_file(b"post-fail-1", Some("gen-1"));
+    transfer.queue_file(b"post-fail-1", "gen-1", "ws-1");
     *host.fail_log_append.lock().unwrap() = true;
     let append_err = invoke_post(
         &state,
@@ -516,7 +536,7 @@ async fn post_paths_cleans_up_pre_append_failures_and_preserves_post_append_blob
 
     *host.fail_log_append.lock().unwrap() = false;
     *host.fail_client_post_put.lock().unwrap() = true;
-    host.queue_file(b"post-fail-2", Some("gen-1"));
+    transfer.queue_file(b"post-fail-2", "gen-1", "ws-1");
     let dedupe_err = invoke_post(
         &state,
         &host,

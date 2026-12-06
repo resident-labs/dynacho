@@ -79,7 +79,6 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     (room_id, session_id): (&str, &str),
     mut action: WakeAction,
 ) -> Result<(), HostError> {
-    crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
     let turn_id = turn_id.clone();
     let resumed = matches!(&action, WakeAction::Resume { .. });

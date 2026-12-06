@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
 use dyna_room::types::{Principal, SessionState, Surface};
@@ -7,6 +7,7 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::attachments::ComputeExportTransfer;
 use crate::commands;
 use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
@@ -27,6 +28,7 @@ use crate::tools::{self, ToolTarget};
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
+    pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     gates: Mutex<HashMap<String, Gate>>,
 }
 
@@ -34,8 +36,17 @@ impl RoomsState {
     pub(crate) fn new(config: RoomsConfig) -> Self {
         Self {
             config,
+            compute_export: None,
             gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn with_compute_export(
+        mut self,
+        compute_export: Option<Arc<dyn ComputeExportTransfer>>,
+    ) -> Self {
+        self.compute_export = compute_export;
+        self
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
@@ -100,6 +111,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_paused"
         | "owner_set_profile"
         | "owner_set_session_runtime"
+        | "owner_set_session_compute"
         | "set_room_runtime"
         | "update_room"
         | "read_feed"
@@ -221,6 +233,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "owner_set_paused"
         | "owner_set_profile"
         | "owner_set_session_runtime"
+        | "owner_set_session_compute"
         | "set_room_runtime"
         | "update_room" => dispatch_owner_settings(state, host, method, input).await,
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
@@ -253,6 +266,10 @@ async fn dispatch_owner_settings<H: Host + ?Sized>(
         }
         "owner_set_session_runtime" => {
             encode(&room_settings::set_session_runtime(state, host, decode(input)?).await?)
+        }
+        "owner_set_session_compute" => {
+            room_settings::set_session_compute(state, host, decode(input)?).await?;
+            Ok(Value::Null)
         }
         "set_room_runtime" => {
             encode(&room_settings::set_room_runtime(state, host, decode(input)?).await?)

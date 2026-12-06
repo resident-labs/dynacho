@@ -185,3 +185,18 @@ async fn narrow_admission_reopens_a_verified_legacy_owner_even_without_a_previou
         .is_none()
     );
 }
+
+#[tokio::test]
+async fn select_refuses_requested_narrow_mode_without_declared_bridge_and_keeps_ordinary() {
+    let host = FakeHost::default();
+    assert_eq!(
+        acp_admission::select(&host, "ses_ord", false)
+            .await
+            .unwrap(),
+        None
+    );
+    let err = acp_admission::select(&host, "ses_narrow", true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "narrow_acp_unavailable");
+}

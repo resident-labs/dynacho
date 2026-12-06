@@ -136,7 +136,7 @@ async fn close_clears_compute_after_committing_the_subtree_and_reports_failures(
 }
 
 #[tokio::test]
-async fn close_ignores_missing_compute_service() {
+async fn close_reports_missing_compute_service_in_cleanup_notice() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -161,5 +161,7 @@ async fn close_ignores_missing_compute_service() {
         .await
         .unwrap();
     assert_eq!(result.closed.as_slice(), std::slice::from_ref(&child));
-    assert!(cleanup_notices(&host, room_id).await.is_empty());
+    let notices = cleanup_notices(&host, room_id).await;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(&child));
 }

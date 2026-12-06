@@ -62,13 +62,8 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     };
     let root_id = generate_id("ses")?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
-    runtime_route::bind_session_runtime(
-        host,
-        &res.root_session,
-        res.room.runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
+    runtime_route::bind_session_runtime(host, &res.root_session, res.room.runtime.as_deref())
+        .await?;
     redraw::emit_ui_updated(host, "room_created").await;
     Ok(res)
 }
@@ -243,6 +238,7 @@ async fn post_with_attachments<H: Host + ?Sized>(
     mut input: PostInput,
     notice: (Option<NoticeKind>, bool),
 ) -> Result<PostRes, HostError> {
+    let event_id = generate_id("evt")?;
     let paths = std::mem::take(&mut input.req.paths);
     let created_ids = if paths.is_empty() {
         Vec::new()
@@ -250,12 +246,18 @@ async fn post_with_attachments<H: Host + ?Sized>(
         let session_id = input.from.session_id().ok_or_else(|| {
             HostError::new("sandbox_required", "only a session can attach sandbox paths")
         })?;
-        let (attached, created_ids) =
-            crate::attachments::attach_paths(host, &input.room_id, session_id, &paths).await?;
+        let (attached, created_ids) = crate::attachments::attach_paths(
+            state.compute_export.as_deref(),
+            host,
+            &input.room_id,
+            session_id,
+            &paths,
+        )
+        .await?;
         input.req.attachments.extend(attached);
         created_ids
     };
-    post_message_inner(state, host, input, notice, &created_ids).await
+    post_message_inner(state, host, input, notice, (event_id, &created_ids)).await
 }
 
 type RoutedPost = (Vec<SessionId>, Vec<HandlerDelivery>, Vec<SessionId>);
@@ -331,9 +333,8 @@ async fn post_message_inner<H: Host + ?Sized>(
     host: &H,
     input: PostInput,
     notice: (Option<NoticeKind>, bool),
-    created_ids: &[String],
+    (event_id, created_ids): (String, &[String]),
 ) -> Result<PostRes, HostError> {
-    let event_id = generate_id("evt")?;
     let (paused, entry, seq, routed) = {
         let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
         let prepared = prepare_post_entry(host, &input, &event_id, &notice).await;

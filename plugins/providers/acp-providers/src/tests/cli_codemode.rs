@@ -50,6 +50,17 @@ pub(super) fn admission_response(host: &FakeHost, mut read: Value) -> Result<Val
     Ok(read)
 }
 
+pub(super) fn codemode_admission_response(
+    host: &FakeHost,
+    mut probe: Value,
+) -> Result<Value, HostError> {
+    if let Some(response) = host.codemode_admission_reply.lock().unwrap().clone() {
+        return response;
+    }
+    probe["direct_tool"] = json!("code_exec");
+    Ok(probe)
+}
+
 fn selection(host: &FakeHost, direct_tool: Option<&str>) {
     *host.acp_admission_reply.lock().unwrap() = Some(Ok(
         json!({"selection":{"state":"admitted", "direct_tool":direct_tool}}),
@@ -278,30 +289,19 @@ async fn admitted_narrow_cli_has_only_the_enriched_tool_and_does_not_probe_extra
 }
 
 #[tokio::test]
-async fn narrow_admission_requires_ready_container_compute_not_isolate_or_local() {
+async fn narrow_admission_requires_declared_stream_bridge_for_session() {
     let host = Arc::new(FakeHost::new());
     let log = Arc::new(FakeAcpLog::default());
     let mut state = state(&log);
     let _server = start_bridge(&mut state, &host).await;
     selection(&host, Some("code_exec"));
     for reply in [
-        Err(HostError::new("compute_unavailable", "no provider")),
-        Ok(json!({
-            "session_id": SID,
-            "provider_id": "cf-isolate",
-            "service": "service.compute.cf",
-            "tier": "isolate",
-            "capabilities": ["workspace_files"],
-        })),
-        Ok(json!({
-            "session_id": SID,
-            "provider_id": "local",
-            "service": "service.compute.local",
-            "tier": "container",
-            "capabilities": ["code_exec"],
-        })),
+        Err(HostError::new("service_not_found", "no bridge")),
+        Ok(json!({ "session_id": SID, "direct_tool": null })),
+        Ok(json!({ "session_id": "other-session", "direct_tool": "code_exec" })),
+        Ok(json!({ "session_id": SID, "direct_tool": "other_tool" })),
     ] {
-        *host.compute_ensure_reply.lock().unwrap() = Some(reply);
+        *host.codemode_admission_reply.lock().unwrap() = Some(reply);
         assert_eq!(
             run(&state, &host, 1).await.unwrap_err().code,
             "boxed_tools_need_box"

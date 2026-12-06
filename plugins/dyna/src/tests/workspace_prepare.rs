@@ -89,8 +89,8 @@ async fn workspace_prepare_without_generation_prepares_once_per_provider() {
     owner_call(
         &state,
         &host,
-        "set_room_runtime",
-        json!({ "room_id": room_id, "runtime": "podman-a" }),
+        "owner_set_session_compute",
+        json!({ "room_id": room_id, "session_id": root_id, "provider_id": "podman-a" }),
     )
     .await
     .unwrap();

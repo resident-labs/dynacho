@@ -1,12 +1,11 @@
 use dyna_accounts_contracts::ProviderCapability;
-use dyna_session_contracts::{AcpToolAdmission, AcpToolSelection, TOPIC_ACP_TOOL_ADMISSION};
-use nacho_contracts::agent::ExternalTurnReq;
-use nacho_contracts::compute::{
-    ComputeCapability, ComputeEnsureReq, ComputeEnsureRes, ComputeTier,
+use dyna_session_contracts::{
+    AcpToolAdmission, AcpToolSelection, CodemodeAdmission, TOPIC_ACP_TOOL_ADMISSION,
+    TOPIC_CODEMODE_ADMISSION,
 };
-use nacho_contracts::services;
+use nacho_contracts::agent::ExternalTurnReq;
 
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, decode, encode};
 use crate::turn::{AgentCliState, vendor_for};
 
 pub(crate) enum TurnAdmission<'a> {
@@ -61,8 +60,8 @@ pub(crate) async fn resolve<'a, H: Host + ?Sized>(
                     "The admitted CLI turn has no account.",
                 )
             })?;
-            if direct_tool.is_some() {
-                require_compute_ready(host, &req.session_id).await?;
+            if let Some(tool) = direct_tool.as_deref() {
+                verify_stream_admission(host, &req.session_id, tool).await?;
             }
             Ok(TurnAdmission::Managed {
                 account_id,
@@ -76,26 +75,21 @@ pub(crate) async fn resolve<'a, H: Host + ?Sized>(
     }
 }
 
-async fn require_compute_ready<H: Host + ?Sized>(
+async fn verify_stream_admission<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
+    expected_tool: &str,
 ) -> Result<(), HostError> {
-    let req = ComputeEnsureReq {
+    let probe = CodemodeAdmission {
         session_id: session_id.to_owned(),
-        min_tier: Some(ComputeTier::Container),
-        required_capabilities: vec![ComputeCapability::CodeExec],
+        direct_tool: None,
     };
-    let ensured: ComputeEnsureRes = call_json(host, services::COMPUTE, "ensure", &req)
-        .await
-        .map_err(|_| boxed_tools_need_box())?;
-    let provider = ensured.provider_id.trim();
-    let has_code_exec = ensured.capabilities.is_empty()
-        || ensured.capabilities.contains(&ComputeCapability::CodeExec);
-    if provider.is_empty()
-        || provider.eq_ignore_ascii_case("local")
-        || ensured.tier != ComputeTier::Container
-        || !has_code_exec
-    {
+    let response: CodemodeAdmission = decode(
+        host.emit(TOPIC_CODEMODE_ADMISSION, encode(&probe)?)
+            .await
+            .map_err(|_| boxed_tools_need_box())?,
+    )?;
+    if response.session_id != session_id || response.direct_tool.as_deref() != Some(expected_tool) {
         return Err(boxed_tools_need_box());
     }
     Ok(())
@@ -104,6 +98,6 @@ async fn require_compute_ready<H: Host + ?Sized>(
 fn boxed_tools_need_box() -> HostError {
     HostError::new(
         "boxed_tools_need_box",
-        "The selected CLI tools require a ready Linux session box, not host fallback or an isolate.",
+        "The admitted CLI tool has no active callback stream bridge for this session.",
     )
 }

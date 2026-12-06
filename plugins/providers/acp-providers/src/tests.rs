@@ -82,6 +82,7 @@ struct FakeHost {
     mcp_server_override: Mutex<Option<Vec<Value>>>,
     mcp_exclusions: Mutex<Vec<String>>,
     acp_admission_reply: Mutex<Option<Result<Value, HostError>>>,
+    codemode_admission_reply: Mutex<Option<Result<Value, HostError>>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -128,6 +129,7 @@ impl FakeHost {
             mcp_server_override: Mutex::new(None),
             mcp_exclusions: Mutex::new(Vec::new()),
             acp_admission_reply: Mutex::new(None),
+            codemode_admission_reply: Mutex::new(None),
             pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
@@ -488,6 +490,10 @@ impl Host for FakeHost {
         }
         if topic == dyna_session_contracts::TOPIC_ACP_TOOL_ADMISSION {
             let response = cli_codemode::admission_response(self, data);
+            return Box::pin(async move { response });
+        }
+        if topic == dyna_session_contracts::TOPIC_CODEMODE_ADMISSION {
+            let response = cli_codemode::codemode_admission_response(self, data);
             return Box::pin(async move { response });
         }
         if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
