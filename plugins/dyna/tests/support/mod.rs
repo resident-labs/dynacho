@@ -439,6 +439,56 @@ impl PluginInstance for TestOwnerPlugin {
     }
 }
 
+#[derive(Default)]
+pub struct MockComputePlugin;
+
+impl PluginInstance for MockComputePlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.compute".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::COMPUTE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::COMPUTE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let value: Value = input.parse_json().unwrap_or(Value::Null);
+            let sid = value["session_id"].as_str().unwrap_or_default().to_owned();
+            match method {
+                "ensure" => Payload::json(&json!({
+                    "session_id": sid,
+                    "provider_id": "mock-compute",
+                    "service": "service.compute.mock",
+                    "tier": "container",
+                    "generation": "gen-1",
+                    "capabilities": ["workspace_files", "shell", "code_exec"],
+                })),
+                "set_session_compute" | "clear" => Payload::json(&Value::Null),
+                "status" => Payload::json(&json!({
+                    "session_id": sid,
+                    "runtime_id": "mock-compute",
+                    "state": "awake",
+                })),
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
 pub async fn mount_base_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -452,6 +502,9 @@ pub async fn mount_base_kernel(
         .await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
         .await?;

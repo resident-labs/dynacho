@@ -18,13 +18,6 @@ pub(crate) struct RoomsConfig {
     pub owner_utc_offset_minutes: i32,
 }
 
-pub(crate) fn box_runtime<'a>(remote_runtime: Option<&'a str>, host_name: &str) -> Option<&'a str> {
-    if host_name.trim() == "local" {
-        return None;
-    }
-    remote_runtime.map(str::trim).filter(|r| !r.is_empty())
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RoomMeta {
     pub id: RoomId,

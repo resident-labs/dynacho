@@ -121,8 +121,7 @@ pub(crate) async fn pull_changes<H: Host>(
         applied_files: Vec::new(),
         deleted_files: Vec::new(),
         message: Some(
-            "Direct pull_changes is not enabled for boat VMs yet; use git push/pull from the VM"
-                .to_owned(),
+            "Direct pull_changes is not enabled for boat VMs yet.".to_owned(),
         ),
     })
 }

@@ -220,7 +220,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         .filter(|id| !id.is_empty())
         .map(|id| client_post_key(&input.room_id, &input.from, id));
     let Some(key) = dedup_key else {
-        return post_message_inner(state, host, input, notice).await;
+        return post_with_attachments(state, host, input, notice).await;
     };
     let held = state.gate(&key).hold_owned().await;
     if let Some(prior) = get_kv::<H, PostRes>(host, NS_CLIENT_POST, &key).await? {
@@ -228,13 +228,34 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         state.drop_gate(&key);
         return Ok(prior);
     }
-    let res = post_message_inner(state, host, input, notice).await;
+    let res = post_with_attachments(state, host, input, notice).await;
     if let Ok(ref ok) = res {
         put_kv(host, NS_CLIENT_POST, &key, ok).await?;
     }
     drop(held);
     state.drop_gate(&key);
     res
+}
+
+async fn post_with_attachments<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    mut input: PostInput,
+    notice: (Option<NoticeKind>, bool),
+) -> Result<PostRes, HostError> {
+    let paths = std::mem::take(&mut input.req.paths);
+    let created_ids = if paths.is_empty() {
+        Vec::new()
+    } else {
+        let session_id = input.from.session_id().ok_or_else(|| {
+            HostError::new("sandbox_required", "only a session can attach sandbox paths")
+        })?;
+        let (attached, created_ids) =
+            crate::attachments::attach_paths(host, &input.room_id, session_id, &paths).await?;
+        input.req.attachments.extend(attached);
+        created_ids
+    };
+    post_message_inner(state, host, input, notice, &created_ids).await
 }
 
 type RoutedPost = (Vec<SessionId>, Vec<HandlerDelivery>, Vec<SessionId>);
@@ -310,14 +331,20 @@ async fn post_message_inner<H: Host + ?Sized>(
     host: &H,
     input: PostInput,
     notice: (Option<NoticeKind>, bool),
+    created_ids: &[String],
 ) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
     let (paused, entry, seq, routed) = {
         let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
-        let meta = load_meta(host, &input.room_id).await?;
-        let room_tree = load_tree(host, &input.room_id).await?;
-        refuse_closed_sender(&room_tree, &input.from)?;
-        let entry = plan_post(host, &room_tree, &input, &event_id, &notice)?;
+        let prepared = prepare_post_entry(host, &input, &event_id, &notice).await;
+        let (meta, room_tree, entry) = match prepared {
+            Ok(parts) => parts,
+            Err(err) => {
+                drop(_room);
+                crate::attachments::delete_attachments(host, created_ids).await;
+                return Err(err);
+            }
+        };
         let seq = store::append_post(host, &input.room_id, &entry).await?;
         let routed = route_deliveries(host, &room_tree, &entry, seq).await?;
         (meta.paused, entry, seq, routed)
@@ -339,6 +366,19 @@ async fn post_message_inner<H: Host + ?Sized>(
         delivered_to,
         attachments: entry.attachments,
     })
+}
+
+async fn prepare_post_entry<H: Host + ?Sized>(
+    host: &H,
+    input: &PostInput,
+    event_id: &str,
+    notice: &(Option<NoticeKind>, bool),
+) -> Result<(RoomMeta, RoomTree, FeedEntry), HostError> {
+    let meta = load_meta(host, &input.room_id).await?;
+    let room_tree = load_tree(host, &input.room_id).await?;
+    refuse_closed_sender(&room_tree, &input.from)?;
+    let entry = plan_post(host, &room_tree, input, event_id, notice)?;
+    Ok((meta, room_tree, entry))
 }
 
 fn refuse_closed_sender(room_tree: &RoomTree, from: &Principal) -> Result<(), HostError> {

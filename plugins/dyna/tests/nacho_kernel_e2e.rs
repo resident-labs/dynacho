@@ -1587,6 +1587,7 @@ async fn mount_restartable_rooms_kernel(
     let _ = kernel.register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty()).await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(MockComputePlugin), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(MockProfilesPlugin), Payload::empty()).await?;
@@ -1892,6 +1893,9 @@ async fn mount_close_on_prepare_kernel(
         .await?;
     let _ = kernel.register_plugin(llm, Payload::empty()).await?;
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
         .await?;

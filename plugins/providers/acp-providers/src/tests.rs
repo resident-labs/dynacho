@@ -12,11 +12,9 @@ use dyna_accounts_contracts::{
     UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreModelMessage;
+use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
-};
-use sandbox_binding::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -71,7 +69,7 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     runtimes: Mutex<Vec<Value>>,
-    thread_sandboxes: Mutex<BTreeMap<String, String>>,
+    compute_ensure_reply: Mutex<Option<Result<Value, HostError>>>,
     tool_defs: Mutex<Vec<Value>>,
     tool_invoke_gate: Option<Arc<ToolInvokeGate>>,
     abandoned_gate: Mutex<Option<Arc<ToolInvokeGate>>>,
@@ -113,7 +111,7 @@ impl FakeHost {
                 "priority": 50,
                 "readiness": "ready"
             })]),
-            thread_sandboxes: Mutex::new(BTreeMap::new()),
+            compute_ensure_reply: Mutex::new(None),
             tool_defs: Mutex::new(vec![json!({
                 "name": "read_file",
                 "description": "host read",
@@ -171,37 +169,23 @@ impl FakeHost {
                     "created_at": 0,
                 }))
             }
-            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
-                "session_id": input["session_id"],
-                "runtime_id": "fake-sandbox",
-                "ready": true,
-            })),
-            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(json!({ "tools": [] })),
-            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL) => {
-                Ok(tool_invoke_ok("sandbox", &input))
-            }
-            (FAKE_SANDBOX_SERVICE, "compute_status") => Ok(json!({
-                "session_id": input["session_id"],
-                "runtime_id": "fake-sandbox",
-                "state": "awake",
-            })),
-            (FAKE_SANDBOX_SERVICE, "clear") => Ok(json!({
-                "session_id": input["session_id"],
-                "cleared": true,
-            })),
             (TOOLS_SERVICE, _) => self.tools_service(method, input),
-            (RUNTIMES_SERVICE, "get_thread_sandbox") => {
-                let sid = input["session_id"].as_str().unwrap_or_default();
-                let runtime_id = self.thread_sandboxes.lock().unwrap().get(sid).cloned();
-                Ok(json!({ "session_id": sid, "runtime_id": runtime_id }))
+            (services::COMPUTE, "ensure") => {
+                if let Some(reply) = self.compute_ensure_reply.lock().unwrap().clone() {
+                    return reply;
+                }
+                Ok(json!({
+                    "session_id": input["session_id"],
+                    "provider_id": "cf-container",
+                    "service": "service.compute.cf",
+                    "tier": "container",
+                    "generation": "gen-1",
+                    "capabilities": ["workspace_files", "shell", "code_exec"],
+                }))
             }
             (RUNTIMES_SERVICE, "list") => Ok(json!({
                 "runtimes": self.runtimes.lock().unwrap().clone(),
                 "default_runtime_id": "local",
-            })),
-            (RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
-                "session_id": input["session_id"], "runtime_id": "fake-sandbox",
-                "ready": true, "instance_id": "fake-box",
             })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),

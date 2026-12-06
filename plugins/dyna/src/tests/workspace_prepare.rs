@@ -30,7 +30,7 @@ async fn post_and_wake(
 }
 
 #[tokio::test]
-async fn workspace_prepare_tracks_box_instance_id_and_reruns_when_recreated() {
+async fn workspace_prepare_tracks_compute_generation_and_reruns_when_recreated() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     *host.sandbox_instance_id.lock().unwrap() = Some("box-1".to_owned());
@@ -39,7 +39,7 @@ async fn workspace_prepare_tracks_box_instance_id_and_reruns_when_recreated() {
             &state,
             &host,
             "create_room",
-            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "cf-container" }),
         )
         .await
         .unwrap(),
@@ -49,7 +49,10 @@ async fn workspace_prepare_tracks_box_instance_id_and_reruns_when_recreated() {
 
     post_and_wake(&state, &host, room_id, root_id, "turn 1").await;
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
-    assert_eq!(host.workspace_prepares.lock().unwrap()[0]["session_name"], "root");
+    assert_eq!(
+        host.workspace_prepares.lock().unwrap()[0]["session_name"],
+        "root"
+    );
 
     post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
@@ -63,7 +66,7 @@ async fn workspace_prepare_tracks_box_instance_id_and_reruns_when_recreated() {
 }
 
 #[tokio::test]
-async fn workspace_prepare_without_instance_id_prepares_once_per_runtime() {
+async fn workspace_prepare_without_generation_prepares_once_per_provider() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created: CreateRoomRes = decode(
@@ -71,7 +74,7 @@ async fn workspace_prepare_without_instance_id_prepares_once_per_runtime() {
             &state,
             &host,
             "create_room",
-            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "cf-container" }),
         )
         .await
         .unwrap(),
@@ -87,7 +90,7 @@ async fn workspace_prepare_without_instance_id_prepares_once_per_runtime() {
         &state,
         &host,
         "set_room_runtime",
-        json!({ "room_id": room_id, "runtime": "incus-b" }),
+        json!({ "room_id": room_id, "runtime": "podman-a" }),
     )
     .await
     .unwrap();
@@ -96,38 +99,43 @@ async fn workspace_prepare_without_instance_id_prepares_once_per_runtime() {
 }
 
 #[tokio::test]
-async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error() {
+async fn workspace_prepare_fails_closed_without_compute_and_fails_turn_on_prepare_error() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let local_room: CreateRoomRes = decode(
+    *host.sandbox_not_ready.lock().unwrap() = true;
+    let room: CreateRoomRes = decode(
         owner_call(
             &state,
             &host,
             "create_room",
-            json!({ "name": "local-room", "root_profile": "haiku", "runtime": "local" }),
+            json!({ "name": "no-compute", "root_profile": "haiku" }),
         )
         .await
         .unwrap(),
     )
     .unwrap();
-    post_and_wake(
+    owner_call(
         &state,
         &host,
-        &local_room.room.id,
-        &local_room.root_session.id,
-        "hi local",
+        "owner_post",
+        json!({ "room_id": room.room.id, "text": "needs compute" }),
     )
-    .await;
-    assert!(host.sandbox_ensures.lock().unwrap().is_empty());
+    .await
+    .unwrap();
+    wake::wake_session(&state, &host, &room.room.id, &room.root_session.id)
+        .await
+        .unwrap();
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
     assert!(host.workspace_prepares.lock().unwrap().is_empty());
 
+    *host.sandbox_not_ready.lock().unwrap() = false;
     *host.workspace_prepare_error.lock().unwrap() = Some("clone boom".to_owned());
     let boxed: CreateRoomRes = decode(
         owner_call(
             &state,
             &host,
             "create_room",
-            json!({ "name": "boxed", "root_profile": "haiku", "runtime": "incus-a" }),
+            json!({ "name": "boxed", "root_profile": "haiku", "runtime": "cf-container" }),
         )
         .await
         .unwrap(),
@@ -145,7 +153,7 @@ async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error(
         .await
         .unwrap();
 
-    assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
     let feed = store::read_feed(&host, &boxed.room.id, 0, Some(50))
         .await

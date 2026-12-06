@@ -6,7 +6,6 @@ use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use super::mcp_and_accounts::post_mcp;
 use super::*;
 use crate::api::dispatch;
-use crate::boxed_mcp::TOOL_EXCLUSIONS;
 
 const SID: &str = "ses_cli_modes";
 const PROVIDER: &str = "capable-cli";
@@ -187,7 +186,7 @@ async fn only_capable_composed_dispatches_require_rooms() {
     assert_eq!(state.supervisor.get(SID).unwrap().account_id, "account-a");
     assert_eq!(log.params_for("session/prompt").len(), 3);
     assert!(
-        host.calls_to(RUNTIMES_SERVICE, METHOD_SANDBOX_ENSURE)
+        host.calls_to(nacho_contracts::services::COMPUTE, "ensure")
             .is_empty()
     );
 }
@@ -195,7 +194,6 @@ async fn only_capable_composed_dispatches_require_rooms() {
 async fn start_bridge(state: &mut AgentCliState, host: &Arc<FakeHost>) -> TestSandboxServer {
     let server = spawn_sandbox_test_server(Arc::clone(host), Arc::clone(&state.mcp_registry)).await;
     state.mcp_addr = Some(server.addr);
-    state.boxed_mcp_base_url = Some(format!("http://{}", server.addr));
     host.tool_defs.lock().unwrap().push(
         json!({"name":"code_exec", "description":"Run code", "parameters":{"type":"object"}}),
     );
@@ -277,12 +275,38 @@ async fn admitted_narrow_cli_has_only_the_enriched_tool_and_does_not_probe_extra
     )
     .await;
     assert_eq!(call["result"]["isError"], false);
-    assert_eq!(
-        dispatch(&state, &*host, TOOL_EXCLUSIONS, json!({"session_id": SID}))
-            .await
-            .unwrap(),
-        json!(["excluded*"])
-    );
+}
+
+#[tokio::test]
+async fn narrow_admission_requires_ready_container_compute_not_isolate_or_local() {
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeAcpLog::default());
+    let mut state = state(&log);
+    let _server = start_bridge(&mut state, &host).await;
+    selection(&host, Some("code_exec"));
+    for reply in [
+        Err(HostError::new("compute_unavailable", "no provider")),
+        Ok(json!({
+            "session_id": SID,
+            "provider_id": "cf-isolate",
+            "service": "service.compute.cf",
+            "tier": "isolate",
+            "capabilities": ["workspace_files"],
+        })),
+        Ok(json!({
+            "session_id": SID,
+            "provider_id": "local",
+            "service": "service.compute.local",
+            "tier": "container",
+            "capabilities": ["code_exec"],
+        })),
+    ] {
+        *host.compute_ensure_reply.lock().unwrap() = Some(reply);
+        assert_eq!(
+            run(&state, &host, 1).await.unwrap_err().code,
+            "boxed_tools_need_box"
+        );
+    }
 }
 
 #[tokio::test]

@@ -1,53 +1,28 @@
+use nacho_contracts::compute::SetSessionComputeReq;
+use nacho_contracts::services;
 use serde_json::json;
 
 use crate::api::RoomsState;
-use crate::host::{Host, call_json};
+use crate::host::{Host, call_void};
 use crate::manifest::RUNTIMES_SERVICE;
-use crate::models::{SessionRecord, box_runtime};
+use crate::models::SessionRecord;
 use crate::store;
 
 pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
-        .filter(|rt| !rt.is_empty())
+        .filter(|rt| !rt.is_empty() && !rt.eq_ignore_ascii_case("local"))
         .map(str::to_owned)
 }
 
-async fn configured_default_runtime<H: Host + ?Sized>(host: &H) -> Option<String> {
-    let listed = call_json::<_, _, nacho_contracts::runtime::ListRuntimesRes>(
-        host,
-        RUNTIMES_SERVICE,
-        "list",
-        &serde_json::Value::Null,
-    )
-    .await
-    .ok()?;
-    let default_id = listed.default_runtime_id.trim();
-    if default_id.is_empty() || default_id == "local" {
-        return None;
-    }
-    Some(default_id.to_owned())
-}
-
-async fn resolve_sandbox_runtime<H: Host + ?Sized>(
-    host: &H,
+fn resolve_compute_provider(
     sess: &SessionRecord,
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) -> Option<String> {
-    if let Some(rt) = normalize_runtime(sess.runtime.as_deref()) {
-        return (rt != "local").then_some(rt);
-    }
-    if sess.host.trim() == "local" {
-        return None;
-    }
-    if let Some(rt) = normalize_runtime(room_runtime) {
-        return (rt != "local").then_some(rt);
-    }
-    if let Some(default_rt) = configured_default_runtime(host).await {
-        return Some(default_rt);
-    }
-    box_runtime(remote_runtime, &sess.host).map(str::to_owned)
+    normalize_runtime(sess.runtime.as_deref())
+        .or_else(|| normalize_runtime(room_runtime))
+        .or_else(|| normalize_runtime(remote_runtime))
 }
 
 pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
@@ -65,10 +40,9 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
-    let sandbox_rt = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     set_thread_runtime(host, &sess.id, "local").await;
-    let sandbox = sandbox_rt.as_deref().unwrap_or("local");
-    set_thread_sandbox(host, &sess.id, sandbox).await;
+    let provider_id = resolve_compute_provider(sess, room_runtime, remote_runtime);
+    set_session_compute(host, &sess.id, provider_id).await;
 }
 
 pub(crate) async fn rebind_session_in_room<H: Host + ?Sized>(
@@ -95,18 +69,16 @@ pub(crate) async fn rebind_session_in_room<H: Host + ?Sized>(
     .await;
 }
 
-pub(crate) async fn set_thread_sandbox<H: Host + ?Sized>(
+pub(crate) async fn set_session_compute<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    runtime_id: &str,
+    provider_id: Option<String>,
 ) {
-    let _ = host
-        .call(
-            RUNTIMES_SERVICE,
-            "set_thread_sandbox",
-            json!({ "session_id": session_id, "runtime_id": runtime_id }),
-        )
-        .await;
+    let req = SetSessionComputeReq {
+        session_id: session_id.to_owned(),
+        provider_id,
+    };
+    let _ = call_void(host, services::COMPUTE, "set_session_compute", &req).await;
 }
 
 pub(crate) async fn set_thread_runtime<H: Host + ?Sized>(

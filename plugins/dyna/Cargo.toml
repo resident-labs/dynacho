@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 dyna-accounts-contracts = { workspace = true }
 dyna-handoff = { workspace = true }
 dyna-room = { workspace = true }
@@ -12,7 +13,6 @@ dyna-session-contracts = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
-sandbox-binding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -33,17 +33,18 @@ use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod acp_admission;
+mod activity;
+mod attachments;
 mod handoff_boundary;
 mod handoff_log;
 mod input_provenance;
-mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
-mod activity;
-mod acp_admission;
-mod runtime_route;
 mod profiles;
+mod runtime_route;
 mod seams;
+mod terminal_recovery;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
@@ -78,7 +79,7 @@ struct FakeHost {
     profile_providers: Mutex<BTreeMap<String, String>>,
     profile_api_bindings: Mutex<BTreeMap<String, ApiProfileBinding>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
-    thread_sandboxes: Mutex<Vec<(String, String)>>,
+    session_computes: Mutex<Vec<(String, Option<String>)>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -216,12 +217,10 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
-            (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
-            (services::RUNTIMES, "get_thread_sandbox") => Ok(self.get_thread_sandbox(&input)),
             (services::RUNTIMES, "list") => Ok(Self::list_test_runtimes()),
-            (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
-                Ok(self.record_sandbox_ensure(svc, &input))
-            }
+            (services::COMPUTE, "set_session_compute") => Ok(self.record_session_compute(&input)),
+            (services::COMPUTE, "ensure") => self.record_compute_ensure(&input),
+            (services::COMPUTE, "clear") => Ok(Value::Null),
             (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
@@ -493,76 +492,64 @@ impl FakeHost {
         Value::Null
     }
 
-    fn record_thread_sandbox(&self, input: &Value) -> Value {
+    fn record_session_compute(&self, input: &Value) -> Value {
         let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
-        let rid = input["runtime_id"].as_str().unwrap_or_default().to_owned();
-        self.thread_sandboxes
+        let pid = input["provider_id"].as_str().map(str::to_owned);
+        self.session_computes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((sid, rid));
+            .push((sid, pid));
         Value::Null
     }
 
-    fn get_thread_sandbox(&self, input: &Value) -> Value {
-        let sid = input["session_id"].as_str().unwrap_or_default();
-        let rid = self
-            .thread_sandboxes
+    fn record_compute_ensure(&self, input: &Value) -> Result<Value, HostError> {
+        if *self.sandbox_not_ready.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(HostError::new("compute_unavailable", "sandbox is not ready"));
+        }
+        let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+        let provider_id = self
+            .session_computes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .rev()
-            .find(|(s, _)| s == sid)
-            .map(|(_, r)| r.clone());
-        json!({ "session_id": sid, "runtime_id": rid })
+            .find(|(s, _)| s == &sid)
+            .and_then(|(_, p)| p.clone())
+            .unwrap_or_else(|| "cloudflare".to_owned());
+        let service = format!("service.compute.{}", provider_id.replace('-', "_"));
+        self.sandbox_ensures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((provider_id.clone(), sid.clone()));
+        let generation = self
+            .sandbox_instance_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(json!({
+            "session_id": sid,
+            "provider_id": provider_id,
+            "service": service,
+            "tier": "container",
+            "generation": generation,
+            "capabilities": ["workspace_files", "shell", "code_exec"],
+        }))
     }
 
     fn list_test_runtimes() -> Value {
         json!({
             "runtimes": [
                 {
-                    "id": "incus-a",
-                    "plugin_id": "dyna.runtime-incus-a",
-                    "service": "service.runtime.incus_a",
-                    "label": "Incus A",
-                    "icon": "box",
-                    "description": "test",
-                    "readiness": "ready"
-                },
-                {
-                    "id": "incus-b",
-                    "plugin_id": "dyna.runtime-incus-b",
-                    "service": "service.runtime.incus_b",
-                    "label": "Incus B",
-                    "icon": "box",
+                    "id": "local",
+                    "plugin_id": "nacho.runtime.local",
+                    "service": "service.runtime.local",
+                    "label": "This machine",
+                    "icon": "laptop",
                     "description": "test",
                     "readiness": "ready"
                 }
             ],
             "default_runtime_id": "local"
-        })
-    }
-
-    fn record_sandbox_ensure(&self, svc: &str, input: &Value) -> Value {
-        let sid = input["session_id"].as_str().unwrap_or("").to_owned();
-        let rid = if svc == "service.runtime.incus_a" {
-            "incus-a"
-        } else {
-            "incus-b"
-        };
-        self.sandbox_ensures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((svc.to_owned(), sid.clone()));
-        let instance_id = self
-            .sandbox_instance_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        json!({
-            "session_id": sid,
-            "runtime_id": rid,
-            "ready": !*self.sandbox_not_ready.lock().unwrap(),
-            "instance_id": instance_id,
         })
     }
 

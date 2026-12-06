@@ -34,11 +34,12 @@ fn history_tool_spec() -> ToolSpec {
 fn post_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "post",
-        description: "Post a message to the room feed or mention sessions (@name, @parent, @children, @siblings, @root). Set forward to an event ID to forward a feed post or your own DM from your room, with optional text.",
+        description: "Post a message to the room feed or mention sessions (@name, @parent, @children, @siblings, @root). Set paths to workspace-relative file paths from your sandbox to attach files. Set forward to an event ID to forward a feed post or your own DM from your room, with optional text.",
         parameters: json!({
             "type": "object",
             "properties": {
                 "text": { "type": "string" },
+                "paths": { "type": "array", "items": { "type": "string" } },
                 "forward": { "type": "string" },
                 "mentions": { "type": "array", "items": { "type": "string" } },
                 "reply_to": { "type": "string" },
@@ -52,7 +53,7 @@ fn post_tool_spec() -> ToolSpec {
 fn session_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "session",
-        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). Omit parent to start it under yourself. Omit host to use the configured runtime; host: local opts out of the remote sandbox. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. Every change, your own included, is a session.set_profile request that climbs the session tree to a session with authority over it; root's own run at once. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
+        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). Omit parent to start it under yourself. Omit host to use the configured compute pool. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. Every change, your own included, is a session.set_profile request that climbs the session tree to a session with authority over it; root's own run at once. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
         parameters: json!({
             "type": "object",
             "properties": {

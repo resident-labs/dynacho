@@ -1,18 +1,19 @@
 use dyna_room::api::CloseSessionReq;
-use nacho_contracts::agent::{ClearReq, ClearRes};
+use nacho_contracts::compute::ComputeSessionReq;
 
 use super::*;
 use crate::models::SessionRuntime;
 
-struct SandboxCloseHost<'a> {
+struct ComputeCloseHost<'a> {
     host: &'a FakeHost,
     room_id: &'a str,
     subtree: &'a [&'a str],
-    missing_registry_method: Option<&'a str>,
-    clear_calls: Mutex<Vec<(String, String)>>,
+    fail_session: Option<&'a str>,
+    compute_missing: bool,
+    clear_calls: Mutex<Vec<String>>,
 }
 
-impl Host for SandboxCloseHost<'_> {
+impl Host for ComputeCloseHost<'_> {
     fn call<'a>(
         &'a self,
         service: &'a str,
@@ -21,35 +22,19 @@ impl Host for SandboxCloseHost<'_> {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             match (service, method) {
-                (services::RUNTIMES, method) if self.missing_registry_method == Some(method) => {
-                    Err(HostError::new(
-                        "service_not_found",
-                        "runtime registry unavailable",
-                    ))
-                }
-                (services::RUNTIMES, "list") => {
-                    let mut listed = FakeHost::list_test_runtimes();
-                    listed["default_runtime_id"] = json!("incus-b");
-                    listed["runtimes"].as_array_mut().unwrap().push(json!({
-                        "id": "sandbox-router",
-                        "plugin_id": "dyna.sandbox-router",
-                        "service": "service.sandbox_router",
-                        "label": "Router",
-                        "icon": "box",
-                        "description": "test",
-                        "readiness": "ready"
-                    }));
-                    Ok(listed)
-                }
-                (_, "clear") => {
-                    let request: ClearReq = decode(input)?;
+                (services::COMPUTE, "clear") if self.compute_missing => Err(HostError::new(
+                    "service_not_found",
+                    "compute registry unavailable",
+                )),
+                (services::COMPUTE, "clear") => {
+                    let request: ComputeSessionReq = decode(input)?;
                     assert!(
                         self.host
                             .events
                             .lock()
                             .unwrap()
                             .iter()
-                            .any(|(topic, _)| { topic == crate::manifest::TOPIC_SESSION_CLOSED })
+                            .any(|(topic, _)| topic == crate::manifest::TOPIC_SESSION_CLOSED)
                     );
                     let tree = store::get_tree(self.host, self.room_id).await?.unwrap();
                     for sid in self.subtree {
@@ -63,14 +48,11 @@ impl Host for SandboxCloseHost<'_> {
                     self.clear_calls
                         .lock()
                         .unwrap()
-                        .push((service.to_owned(), request.session_id.clone()));
-                    if service == "service.sandbox_router" {
+                        .push(request.session_id.clone());
+                    if self.fail_session == Some(request.session_id.as_str()) {
                         return Err(HostError::new("delete_failed", "backend refused deletion"));
                     }
-                    encode(&ClearRes {
-                        session_id: request.session_id,
-                        cleared: true,
-                    })
+                    Ok(Value::Null)
                 }
                 _ => self.host.call(service, method, input).await,
             }
@@ -90,30 +72,6 @@ impl Host for SandboxCloseHost<'_> {
     }
 }
 
-async fn start_bound_child(
-    state: &RoomsState,
-    host: &FakeHost,
-    room_id: &str,
-    parent: &str,
-    (name, runtime): (&str, Option<&str>),
-) -> String {
-    let id = start_child(state, host, room_id, name, parent)
-        .await
-        .session
-        .id;
-    if let Some(runtime) = runtime {
-        crate::runtime_route::set_thread_sandbox(host, &id, runtime).await;
-    } else {
-        host.thread_sandboxes
-            .lock()
-            .unwrap()
-            .retain(|(sid, _)| sid != &id);
-        crate::runtime_route::set_thread_runtime(host, &id, "incus-b").await;
-    }
-    set_active_turn(state, host, room_id, &id, "pending").await;
-    id
-}
-
 async fn cleanup_notices(host: &FakeHost, room_id: &str) -> Vec<String> {
     store::read_feed(host, room_id, 0, None)
         .await
@@ -124,56 +82,29 @@ async fn cleanup_notices(host: &FakeHost, room_id: &str) -> Vec<String> {
         .collect()
 }
 
-async fn start_subtree(state: &RoomsState, host: &FakeHost, room: &CreateRoomRes) -> [String; 5] {
-    let room_id = &room.room.id;
-    let parent = start_bound_child(
-        state,
-        host,
-        room_id,
-        &room.root_session.id,
-        ("parent", Some("incus-a")),
-    )
-    .await;
-    let routed = start_bound_child(
-        state,
-        host,
-        room_id,
-        &parent,
-        ("routed", Some("sandbox-router")),
-    )
-    .await;
-    let missing = start_bound_child(
-        state,
-        host,
-        room_id,
-        &parent,
-        ("missing", Some("unregistered")),
-    )
-    .await;
-    let local = start_bound_child(state, host, room_id, &parent, ("local", Some("local"))).await;
-    let unbound = start_bound_child(state, host, room_id, &parent, ("unbound", None)).await;
-    [parent, routed, missing, local, unbound]
-}
-
 #[tokio::test]
-async fn close_releases_only_bound_sandboxes_after_committing_the_subtree() {
+async fn close_clears_compute_after_committing_the_subtree_and_reports_failures() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    let [parent, routed, missing, local, unbound] = start_subtree(&state, &host, &created).await;
-    let subtree = [
-        parent.as_str(),
-        routed.as_str(),
-        missing.as_str(),
-        local.as_str(),
-        unbound.as_str(),
-    ];
-    let close_host = SandboxCloseHost {
+    let parent = start_child(&state, &host, room_id, "parent", &created.root_session.id)
+        .await
+        .session
+        .id;
+    let child = start_child(&state, &host, room_id, "child", &parent)
+        .await
+        .session
+        .id;
+    set_active_turn(&state, &host, room_id, &parent, "pending").await;
+    set_active_turn(&state, &host, room_id, &child, "pending").await;
+    let subtree = [parent.as_str(), child.as_str()];
+    let close_host = ComputeCloseHost {
         host: &host,
         room_id,
         subtree: &subtree,
-        missing_registry_method: None,
+        fail_session: Some(child.as_str()),
+        compute_missing: false,
         clear_calls: Mutex::default(),
     };
     let req = CloseSessionReq {
@@ -195,58 +126,40 @@ async fn close_releases_only_bound_sandboxes_after_committing_the_subtree() {
     assert_eq!(closed.closed.len(), subtree.len());
     assert_eq!(
         *close_host.clear_calls.lock().unwrap(),
-        [
-            ("service.sandbox_router".to_owned(), routed.clone()),
-            ("service.runtime.incus_a".to_owned(), parent.clone()),
-        ]
+        vec![child.clone(), parent.clone()]
     );
     let notices = cleanup_notices(&host, room_id).await;
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].contains(&routed));
-    assert!(notices[0].contains(&missing));
+    assert!(notices[0].contains(&child));
     assert!(!notices[0].contains(&parent));
-    assert!(!notices[0].contains(&local));
-    assert!(!notices[0].contains(&unbound));
     assert!(!notices[0].contains("backend refused deletion"));
 }
 
 #[tokio::test]
-async fn close_reports_a_missing_registry_only_after_finding_a_binding() {
-    for method in ["get_thread_sandbox", "list"] {
-        let state = RoomsState::new(RoomsConfig::default());
-        let host = FakeHost::default();
-        let created = setup_room(&state, &host).await;
-        let room_id = &created.room.id;
-        let id = start_bound_child(
-            &state,
-            &host,
-            room_id,
-            &created.root_session.id,
-            ("child", Some("incus-a")),
-        )
-        .await;
-        let close_host = SandboxCloseHost {
-            host: &host,
-            room_id,
-            subtree: &[id.as_str()],
-            missing_registry_method: Some(method),
-            clear_calls: Mutex::default(),
-        };
-        let req = CloseSessionReq {
-            room_id: room_id.clone(),
-            session_id: id.clone(),
-        };
-        let result = ops::close_session(&state, &close_host, Principal::Owner, req)
-            .await
-            .unwrap();
-        assert_eq!(result.closed.as_slice(), std::slice::from_ref(&id));
-        assert!(close_host.clear_calls.lock().unwrap().is_empty());
-        let notices = cleanup_notices(&host, room_id).await;
-        if method == "list" {
-            assert_eq!(notices.len(), 1);
-            assert!(notices[0].contains(&id));
-        } else {
-            assert!(notices.is_empty());
-        }
-    }
+async fn close_ignores_missing_compute_service() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let child = start_child(&state, &host, room_id, "child", &created.root_session.id)
+        .await
+        .session
+        .id;
+    let close_host = ComputeCloseHost {
+        host: &host,
+        room_id,
+        subtree: &[child.as_str()],
+        fail_session: None,
+        compute_missing: true,
+        clear_calls: Mutex::default(),
+    };
+    let req = CloseSessionReq {
+        room_id: room_id.clone(),
+        session_id: child.clone(),
+    };
+    let result = ops::close_session(&state, &close_host, Principal::Owner, req)
+        .await
+        .unwrap();
+    assert_eq!(result.closed.as_slice(), std::slice::from_ref(&child));
+    assert!(cleanup_notices(&host, room_id).await.is_empty());
 }

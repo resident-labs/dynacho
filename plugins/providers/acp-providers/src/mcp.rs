@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -11,7 +11,6 @@ use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
 
-use crate::boxed_mcp::{self, RunKey};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry};
@@ -158,7 +157,7 @@ where
         let entered = bearer(&headers).and_then(|token| registry.enter_cli(&sid, token));
         let (auth, _guard) = entered.unzip();
         let setup_pending = auth.as_ref().map(|auth| auth.owner.is_none());
-        let reply = handle_mcp(&*host, &sid, auth.map(Caller::Cli), body).await;
+        let reply = handle_mcp(&*host, &sid, auth, body).await;
         (reply, setup_pending)
     } else {
         (
@@ -192,104 +191,54 @@ fn trace_cli_tools_list(
     );
 }
 
-pub(crate) fn boxed_router<H, F>(resolve: F) -> Router
-where
-    H: Host + 'static,
-    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
-{
-    Router::new()
-        .route(boxed_mcp::ROUTE, post(boxed_route::<H, F>))
-        .layer(DefaultBodyLimit::max(1024 * 1024))
-        .with_state(Arc::new(resolve))
-}
-
-async fn boxed_route<H, F>(
-    State(resolve): State<Arc<F>>,
-    AxumPath((session_id, run_id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>)
-where
-    H: Host + 'static,
-    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
-{
-    let Some((host, registry)) = resolve() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "boxed_mcp_unavailable" })),
-        );
-    };
-    let key = RunKey { session_id, run_id };
-    let auth = bearer(&headers)
-        .and_then(|token| registry.boxed.authorize(&key, token))
-        .map(Caller::Boxed);
-    handle_mcp(&*host, &key.session_id, auth, body).await
-}
-
-enum Caller {
-    Cli(SessionMcpAuth),
-    Boxed(Vec<String>),
-}
-
-impl Caller {
-    fn verify_call(&self, name: &str) -> Result<(), HostError> {
-        let exclusions = match self {
-            Self::Cli(auth) => &auth.excluded_tools,
-            Self::Boxed(exclusions) => exclusions,
-        };
-        if tool_is_excluded(name, exclusions) {
-            return Err(HostError::new(
-                "tool_excluded",
-                format!("tool '{name}' is excluded for this session"),
-            ));
-        }
-        if let Self::Cli(auth) = self {
-            if auth.owner.is_none() {
-                return Err(HostError::new(
-                    "cli_setup_pending",
-                    "The CLI conversation is not ready to run tools.",
-                ));
-            }
-            if auth.direct_tool.as_deref().is_some_and(|tool| tool != name) {
-                return Err(HostError::new(
-                    "tool_not_declared",
-                    format!("tool '{name}' is not declared for this CLI session"),
-                ));
-            }
-        }
-        Ok(())
+fn verify_cli_call(auth: &SessionMcpAuth, name: &str) -> Result<(), HostError> {
+    if tool_is_excluded(name, &auth.excluded_tools) {
+        return Err(HostError::new(
+            "tool_excluded",
+            format!("tool '{name}' is excluded for this session"),
+        ));
     }
+    if auth.owner.is_none() {
+        return Err(HostError::new(
+            "cli_setup_pending",
+            "The CLI conversation is not ready to run tools.",
+        ));
+    }
+    if auth.direct_tool.as_deref().is_some_and(|tool| tool != name) {
+        return Err(HostError::new(
+            "tool_not_declared",
+            format!("tool '{name}' is not declared for this CLI session"),
+        ));
+    }
+    Ok(())
 }
 
 async fn handle_mcp<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    caller: Option<Caller>,
+    auth: Option<SessionMcpAuth>,
     body: Value,
 ) -> (StatusCode, Json<Value>) {
-    let Some(caller) = caller else {
+    let Some(auth) = auth else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),
         );
     };
-    let include_error_code = matches!(&caller, Caller::Boxed(_));
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = body.get("params").cloned().unwrap_or(Value::Null);
-    let result = dispatch_rpc(host, sid, caller, method, params).await;
+    let result = dispatch_rpc(host, sid, auth, method, params).await;
     let reply = match result {
         Ok(val) => json!({ "jsonrpc": "2.0", "id": id, "result": val }),
-        Err(err) => {
-            let mut error = json!({ "code": -32000, "message": err.message });
-            if include_error_code {
-                error["data"] = json!({ "code": err.code });
-            }
-            json!({ "jsonrpc": "2.0", "id": id, "error": error })
-        }
+        Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32000, "message": err.message },
+        }),
     };
     (StatusCode::OK, Json(reply))
 }
@@ -319,7 +268,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 async fn dispatch_rpc<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    caller: Caller,
+    auth: SessionMcpAuth,
     method: &str,
     params: Value,
 ) -> Result<Value, HostError> {
@@ -330,11 +279,8 @@ async fn dispatch_rpc<H: Host + ?Sized>(
             "serverInfo": { "name": "nacho-sandbox", "version": "0.1.0" },
         })),
         "notifications/initialized" | "ping" => Ok(json!({})),
-        "tools/list" => sandbox_tools_list(host, sid, &caller).await,
-        "tools/call" => sandbox_tools_call(host, sid, caller, params).await,
-        "requests/status" if matches!(caller, Caller::Boxed(_)) => {
-            boxed_mcp::request_status(host, sid, params).await
-        }
+        "tools/list" => sandbox_tools_list(host, sid, &auth).await,
+        "tools/call" => sandbox_tools_call(host, sid, auth, params).await,
         _ => Err(HostError::new(
             "method_not_found",
             format!("unknown MCP method {method}"),
@@ -345,14 +291,9 @@ async fn dispatch_rpc<H: Host + ?Sized>(
 async fn sandbox_tools_list<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    caller: &Caller,
+    auth: &SessionMcpAuth,
 ) -> Result<Value, HostError> {
-    let tools = match caller {
-        Caller::Cli(auth) => {
-            cli_tool_defs(host, sid, &auth.excluded_tools, auth.direct_tool.as_deref()).await?
-        }
-        Caller::Boxed(exclusions) => tool_defs(host, sid, exclusions).await?,
-    };
+    let tools = cli_tool_defs(host, sid, &auth.excluded_tools, auth.direct_tool.as_deref()).await?;
     Ok(json!({ "tools": tools.into_iter().map(mcp_tool_json).collect::<Vec<_>>() }))
 }
 
@@ -405,7 +346,7 @@ pub(crate) async fn cli_tool_defs<H: Host + ?Sized>(
 async fn sandbox_tools_call<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    caller: Caller,
+    auth: SessionMcpAuth,
     params: Value,
 ) -> Result<Value, HostError> {
     let mcp_started_at_ms = unix_ms();
@@ -418,43 +359,31 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    caller.verify_call(&name)?;
+    verify_cli_call(&auth, &name)?;
     let raw_args = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let (arguments, cli) = match caller {
-        Caller::Cli(auth) => (auth.vendor.strip_tool_args(raw_args), Some(auth)),
-        Caller::Boxed(_) => (raw_args, None),
-    };
+    let arguments = auth.vendor.strip_tool_args(raw_args);
     let req = InvokeToolReq {
         session_id: sid.to_owned(),
         tool_name: name,
         arguments,
     };
-    if cli.is_none() {
-        boxed_mcp::authorize_call(host, &req).await?;
-    }
-    let pending = cli
-        .as_ref()
-        .and_then(|auth| auth.telemetry.as_ref())
-        .and_then(|telemetry| {
-            telemetry.begin(Invocation {
-                name: req.tool_name.clone(),
-                arguments: req.arguments.clone(),
-            })
-        });
+    let pending = auth.telemetry.as_ref().and_then(|telemetry| {
+        telemetry.begin(Invocation {
+            name: req.tool_name.clone(),
+            arguments: req.arguments.clone(),
+        })
+    });
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
-    match cli {
-        Some(auth) => Ok(cli_result(
-            &auth,
-            res,
-            pending,
-            (mcp_started_at_ms, started),
-        )),
-        None => encode(&res),
-    }
+    Ok(cli_result(
+        &auth,
+        res,
+        pending,
+        (mcp_started_at_ms, started),
+    ))
 }
 
 fn cli_result(
