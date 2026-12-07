@@ -5,7 +5,8 @@ use dyna_accounts::DynaAccountsPlugin;
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountProvider, AccountState,
     AuthKind, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME, RegisterProviderReq,
-    ReportOutcomeReq, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
+    ROUTING_SNAPSHOT, ReportOutcomeReq, RoutingAccountView, RoutingSnapshotReq, RoutingSnapshotRes,
+    TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
@@ -42,7 +43,10 @@ impl PluginInstance for KvStorage {
         ctx: Context,
         _config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move { ctx.provide_service(services::STORAGE) })
+        Box::pin(async move {
+            ctx.provide_service(services::STORAGE)?;
+            Ok(())
+        })
     }
 
     fn invoke_service<'a>(
@@ -107,7 +111,10 @@ impl PluginInstance for ServiceStub {
         ctx: Context,
         _config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move { ctx.provide_service(self.service) })
+        Box::pin(async move {
+            ctx.provide_service(self.service)?;
+            Ok(())
+        })
     }
 
     fn invoke_service<'a>(
@@ -138,7 +145,10 @@ impl PluginInstance for SwitchRecorder {
         ctx: Context,
         _config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move { ctx.subscribe(TOPIC_ACCOUNT_SWITCH) })
+        Box::pin(async move {
+            ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
+            Ok(())
+        })
     }
 
     fn on_event<'a>(
@@ -162,6 +172,28 @@ async fn call_accounts(kernel: &Kernel, method: &str, body: &impl serde::Seriali
         .call_service(ACCOUNTS_SERVICE, method, Payload::json(body).unwrap())
         .await
         .unwrap();
+}
+
+async fn snapshot(kernel: &Kernel) -> Vec<RoutingAccountView> {
+    let res: RoutingSnapshotRes = kernel
+        .call_service(
+            ACCOUNTS_SERVICE,
+            ROUTING_SNAPSHOT,
+            Payload::json(&RoutingSnapshotReq {
+                provider_id: PROVIDER.to_owned(),
+                model: MODEL.to_owned(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    res.accounts
+}
+
+fn view<'a>(views: &'a [RoutingAccountView], id: &str) -> &'a RoutingAccountView {
+    views.iter().find(|v| v.account_id == id).unwrap()
 }
 
 fn pre_turn(turn_id: u64) -> PreTurnPayload {
@@ -273,27 +305,34 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
     let account = first.model_config.account_id.clone().expect("account chosen");
     finish(&kernel, 1, &account, None).await;
 
+    let second = admit(&kernel, 2).await;
+    assert_eq!(second.model_config.account_id.as_deref(), Some(account.as_str()));
+    let other = if account == "acct-1" { "acct-2" } else { "acct-1" };
+
     call_accounts(
         &kernel,
         REPORT_OUTCOME,
         &ReportOutcomeReq {
             provider_id: PROVIDER.to_owned(),
             account_id: account.clone(),
-            model: "other-model".to_owned(),
+            model: MODEL.to_owned(),
             session_id: None,
             loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::QuotaRefusal {
                 retry_after_secs: Some(3600),
-                model_scoped: true,
+                model_scoped: false,
             },
         },
     )
     .await;
     let limit = accounts.store().get_limit(&account).unwrap().expect("hour limit stored");
+    assert_eq!(limit.model, None);
+    let before = snapshot(&kernel).await;
+    assert_eq!(view(&before, &account).state, "spent");
+    assert_eq!(view(&before, &account).deadline, Some(limit.until));
+    switches.lock().unwrap().clear();
 
-    let second = admit(&kernel, 2).await;
-    assert_eq!(second.model_config.account_id.as_deref(), Some(account.as_str()));
     finish(
         &kernel,
         2,
@@ -306,5 +345,8 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
     .await;
 
     assert_eq!(accounts.store().get_limit(&account).unwrap(), Some(limit));
+    let after = snapshot(&kernel).await;
+    assert_eq!(view(&after, &account).state, "cooldown");
+    assert_eq!(view(&after, other).state, "eligible");
     assert!(switches.lock().unwrap().is_empty());
 }
