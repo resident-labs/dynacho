@@ -3,12 +3,19 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_room::repo::split_repo;
+use nacho_contracts::compute::{
+    ComputeSessionReq, ComputeState, ComputeStatus, SessionComputeReq, SessionComputeRes,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
+use crate::api::RoomsState;
+use crate::attachments::{
+    ComputeExportTransfer, ExportWorkspaceChangesReq, ExportWorkspaceChangesRes,
+    ExportedChangeEntry, MarkWorkspacePublishedReq, WorkspaceIdentityReq, WorkspaceRelPath,
+};
 use crate::host::{Host, HostError, call_json, decode};
 pub(crate) use crate::hydrate::NS_PUSH_INFLIGHT;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
@@ -595,4 +602,150 @@ pub(crate) fn approval_unavailable_error() -> HostError {
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {
     code == "pre_publish_failed"
+}
+
+pub(crate) struct LiveComputeSession<'a> {
+    pub transfer: &'a dyn ComputeExportTransfer,
+    pub provider_id: String,
+    pub service: String,
+    pub generation: String,
+    pub workspace_id: String,
+}
+
+async fn resolve_awake_pin<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(String, String, Option<String>), HostError> {
+    let req = SessionComputeReq {
+        session_id: session_id.to_owned(),
+    };
+    let binding: SessionComputeRes = call_json(host, services::COMPUTE, "get_session_compute", &req)
+        .await
+        .map_err(|_| sandbox_required_error())?;
+    let pin = binding.pin.ok_or_else(sandbox_required_error)?;
+    let (provider_id, service) = (pin.provider_id.trim(), pin.service.trim());
+    if provider_id.is_empty() || service.is_empty() {
+        return Err(sandbox_required_error());
+    }
+    let status_req = ComputeSessionReq {
+        session_id: session_id.to_owned(),
+    };
+    let status: ComputeStatus = call_json(host, services::COMPUTE, "status", &status_req)
+        .await
+        .map_err(|_| compute_unavailable_error())?;
+    if status.state != ComputeState::Awake {
+        return Err(compute_unavailable_error());
+    }
+    Ok((provider_id.to_owned(), service.to_owned(), pin.generation))
+}
+
+pub(crate) async fn resolve_live_compute<'a, H: Host + ?Sized>(
+    state: &'a RoomsState,
+    host: &H,
+    session_id: &str,
+) -> Result<LiveComputeSession<'a>, HostError> {
+    let transfer = state.compute_export.as_deref().ok_or_else(|| {
+        HostError::new(
+            "compute_unavailable",
+            "workspace changeset export is not configured on this host",
+        )
+    })?;
+    let (provider_id, service, pinned_gen) = resolve_awake_pin(host, session_id).await?;
+    let identity = transfer
+        .resolve_workspace_identity(WorkspaceIdentityReq {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.clone(),
+            service: service.clone(),
+            expected_generation: pinned_gen.clone(),
+        })
+        .await?;
+    let (generation, workspace_id) = (identity.generation.trim(), identity.workspace_id.trim());
+    if generation.is_empty() || workspace_id.is_empty() {
+        return Err(compute_unavailable_error());
+    }
+    if pinned_gen
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .is_some_and(|expected| expected != generation)
+    {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "sandbox generation did not match pinned compute generation",
+        ));
+    }
+    Ok(LiveComputeSession {
+        transfer,
+        provider_id,
+        service,
+        generation: generation.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+    })
+}
+
+pub(crate) async fn export_changes(
+    live: &LiveComputeSession<'_>,
+    session_id: &str,
+    repo_subpath: &str,
+    base_tree_sha: &str,
+    last_head_sha: Option<&str>,
+) -> Result<ExportWorkspaceChangesRes, HostError> {
+    let req = ExportWorkspaceChangesReq {
+        session_id: session_id.to_owned(),
+        provider_id: live.provider_id.clone(),
+        service: live.service.clone(),
+        repo_subpath: Some(repo_subpath.to_owned()),
+        base_tree_sha: base_tree_sha.to_owned(),
+        base_commit_sha: last_head_sha.map(str::to_owned),
+        expected_generation: live.generation.clone(),
+        expected_workspace_id: live.workspace_id.clone(),
+        max_entries: MAX_PUSH_ENTRIES,
+        max_file_bytes: MAX_PUSH_FILE_BYTES,
+        max_total_bytes: MAX_PUSH_TOTAL_BYTES,
+    };
+    let res = live.transfer.export_workspace_changes(req).await?;
+    if res.generation != live.generation || res.workspace_id != live.workspace_id {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "sandbox identity changed during changeset export",
+        ));
+    }
+    if res.base_tree_sha != base_tree_sha {
+        return Err(HostError::new(
+            "base_tree_mismatch",
+            "exported changeset base tree did not match host checkout binding",
+        ));
+    }
+    validate_hex_sha(&res.snapshot_tree_sha, "snapshot_tree_sha")?;
+    if let Some(head_sha) = res.head_sha.as_deref() {
+        validate_hex_sha(head_sha, "head_sha")?;
+    }
+    Ok(res)
+}
+
+pub(crate) async fn mark_published_best_effort(
+    state: &RoomsState,
+    session_id: &str,
+    inflight: &PushInFlight,
+) -> Option<String> {
+    let Some(transfer) = state.compute_export.as_deref() else {
+        return Some("compute export adapter unavailable for mark_workspace_published".to_owned());
+    };
+    let req = MarkWorkspacePublishedReq {
+        session_id: session_id.to_owned(),
+        provider_id: inflight.provider_id.clone(),
+        service: inflight.service.clone(),
+        repo_subpath: inflight.repo_subpath.clone(),
+        branch: Some(inflight.branch.clone()),
+        snapshot_tree_sha: inflight.expected_tree_sha.clone(),
+        expected_generation: inflight.generation.clone(),
+        expected_workspace_id: inflight.workspace_id.clone(),
+    };
+    match transfer.mark_workspace_published(req).await {
+        Ok(_) => None,
+        Err(err) => Some(format!(
+            "mark_workspace_published failed ({}): {}",
+            err.code, err.message
+        )),
+    }
 }
