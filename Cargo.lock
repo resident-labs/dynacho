@@ -1261,6 +1261,7 @@ dependencies = [
 name = "dyna-provider-pool"
 version = "0.1.0"
 dependencies = [
+ "dyna-accounts",
  "dyna-accounts-contracts",
  "nacho-contracts",
  "nacho-kernel",

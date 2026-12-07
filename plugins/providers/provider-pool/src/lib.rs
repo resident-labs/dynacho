@@ -4,6 +4,8 @@ mod pinned;
 mod state;
 
 #[cfg(test)]
+mod integration_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Mutex;

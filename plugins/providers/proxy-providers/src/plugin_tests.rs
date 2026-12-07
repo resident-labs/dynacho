@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, DeleteAccountCredentialsReq, LIST_MODELS,
-    ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes,
-    SignInPendingRes,
+    ACCOUNT_DELETE_CREDENTIALS, AUTH_RETRY_COOLDOWN_CODE, AccountState, AuthKind,
+    DeleteAccountCredentialsReq, LIST_MODELS, ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH,
+    SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::ProviderErrorKind;
@@ -19,6 +19,176 @@ use crate::vendor::{
 };
 
 mod account_vendor;
+
+struct RefreshingAdapter {
+    refresh_result: Result<(), VendorError>,
+    retry_error: VendorError,
+    seen_access_tokens: std::sync::Mutex<Vec<String>>,
+}
+
+impl RefreshingAdapter {
+    fn new(refresh_result: Result<(), VendorError>, retry_error: VendorError) -> Self {
+        Self {
+            refresh_result,
+            retry_error,
+            seen_access_tokens: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+fn unauthorized() -> VendorError {
+    VendorError::HttpStatus {
+        status: 401,
+        code: "authentication_error".to_owned(),
+        message: "expired".to_owned(),
+        retry_after_secs: None,
+    }
+}
+
+impl VendorAdapter for RefreshingAdapter {
+    fn vendor_id(&self) -> Vendor {
+        Vendor::Codex
+    }
+
+    fn complete<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+        _req: CompleteReq,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        let mut seen = self.seen_access_tokens.lock().unwrap();
+        seen.push(account.grant.access_token.expose().to_owned());
+        let err = if seen.len() == 1 {
+            unauthorized()
+        } else {
+            self.retry_error.clone()
+        };
+        Box::pin(async move { Err(err) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        _account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
+        let result = self.refresh_result.clone();
+        Box::pin(async move {
+            result.map(|()| RefreshOutcome {
+                grant: TokenGrant {
+                    access_token: SecretString::new("access-refreshed"),
+                    refresh_token: SecretString::new("refresh-refreshed"),
+                    expires_at: 9_000_000_000,
+                },
+                vendor_meta_json: None,
+            })
+        })
+    }
+
+    fn start_oauth<'a>(
+        &'a self,
+        _req: StartOAuthReq,
+    ) -> BoxFuture<'a, Result<StartOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("start_oauth")) })
+    }
+
+    fn exchange_oauth<'a>(
+        &'a self,
+        _req: ExchangeOAuthReq,
+    ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("exchange_oauth")) })
+    }
+}
+
+async fn complete_after_unauthorized(
+    refresh_result: Result<(), VendorError>,
+    retry_error: VendorError,
+) -> (KernelError, AccountState, Vec<String>) {
+    let host = TestHost::new().await;
+    let adapter = Arc::new(RefreshingAdapter::new(refresh_result, retry_error));
+    let plugin = host
+        .plugin(vec![Arc::clone(&adapter) as Arc<dyn VendorAdapter>])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x1".to_owned());
+    let err = plugin
+        .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+        .await
+        .unwrap_err();
+    let state = host.accounts.get("x1").unwrap().state;
+    let seen = adapter.seen_access_tokens.lock().unwrap().clone();
+    (err, state, seen)
+}
+
+fn assert_plugin_code(err: KernelError, expected: &str) -> String {
+    match err {
+        KernelError::Plugin { code, message } => {
+            assert_eq!(code, expected);
+            message
+        }
+        other => panic!("expected plugin error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_account_active() {
+    for retry_error in [
+        unauthorized(),
+        VendorError::InvalidGrant {
+            permanent: true,
+            message: "revoked".to_owned(),
+        },
+    ] {
+        let (err, state, seen) = complete_after_unauthorized(Ok(()), retry_error).await;
+        assert_plugin_code(err, AUTH_RETRY_COOLDOWN_CODE);
+        assert_eq!(state, AccountState::Active);
+        assert_eq!(seen, ["access-x1-v1", "access-refreshed"]);
+    }
+}
+
+#[tokio::test]
+async fn refresh_invalid_grant_signs_account_out() {
+    let (err, state, seen) = complete_after_unauthorized(
+        Err(VendorError::InvalidGrant {
+            permanent: true,
+            message: "refresh token revoked".to_owned(),
+        }),
+        unauthorized(),
+    )
+    .await;
+    assert_plugin_code(err, ProviderErrorKind::AuthExpired.code());
+    assert_eq!(state, AccountState::SignInExpired);
+    assert_eq!(seen, ["access-x1-v1"]);
+}
+
+#[tokio::test]
+async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
+    for refresh_err in [
+        VendorError::HttpStatus {
+            status: 503,
+            code: "unavailable".to_owned(),
+            message: "try later".to_owned(),
+            retry_after_secs: None,
+        },
+        VendorError::HttpStatus {
+            status: 429,
+            code: "rate_limit".to_owned(),
+            message: "slow down".to_owned(),
+            retry_after_secs: Some(5),
+        },
+        VendorError::HttpStatus {
+            status: 400,
+            code: "invalid_request".to_owned(),
+            message: "bad request".to_owned(),
+            retry_after_secs: None,
+        },
+        VendorError::Network("connection reset".to_owned()),
+    ] {
+        let (err, state, seen) =
+            complete_after_unauthorized(Err(refresh_err), unauthorized()).await;
+        assert_plugin_code(err, AUTH_RETRY_COOLDOWN_CODE);
+        assert_eq!(state, AccountState::Active);
+        assert_eq!(seen, ["access-x1-v1"]);
+    }
+}
 
 struct MockAdapter {
     vendor: Vendor,
