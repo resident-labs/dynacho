@@ -191,6 +191,7 @@ async fn classify_push<H: Host + ?Sized>(
     if path_summary.omitted > 0 {
         body.push_str(&format!(", +{} more omitted", path_summary.omitted));
     }
+    body.push_str(". Approval covers the workspace as of the retry.");
     let mut details = json!({
         "repo": prepared.ready.binding.repo,
         "branch": req.branch,
@@ -205,14 +206,16 @@ async fn classify_push<H: Host + ?Sized>(
     {
         map.insert("deleted".to_owned(), json!(path_summary.deleted));
     }
-    let snapshot = format!(
-        "{}|{}|{}|{}|{}",
-        prepared.ready.binding.repo,
-        req.branch,
-        prepared.base.parent_sha,
-        prepared.base.base_tree_sha,
-        prepared.exported.snapshot_tree_sha
-    );
+    let snapshot = json!({
+        "repo": prepared.ready.binding.repo,
+        "branch": req.branch,
+        "create_branch": prepared.base.create_branch,
+        "parent_sha": prepared.base.parent_sha,
+        "base_tree_sha": prepared.base.base_tree_sha,
+        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
+        "message": commit_message,
+    })
+    .to_string();
     Ok(Some(GateSpec {
         kind: PUSH_OP_KIND,
         summary: format!(

@@ -1479,40 +1479,6 @@ async fn link_call(
 }
 
 #[tokio::test]
-async fn link_tool_requires_an_open_session() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let tool_env = json!({
-        "session_id": &worker.session.id,
-        "room_id": room_id,
-        "payload": {"tool_name": "session", "arguments": {"action": "list"}}
-    });
-
-    link_call(&state, &host, "link_tool", tool_env.clone())
-        .await
-        .unwrap();
-
-    let _ = owner_call(
-        &state,
-        &host,
-        "owner_close_session",
-        json!({"room_id": room_id, "session_id": &worker.session.id}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        link_call(&state, &host, "link_tool", tool_env)
-            .await
-            .unwrap_err()
-            .code,
-        "unauthorized"
-    );
-}
-
-#[tokio::test]
 async fn non_owner_move_outside_subtree_refused_and_close_delivers_dropped_notice() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

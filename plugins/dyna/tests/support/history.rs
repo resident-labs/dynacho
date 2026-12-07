@@ -3,7 +3,6 @@
 use std::sync::atomic::Ordering;
 
 use nacho_contracts::exec::CodeModeRunRes;
-use nacho_contracts::llm::ToolDef;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::tools::ListToolsRes;
 use nacho_tools_core::ToolsCoreNativePlugin;
@@ -51,18 +50,19 @@ async fn native(
     invoke_session_tool(kernel, session_id, "history", arguments).await
 }
 
-async fn link(
+async fn direct(
     kernel: &Kernel,
-    ids: (&str, &str),
+    session_id: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, KernelError> {
     call_json(
         kernel,
         SERVICE_ROOMS,
-        "link_tool",
+        "invoke_tool",
         json!({
-            "room_id": ids.0, "session_id": ids.1,
-            "payload": {"tool_name": "history", "arguments": arguments}
+            "session_id": session_id,
+            "tool_name": "history",
+            "arguments": arguments
         }),
     )
     .await
@@ -90,9 +90,9 @@ fn error_code(error: KernelError, expected: &str) {
 }
 
 #[tokio::test]
-async fn registered_native_and_link_definitions_advertise_the_same_contract() {
+async fn registered_native_definition_advertises_history_contract() {
     let (kernel, _) = history_kernel().await;
-    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let (_, _) = create_room_ids(&kernel).await.unwrap();
     let registered: ListToolsRes = call_json(
         &kernel,
         services::TOOLS,
@@ -106,19 +106,6 @@ async fn registered_native_and_link_definitions_advertise_the_same_contract() {
         .into_iter()
         .find(|def| def.name == "history")
         .unwrap();
-    let link_defs: Vec<ToolDef> = call_json(
-        &kernel,
-        SERVICE_ROOMS,
-        "link_tool_defs",
-        json!({"session_id": root, "room_id": room}),
-    )
-    .await
-    .unwrap();
-    let link_def = link_defs
-        .into_iter()
-        .find(|def| def.name == "history")
-        .unwrap();
-    assert_eq!(native_def.parameters, link_def.parameters);
     assert_eq!(native_def.parameters["additionalProperties"], false);
     assert_eq!(
         native_def.parameters["required"],
@@ -130,13 +117,12 @@ async fn registered_native_and_link_definitions_advertise_the_same_contract() {
         assert_eq!(properties[field]["type"], json!(["integer", "null"]));
     }
     assert!(native_def.description.contains("UTF-8 byte"));
-    assert_eq!(native_def.description, link_def.description);
 }
 
 #[tokio::test]
-async fn registered_native_and_link_tools_read_the_bound_session() {
+async fn registered_native_and_direct_tools_read_the_bound_session() {
     let (kernel, _) = history_kernel().await;
-    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let (_, root) = create_room_ids(&kernel).await.unwrap();
     let (_, foreign) = create_room_ids(&kernel).await.unwrap();
     let seq = append(
         &kernel,
@@ -171,9 +157,7 @@ async fn registered_native_and_link_tools_read_the_bound_session() {
         body(&response),
         json!({"items":[{"seq":seq,"kind":"user_message"}], "next_after_seq":null})
     );
-    let response = link(&kernel, (&room, &root), read_args(seq, None))
-        .await
-        .unwrap();
+    let response = direct(&kernel, &root, read_args(seq, None)).await.unwrap();
     assert_eq!(
         body(&response),
         json!({"seq":seq,"kind":"user_message","text":"own request","next_offset":null})
@@ -207,13 +191,12 @@ async fn strict_schema_read_ignores_the_unused_cursor_from_the_live_call() {
 async fn history_requires_open_membership_without_changing_other_native_tools() {
     let (kernel, _) = history_kernel().await;
     let (room, root) = create_room_ids(&kernel).await.unwrap();
-    let (_, foreign) = create_room_ids(&kernel).await.unwrap();
     let args = list_args(0);
     error_code(
-        link(&kernel, (&room, &foreign), args.clone())
+        direct(&kernel, "not-registered", args.clone())
             .await
             .unwrap_err(),
-        "unauthorized",
+        "session_not_found",
     );
     error_code(
         native(&kernel, "not-registered", args.clone())
@@ -245,7 +228,7 @@ async fn history_requires_open_membership_without_changing_other_native_tools() 
         "unauthorized",
     );
     error_code(
-        link(&kernel, (&room, &child), args).await.unwrap_err(),
+        direct(&kernel, &child, args).await.unwrap_err(),
         "unauthorized",
     );
     let response = invoke_session_tool(&kernel, &child, "session", json!({"action":"list"}))
@@ -465,7 +448,7 @@ async fn visible_events_project_public_text_only() {
 #[tokio::test]
 async fn storage_failure_is_not_an_empty_page_or_an_absent_item() {
     let (kernel, storage) = history_kernel().await;
-    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let (_, root) = create_room_ids(&kernel).await.unwrap();
     let seq = append(
         &kernel,
         &root,
@@ -475,7 +458,7 @@ async fn storage_failure_is_not_an_empty_page_or_an_absent_item() {
     .await;
     storage.fail_log_read.store(true, Ordering::Relaxed);
     let page = native(&kernel, &root, list_args(0)).await.unwrap_err();
-    let item = link(&kernel, (&room, &root), read_args(seq, None))
+    let item = direct(&kernel, &root, read_args(seq, None))
         .await
         .unwrap_err();
     assert!(

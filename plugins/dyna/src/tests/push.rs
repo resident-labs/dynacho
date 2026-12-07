@@ -450,6 +450,12 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    let req = json!({
+        "room_id": room_id,
+        "session_id": sid,
+        "tool_name": dyna_room::tools::PUSH_TOOL,
+        "arguments": { "repo": "acme/demo", "branch": "main" },
+    });
 
     transfer.queue_export(make_export(
         SHA_TREE_0,
@@ -458,19 +464,10 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
         &["fix: approved tree"],
         vec![file_entry("src/lib.rs", "100644", b"approved-version")],
     ));
-    let InterceptOutcome::Halt(raw) = crate::ops_policy::classify(
-        &state,
-        &host,
-        Payload::json(&json!({
-            "room_id": room_id,
-            "session_id": sid,
-            "tool_name": dyna_room::tools::PUSH_TOOL,
-            "arguments": { "repo": "acme/demo", "branch": "main" },
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap()
+    let InterceptOutcome::Halt(raw) =
+        crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
+            .await
+            .unwrap()
     else {
         panic!("expected gate for non-empty push");
     };
@@ -478,26 +475,22 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     let gate = &val["decision"]["gate"];
     assert_eq!(gate["kind"], PUSH_OP_KIND);
     assert_eq!(gate["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
+    assert!(gate["card"]["body"].as_str().unwrap().contains("Approval covers the workspace as of the retry."));
+    let snapshot: Value = serde_json::from_str(gate["snapshot"].as_str().unwrap()).unwrap();
     assert_eq!(
-        gate["snapshot"],
-        format!("acme/demo|main|{SHA_PARENT_1}|{SHA_TREE_0}|{SHA_TREE_1}")
+        snapshot,
+        json!({
+            "repo": "acme/demo", "branch": "main", "create_branch": false,
+            "parent_sha": SHA_PARENT_1, "base_tree_sha": SHA_TREE_0,
+            "snapshot_tree_sha": SHA_TREE_1, "message": "fix: approved tree",
+        })
     );
     assert!(host.github_calls.lock().unwrap().is_empty());
 
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], vec![]));
-    let pass = crate::ops_policy::classify(
-        &state,
-        &host,
-        Payload::json(&json!({
-            "room_id": room_id,
-            "session_id": sid,
-            "tool_name": dyna_room::tools::PUSH_TOOL,
-            "arguments": { "repo": "acme/demo", "branch": "main" },
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap();
+    let pass = crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
+        .await
+        .unwrap();
     assert!(matches!(pass, InterceptOutcome::Pass(_)));
 }
 
@@ -722,6 +715,7 @@ pub(super) struct KernelStubServices {
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
+    pub(super) read_branch_replies: Mutex<VecDeque<Value>>,
 }
 
 impl Default for KernelStubServices {
@@ -732,6 +726,7 @@ impl Default for KernelStubServices {
             logs: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             github_calls: Mutex::new(Vec::new()),
+            read_branch_replies: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -883,22 +878,27 @@ impl KernelStubServices {
                 identity: Some("test-bot".to_owned()),
             })
             .unwrap(),
-            "read_branch" => match val.get("branch").and_then(Value::as_str) {
-                None | Some("main") => json!({
-                    "exists": true,
-                    "branch": "main",
-                    "commit_sha": SHA_PARENT_1,
-                    "tree_sha": SHA_TREE_0,
-                    "parents": [],
-                }),
-                Some(branch) => json!({
-                    "exists": false,
-                    "branch": branch,
-                    "commit_sha": Value::Null,
-                    "tree_sha": Value::Null,
-                    "parents": [],
-                }),
-            },
+            "read_branch" => {
+                if let Some(reply) = self.read_branch_replies.lock().unwrap().pop_front() {
+                    return reply;
+                }
+                match val.get("branch").and_then(Value::as_str) {
+                    None | Some("main") => json!({
+                        "exists": true,
+                        "branch": "main",
+                        "commit_sha": SHA_PARENT_1,
+                        "tree_sha": SHA_TREE_0,
+                        "parents": [],
+                    }),
+                    Some(branch) => json!({
+                        "exists": false,
+                        "branch": branch,
+                        "commit_sha": Value::Null,
+                        "tree_sha": Value::Null,
+                        "parents": [],
+                    }),
+                }
+            }
             "commit_files" => {
                 self.github_calls.lock().unwrap().push(val.clone());
                 json!({
