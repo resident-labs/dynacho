@@ -12,7 +12,7 @@ base64 = { workspace = true }
 dyna-session-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
-nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "b136defb40a1a797e39f8c8115e0ebaec41b0678", optional = true }
+nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "5d2e014adad864d21979fb1a93db95679117d24c", optional = true }
 sandbox-codemode = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
