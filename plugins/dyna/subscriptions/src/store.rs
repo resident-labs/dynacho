@@ -114,6 +114,19 @@ pub(crate) async fn put_counter<H: Host + ?Sized>(
     put_kv(host, NS_SUB_INDEX, index_key(), counter).await
 }
 
+pub(crate) async fn next_sub_id<H: Host + ?Sized>(
+    host: &H,
+    counter: &mut SubIndex,
+) -> Result<String, HostError> {
+    loop {
+        counter.next_seq = counter.next_seq.saturating_add(1);
+        let id = format!("sub_{}", counter.next_seq);
+        if get_sub(host, &id).await?.is_none() {
+            return Ok(id);
+        }
+    }
+}
+
 pub(crate) async fn get_sub<H: Host + ?Sized>(
     host: &H,
     id: &str,

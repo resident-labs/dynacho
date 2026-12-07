@@ -603,3 +603,88 @@ fn github_created_validates_target_and_cleans_up_on_session_close() {
     ));
     assert!(block_on(store::list_subs(&host)).unwrap().is_empty());
 }
+
+#[test]
+fn github_created_on_already_watched_repo_still_announces_opened_to_root_and_watchers() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", true);
+    watch_all_github_events(&host, &gate, "peer");
+    assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
+
+    let created_pr = pr_json(21, "New PR", "open", (false, false, "sha1"));
+    block_on(api::on_event(
+        &host,
+        &gate,
+        crate::manifest::TOPIC_GITHUB_CREATED,
+        json!({
+            "room_id": "r1",
+            "session_id": "worker",
+            "repo": "org/repo",
+            "kind": "pr",
+            "item": created_pr
+        }),
+    ));
+    host.gh_prs.lock().unwrap().insert("org/repo".to_owned(), vec![created_pr]);
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    let notices = host.notices();
+    assert!(notices.iter().any(|(_, s, t)| s.as_deref() == Some("root") && t.contains("pr.opened") && t.contains("#21")));
+    assert!(notices.iter().any(|(_, s, t)| s.as_deref() == Some("peer") && t.contains("pr.opened") && t.contains("#21")));
+    assert!(!notices.iter().any(|(_, s, _)| s.as_deref() == Some("worker")));
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(21, "New PR", "closed", (false, false, "sha1"))],
+    );
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    let after = host.notices();
+    assert!(after.iter().any(|(_, s, t)| s.as_deref() == Some("worker") && t.contains("pr.closed") && t.contains("#21")));
+    assert!(after.iter().any(|(_, s, t)| s.as_deref() == Some("root") && t.contains("pr.closed") && t.contains("#21")));
+}
+
+#[test]
+fn github_created_interleaved_close_leaves_no_watch() {
+    let host = std::sync::Arc::new(MockHost::new(1_000));
+    let gate = std::sync::Arc::new(Gate::default());
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let held = gate.hold().await;
+        let h1 = std::sync::Arc::clone(&host);
+        let g1 = std::sync::Arc::clone(&gate);
+        let created_task = tokio::spawn(async move {
+            api::on_event(
+                &*h1,
+                &g1,
+                crate::manifest::TOPIC_GITHUB_CREATED,
+                json!({
+                    "room_id": "r1",
+                    "session_id": "worker",
+                    "repo": "org/repo",
+                    "kind": "pr",
+                    "item": pr_json(31, "Race PR", "open", (false, false, "sha31"))
+                }),
+            )
+            .await;
+        });
+        tokio::task::yield_now().await;
+        host.nodes.lock().unwrap().retain(|n| n.session_id != "worker");
+        drop(held);
+        let h2 = std::sync::Arc::clone(&host);
+        let g2 = std::sync::Arc::clone(&gate);
+        let close_task = tokio::spawn(async move {
+            api::on_event(
+                &*h2,
+                &g2,
+                crate::manifest::TOPIC_SESSION_CLOSED,
+                json!({ "room_id": "r1", "closed": ["worker"] }),
+            )
+            .await;
+        });
+        let _ = tokio::join!(created_task, close_task);
+        assert!(store::list_subs(&*host).await.unwrap().is_empty());
+    });
+}

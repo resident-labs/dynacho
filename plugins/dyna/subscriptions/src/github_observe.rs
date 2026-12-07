@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::render::wrap_outside;
 use dyna_room::repo::split_repo;
@@ -30,6 +30,10 @@ pub(crate) struct GithubRepoSnapshot {
     pub prs: BTreeMap<u64, PrSnapshot>,
     #[serde(default)]
     pub issues: BTreeMap<u64, IssueSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unannounced_prs: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unannounced_issues: BTreeSet<u64>,
 }
 
 impl Default for GithubRepoSnapshot {
@@ -40,6 +44,8 @@ impl Default for GithubRepoSnapshot {
             issue_point_read_cursor: 0,
             prs: BTreeMap::new(),
             issues: BTreeMap::new(),
+            unannounced_prs: BTreeSet::new(),
+            unannounced_issues: BTreeSet::new(),
         }
     }
 }
@@ -129,6 +135,8 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
             issue_point_read_cursor: 0,
             prs: fetched.prs,
             issues: fetched.issues,
+            unannounced_prs: BTreeSet::new(),
+            unannounced_issues: BTreeSet::new(),
         };
         store::put_github_snap(host, canon, &seed).await?;
         return Ok(ObserveOutcome {
@@ -152,6 +160,8 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
         issue_point_read_cursor: issue_cursor,
         prs: fetched.prs,
         issues: fetched.issues,
+        unannounced_prs: BTreeSet::new(),
+        unannounced_issues: BTreeSet::new(),
     };
     store::put_github_snap(host, canon, &next).await?;
     Ok(ObserveOutcome {
@@ -236,7 +246,12 @@ async fn compute_transitions<H: Host + ?Sized>(
     let (next_issues, issues_truncated) = issues_state;
     let mut out = Vec::new();
     if prev.seeded {
-        out.extend(diff_open_prs(display_repo, &prev.prs, next_prs));
+        out.extend(diff_open_prs(
+            display_repo,
+            &prev.prs,
+            &prev.unannounced_prs,
+            next_prs,
+        ));
     }
     out.extend(
         resolve_missing_prs(
@@ -248,7 +263,12 @@ async fn compute_transitions<H: Host + ?Sized>(
         .await?,
     );
     if prev.seeded {
-        out.extend(diff_open_issues(display_repo, &prev.issues, next_issues));
+        out.extend(diff_open_issues(
+            display_repo,
+            &prev.issues,
+            &prev.unannounced_issues,
+            next_issues,
+        ));
     }
     out.extend(
         resolve_missing_issues(
@@ -265,10 +285,15 @@ async fn compute_transitions<H: Host + ?Sized>(
 fn diff_open_prs(
     repo: &str,
     prev: &BTreeMap<u64, PrSnapshot>,
+    unannounced: &BTreeSet<u64>,
     next: &BTreeMap<u64, PrSnapshot>,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
+        if unannounced.contains(num) {
+            events.push(pr_transition(repo, "pr.opened", cur));
+            continue;
+        }
         match prev.get(num) {
             None => events.push(pr_transition(repo, "pr.opened", cur)),
             Some(old) if pr_updated(old, cur) => {
@@ -385,10 +410,15 @@ async fn resolve_one_pr<H: Host + ?Sized>(
 fn diff_open_issues(
     repo: &str,
     prev: &BTreeMap<u64, IssueSnapshot>,
+    unannounced: &BTreeSet<u64>,
     next: &BTreeMap<u64, IssueSnapshot>,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
+        if unannounced.contains(num) {
+            events.push(issue_transition(repo, "issue.opened", cur));
+            continue;
+        }
         match prev.get(num) {
             None => events.push(issue_transition(repo, "issue.opened", cur)),
             Some(old) if old.title != cur.title || old.labels != cur.labels => {

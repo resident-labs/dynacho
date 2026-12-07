@@ -12,6 +12,7 @@ use crate::host::{Host, HostError, call_json, decode};
 use crate::hydrate::{CheckoutBinding, NS_PUSH_BINDING, push_binding_key};
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops;
+use crate::push::require_room_repo;
 use crate::push_store::{
     BranchPushState, NS_PUSH_BRANCH, approval_unavailable_error, denied_op_error, failed_op_error,
     is_allowed_push_branch, push_branch_key, validate_branch,
@@ -228,6 +229,7 @@ async fn submit_create_pr<H: Host + ?Sized>(
             "head": args.head,
             "base": base,
             "title": args.title,
+            "body": args.body.as_deref().unwrap_or(""),
             "draft": args.draft.unwrap_or(false),
         }),
         done_summary: |out| {
@@ -256,6 +258,7 @@ async fn submit_create_issue<H: Host + ?Sized>(
         card_details: json!({
             "repo": full,
             "title": args.title,
+            "body": args.body.as_deref().unwrap_or(""),
             "labels": args.labels.as_deref().unwrap_or(&[]),
         }),
         done_summary: |out| {
@@ -290,6 +293,7 @@ async fn submit_comment_issue<H: Host + ?Sized>(
         card_details: json!({
             "repo": full,
             "number": args.number,
+            "body": args.body,
         }),
         done_summary: |_| "Posted GitHub comment".to_owned(),
         pending_summary: "github_comment_issue pending approval",
@@ -394,25 +398,6 @@ pub(crate) fn canonical_repo(owner: &str, repo: &str) -> Result<String, HostErro
         ));
     }
     Ok(full)
-}
-
-pub(crate) async fn require_room_repo<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    repo: &str,
-) -> Result<(), HostError> {
-    let meta = ops::load_meta(host, room_id).await?;
-    if !meta
-        .repos
-        .iter()
-        .any(|entry| entry.repo.eq_ignore_ascii_case(repo))
-    {
-        return Err(HostError::new(
-            "repo_not_authorized",
-            format!("repository '{repo}' is not registered in this room"),
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) async fn verify_pr_head_ownership<H: Host + ?Sized>(

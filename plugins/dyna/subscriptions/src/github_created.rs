@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::collections::btree_map::Entry;
 
 use dyna_room::repo::valid_repo;
@@ -85,57 +85,47 @@ async fn handle_inner<H: Host + ?Sized>(
     if room_id.is_empty() || session_id.is_empty() || !valid_repo(repo) {
         return Ok(());
     }
-    let item = parse_created_item(&ev.kind, &ev.item)?;
-    let Some(item) = item else {
+    let Some(item) = parse_created_item(&ev.kind, &ev.item) else {
         return Ok(());
     };
-    let tree = load_tree(host, room_id).await?;
-    if !tree.is_open(session_id) {
-        return Ok(());
-    }
-    if !room_authorizes_repo(host, room_id, repo).await? {
-        return Ok(());
-    }
     let number = item.number();
     let on = item.events();
     let clauses = vec![format!("repo={repo}"), format!("number={number}")];
     let canon = repo.to_ascii_lowercase();
-    {
+    let registered = {
         let _hold = gate.hold().await;
-        ensure_watch_sub(host, room_id, session_id, on, clauses).await?;
-        seed_created_snapshot(host, &canon, item).await?;
+        let tree = load_tree(host, room_id).await?;
+        if !tree.is_open(session_id) || !room_authorizes_repo(host, room_id, repo).await? {
+            false
+        } else {
+            ensure_watch_sub(host, room_id, session_id, on, clauses).await?;
+            seed_created_snapshot(host, &canon, item).await?;
+            true
+        }
+    };
+    if registered {
+        rearm_github_timer(host, gate).await;
     }
-    rearm_github_timer(host, gate).await;
     Ok(())
 }
 
-fn parse_created_item(kind: &str, item: &Value) -> Result<Option<CreatedItem>, HostError> {
+fn parse_created_item(kind: &str, item: &Value) -> Option<CreatedItem> {
     match kind {
         "pr" => {
-            let Some(mut pr) = parse_single_pr(item) else {
-                return Ok(None);
-            };
+            let mut pr = parse_single_pr(item)?;
             if pr.state.is_empty() {
                 pr.state = "open".to_owned();
             }
-            if pr.state != "open" {
-                return Ok(None);
-            }
-            Ok(Some(CreatedItem::Pr(pr)))
+            (pr.state == "open").then_some(CreatedItem::Pr(pr))
         }
         "issue" => {
-            let Some(mut issue) = parse_single_issue(item) else {
-                return Ok(None);
-            };
+            let mut issue = parse_single_issue(item)?;
             if issue.state.is_empty() {
                 issue.state = "open".to_owned();
             }
-            if issue.state != "open" {
-                return Ok(None);
-            }
-            Ok(Some(CreatedItem::Issue(issue)))
+            (issue.state == "open").then_some(CreatedItem::Issue(issue))
         }
-        _ => Ok(None),
+        _ => None,
     }
 }
 
@@ -172,13 +162,7 @@ async fn ensure_watch_sub<H: Host + ?Sized>(
         return Ok(());
     }
     let mut counter = store::get_counter(host).await?;
-    let id = loop {
-        counter.next_seq = counter.next_seq.saturating_add(1);
-        let id = format!("sub_{}", counter.next_seq);
-        if store::get_sub(host, &id).await?.is_none() {
-            break id;
-        }
-    };
+    let id = store::next_sub_id(host, &mut counter).await?;
     let now_ms = host.now_ms();
     let record = SubscriptionRecord {
         id,
@@ -221,19 +205,29 @@ async fn seed_created_snapshot<H: Host + ?Sized>(
             issue_point_read_cursor: 0,
             prs: BTreeMap::new(),
             issues: BTreeMap::new(),
+            unannounced_prs: BTreeSet::new(),
+            unannounced_issues: BTreeSet::new(),
         },
     };
     let changed = match item {
         CreatedItem::Pr(pr) => match snap.prs.entry(pr.number) {
             Entry::Vacant(slot) => {
+                let num = pr.number;
                 slot.insert(pr);
+                if snap.seeded {
+                    snap.unannounced_prs.insert(num);
+                }
                 true
             }
             Entry::Occupied(_) => false,
         },
         CreatedItem::Issue(issue) => match snap.issues.entry(issue.number) {
             Entry::Vacant(slot) => {
+                let num = issue.number;
                 slot.insert(issue);
+                if snap.seeded {
+                    snap.unannounced_issues.insert(num);
+                }
                 true
             }
             Entry::Occupied(_) => false,

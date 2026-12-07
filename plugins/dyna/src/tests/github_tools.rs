@@ -29,6 +29,7 @@ struct GithubToolTestHost {
     inner: FakeHost,
     mode: Mutex<ApprovalMode>,
     github_calls: Mutex<Vec<(String, Value)>>,
+    approval_payloads: Mutex<Vec<Value>>,
     fail_created_emit: Mutex<bool>,
 }
 
@@ -38,6 +39,7 @@ impl GithubToolTestHost {
             inner: FakeHost::default(),
             mode: Mutex::new(mode),
             github_calls: Mutex::new(Vec::new()),
+            approval_payloads: Mutex::new(Vec::new()),
             fail_created_emit: Mutex::new(false),
         }
     }
@@ -128,6 +130,7 @@ impl Host for GithubToolTestHost {
             if topic != TOPIC_APPROVAL_CHECK {
                 return self.inner.emit_intercept(topic, data).await;
             }
+            self.approval_payloads.lock().unwrap().push(data.clone());
             let mode = *self.mode.lock().unwrap();
             match mode {
                 ApprovalMode::Pending => Ok(json!({
@@ -538,4 +541,51 @@ async fn execute_approved_rejects_bad_caller_and_unknown_kind_and_emits_issue_cr
     .unwrap_err();
     assert_eq!(unknown_kind.code, "unknown_op_kind");
     let _ = OP_CREATE_ISSUE;
+}
+
+#[tokio::test]
+async fn approval_cards_include_full_multiline_bodies_and_long_comments() {
+    let state = RoomsState::new(Default::default());
+    let host = GithubToolTestHost::new(ApprovalMode::Pending);
+    let (_room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+    bind_checkout(&host, &worker_id, "org/repo", "worker").await;
+
+    let pr_body = "Line 1: summary\n\nLine 2: details\nLine 3: tested";
+    let pr_res = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "PR", "head": "worker", "body": pr_body }),
+    )
+    .await;
+    assert!(pr_res.ok);
+
+    let issue_body = "Problem:\nfirst line\nsecond line";
+    let issue_res = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_issue",
+        json!({ "owner": "org", "repo": "repo", "title": "Issue", "body": issue_body }),
+    )
+    .await;
+    assert!(issue_res.ok);
+
+    let long_comment = format!("{} TAIL_AFTER_160_CHARS", "a".repeat(200));
+    let comment_res = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_comment_issue",
+        json!({ "owner": "org", "repo": "repo", "number": 7, "body": long_comment }),
+    )
+    .await;
+    assert!(comment_res.ok);
+
+    let payloads = host.approval_payloads.lock().unwrap().clone();
+    assert_eq!(payloads.len(), 3);
+    assert_eq!(payloads[0]["card"]["details"]["body"], pr_body);
+    assert_eq!(payloads[1]["card"]["details"]["body"], issue_body);
+    assert_eq!(payloads[2]["card"]["details"]["body"], long_comment);
 }

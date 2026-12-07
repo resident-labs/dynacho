@@ -1,16 +1,17 @@
-use dyna_room::types::{Principal, SessionState};
+use dyna_room::types::Principal;
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
 use super::{
     CommentIssueArgs, CreateIssueArgs, CreatePrArgs, MergePrArgs, OP_COMMENT_ISSUE,
-    OP_CREATE_ISSUE, OP_CREATE_PR, OP_MERGE_PR, canonical_repo, require_room_repo,
-    require_root_session, verify_pr_head_ownership,
+    OP_CREATE_ISSUE, OP_CREATE_PR, OP_MERGE_PR, canonical_repo, require_root_session,
+    verify_pr_head_ownership,
 };
+use crate::api::verify_open_session;
 use crate::host::{Host, HostError, decode};
 use crate::manifest::{ID, TOPIC_GITHUB_CREATED};
 use crate::ops::ExecuteApprovedReq;
-use crate::store;
+use crate::push::require_room_repo;
 
 enum ApprovedAction {
     CreatePr(CreatePrArgs),
@@ -172,15 +173,7 @@ async fn verify_approved_actor<'a, H: Host + ?Sized>(
     match actor {
         Principal::Owner => Ok(None),
         Principal::Session { session } => {
-            let Some(room_tree) = store::get_stored_tree(host, room_id).await? else {
-                return Err(HostError::new("unauthorized", "room not found"));
-            };
-            let Some(sess) = room_tree.sessions.get(session.as_str()) else {
-                return Err(HostError::new("unauthorized", "session not found"));
-            };
-            if sess.state == SessionState::Closed {
-                return Err(HostError::new("unauthorized", "session is closed"));
-            }
+            verify_open_session(host, room_id, session).await?;
             Ok(Some(session.as_str()))
         }
         _ => Err(HostError::new(

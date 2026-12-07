@@ -199,7 +199,7 @@ async fn create_watch_subscriptions<H: Host + ?Sized>(
             format!("number={}", watch.number),
         ];
         if !existing.iter().any(|s| matches_existing(s, &watch, &on, &clauses)) {
-            let id = next_sub_id(host, &mut counter).await?;
+            let id = store::next_sub_id(host, &mut counter).await?;
             let record = build_migrated_sub(id.clone(), &watch, on, clauses, now);
             store::put_sub(host, &record).await?;
             created_ids.push(id);
@@ -244,6 +244,8 @@ async fn seed_migrated_snapshots<H: Host + ?Sized>(
                 issue_point_read_cursor: 0,
                 prs: BTreeMap::new(),
                 issues: BTreeMap::new(),
+                unannounced_prs: BTreeSet::new(),
+                unannounced_issues: BTreeSet::new(),
             },
         };
         let changed = merge_watches_into_snap(&mut snap, &group);
@@ -348,19 +350,6 @@ fn matches_existing(
         && sub.wake == watch.session_id
         && sub.on == on
         && sub.where_clauses == clauses
-}
-
-async fn next_sub_id<H: Host + ?Sized>(
-    host: &H,
-    counter: &mut crate::models::SubIndex,
-) -> Result<String, HostError> {
-    loop {
-        counter.next_seq = counter.next_seq.saturating_add(1);
-        let id = format!("sub_{}", counter.next_seq);
-        if store::get_sub(host, &id).await?.is_none() {
-            return Ok(id);
-        }
-    }
 }
 
 fn build_migrated_sub(

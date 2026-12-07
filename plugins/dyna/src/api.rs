@@ -397,7 +397,7 @@ async fn dispatch_link<H: Host + ?Sized>(
     }
 }
 
-async fn verify_open_session<H: Host + ?Sized>(
+pub(crate) async fn verify_open_session<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
