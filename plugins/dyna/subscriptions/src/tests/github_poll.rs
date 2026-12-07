@@ -626,12 +626,18 @@ fn github_created_on_already_watched_repo_still_announces_opened_to_root_and_wat
             "item": created_pr
         }),
     ));
-    host.gh_prs.lock().unwrap().insert("org/repo".to_owned(), vec![created_pr]);
+    let mut labeled_pr = created_pr;
+    labeled_pr["labels"] = json!(["ci", "ready"]);
+    host.gh_prs.lock().unwrap().insert("org/repo".to_owned(), vec![labeled_pr]);
     assert_eq!(poll_with_gate(&host, &gate).errors, 0);
     let notices = host.notices();
     assert!(notices.iter().any(|(_, s, t)| s.as_deref() == Some("root") && t.contains("pr.opened") && t.contains("#21")));
     assert!(notices.iter().any(|(_, s, t)| s.as_deref() == Some("peer") && t.contains("pr.opened") && t.contains("#21")));
-    assert!(!notices.iter().any(|(_, s, _)| s.as_deref() == Some("worker")));
+    assert!(notices.iter().any(|(_, s, t)| s.as_deref() == Some("worker") && t.contains("pr.updated") && t.contains("#21")));
+
+    let before_repeat = host.notices().len();
+    assert_eq!(poll_with_gate(&host, &gate).errors, 0);
+    assert_eq!(host.notices().len(), before_repeat);
 
     host.gh_prs.lock().unwrap().insert(
         "org/repo".to_owned(),
@@ -643,6 +649,7 @@ fn github_created_on_already_watched_repo_still_announces_opened_to_root_and_wat
     assert!(after.iter().any(|(_, s, t)| s.as_deref() == Some("root") && t.contains("pr.closed") && t.contains("#21")));
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn github_created_interleaved_close_leaves_no_watch() {
     let host = std::sync::Arc::new(MockHost::new(1_000));

@@ -246,12 +246,12 @@ async fn compute_transitions<H: Host + ?Sized>(
     let (next_issues, issues_truncated) = issues_state;
     let mut out = Vec::new();
     if prev.seeded {
-        out.extend(diff_open_prs(
-            display_repo,
-            &prev.prs,
-            &prev.unannounced_prs,
-            next_prs,
-        ));
+        for num in &prev.unannounced_prs {
+            if let Some(created) = prev.prs.get(num) {
+                out.push(pr_transition(display_repo, "pr.opened", created));
+            }
+        }
+        out.extend(diff_open_prs(display_repo, &prev.prs, next_prs));
     }
     out.extend(
         resolve_missing_prs(
@@ -263,12 +263,12 @@ async fn compute_transitions<H: Host + ?Sized>(
         .await?,
     );
     if prev.seeded {
-        out.extend(diff_open_issues(
-            display_repo,
-            &prev.issues,
-            &prev.unannounced_issues,
-            next_issues,
-        ));
+        for num in &prev.unannounced_issues {
+            if let Some(created) = prev.issues.get(num) {
+                out.push(issue_transition(display_repo, "issue.opened", created));
+            }
+        }
+        out.extend(diff_open_issues(display_repo, &prev.issues, next_issues));
     }
     out.extend(
         resolve_missing_issues(
@@ -285,15 +285,10 @@ async fn compute_transitions<H: Host + ?Sized>(
 fn diff_open_prs(
     repo: &str,
     prev: &BTreeMap<u64, PrSnapshot>,
-    unannounced: &BTreeSet<u64>,
     next: &BTreeMap<u64, PrSnapshot>,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
-        if unannounced.contains(num) {
-            events.push(pr_transition(repo, "pr.opened", cur));
-            continue;
-        }
         match prev.get(num) {
             None => events.push(pr_transition(repo, "pr.opened", cur)),
             Some(old) if pr_updated(old, cur) => {
@@ -410,15 +405,10 @@ async fn resolve_one_pr<H: Host + ?Sized>(
 fn diff_open_issues(
     repo: &str,
     prev: &BTreeMap<u64, IssueSnapshot>,
-    unannounced: &BTreeSet<u64>,
     next: &BTreeMap<u64, IssueSnapshot>,
 ) -> Vec<ObservedTransition> {
     let mut events = Vec::new();
     for (num, cur) in next {
-        if unannounced.contains(num) {
-            events.push(issue_transition(repo, "issue.opened", cur));
-            continue;
-        }
         match prev.get(num) {
             None => events.push(issue_transition(repo, "issue.opened", cur)),
             Some(old) if old.title != cur.title || old.labels != cur.labels => {
