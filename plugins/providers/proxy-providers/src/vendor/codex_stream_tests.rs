@@ -355,6 +355,7 @@ async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
 }
 
 struct IdleCodexTransport {
+    status: u16,
     chunk: Option<Vec<u8>>,
     idle: Arc<tokio::sync::Notify>,
     dropped: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -376,6 +377,7 @@ impl CodexTransport for IdleCodexTransport {
         let idle = Arc::clone(&self.idle);
         let dropped = self.dropped.lock().unwrap().take();
         let chunk = self.chunk.clone();
+        let status = self.status;
         Box::pin(async move {
             let hang = async move {
                 let _guard = dropped;
@@ -392,7 +394,7 @@ impl CodexTransport for IdleCodexTransport {
                     unreachable!()
                 })));
             Ok(CodexHttpStreamResponse {
-                status: 200,
+                status,
                 headers: Vec::new(),
                 body,
             })
@@ -405,17 +407,23 @@ async fn stop_drops_idle_codex_io_and_preserves_partial_text() {
     let terminal = TEXT_STREAM
         .find("data: {\"type\":\"response.completed")
         .unwrap();
-    for (chunk, expected) in [
-        (None, ""),
+    for (status, chunk, expected) in [
+        (200, None, ""),
         (
+            200,
             Some(TEXT_STREAM.as_bytes()[..terminal].to_vec()),
             "Héllo 🌍!",
         ),
+        (429, None, ""),
+        (429, Some(b"{\"error\":".to_vec()), ""),
+        (503, None, ""),
+        (503, Some(b"{\"error\":".to_vec()), ""),
     ] {
         let host = TestHost::new().await;
         let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
         let idle = Arc::new(tokio::sync::Notify::new());
         let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+            status,
             chunk,
             idle: Arc::clone(&idle),
             dropped: Mutex::new(Some(dropped_tx)),

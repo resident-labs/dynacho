@@ -324,7 +324,10 @@ impl CodexAdapter {
         };
         let resp = resp?;
         if !(200..300).contains(&resp.status) {
-            let resp = resp.collect().await?;
+            let Some(resp) = stop.wait(resp.collect(), &mut draft).await else {
+                return Ok(codex_stream::stopped_response(&draft));
+            };
+            let resp = resp?;
             return Err(classify_codex_http_error(
                 resp.status,
                 &resp.headers,
