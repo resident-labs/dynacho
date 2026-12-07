@@ -3,18 +3,26 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_room::repo::split_repo;
+use nacho_contracts::compute::{
+    ComputeSessionReq, ComputeState, ComputeStatus, SessionComputeReq, SessionComputeRes,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::attachments::{ExportedChangeEntry, WorkspaceRelPath};
+use crate::api::RoomsState;
+use crate::attachments::{
+    ComputeExportTransfer, ExportWorkspaceChangesReq, ExportWorkspaceChangesRes,
+    ExportedChangeEntry, MarkWorkspacePublishedReq, WorkspaceIdentityReq, WorkspaceRelPath,
+};
 use crate::host::{Host, HostError, call_json, decode};
 pub(crate) use crate::hydrate::NS_PUSH_INFLIGHT;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::store;
 
 pub(crate) const NS_PUSH_SLOT: &str = "dyna_rooms_push_slot";
+pub(crate) const NS_PUSH_BRANCH: &str = "dyna_rooms_push_branch";
 pub(crate) const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
 pub(crate) const PUSH_OP_KIND: &str = "github.push";
 pub(crate) const SLOT_RESERVE_LEASE_MS: i64 = 120_000;
@@ -27,6 +35,14 @@ pub(crate) struct ReadyBinding {
     pub binding: CheckoutBinding,
     pub github_parent_sha: String,
     pub expected_base_tree_sha: String,
+    pub last_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BranchPushState {
+    pub commit_sha: String,
+    pub tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_head_sha: Option<String>,
 }
 
@@ -84,10 +100,71 @@ pub(crate) fn push_slot_key(session_id: &str, repo: &str, branch: &str) -> Strin
     format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
 }
 
-pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
+pub(crate) fn push_branch_key(session_id: &str, repo: &str, branch: &str) -> String {
+    push_slot_key(session_id, repo, branch)
+}
+
+pub(crate) fn is_allowed_push_branch(base: &str, branch: &str) -> bool {
+    branch == base || branch.strip_prefix(base).is_some_and(|rest| rest.starts_with('-') && rest.len() > 1)
+}
+
+pub(crate) async fn clear_branch_states<H: Host + ?Sized>(
+    host: &H,
+    prefix: &str,
+) -> Result<(), HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_BRANCH.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    for entry in res.entries {
+        store::del_kv(host, NS_PUSH_BRANCH, &entry.key).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn sweep_session_branch_states<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    workspace_id: &str,
+) -> Result<(), HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_BRANCH.to_owned(),
+        prefix: format!("{session_id}:"),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    for entry in res.entries {
+        let has_inflight = store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key)
+            .await?
+            .is_some();
+        if !has_inflight {
+            store::del_kv(host, NS_PUSH_BRANCH, &entry.key).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn has_inflight_for_branch_or_legacy<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostError> {
+    let branch_key = push_branch_key(session_id, repo, branch);
+    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &branch_key)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let legacy_key = push_binding_key(session_id, repo);
+    Ok(store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &legacy_key)
+        .await?
+        .is_some())
+}
+
+pub(crate) async fn load_ready_binding_for_branch<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
     repo: &str,
     branch: &str,
 ) -> Result<ReadyBinding, HostError> {
@@ -116,14 +193,21 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
             ));
         }
     };
-    if binding.session_id != session_id
-        || binding.workspace_id != workspace_id
-        || binding.branch != branch
-    {
+    if binding.session_id != session_id {
         return Err(HostError::new(
             "checkout_unbound",
             format!(
-                "host checkout binding for '{repo}' did not match live workspace or branch '{branch}'"
+                "host checkout binding for '{repo}' did not match session '{session_id}' (bound to '{}')",
+                binding.session_id
+            ),
+        ));
+    }
+    if !is_allowed_push_branch(&binding.branch, branch) {
+        return Err(HostError::new(
+            "branch_not_allowed",
+            format!(
+                "branch '{branch}' is not allowed for this session (allowed: '{}' or '{}-*')",
+                binding.branch, binding.branch
             ),
         ));
     }
@@ -133,6 +217,34 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
         expected_base_tree_sha,
         last_head_sha,
     })
+}
+
+pub(crate) fn verify_binding_workspace(
+    ready: &ReadyBinding,
+    workspace_id: &str,
+) -> Result<(), HostError> {
+    if ready.binding.workspace_id != workspace_id {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!(
+                "host checkout binding for '{}' did not match live workspace '{workspace_id}' (bound to '{}')",
+                ready.binding.repo, ready.binding.workspace_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    workspace_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<ReadyBinding, HostError> {
+    let ready = load_ready_binding_for_branch(host, session_id, repo, branch).await?;
+    verify_binding_workspace(&ready, workspace_id)?;
+    Ok(ready)
 }
 
 pub(crate) async fn fetch_op_record<H: Host + ?Sized>(
@@ -490,4 +602,150 @@ pub(crate) fn approval_unavailable_error() -> HostError {
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {
     code == "pre_publish_failed"
+}
+
+pub(crate) struct LiveComputeSession<'a> {
+    pub transfer: &'a dyn ComputeExportTransfer,
+    pub provider_id: String,
+    pub service: String,
+    pub generation: String,
+    pub workspace_id: String,
+}
+
+async fn resolve_awake_pin<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(String, String, Option<String>), HostError> {
+    let req = SessionComputeReq {
+        session_id: session_id.to_owned(),
+    };
+    let binding: SessionComputeRes = call_json(host, services::COMPUTE, "get_session_compute", &req)
+        .await
+        .map_err(|_| sandbox_required_error())?;
+    let pin = binding.pin.ok_or_else(sandbox_required_error)?;
+    let (provider_id, service) = (pin.provider_id.trim(), pin.service.trim());
+    if provider_id.is_empty() || service.is_empty() {
+        return Err(sandbox_required_error());
+    }
+    let status_req = ComputeSessionReq {
+        session_id: session_id.to_owned(),
+    };
+    let status: ComputeStatus = call_json(host, services::COMPUTE, "status", &status_req)
+        .await
+        .map_err(|_| compute_unavailable_error())?;
+    if status.state != ComputeState::Awake {
+        return Err(compute_unavailable_error());
+    }
+    Ok((provider_id.to_owned(), service.to_owned(), pin.generation))
+}
+
+pub(crate) async fn resolve_live_compute<'a, H: Host + ?Sized>(
+    state: &'a RoomsState,
+    host: &H,
+    session_id: &str,
+) -> Result<LiveComputeSession<'a>, HostError> {
+    let transfer = state.compute_export.as_deref().ok_or_else(|| {
+        HostError::new(
+            "compute_unavailable",
+            "workspace changeset export is not configured on this host",
+        )
+    })?;
+    let (provider_id, service, pinned_gen) = resolve_awake_pin(host, session_id).await?;
+    let identity = transfer
+        .resolve_workspace_identity(WorkspaceIdentityReq {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.clone(),
+            service: service.clone(),
+            expected_generation: pinned_gen.clone(),
+        })
+        .await?;
+    let (generation, workspace_id) = (identity.generation.trim(), identity.workspace_id.trim());
+    if generation.is_empty() || workspace_id.is_empty() {
+        return Err(compute_unavailable_error());
+    }
+    if pinned_gen
+        .as_deref()
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .is_some_and(|expected| expected != generation)
+    {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "sandbox generation did not match pinned compute generation",
+        ));
+    }
+    Ok(LiveComputeSession {
+        transfer,
+        provider_id,
+        service,
+        generation: generation.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+    })
+}
+
+pub(crate) async fn export_changes(
+    live: &LiveComputeSession<'_>,
+    session_id: &str,
+    repo_subpath: &str,
+    base_tree_sha: &str,
+    last_head_sha: Option<&str>,
+) -> Result<ExportWorkspaceChangesRes, HostError> {
+    let req = ExportWorkspaceChangesReq {
+        session_id: session_id.to_owned(),
+        provider_id: live.provider_id.clone(),
+        service: live.service.clone(),
+        repo_subpath: Some(repo_subpath.to_owned()),
+        base_tree_sha: base_tree_sha.to_owned(),
+        base_commit_sha: last_head_sha.map(str::to_owned),
+        expected_generation: live.generation.clone(),
+        expected_workspace_id: live.workspace_id.clone(),
+        max_entries: MAX_PUSH_ENTRIES,
+        max_file_bytes: MAX_PUSH_FILE_BYTES,
+        max_total_bytes: MAX_PUSH_TOTAL_BYTES,
+    };
+    let res = live.transfer.export_workspace_changes(req).await?;
+    if res.generation != live.generation || res.workspace_id != live.workspace_id {
+        return Err(HostError::new(
+            "sandbox_generation_changed",
+            "sandbox identity changed during changeset export",
+        ));
+    }
+    if res.base_tree_sha != base_tree_sha {
+        return Err(HostError::new(
+            "base_tree_mismatch",
+            "exported changeset base tree did not match host checkout binding",
+        ));
+    }
+    validate_hex_sha(&res.snapshot_tree_sha, "snapshot_tree_sha")?;
+    if let Some(head_sha) = res.head_sha.as_deref() {
+        validate_hex_sha(head_sha, "head_sha")?;
+    }
+    Ok(res)
+}
+
+pub(crate) async fn mark_published_best_effort(
+    state: &RoomsState,
+    session_id: &str,
+    inflight: &PushInFlight,
+) -> Option<String> {
+    let Some(transfer) = state.compute_export.as_deref() else {
+        return Some("compute export adapter unavailable for mark_workspace_published".to_owned());
+    };
+    let req = MarkWorkspacePublishedReq {
+        session_id: session_id.to_owned(),
+        provider_id: inflight.provider_id.clone(),
+        service: inflight.service.clone(),
+        repo_subpath: inflight.repo_subpath.clone(),
+        branch: Some(inflight.branch.clone()),
+        snapshot_tree_sha: inflight.expected_tree_sha.clone(),
+        expected_generation: inflight.generation.clone(),
+        expected_workspace_id: inflight.workspace_id.clone(),
+    };
+    match transfer.mark_workspace_published(req).await {
+        Ok(_) => None,
+        Err(err) => Some(format!(
+            "mark_workspace_published failed ({}): {}",
+            err.code, err.message
+        )),
+    }
 }

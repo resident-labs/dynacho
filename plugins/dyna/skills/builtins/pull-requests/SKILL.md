@@ -10,10 +10,11 @@ consistent. Check `AGENTS.md` for repository merge rules before merging or appro
 
 Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional
 `message`); the host exports your changes, checks whether the remote branch exists, and commits
-them through GitHub without placing credentials in the sandbox. Push to your session's hydrated
-bound branch (usually `<your-session-name>`, or `dyna/<session-id>` if the session name is not a
-valid non-default branch name), then open and auto-track it with `pr` (never `github` `api`, which
-refuses PR creation):
+them through GitHub without placing credentials in the sandbox. Target either your session's base
+branch (`<session>`, or `dyna/<session-id>` if the session name is not a valid non-default branch
+name) or a topic branch `<session>-<topic>`. A topic branch can only be continued by the session
+that created it; to push to an existing topic created elsewhere, pick a new `<session>-<topic>`
+name. Then open and auto-track the PR with `pr` (never `github` `api`, which refuses PR creation):
 
 ```json
 {

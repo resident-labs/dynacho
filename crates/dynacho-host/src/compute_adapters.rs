@@ -373,6 +373,7 @@ impl ComputeExportTransfer for CloudflareComputeExport {
             let cf_req = MarkPublishedReq {
                 session_id: req.session_id,
                 repo_subpath: req.repo_subpath,
+                branch: req.branch,
                 snapshot_tree_sha: req.snapshot_tree_sha,
                 expected_generation: req.expected_generation,
                 expected_workspace_id: req.expected_workspace_id,

@@ -291,33 +291,12 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
 ) -> Vec<String> {
     let mut failed = Vec::new();
     for sid in closed {
-        let req = KvListReq {
-            namespace: NS_PUSH_BINDING.to_owned(),
-            prefix: format!("{sid}:"),
-        };
-        let mut sid_failed = false;
-        match call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await {
-            Ok(list) => {
-                for entry in list.entries {
-                    let gate_key = format!("hydrate:{}", entry.key);
-                    let _guard = state.gate(&gate_key).hold_owned().await;
-                    match crate::push::reconcile_inflight_under_gate(state, host, &entry.key).await
-                    {
-                        Ok(crate::push::IntentSettlement::None) => {
-                            if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
-                                sid_failed = true;
-                            }
-                        }
-                        Ok(crate::push::IntentSettlement::Settled) => {}
-                        Err(_) => {
-                            sid_failed = true;
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                sid_failed = true;
-            }
+        let mut sid_failed = !reconcile_closed_session_bindings(state, host, sid).await;
+        if crate::push::sweep_session_branch_states(host, sid)
+            .await
+            .is_err()
+        {
+            sid_failed = true;
         }
         state.drop_gates_with_prefix(&format!("hydrate:{sid}:"));
         if sid_failed {
@@ -325,6 +304,38 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
         }
     }
     failed
+}
+
+async fn reconcile_closed_session_bindings<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    sid: &str,
+) -> bool {
+    let req = KvListReq {
+        namespace: NS_PUSH_BINDING.to_owned(),
+        prefix: format!("{sid}:"),
+    };
+    let Ok(list) = call_json::<_, _, KvListRes>(host, services::STORAGE, "kv_list", &req).await
+    else {
+        return false;
+    };
+    let mut all_ok = true;
+    for entry in list.entries {
+        let gate_key = format!("hydrate:{}", entry.key);
+        let _guard = state.gate(&gate_key).hold_owned().await;
+        match crate::push::reconcile_inflight_under_gate(state, host, &entry.key).await {
+            Ok(crate::push::IntentSettlement::None) => {
+                if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
+                    all_ok = false;
+                }
+            }
+            Ok(crate::push::IntentSettlement::Settled) => {}
+            Err(_) => {
+                all_ok = false;
+            }
+        }
+    }
+    all_ok
 }
 
 pub(crate) async fn write_binding_if_open<H: Host + ?Sized>(
@@ -516,6 +527,7 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
         ComputeCheckoutProbeState::Absent => {
             let key = push_binding_key(&env.ready.session_id, &binding.repo);
             crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
+            crate::push::clear_branch_states(host, &format!("{key}:")).await?;
             require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
             first_hydrate(env, host, &binding.repo).await
         }
