@@ -109,7 +109,7 @@ async fn handle_gate<H: Host + ?Sized>(
         now_ms: host.now_ms(),
     };
     if view.requester_runs(ctx.spec.class, &ctx.actor, &ctx.spec.kind) {
-        if let Some(consumed) = consume_matching_approved_locked(host, gate, &ctx).await? {
+        for consumed in consume_matching_approved_locked(host, gate, &ctx).await? {
             emit_consumed(host, &consumed).await;
         }
         return Ok(None);
@@ -163,28 +163,28 @@ fn matches_approved_one_shot(op: &Operation, ctx: &GateContext<'_>) -> bool {
 }
 
 fn matches_redeemable_one_shot(op: &Operation, ctx: &GateContext<'_>) -> bool {
-    matches_approved_one_shot(op, ctx) && op.approval_mode != Some(ApprovalMode::Grant)
+    matches_approved_one_shot(op, ctx) && op.approval_mode == Some(ApprovalMode::Once)
 }
 
 async fn consume_matching_approved_locked<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     ctx: &GateContext<'_>,
-) -> Result<Option<Operation>, HostError> {
+) -> Result<Vec<Operation>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, ctx.room_id).await?;
-    let Some(op) = bucket
-        .ops
-        .iter_mut()
-        .find(|op| matches_approved_one_shot(op, ctx))
-    else {
-        return Ok(None);
-    };
-    op.state = OpState::Done;
-    op.updated_at_ms = ctx.now_ms;
-    let consumed = op.clone();
-    put_op_bucket(host, ctx.room_id, &bucket).await?;
-    Ok(Some(consumed))
+    let mut consumed = Vec::new();
+    for op in &mut bucket.ops {
+        if matches_approved_one_shot(op, ctx) {
+            op.state = OpState::Done;
+            op.updated_at_ms = ctx.now_ms;
+            consumed.push(op.clone());
+        }
+    }
+    if !consumed.is_empty() {
+        put_op_bucket(host, ctx.room_id, &bucket).await?;
+    }
+    Ok(consumed)
 }
 
 async fn consume_or_request_locked<H: Host + ?Sized>(

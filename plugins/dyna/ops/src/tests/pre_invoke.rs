@@ -515,9 +515,24 @@ fn revoke_before_retry_does_not_allow_grant_receipt_to_authorize_dispatch() {
         },
     ))
     .unwrap();
-    let after_revoke_pre_retry = invoke_pre(&host, "sibling", "hostexec", args)
+    let after_revoke_pre_retry = invoke_pre(&host, "sibling", "hostexec", args.clone())
         .expect("grant receipt must not authorize dispatch after standing grant revoke");
-    assert_ne!(requested_op_id(after_revoke_pre_retry).0, early_op_id);
+    let (second_op_id, _) = requested_op_id(after_revoke_pre_retry);
+    assert_ne!(second_op_id, early_op_id);
+
+    let reapproved = allow_with_grant_as_root(&host, &second_op_id);
+    assert_eq!(reapproved.state, OpState::Approved);
+    assert_eq!(reapproved.approval_mode, Some(ApprovalMode::Grant));
+
+    assert!(invoke_pre(&host, "sibling", "hostexec", args).is_none());
+    for id in [&early_op_id, &second_op_id] {
+        let got: OpGetRes = decode(call(&host, "op_get", json!({ "id": id })).unwrap()).unwrap();
+        assert_eq!(got.operation.state, OpState::Done);
+        assert_eq!(
+            boxed_status(&host, "sibling", id),
+            json!({ "state": "allowed", "result": null })
+        );
+    }
 }
 
 #[test]
