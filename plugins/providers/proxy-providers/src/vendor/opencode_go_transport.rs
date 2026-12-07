@@ -56,10 +56,15 @@ impl CodecTransport {
             return Ok(None);
         };
         let mut resp = resp.map_err(transport_fault)?;
-        let extractor = request
-            .delta_extractor
-            .as_ref()
-            .filter(|_| (200..300).contains(&resp.status));
+        if !(200..300).contains(&resp.status) {
+            return codec_response(HttpResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: Vec::new(),
+            })
+            .map(Some);
+        }
+        let extractor = request.delta_extractor.as_ref();
         let mut body = Vec::new();
         let mut lines = LineBuffer::default();
         loop {
