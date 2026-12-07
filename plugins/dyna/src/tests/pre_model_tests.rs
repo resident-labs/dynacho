@@ -316,7 +316,8 @@ async fn acp_session_rejects_stale_hook_while_turn_b_is_active_with_turn_a_bindi
     )
     .await
     .unwrap();
-    assert!(stale.messages.iter().all(|m| !m.content.contains("for_turn_b")));
+    assert!(stale.messages.is_empty());
+    assert!(runtime(&state, &host, &room_id, &sid).await.last_context.is_empty());
     assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["for_turn_b"]);
 }
 

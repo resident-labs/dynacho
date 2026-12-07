@@ -64,21 +64,10 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
 ) -> Result<ClaimedInputs, HostError> {
-    let mut items: Vec<SteerItem> = if claim.take_queued {
-        std::mem::take(&mut rt.queued_steers)
-    } else {
-        Vec::new()
-    };
-    let mut posts = Vec::new();
-    let mut jobs = Vec::new();
+    let mut items = claim.take_queued.then(|| std::mem::take(&mut rt.queued_steers)).unwrap_or_default();
+    let (mut posts, mut jobs) = (Vec::new(), Vec::new());
     let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
-    let min_seq = rt
-        .open_deliveries
-        .iter()
-        .filter(|d| claimable(d))
-        .map(|d| d.seq)
-        .min();
-    let Some(min_seq) = min_seq else {
+    let Some(min_seq) = rt.open_deliveries.iter().filter(|d| claimable(d)).map(|d| d.seq).min() else {
         return Ok(ClaimedInputs { items, posts, jobs });
     };
     let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;

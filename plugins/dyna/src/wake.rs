@@ -285,12 +285,7 @@ async fn commit_settle<H: Host + ?Sized>(
     let settle_meta = settle_meta(&tree, req);
     let settle_in = build_settle_input(host, &tree, &rt.value, Some(&active), &settle_meta).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
-    if req.cause == TurnCause::InputUnsent {
-        requeue_session_input(&mut rt.value, req);
-    }
-    if req.outcome != TurnOutcome::Completed {
-        requeue_external_steers(host, &mut rt.value, &active, &req.session_id).await?;
-    }
+    requeue_on_settle(host, &mut rt.value, &active, req).await?;
     rt.value.replies_owed = out.next_owed.clone();
     let now = host.now_ms();
     rt.value.last_activity_ms = now;
@@ -325,6 +320,21 @@ async fn commit_settle<H: Host + ?Sized>(
         targets,
         parent,
     }))
+}
+
+async fn requeue_on_settle<H: Host + ?Sized>(
+    host: &H,
+    rt: &mut SessionRuntime,
+    active: &ActiveTurn,
+    req: &SettleRequest,
+) -> Result<(), HostError> {
+    if req.cause == TurnCause::InputUnsent {
+        requeue_session_input(rt, req);
+    }
+    if req.outcome != TurnOutcome::Completed {
+        requeue_external_steers(host, rt, active, &req.session_id).await?;
+    }
+    Ok(())
 }
 
 fn requeue_session_input(rt: &mut SessionRuntime, req: &SettleRequest) {
