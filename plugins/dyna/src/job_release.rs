@@ -3,7 +3,7 @@ use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde_json::Value;
 
 use crate::api::RoomsState;
-use crate::fold::{Session, load_session};
+use crate::fold::{Session, load_stored_session};
 use crate::host::{Host, HostError, call_json};
 use crate::models::SessionRuntime;
 use crate::quota_wait::work_namespace;
@@ -87,20 +87,20 @@ pub(crate) async fn retry_pending<H: Host + ?Sized>(state: &RoomsState, host: &H
         return;
     };
     for entry in res.entries {
-        let _ = retry(state, host, (room_id, &namespace), &entry.key).await;
+        let _ = retry(state, host, &namespace, &entry.key).await;
     }
 }
 
 async fn retry<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    (room_id, namespace): (&str, &str),
+    namespace: &str,
     key: &str,
 ) -> Result<(), HostError> {
     let Some((session_id, job_id)) = parse_key(key) else {
         return Ok(());
     };
-    let mut session = load_session(state, host, room_id, session_id).await?;
+    let (mut session, _) = load_stored_session(state, host, session_id).await?;
     if session
         .value
         .pending_job_releases

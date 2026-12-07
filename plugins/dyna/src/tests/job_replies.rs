@@ -655,6 +655,23 @@ async fn a_failed_index_write_is_rewritten_and_the_live_tick_releases_it() {
 }
 
 #[tokio::test]
+async fn indexed_release_retry_does_not_read_the_feed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    *host.unanswered_release.lock().unwrap() = Some("a".to_owned());
+    wake_with_answer(&state, &host, (&room, &sid), 1, "The job ended.").await;
+    assert!(pending_release(&host, &room, &sid, "a").is_some());
+    assert_eq!(hold_count(&host, &sid).await, 1);
+
+    *host.unanswered_release.lock().unwrap() = None;
+    let before = *host.log_read_calls.lock().unwrap();
+    crate::job_release::retry_pending(&state, &host, &room).await;
+    assert_eq!(*host.log_read_calls.lock().unwrap(), before);
+    assert_released(&state, &host, &room, &sid).await;
+}
+
+#[tokio::test]
 async fn live_ticks_heal_the_release_index_after_the_claim_has_settled() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
