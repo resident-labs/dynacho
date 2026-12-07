@@ -117,7 +117,7 @@ async fn session_tools_cannot_see_or_invoke_machines() {
         "service.machines::exec_shell",
         "machine_probe",
         "service.dyna_machine_tools",
-        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::invoke_tool",
         "service.dyna_machine_tools::set_room_eligibility",
     ] {
         let res: InvokeToolRes = host
@@ -281,7 +281,7 @@ impl BoxedStreamTransport for MockBoundaryTransport {
                 id: "4".to_owned(),
                 method: "tools/call".to_owned(),
                 params: json!({
-                    "name": "service.dyna_machine_tools::execute_approved",
+                    "name": "service.dyna_machine_tools::invoke_tool",
                     "arguments": {}
                 }),
             },
@@ -389,7 +389,7 @@ fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
     let expected_names = [
         "service.machines",
         "service.machines::exec_shell",
-        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::invoke_tool",
         "service.dyna_machine_tools::set_room_eligibility",
     ];
     for (frame, name) in frames[1..].iter().zip(expected_names) {
@@ -505,7 +505,7 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
     for (id, tool_name) in [
         (2, "service.machines"),
         (3, "service.machines::exec_shell"),
-        (4, "service.dyna_machine_tools::execute_approved"),
+        (4, "service.dyna_machine_tools::invoke_tool"),
         (5, "service.dyna_machine_tools::set_room_eligibility"),
     ] {
         let call_body = post_mcp_json(
@@ -542,7 +542,7 @@ async fn connect_browser_router_rejects_owner_machines_routes_with_404() {
         (MACHINES_SERVICE, "list"),
         (MACHINES_SERVICE, "probe"),
         (MACHINES_SERVICE, "exec_shell"),
-        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "invoke_tool"),
         (dyna_machine_tools::SERVICE, "set_room_eligibility"),
     ] {
         let resp = connect_router
@@ -578,7 +578,7 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
         (MACHINES_SERVICE, "list"),
         (MACHINES_SERVICE, "probe"),
         (MACHINES_SERVICE, "exec_shell"),
-        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "invoke_tool"),
         (dyna_machine_tools::SERVICE, "set_room_eligibility"),
     ] {
         let unauth = router
@@ -858,7 +858,11 @@ async fn setup_hostexec_fixture() -> HostexecFixture {
     .await
 }
 
-async fn assert_safe_receipt_and_scoped_read(fx: &HostexecFixture, op_id: &str) {
+async fn assert_op_done_without_leaking(
+    fx: &HostexecFixture,
+    op_id: &str,
+    secrets: &[&str],
+) {
     let stored_op: Value = fx
         .host
         .kernel
@@ -871,37 +875,39 @@ async fn assert_safe_receipt_and_scoped_read(fx: &HostexecFixture, op_id: &str) 
         .unwrap()
         .parse_json()
         .unwrap();
-    let result_output = &stored_op["operation"]["result"]["output"];
-    assert_eq!(result_output["ok"], true);
-    assert_eq!(result_output["status"], "done");
-    assert_eq!(result_output["exit_code"], 0);
-    assert_eq!(result_output["truncated"], false);
+    assert_eq!(stored_op["operation"]["state"], "done", "{stored_op}");
     let stored_text = stored_op.to_string();
-    assert!(!stored_text.contains("TOP_SECRET_STDOUT_42"), "stdout leaked into dyna.ops: {stored_text}");
-    assert!(!stored_text.contains("TOP_SECRET_STDERR_99"), "stderr leaked into dyna.ops: {stored_text}");
+    for secret in secrets {
+        assert!(
+            !stored_text.contains(secret),
+            "output leaked into dyna.ops: {stored_text}"
+        );
+    }
+}
 
-    let sibling_read = invoke_hostexec(
-        &fx.host,
-        &fx.sibling_id,
-        json!({ "action": "read_output", "op_id": op_id }),
-    )
-    .await;
-    assert!(!sibling_read.ok, "other session must not read requester output");
-
-    let child_read = invoke_hostexec(
-        &fx.host,
-        &fx.child_id,
-        json!({ "action": "read_output", "op_id": op_id }),
-    )
-    .await;
-    assert!(child_read.ok, "requester must read its output: {child_read:?}");
-    let out: Value = serde_json::from_str(&child_read.output).unwrap();
-    assert_eq!(out["stdout"], "TOP_SECRET_STDOUT_42\n");
-    assert_eq!(out["stderr"], "TOP_SECRET_STDERR_99\n");
+async fn decide_allow_as_root(fx: &HostexecFixture, op_id: &str) -> Value {
+    fx.host
+        .kernel
+        .call_service(
+            "service.dyna_ops",
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "approved for test",
+                "actor_session": fx.root_id,
+                "grant": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_output() {
+async fn hostexec_e2e_eligibility_ops_approval_one_shot_grant_and_direct_output() {
     let fx = setup_hostexec_fixture().await;
 
     let refused = invoke_hostexec(
@@ -923,41 +929,37 @@ async fn hostexec_e2e_eligibility_ops_approval_safe_receipt_and_scoped_read_outp
     .await;
     assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
 
-    let pending = invoke_hostexec(
-        &fx.host,
-        &fx.child_id,
-        json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a", "cwd": "/srv/app" }),
-    )
-    .await;
-    assert!(!pending.ok, "child run must wait for approval: {pending:?}");
+    let args = json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a", "cwd": "/srv/app" });
+    let pending = invoke_hostexec(&fx.host, &fx.child_id, args.clone()).await;
+    assert!(pending.ok, "child run must return requested receipt: {pending:?}");
     let pending_json: Value = serde_json::from_str(&pending.output).unwrap();
-    assert_eq!(pending_json["state"], "pending");
+    assert_eq!(pending_json["status"], "requested");
     let op_id = pending_json["op_id"].as_str().unwrap().to_owned();
     assert!(!fx.dial_log.exists(), "pending op must not dial ssh before approval");
 
-    let decided: Value = fx
-        .host
-        .kernel
-        .call_service(
-            "service.dyna_ops",
-            "op_decide",
-            Payload::json(&json!({
-                "id": op_id,
-                "decision": "allow",
-                "reason": "approved for test",
-                "actor_session": fx.root_id,
-                "grant": false
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(decided["operation"]["state"], "done", "{decided}");
-    assert_eq!(fs::read_to_string(&fx.dial_log).unwrap().lines().count(), 1);
+    let decided = decide_allow_as_root(&fx, &op_id).await;
+    assert_eq!(decided["operation"]["state"], "approved", "{decided}");
+    assert!(!fx.dial_log.exists(), "one-shot grant must not dial ssh until requester retries");
 
-    assert_safe_receipt_and_scoped_read(&fx, &op_id).await;
+    let sibling_attempt = invoke_hostexec(&fx.host, &fx.sibling_id, args.clone()).await;
+    assert_eq!(serde_json::from_str::<Value>(&sibling_attempt.output).unwrap()["status"], "requested");
+    assert!(!fx.dial_log.exists(), "sibling must not consume child grant");
+
+    let consumed = invoke_hostexec(&fx.host, &fx.child_id, args.clone()).await;
+    assert!(consumed.ok, "child retry must run and succeed: {consumed:?}");
+    assert_eq!(consumed.exit_code, Some(0));
+    let out: Value = serde_json::from_str(&consumed.output).unwrap();
+    assert_eq!(out["stdout"], "TOP_SECRET_STDOUT_42\n");
+    assert_eq!(out["stderr"], "TOP_SECRET_STDERR_99\n");
+    assert_eq!(fs::read_to_string(&fx.dial_log).unwrap().lines().count(), 1);
+    assert_op_done_without_leaking(&fx, &op_id, &["TOP_SECRET_STDOUT_42", "TOP_SECRET_STDERR_99"])
+        .await;
+
+    let repeat = invoke_hostexec(&fx.host, &fx.child_id, args).await;
+    let repeat_json: Value = serde_json::from_str(&repeat.output).unwrap();
+    assert_eq!(repeat_json["status"], "requested");
+    assert_ne!(repeat_json["op_id"], op_id);
+
     fx.host.shutdown().await;
 }
 
@@ -978,7 +980,7 @@ async fn enable_room_machine_and_approve_child_run(fx: &HostexecFixture) -> (Str
         json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
     )
     .await;
-    assert!(!pending.ok);
+    assert!(pending.ok, "{pending:?}");
     let op_id = serde_json::from_str::<Value>(&pending.output).unwrap()["op_id"]
         .as_str()
         .unwrap()
@@ -1006,100 +1008,30 @@ async fn enable_room_machine_and_approve_child_run(fx: &HostexecFixture) -> (Str
     (op_id, decided)
 }
 
-async fn assert_failed_read_and_direct_root(
-    fx: &HostexecFixture,
-    op_id: &str,
-    expected_status: &str,
-    expected_exit: Value,
-) {
-    let read = invoke_hostexec(
-        &fx.host,
-        &fx.child_id,
-        json!({ "action": "read_output", "op_id": op_id }),
-    )
-    .await;
-    assert!(read.ok, "{read:?}");
-    let out: Value = serde_json::from_str(&read.output).unwrap();
+fn assert_failed_exec_res(res: &InvokeToolRes, expected_status: &str, expected_exit: &Value) {
+    assert!(!res.ok, "failed exec must return ok=false: {res:?}");
+    let out: Value = serde_json::from_str(&res.output).unwrap();
+    assert_eq!(out["ok"], false);
     assert_eq!(out["status"], expected_status);
-    assert_eq!(out["exit_code"], expected_exit);
+    assert_eq!(out.get("exit_code").cloned().unwrap_or(Value::Null), *expected_exit);
     assert_eq!(out["stdout"], "SECRET_FAIL_OUT\n");
     assert_eq!(out["stderr"], "SECRET_FAIL_ERR\n");
-
-    let root_direct = invoke_hostexec(
-        &fx.host,
-        &fx.root_id,
-        json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" }),
-    )
-    .await;
-    assert!(!root_direct.ok, "direct root failed exec must return ok=false: {root_direct:?}");
-    let root_out: Value = serde_json::from_str(&root_direct.output).unwrap();
-    assert_eq!(root_out["state"], "failed");
-    assert_eq!(root_out["status"], expected_status);
-    assert_eq!(root_out["stdout"], "SECRET_FAIL_OUT\n");
-}
-
-async fn assert_durable_receipt_after_cache_clear(
-    fx: &HostexecFixture,
-    op_id: &str,
-    expected_status: &str,
-    expected_exit: Value,
-) {
-    fx.host
-        .kernel
-        .reload_plugin(
-            dyna_machine_tools::ID,
-            Arc::new(dyna_machine_tools::DynaMachineToolsNativePlugin::new()),
-            None,
-        )
-        .await
-        .unwrap();
-    let durable: Value = fx
-        .host
-        .kernel
-        .call_service(
-            "service.dyna_ops",
-            "op_get",
-            Payload::json(&json!({ "id": op_id, "room_id": fx.room_id })).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(durable["operation"]["result"]["output"]["status"], expected_status);
-    assert_eq!(
-        durable["operation"]["result"]["output"]
-            .get("exit_code")
-            .cloned()
-            .unwrap_or(Value::Null),
-        expected_exit
-    );
-    assert!(!durable.to_string().contains("SECRET_FAIL_OUT"));
-}
-
-fn assert_sanitized_receipt(receipt: &Value, expected_status: &str, expected_exit: &Value) {
-    assert_eq!(receipt["ok"], false);
-    assert_eq!(receipt["status"], expected_status);
-    assert_eq!(
-        receipt.get("exit_code").cloned().unwrap_or(Value::Null),
-        *expected_exit
-    );
-    assert_eq!(receipt["truncated"], false);
 }
 
 async fn assert_failed_approval_path(
     ssh_script: &str,
     expected_status: &str,
     expected_exit: Value,
-    expected_cause_part: &str,
 ) {
     let fx = setup_hostexec_fixture_with_ssh(ssh_script).await;
     let (op_id, decided) = enable_room_machine_and_approve_child_run(&fx).await;
-    assert_eq!(decided["operation"]["state"], "failed", "{decided}");
-    assert_eq!(decided["operation"]["result"]["ok"], false, "{decided}");
-    assert_eq!(decided["operation"]["result"]["cause"], expected_cause_part, "{decided}");
-    assert_sanitized_receipt(&decided["operation"]["result"]["output"], expected_status, &expected_exit);
-    let stored_text = decided.to_string();
-    assert!(!stored_text.contains("SECRET_FAIL_OUT") && !stored_text.contains("SECRET_FAIL_ERR"));
+    assert_eq!(decided["operation"]["state"], "approved", "{decided}");
+
+    let args = json!({ "action": "run", "machine": "ovh-rise5", "command": "failing-cmd" });
+    let retried = invoke_hostexec(&fx.host, &fx.child_id, args.clone()).await;
+    assert_failed_exec_res(&retried, expected_status, &expected_exit);
+    assert_op_done_without_leaking(&fx, &op_id, &["SECRET_FAIL_OUT", "SECRET_FAIL_ERR"]).await;
+
     let log: Value = fx
         .host
         .kernel
@@ -1113,27 +1045,54 @@ async fn assert_failed_approval_path(
         .parse_json()
         .unwrap();
     let log_text = log.to_string();
-    assert!(log_text.contains("but failed:") && !log_text.contains("and completed"));
     assert!(!log_text.contains("SECRET_FAIL_OUT") && !log_text.contains("SECRET_FAIL_ERR"));
-    assert_failed_read_and_direct_root(&fx, &op_id, expected_status, expected_exit.clone()).await;
-    assert_durable_receipt_after_cache_clear(&fx, &op_id, expected_status, expected_exit).await;
+
+    let root_direct = invoke_hostexec(&fx.host, &fx.root_id, args).await;
+    assert_failed_exec_res(&root_direct, expected_status, &expected_exit);
+
     fx.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn hostexec_e2e_records_nonzero_exit_and_interrupted_as_failed_without_leaking_output() {
+async fn hostexec_e2e_returns_nonzero_exit_and_interrupted_directly_without_leaking_output() {
     assert_failed_approval_path(
         "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 42\n",
         "failed",
         json!(42),
-        "failed",
     )
     .await;
     assert_failed_approval_path(
         "#!/bin/sh\nprintf 'SECRET_FAIL_OUT\\n'\nprintf 'SECRET_FAIL_ERR\\n' >&2\nexit 255\n",
         "unknown_interrupted",
         Value::Null,
-        "unknown_interrupted",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_rejects_padded_noncanonical_session_id_without_executing() {
+    let fx = setup_hostexec_fixture().await;
+    let (elig_status, elig_body) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
+
+    let args = json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" });
+    for bad_session in [
+        format!(" {} ", fx.root_id),
+        format!("{} ", fx.child_id),
+        String::new(),
+        "   ".to_owned(),
+    ] {
+        let res = invoke_hostexec(&fx.host, &bad_session, args.clone()).await;
+        assert!(!res.ok, "noncanonical session_id {bad_session:?} must fail: {res:?}");
+    }
+    assert!(!fx.dial_log.exists(), "noncanonical session_id must never execute ssh");
+
+    fx.host.shutdown().await;
 }

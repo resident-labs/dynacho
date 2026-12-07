@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use dyna_session_contracts::TOPIC_BOXED_REQUEST_STATUS;
+use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
@@ -13,6 +14,7 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
     TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
+use crate::pre_invoke;
 use crate::tools;
 use crate::ui;
 
@@ -79,6 +81,19 @@ impl Host for ContextHost {
         })
     }
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let payload = Payload::json(&data).map_err(host_error)?;
+            let response = ctx.emit(topic, payload).await.map_err(host_error)?;
+            response_json(&response)
+        })
+    }
+
     fn log(&self, level: &str, message: &str) {
         eprintln!("[{ID}][{level}] {message}");
     }
@@ -101,6 +116,7 @@ impl PluginInstance for DynaOpsNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 50)?;
             let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
             let _ = ctx.intercept(TOPIC_APPROVAL_STATUS, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
@@ -178,6 +194,15 @@ impl PluginInstance for DynaOpsNativePlugin {
                 ctx: self.mounted_ctx()?,
             };
             let output = match topic {
+                topics::TOOLS_PRE_INVOKE => {
+                    match pre_invoke::handle_pre_invoke(&host, &self.gate, data.parse_json()?)
+                        .await
+                        .map_err(kernel_error)?
+                    {
+                        Some(halted) => return Ok(InterceptOutcome::Halt(Payload::json(&halted)?)),
+                        None => return Ok(InterceptOutcome::Pass(data)),
+                    }
+                }
                 TOPIC_APPROVAL_CHECK => {
                     let output = api::on_approval_check(&host, &self.gate, request_json(&data)?)
                         .await

@@ -7,11 +7,15 @@ use serde_json::{Value, json};
 
 use crate::api::run_approved_op;
 use crate::authority::{self, GrantReq, Request, RoomView, load_room_view};
-use crate::domain::{RoomTreeSnapshot, is_expired, resolve_action_actor};
+use crate::domain::{
+    RoomTreeSnapshot, is_expired, is_one_shot_tool_grant, resolve_action_actor,
+};
 use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
 use crate::manifest::TOPIC_OP_DECIDED;
-use crate::models::{ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation};
+use crate::models::{
+    ApprovalMode, ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation,
+};
 use crate::question_climb;
 use crate::store::{get_op_bucket, get_op_index, put_op_bucket};
 use crate::ui;
@@ -136,6 +140,10 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     let head = format!("Operation {} ({})", op.id, op.kind);
     let chain = chain_suffix(snap, op);
     let text = match op.state {
+        OpState::Approved if is_one_shot_tool_grant(op) => format!(
+            "{head} approved by {who}; call {} again with the same arguments.{chain}",
+            op.tool_name
+        ),
         OpState::Done => format!("{head} allowed by {who} and completed.{chain}"),
         OpState::Failed => {
             let reason = op
@@ -159,6 +167,16 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     post_notice(host, &op.room_id, Some(target), &text).await;
 }
 
+fn grants_standing_authority(req: &OpDecideReq, op: &Operation, view: &RoomView) -> bool {
+    req.decision == Decision::Allow
+        && req.grant
+        && !op.room_id.is_empty()
+        && op
+            .actor
+            .session_id()
+            .is_some_and(|requester| !view.is_root(requester))
+}
+
 async fn maybe_grant<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -166,15 +184,12 @@ async fn maybe_grant<H: Host + ?Sized>(
     decided: &Operation,
     view: &RoomView,
 ) -> Result<(), HostError> {
-    if req.decision != Decision::Allow || !req.grant || decided.room_id.is_empty() {
+    if is_one_shot_tool_grant(decided) || !grants_standing_authority(req, decided, view) {
         return Ok(());
     }
     let Some(requester) = decided.actor.session_id() else {
         return Ok(());
     };
-    if view.is_root(requester) {
-        return Ok(());
-    }
     authority::handle_grant(
         host,
         gate,
@@ -220,17 +235,34 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     )
     .await;
     maybe_grant(host, gate, &req, &decided, &view).await?;
-    let operation = match req.decision {
+    let operation = finish_op_decision(host, gate, (&req, &actor, &view), decided).await?;
+    ui::emit_ui_updated(host, "op_decided").await;
+    Ok(OpDecideRes { operation })
+}
+
+async fn finish_op_decision<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    call: (&OpDecideReq, &Principal, &RoomView),
+    decided: Operation,
+) -> Result<Operation, HostError> {
+    let (req, actor, view) = call;
+    match req.decision {
+        Decision::Allow if is_one_shot_tool_grant(&decided) => {
+            notify_op_outcome(host, &decided).await;
+            Ok(decided)
+        }
         Decision::Allow => {
-            let (ran, committed) = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
+            let (ran, committed) =
+                run_approved_op(host, gate, &decided.room_id, &req.id).await?;
             if committed {
                 notify_op_outcome(host, &ran).await;
             }
-            ran
+            Ok(ran)
         }
         Decision::Deny => {
             notify_op_outcome(host, &decided).await;
-            decided
+            Ok(decided)
         }
         Decision::Forward => {
             let next = view.derive_decider(&decided);
@@ -245,13 +277,12 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
                     kind: "activity".to_owned(),
                     payload: json!({"text": format!("{name} forwarded your request")}),
                 };
-                let _ = call_json::<_, _, Value>(host, services::SESSION, "append_event", &event).await;
+                let _ = call_json::<_, _, Value>(host, services::SESSION, "append_event", &event)
+                    .await;
             }
-            decided
+            Ok(decided)
         }
-    };
-    ui::emit_ui_updated(host, "op_decided").await;
-    Ok(OpDecideRes { operation })
+    }
 }
 
 pub(crate) fn check_forward(
@@ -308,9 +339,7 @@ async fn decide_op<H: Host + ?Sized>(
             reason: req.reason.clone(),
         }),
         (Decision::Allow, _) => {
-            op.state = OpState::Approved;
-            op.decided_by = Some(actor.clone());
-            op.decision_reason = req.reason.clone();
+            apply_allow(host, op, (req, actor, view)).await?;
         }
         _ => {
             op.state = OpState::Denied;
@@ -321,4 +350,32 @@ async fn decide_op<H: Host + ?Sized>(
     let snapshot = op.clone();
     put_op_bucket(host, room_id, &bucket).await?;
     Ok(snapshot)
+}
+
+async fn apply_allow<H: Host + ?Sized>(
+    host: &H,
+    op: &mut Operation,
+    call: (&OpDecideReq, &Principal, &RoomView),
+) -> Result<(), HostError> {
+    let (req, actor, view) = call;
+    if is_one_shot_tool_grant(op) {
+        if grants_standing_authority(req, op, view) {
+            if let Some(requester) = op.actor.session_id() {
+                let grant_req = GrantReq {
+                    room_id: op.room_id.clone(),
+                    actor_session: req.actor_session.clone(),
+                    session: requester.to_owned(),
+                    kinds: vec![op.kind.clone()],
+                };
+                authority::grant_locked(host, view, actor, &grant_req).await?;
+            }
+            op.approval_mode = Some(ApprovalMode::Grant);
+        } else {
+            op.approval_mode = Some(ApprovalMode::Once);
+        }
+    }
+    op.state = OpState::Approved;
+    op.decided_by = Some(actor.clone());
+    op.decision_reason = req.reason.clone();
+    Ok(())
 }

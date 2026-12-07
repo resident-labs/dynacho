@@ -1,6 +1,6 @@
 use dyna_session_contracts::{BoxedRequestStatus, RequestOutcome};
 
-use crate::domain::is_expired;
+use crate::domain::{is_expired, is_one_shot_tool_grant};
 use crate::host::{Host, HostError, encode};
 use crate::models::{OpState, QuestionState};
 use crate::question_climb::{QUESTION_PREFIX, get_question, room_of};
@@ -32,6 +32,20 @@ pub(crate) async fn status<H: Host + ?Sized>(
         }
         match op.state {
             OpState::Pending if is_expired(&op, host.now_ms()) => RequestOutcome::Expired,
+            OpState::Approved if is_one_shot_tool_grant(&op) => {
+                if is_expired(&op, host.now_ms()) {
+                    RequestOutcome::Expired
+                } else {
+                    let message = format!(
+                        "approved, call `{}` again with the same arguments",
+                        op.tool_name
+                    );
+                    RequestOutcome::Approved {
+                        tool_name: op.tool_name,
+                        message,
+                    }
+                }
+            }
             OpState::Pending | OpState::Approved | OpState::Running => RequestOutcome::Pending,
             OpState::Done => RequestOutcome::Allowed {
                 result: encode(&op.result)?,
