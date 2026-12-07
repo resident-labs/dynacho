@@ -2,7 +2,7 @@ use crate::manifest::TOPIC_PROFILES_LOOKUP;
 
 use super::*;
 
-async fn close_during_preparation(
+async fn close_during_lookup(
     state: &RoomsState,
     host: &FakeHost,
     (room_id, worker_id): (&str, &str),
@@ -14,10 +14,7 @@ async fn close_during_preparation(
         .unwrap()
         .value
         .active_turn;
-    assert!(
-        active.is_some(),
-        "the wake should claim its turn before preparing the workspace"
-    );
+    assert!(active.is_none(), "the lookup must precede the claim");
     let closed = owner_call(
         state,
         host,
@@ -26,13 +23,18 @@ async fn close_during_preparation(
     )
     .await;
     assert!(closed.is_ok(), "close failed: {closed:?}");
+    assert!(
+        quota_deferral::stored_wait(host, room_id, worker_id)
+            .await
+            .is_none()
+    );
     barrier.release.notify_one();
 }
 
 #[tokio::test]
 async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
     let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
+    let host = quota_deferral::managed_host();
     let created = setup_room(&state, &host).await;
     let room_id = created.room.id.clone();
     let worker = start_child(&state, &host, &room_id, "worker", &created.root_session.id).await;
@@ -45,32 +47,38 @@ async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
     )
     .await
     .unwrap();
-    host.turn_results
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Ok(TurnRes {
-            session_id: worker_id.clone(),
-            turn_id: 1,
-            step: 1,
-            phase: LoopPhase::Completed {
-                answer: "ok".to_owned(),
-            },
-            steps_executed: 1,
-        }));
+    quota_deferral::wait(&host, None);
+    wake::wake_session(&state, &host, &room_id, &worker_id)
+        .await
+        .unwrap();
+    assert!(
+        quota_deferral::stored_wait(&host, &room_id, &worker_id)
+            .await
+            .is_some()
+    );
     let barrier = host.barrier(&format!("topic:{TOPIC_PROFILES_LOOKUP}"));
 
     let wake = wake::wake_session(&state, &host, &room_id, &worker_id);
-    let (wake_res, ()) = tokio::join!(
-        wake,
-        close_during_preparation(&state, &host, (&room_id, &worker_id), &barrier)
-    );
+    let (wake_res, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(
+            wake,
+            close_during_lookup(&state, &host, (&room_id, &worker_id), &barrier)
+        )
+    })
+    .await
+    .expect("close must finish during lookup");
 
     wake_res.unwrap();
     assert!(
         host.turn_reqs.lock().unwrap().is_empty(),
-        "the wake dispatched run_turn after the session closed during preparation"
+        "the wake dispatched run_turn after the session closed during lookup"
     );
     assert!(host.resume_reqs.lock().unwrap().is_empty());
+    assert!(
+        quota_deferral::stored_wait(&host, &room_id, &worker_id)
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]

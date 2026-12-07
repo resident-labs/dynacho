@@ -7,8 +7,8 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::cancel_owner_timers;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_GITHUB_CREATED, TOPIC_GITHUB_POLL,
+    TOPIC_ROOM_REPOS_UPDATED, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 pub struct DynaSubscriptionsNativePlugin {
@@ -102,6 +102,7 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             let _ = ctx.subscribe(TOPIC_TICK)?;
             let _ = ctx.subscribe(TOPIC_GITHUB_POLL)?;
             let _ = ctx.subscribe(TOPIC_ROOM_REPOS_UPDATED)?;
+            let _ = ctx.subscribe(TOPIC_GITHUB_CREATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             self.gate.clear_github_due_at();

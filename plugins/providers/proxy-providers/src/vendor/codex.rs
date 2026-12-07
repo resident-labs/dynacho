@@ -752,18 +752,18 @@ fn classify_codex_refresh_error(
         account.grant.refresh_token.expose(),
     ];
     let message = sanitize_error_message(&raw_msg, &secrets);
-    let raw_lower = format!("{} {}", code, raw_msg.to_ascii_lowercase());
-    let is_permanent = status == 401
-        || [
-            "refresh_token_reused",
-            "refresh_token_expired",
-            "refresh_token_invalidated",
-            "token_revoked",
-            "invalid_grant",
-            "invalid_client",
-        ]
-        .iter()
-        .any(|needle| raw_lower.contains(needle));
+    let transient = status == 429 || (500..=599).contains(&status);
+    let is_permanent = !transient
+        && (status == 401
+            || matches!(
+                code.as_str(),
+                "refresh_token_reused"
+                    | "refresh_token_expired"
+                    | "refresh_token_invalidated"
+                    | "token_revoked"
+                    | "invalid_grant"
+                    | "invalid_client"
+            ));
     if is_permanent {
         return VendorError::InvalidGrant {
             permanent: true,
@@ -772,7 +772,7 @@ fn classify_codex_refresh_error(
     }
     VendorError::HttpStatus {
         status,
-        code: if code.is_empty() {
+        code: if code.is_empty() || transient {
             format!("refresh_http_{status}")
         } else {
             code

@@ -87,7 +87,7 @@ async fn append_session_result(host: &FakeHost, room_id: &str, to: &str, from: &
     store::append_post(host, room_id, &entry).await.unwrap();
 }
 
-async fn fail_the_claim_read_at_workspace_prepare(
+async fn fail_session_list_at_barrier(
     host: &FakeHost,
     barrier: &Barrier,
 ) {
@@ -100,36 +100,21 @@ async fn fail_the_claim_read_at_workspace_prepare(
 }
 
 #[tokio::test]
-async fn a_transient_claim_read_error_settles_the_unsent_start_brief() {
+async fn a_preclaim_read_error_propagates_without_settling_the_start_brief() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    *host
-        .sandbox_instance_id
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some("box-1".to_owned());
-    let created: CreateRoomRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "create_room",
-            json!({ "name": "claim_read", "root_profile": "test" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
+    let created = setup_room(&state, &host).await;
     let (room, root) = (&created.room.id, &created.root_session.id);
     let sid = start_briefed_child(&state, &host, room, root, None).await;
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let barrier = host.barrier(&format!(
-        "topic:{}",
-        crate::manifest::TOPIC_PROFILES_LOOKUP
-    ));
+    let barrier = host.barrier(&format!("topic:{}", crate::manifest::TOPIC_PROFILES_LOOKUP));
 
     let wake = wake::wake_session(&state, &host, room, &sid);
-    let (wake_res, ()) = tokio::join!(wake, fail_the_claim_read_at_workspace_prepare(&host, &barrier));
+    let (wake_res, ()) = tokio::join!(wake, fail_session_list_at_barrier(&host, &barrier));
 
-    wake_res.unwrap();
+    assert_eq!(wake_res.unwrap_err().code, "unavailable");
+    assert!(!host.has_marked(&format!("emit:{TOPIC_SESSION_TURN_SETTLED}")));
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
     let runtime = load_session(&state, &host, room, &sid).await.unwrap().value;
     assert!(
         runtime.active_turn.is_none(),
@@ -400,12 +385,9 @@ async fn a_positive_checkpoint_from_an_earlier_turn_does_not_consume_a_woken_chi
     a_completed_turn_leaves_a_checkpoint_without_an_admission_row(&state, &host, room, root).await;
 
     append_session_result(&host, room, root, &child.session.id, result).await;
-    let barrier = host.barrier(&format!(
-        "topic:{}",
-        crate::manifest::TOPIC_PROFILES_LOOKUP
-    ));
+    let barrier = host.barrier(&format!("{}.append_event", services::SESSION));
     let wake = wake::wake_session(&state, &host, room, root);
-    let (wake_res, ()) = tokio::join!(wake, fail_the_claim_read_at_workspace_prepare(&host, &barrier));
+    let (wake_res, ()) = tokio::join!(wake, fail_session_list_at_barrier(&host, &barrier));
     wake_res.unwrap();
 
     let kept = brief_deliveries(&state, &host, room, root).await;

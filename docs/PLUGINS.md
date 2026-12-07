@@ -24,7 +24,7 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 | `plugins/machines/runtime-incus` | `dyna.runtime-incus` | wasm + native | `service.runtime.incus` | `configure`, `disconnect`, `sleep_all`, `refresh_inventory`, `refresh_cluster`, `create_snapshot`, `render_ui`, `ui_action`, `sandbox_ensure`, `sandbox_list_tools`, `sandbox_invoke_tool`, `sandbox_capacity`, `compute_status`, `sleep_compute`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `clear` | `runtime_incus.sweep`, `ui.updated` |
 | `plugins/prompts/agents-md` | `dyna.agents-md` | wasm + native | — | — | `agent.system_prompt` |
 | `plugins/prompts/prompt-diff` | `dyna.prompt-diff` | wasm + native | `service.dyna_prompt_diff` | `status` | `agent.system_prompt`, `agent.pre_model` |
-| `plugins/providers/accounts` | `dyna.accounts` | native | `service.dyna_accounts` | `register_provider`, `unregister_plugin`, `list_account_providers`, `acquire_account`, `report_outcome`, `publish_reading`, `clear_session_affinity`, `set_soft_pin`, `clear_soft_pin`, `routing_snapshot`, `set_account_state`, `upsert_account`, `list_accounts`, `import_accounts`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `render_ui`, `ui_action` | `dyna.accounts.switch`, `dyna.session.closed`, `kernel.plugin.deactivated`, `ui.updated` |
+| `plugins/providers/accounts` | `dyna.accounts` | native | `service.dyna_accounts` | `register_provider`, `unregister_plugin`, `list_account_providers`, `acquire_account`, `report_outcome`, `publish_reading`, `clear_session_affinity`, `set_soft_pin`, `clear_soft_pin`, `routing_snapshot`, `start_availability`, `set_account_state`, `upsert_account`, `list_accounts`, `import_accounts`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `render_ui`, `ui_action` | `dyna.accounts.switch`, `dyna.session.closed`, `kernel.plugin.deactivated`, `ui.updated` |
 | `plugins/providers/acp-providers` | `dyna.acp-agent` | native | `service.dyna_acp_agent` | `run_external_turn`, `cancel_external_turn`, `resume`, `steer`, `cancel_turn`, `turn_status`, `clear`, `session_binding`, `reset_account_conversation`, `check_narrow_ready`, `list_models`, `signin_start`, `signin_finish`, `signin_cancel`, `signin_pending`, `account_delete_credentials` | `agent.pre_turn`, `dyna.model_usage.refresh_requested`, `dyna.tools.declarations`, `dyna.tools.acp_admission`, `ui.updated` |
 | `plugins/providers/model-usage` | `dyna.model-usage` | wasm + native | `service.dyna_model_usage` | `add_source`, `update_source`, `remove_source`, `list_sources`, `get_snapshot`, `report_snapshot`, `refresh`, `get_settings`, `set_settings`, `invoke_tool`, `render_ui`, `ui_action` | `dyna.model_usage.poll`, `dyna.model_usage.refresh_requested`, `ui.updated` |
 | `plugins/providers/provider-pool` | `dyna.provider-pool` | native | `service.dyna_provider_pool` | `clear_session` | `agent.pre_turn`, `agent.done`, `dyna.session.closed` |
@@ -34,6 +34,10 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 | `plugins/ui/marketplace` | `dyna.marketplace` | native | `service.dyna_marketplace` | `refresh` | — |
 
 Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
+
+### Rooms timer budget
+
+Rooms reserves one of its 64 `service.timer` slots for the minute housekeeping tick, even while that one-shot is firing. Up to 63 sessions can have individual input-batch timers. Additional sessions keep their pending deliveries; the minute reconciliation revisits them without another post.
 
 ### `dyna.subscriptions` GitHub delivery semantics
 
@@ -96,6 +100,12 @@ A boxed script can await the receipt from an ordinary gated tool call with `tool
 ### `account_delete_credentials` provider callback
 
 Accounts sends `{provider_id, account_id}` from the stored account to its registered provider service on removal. The ACP service requires a supported provider and a single account directory name. It removes only that provider's credential directory and usage source, if any. The proxy provider service continues to key credentials by account ID.
+
+### `service.dyna_accounts` `start_availability`
+
+Before claiming queued input on a managed profile, Rooms asks whether account admission has a usable route. Unmanaged profiles skip this probe. The probe uses the same pin, conversation owner, exclusions and switch permissions as admission, but does not acquire an account or apply a switch. A `wait` response may include `retry_at_ms`, the earliest known reset on a route admission could use. A wait without a date means no route is currently usable and no reset is known; for example, the pinned account may need attention in Settings. A failed lookup is not evidence of a quota wait: the normal turn path handles it.
+
+Rooms keeps the input pending and shows the wait in the session. The reset time is for display only. The existing Rooms tick checks waiting sessions on startup and then normally once a minute, even when a reset is unknown or far in the future. Clearing a limit with **Try again** in **Settings > Accounts**, changing the preferred account, or connecting a usable account takes effect at the next successful check. New input prompts an immediate check. Pausing the room retains waits; closing a session or changing its assigned profile clears its wait.
 
 ### `dyna.accounts.switch`
 

@@ -7,18 +7,13 @@ use dyna_room::types::{
     SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
 use nacho_contracts::agent::{LoopPhase, ResumeReq, TurnRes};
-use nacho_contracts::services;
-use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::claim::{ClaimCheck, ClaimedWake, claim_turn, gate_claim};
 use crate::fold::{load_session, standing};
-use crate::host::{Host, HostError, call_void};
-use crate::manifest::{
-    ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
-    TOPIC_SESSION_TURN_SETTLED,
-};
+use crate::host::{Host, HostError};
+use crate::manifest::{TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
 };
@@ -71,7 +66,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     run_claimed_turn(state, host, (room_id, session_id), action).await
 }
 
-fn executor_key(session_id: &str) -> String {
+pub(crate) fn executor_key(session_id: &str) -> String {
     format!("wake_executor/{session_id}")
 }
 
@@ -497,11 +492,14 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
         let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
+        let waits = crate::quota_wait::recheck_room(state, host, &meta, &tree).await.unwrap_or_default();
         for sess in tree.sessions.values() {
-            if reconcile_session(state, host, &room_id, meta.paused, sess).await? {
+            let waiting = waits.contains_key(&sess.id);
+            if reconcile_session(state, host, (&room_id, meta.paused), sess, waiting).await? {
                 recovered_count += 1;
             }
         }
+        crate::job_release::retry_pending(state, host, &room_id).await;
     }
     Ok(recovered_count)
 }
@@ -519,9 +517,9 @@ async fn migrate_legacy_room_index<H: Host + ?Sized>(host: &H) -> Result<(), Hos
 async fn reconcile_session<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    room_id: &str,
-    room_paused: bool,
+    (room_id, room_paused): (&str, bool),
     sess: &SessionRecord,
+    waiting: bool,
 ) -> Result<bool, HostError> {
     if sess.state == SessionState::Closed {
         clear_closed_runtime(state, host, &sess.id).await?;
@@ -534,6 +532,7 @@ async fn reconcile_session<H: Host + ?Sized>(
         return Ok(false);
     };
     let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    let _ = crate::job_release::heal_index(host, room_id, &sess.id, &rt).await;
     if let Some(active) = rt.active_turn {
         if active.parked && active.settlement.is_none() {
             if !room_paused && !rt.paused {
@@ -543,9 +542,9 @@ async fn reconcile_session<H: Host + ?Sized>(
         }
         return reconcile_active(state, host, room_id, &sess.id, active).await;
     }
-    if !room_paused && !rt.paused && has_pending_wake(&rt) {
+    if !room_paused && !rt.paused && !waiting && has_pending_wake(&rt) {
         if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
-            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+            state.timers.schedule_batch(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
         }
@@ -755,35 +754,6 @@ async fn append_restart_notice<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn schedule_batch_wake<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    deadline_ms: i64,
-) {
-    let delay_ms = u64::try_from((deadline_ms - host.now_ms()).max(1)).unwrap_or(1);
-    let req = ScheduleTimerReq {
-        timer_id: Some(format!("dyna.rooms.batch.{session_id}")),
-        delay_ms,
-        topic: TOPIC_ROOMS_BATCH.to_owned(),
-        payload: json!({ "room_id": room_id, "session_id": session_id }),
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "schedule", &req).await;
-}
-
-pub(crate) fn on_batch_wake<H: Host + ?Sized>(host: &H, payload: Value) {
-    let Some(room_id) = payload.get("room_id").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(session_id) = payload.get("session_id").and_then(Value::as_str) else {
-        return;
-    };
-    if !room_id.is_empty() && !session_id.is_empty() {
-        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
-    }
-}
-
 pub(crate) fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
     if !rt.queued_steers.is_empty() {
         return None;
@@ -796,29 +766,11 @@ pub(crate) fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option
     )
 }
 
-pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {
-    let req = ScheduleTimerReq {
-        timer_id: Some(TICK_TIMER_ID.to_owned()),
-        delay_ms: TICK_INTERVAL_MS,
-        topic: TOPIC_ROOMS_TICK.to_owned(),
-        payload: json!({}),
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "schedule", &req).await;
-}
-
-pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
-    let req = CancelOwnerTimersReq {
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
-}
-
 pub(crate) async fn on_tick<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let _ = crate::job_wait::drain_all_completions(state, host).await;
     let _ = crate::push::reconcile_retained_intents(state, host).await;
     let _ = reconcile_pending_wakes(state, host).await;
-    schedule_tick(host).await;
+    state.timers.schedule_tick(host).await;
 }
 
 async fn reconcile_pending_wakes<H: Host + ?Sized>(
@@ -826,14 +778,17 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
     host: &H,
 ) -> Result<(), HostError> {
     for room_id in get_room_ids(host).await? {
+        crate::job_release::retry_pending(state, host, &room_id).await;
         let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
         let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
+        let waits = crate::quota_wait::recheck_room(state, host, &meta, &tree).await.unwrap_or_default();
         for sess in tree.sessions.values() {
-            reconcile_session_wake(state, host, (&room_id, meta.paused), &tree, sess).await?;
+            let waiting = waits.contains_key(&sess.id);
+            reconcile_session_wake(state, host, (&room_id, meta.paused), &tree, (sess, waiting)).await?;
         }
     }
     Ok(())
@@ -844,7 +799,7 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     host: &H,
     (room_id, room_paused): (&str, bool),
     tree: &RoomTree,
-    sess: &SessionRecord,
+    (sess, waiting): (&SessionRecord, bool),
 ) -> Result<(), HostError> {
     if sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(());
@@ -854,6 +809,7 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     };
     let session = load_session(state, host, room_id, &sess.id).await?;
     let rt = &session.value;
+    let _ = crate::job_release::heal_index(host, room_id, &sess.id, rt).await;
     if let Some(active) = &rt.active_turn {
         if !active.parked || active.settlement.is_some() || (!room_paused && !rt.paused) {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
@@ -864,8 +820,11 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
         return Ok(());
     }
     if has_pending_wake(rt) {
+        if waiting {
+            return Ok(());
+        }
         if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
-            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+            state.timers.schedule_batch(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
         }

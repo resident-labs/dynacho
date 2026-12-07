@@ -50,25 +50,6 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     Ok(rec.into_record(parent))
 }
 
-pub(crate) async fn turn_model<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<TurnModel, HostError> {
-    let missing = || HostError::new("not_found", format!("session '{session_id}' not found"));
-    let room_id = store::get_session_room(host, session_id)
-        .await?
-        .ok_or_else(missing)?;
-    let stored = store::get_stored_tree(host, &room_id)
-        .await?
-        .ok_or_else(missing)?;
-    let record = stored.sessions.get(session_id).ok_or_else(missing)?;
-    let name = record.profile.trim();
-    if name.is_empty() {
-        return Err(no_profile(session_id));
-    }
-    resolve_profile(host, name).await
-}
-
 pub(crate) async fn resolve_profile<H: Host + ?Sized>(
     host: &H,
     name: &str,
@@ -87,7 +68,7 @@ pub(crate) async fn resolve_profile<H: Host + ?Sized>(
     })
 }
 
-fn no_profile(session_id: &str) -> HostError {
+pub(crate) fn no_profile(session_id: &str) -> HostError {
     HostError::new(
         "no_profile",
         format!("session {session_id} has no profile; set one with the session tool's set_profile"),
@@ -147,7 +128,9 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
         return run_approved(host, SET_PROFILE_KIND, &req.room_id, &caller, &req).await;
     }
     require_known(host, &profile).await?;
-    let _ = write_profile(state, host, &req.room_id, &target, &profile).await?;
+    if write_profile(state, host, &req.room_id, &target, &profile).await? {
+        host.spawn_wake(req.room_id, target.clone());
+    }
     redraw::emit_ui_updated(host, "session_profile_changed").await;
     Ok(SetProfileRes {
         session_id: target,
@@ -190,17 +173,23 @@ async fn write_profile<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     profile: &str,
-) -> Result<Option<SessionRecord>, HostError> {
+) -> Result<bool, HostError> {
     let _room = state.gate(&room_key(room_id)).hold_owned().await;
     let mut tree = load_tree(host, room_id).await?;
-    let updated = if let Some(rec) = tree.sessions.get_mut(session_id) {
-        profile.clone_into(&mut rec.profile);
-        Some(rec.clone())
-    } else {
-        None
+    let target = open_target(&tree, session_id)?;
+    let Some(rec) = tree.sessions.get_mut(&target) else {
+        return Ok(false);
     };
+    if rec.profile == profile {
+        return Ok(false);
+    }
+    let waiting = crate::quota_wait::get(host, room_id, session_id).await?.is_some();
+    if waiting {
+        crate::quota_wait::clear(host, room_id, session_id).await?;
+    }
+    profile.clone_into(&mut rec.profile);
     put_tree(host, room_id, &tree).await?;
-    Ok(updated)
+    Ok(waiting)
 }
 
 async fn load_tree<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<RoomTree, HostError> {

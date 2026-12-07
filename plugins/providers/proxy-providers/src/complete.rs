@@ -1,16 +1,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dyna_accounts_contracts::is_active_for_provider;
+use dyna_accounts_contracts::{
+    AUTH_RETRY_COOLDOWN_CODE, MODEL_CAPACITY_COOLDOWN_CODE, is_active_for_provider,
+};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
 
 use crate::now_unix_secs;
-use crate::refresh::RefreshMode;
-use crate::store::{AccountRecord, Vendor};
+use crate::refresh::{RefreshError, RefreshMode};
+use crate::store::{AccountRecord, AccountState, Vendor};
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 use crate::{DynaModelPoolPlugin, store_to_kernel_err, vendor_to_kernel_err};
+
+enum CompleteFailure {
+    Vendor(VendorError),
+    Cooldown(VendorError),
+}
 
 impl DynaModelPoolPlugin {
     pub(crate) async fn execute_complete(
@@ -24,7 +31,7 @@ impl DynaModelPoolPlugin {
             .await?;
         self.complete_with_refresh(adapter.as_ref(), &account, req)
             .await
-            .map_err(|err| classify_complete_error(adapter.as_ref(), err))
+            .map_err(|failure| classify_complete_failure(adapter.as_ref(), failure))
     }
 
     async fn resolve_account(
@@ -67,14 +74,21 @@ impl DynaModelPoolPlugin {
         adapter: &dyn VendorAdapter,
         account: &AccountRecord,
         req: CompleteReq,
-    ) -> Result<CompleteRes, VendorError> {
+    ) -> Result<CompleteRes, CompleteFailure> {
         let now = now_unix_secs();
         let active =
             if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
-                self.refresh
+                match self
+                    .refresh
                     .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
                     .await
-                    .unwrap_or_else(|_| account.clone())
+                {
+                    Ok(refreshed) => refreshed,
+                    Err(RefreshError::Quarantined { state, reason, .. }) => {
+                        return Err(refresh_refusal_failure(state, reason));
+                    }
+                    Err(_) => account.clone(),
+                }
             } else {
                 account.clone()
             };
@@ -93,10 +107,42 @@ impl DynaModelPoolPlugin {
                     .refresh
                     .refresh_account(&active.id, adapter, mode, now_unix_secs())
                     .await
-                    .map_err(|_| err)?;
-                adapter.complete(&refreshed, req).await
+                    .map_err(|refresh_err| match refresh_err {
+                        RefreshError::Quarantined { state, reason, .. } => {
+                            refresh_refusal_failure(state, reason)
+                        }
+                        _ => CompleteFailure::Cooldown(err),
+                    })?;
+                match adapter.complete(&refreshed, req).await {
+                    Err(retry_err)
+                        if matches!(
+                            adapter.classify_error(&retry_err),
+                            ErrorClassification::Unauthorized
+                                | ErrorClassification::Quarantine { .. }
+                        ) =>
+                    {
+                        Err(CompleteFailure::Cooldown(retry_err))
+                    }
+                    other => other.map_err(CompleteFailure::Vendor),
+                }
             }
-            Err(err) => Err(err),
+            Err(err) => Err(CompleteFailure::Vendor(err)),
+        }
+    }
+}
+
+fn refresh_refusal_failure(state: AccountState, reason: String) -> CompleteFailure {
+    CompleteFailure::Vendor(VendorError::InvalidGrant {
+        permanent: state == AccountState::SignInExpired,
+        message: reason,
+    })
+}
+
+fn classify_complete_failure(adapter: &dyn VendorAdapter, failure: CompleteFailure) -> KernelError {
+    match failure {
+        CompleteFailure::Vendor(err) => classify_complete_error(adapter, err),
+        CompleteFailure::Cooldown(err) => {
+            KernelError::plugin(AUTH_RETRY_COOLDOWN_CODE, err.to_string())
         }
     }
 }
@@ -107,8 +153,15 @@ fn classify_complete_error(adapter: &dyn VendorAdapter, err: VendorError) -> Ker
             ProviderErrorKind::RateLimited.code(),
             format_rate_limit_message(&err, retry_after),
         ),
-        ErrorClassification::Cooldown { duration, .. } => KernelError::plugin(
-            ProviderErrorKind::RateLimited.code(),
+        ErrorClassification::Cooldown {
+            duration,
+            model_scoped,
+        } => KernelError::plugin(
+            if model_scoped {
+                MODEL_CAPACITY_COOLDOWN_CODE
+            } else {
+                ProviderErrorKind::RateLimited.code()
+            },
             format_rate_limit_message(&err, Some(duration)),
         ),
         ErrorClassification::Unauthorized | ErrorClassification::Quarantine { .. } => {

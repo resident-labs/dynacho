@@ -925,7 +925,7 @@ fn build_commit_payload(
     }))
 }
 
-async fn require_room_repo<H: Host + ?Sized>(
+pub(crate) async fn require_room_repo<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     repo: &str,

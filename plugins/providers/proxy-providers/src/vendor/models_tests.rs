@@ -241,6 +241,59 @@ async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     );
 }
 
+async fn list_models_with_expired_grant(
+    refresh_response: CodexHttpResponse,
+) -> (Vec<ModelOption>, AccountState, Vec<CodexHttpRequest>) {
+    let codex_http = FakeCodexTransport::new(vec![refresh_response]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(
+            Arc::clone(&codex_http) as Arc<dyn CodexTransport>,
+        ))])
+        .await;
+    seed_account(&host, plugin.store(), "x-exp", Vendor::Codex, "x@test").await;
+    plugin
+        .store()
+        .save_grant(
+            "x-exp",
+            TokenGrant {
+                access_token: SecretString::new("stale-tok"),
+                refresh_token: SecretString::new("refresh-v1"),
+                expires_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let models = invoke_list_models(&plugin, "openai").await.models;
+    let state = host.accounts.get("x-exp").unwrap().state;
+    (models, state, codex_http.requests())
+}
+
+#[tokio::test]
+async fn handle_list_models_returns_static_catalog_when_refresh_is_refused() {
+    let (models, state, requests) = list_models_with_expired_grant(codex_resp(
+        400,
+        json!({ "error": "invalid_grant", "error_description": "refresh_token_reused" }),
+    ))
+    .await;
+    assert_eq!(models, codex_static_models());
+    assert_eq!(state, AccountState::SignInExpired);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, crate::vendor::codex::CODEX_TOKEN_URL);
+    assert_eq!(requests[0].method, CodexHttpMethod::Post);
+}
+
+#[tokio::test]
+async fn handle_list_models_still_tries_live_discovery_after_transient_refresh_failure() {
+    let (models, state, requests) = list_models_with_expired_grant(codex_resp(503, json!({}))).await;
+    assert_eq!(models, codex_static_models());
+    assert_eq!(state, AccountState::Active);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].url, crate::vendor::codex::CODEX_TOKEN_URL);
+    assert_eq!(requests[1].method, CodexHttpMethod::Get);
+    assert_eq!(requests[1].header("authorization"), Some("Bearer stale-tok"));
+}
+
 #[test]
 fn opencode_go_derives_clean_display_labels() {
     assert_eq!(derive_model_label("glm-5").as_deref(), Some("GLM 5"));

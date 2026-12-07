@@ -253,6 +253,7 @@ async fn request_stop_gated(
     if let Some(job) = updated {
         crate::boxed_tools::discard_images(host, &job);
         crate::boxed_tools::revoke(host, &job);
+        host.pending_ensures().remove(&job.id);
         schedule(host, id, 0).await;
         return Ok(true);
     }
@@ -287,6 +288,7 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
     let event: Closed = decode(payload)?;
     for sid in &event.closed {
         crate::boxed_tools::revoke_session(host, sid);
+        host.pending_ensures().cancel_session(sid);
     }
     for job in list_jobs(host).await? {
         if !event.closed.contains(&job.session_id) {

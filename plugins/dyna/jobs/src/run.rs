@@ -262,16 +262,45 @@ async fn prepare_sandbox(
     job: &mut Job,
     resumed: bool,
 ) -> Result<bool, HostError> {
-    let ready = crate::sandbox::ensure(host, &job.session_id, job.kind == JobKind::BoxedScript);
+    let mut rx = if resumed {
+        let Some(rx) = host.pending_ensures().get(&job.id) else {
+            return Err(HostError::new(
+                "compute_admission_unknown",
+                "compute admission was interrupted before confirmation; retry the command",
+            ));
+        };
+        rx
+    } else {
+        host.pending_ensures().start(
+            host,
+            &job.id,
+            &job.session_id,
+            job.kind == JobKind::BoxedScript,
+        )
+    };
+    let ready = crate::sandbox::wait_ensure(&mut rx);
     let ensured = if let (true, Some(limit)) = (resumed, job.timeout_ms) {
         let left = limit - (host.now_ms() - job.started_ms);
         let wait = std::time::Duration::from_millis(u64::try_from(left).unwrap_or(0));
         match tokio::time::timeout(wait, ready).await {
-            Ok(ensured) => ensured?,
-            Err(_) => return Ok(false),
+            Ok(Ok(ensured)) => ensured,
+            Ok(Err(err)) => {
+                host.pending_ensures().remove(&job.id);
+                return Err(err);
+            }
+            Err(_) => {
+                host.pending_ensures().remove(&job.id);
+                return Ok(false);
+            }
         }
     } else {
-        ready.await?
+        match ready.await {
+            Ok(ensured) => ensured,
+            Err(err) => {
+                host.pending_ensures().remove(&job.id);
+                return Err(err);
+            }
+        }
     };
     job.sandbox_service = Some(ensured.service);
     job.sandbox_generation = ensured.generation;
@@ -294,6 +323,7 @@ async fn claim_launch(
     resumed: bool,
 ) -> Result<Claim, HostError> {
     let _hold = host.gate().hold().await;
+    host.pending_ensures().remove(&job.id);
     let Some(mut row) = get_job(host, &job.id).await? else {
         return Ok(Claim::Lost);
     };

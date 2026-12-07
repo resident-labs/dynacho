@@ -39,6 +39,7 @@ async fn deliver<H: Host + ?Sized>(
     let before = serde_json::to_value(&rt.value).ok();
     let mut append = Vec::new();
     let mut posts = Vec::new();
+    let mut jobs = Vec::new();
     let offset = state.config.owner_utc_offset_minutes;
     if let Some(msg) =
         diff_live_context(host, &tree, &payload.session_id, &mut rt.value, offset).await?
@@ -61,6 +62,7 @@ async fn deliver<H: Host + ?Sized>(
         };
         let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
         posts = claimed.posts;
+        jobs = claimed.jobs;
         append.extend(claimed.items.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,
@@ -79,6 +81,7 @@ async fn deliver<H: Host + ?Sized>(
     if serde_json::to_value(&rt.value).ok() != before {
         rt.save(host).await?;
     }
+    crate::job_release::release_claimed(host, room_id, &mut rt, &jobs).await;
     drop(rt);
     crate::activity::steered(host, &payload.session_id, posts).await;
     Ok(append)

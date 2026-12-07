@@ -31,6 +31,7 @@ pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    pub timers: crate::timers::RoomsTimers,
     gates: Mutex<HashMap<String, Gate>>,
 }
 
@@ -40,6 +41,7 @@ impl RoomsState {
             config,
             compute_export: None,
             compute_hydrate: None,
+            timers: Default::default(),
             gates: Mutex::new(HashMap::new()),
         }
     }
@@ -332,7 +334,8 @@ async fn dispatch_tool<H: Host + ?Sized>(
     if matches!(
         req.tool_name.as_str(),
         dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
-    ) {
+    ) || crate::github_tools::is_github_tool(&req.tool_name)
+    {
         verify_open_session(host, &room_id, &req.session_id).await?;
     }
     let target = ToolTarget {
@@ -396,7 +399,7 @@ async fn dispatch_link<H: Host + ?Sized>(
     }
 }
 
-async fn verify_open_session<H: Host + ?Sized>(
+pub(crate) async fn verify_open_session<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
@@ -432,6 +435,9 @@ async fn dispatch_execute_approved<H: Host + ?Sized>(
     }
     if req.kind == crate::push::PUSH_OP_KIND {
         return crate::push::execute_approved(state, host, req).await;
+    }
+    if crate::github_tools::is_github_op_kind(&req.kind) {
+        return crate::github_tools::execute_approved(host, req).await;
     }
     ops::execute_approved(state, host, req).await
 }

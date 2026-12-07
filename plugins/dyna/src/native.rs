@@ -6,6 +6,7 @@ use dyna_session_contracts::{
     TOPIC_BOXED_TOOL_CALL, TOPIC_COMPUTE_READY, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::agent::{PreModelPayload, PreTurnPayload};
+use nacho_contracts::llm::ToolDef;
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -36,6 +37,7 @@ pub struct DynaRoomsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    github_tool_defs: Vec<ToolDef>,
 }
 
 impl DynaRoomsNativePlugin {
@@ -44,6 +46,7 @@ impl DynaRoomsNativePlugin {
             mounted: Mutex::new(None),
             compute_export: None,
             compute_hydrate: None,
+            github_tool_defs: Vec::new(),
         }
     }
 
@@ -54,6 +57,11 @@ impl DynaRoomsNativePlugin {
 
     pub fn with_compute_hydrate(mut self, transfer: Arc<dyn ComputeHydrateTransfer>) -> Self {
         self.compute_hydrate = Some(transfer);
+        self
+    }
+
+    pub fn with_github_tool_defs(mut self, defs: Vec<ToolDef>) -> Self {
+        self.github_tool_defs = defs;
         self
     }
 
@@ -180,13 +188,13 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             });
-            tools::register_tools(&*host).await;
+            tools::register_tools(&*host, &self.github_tool_defs).await;
             commands::register(&*host).await;
             crate::room_settings::migrate_legacy_repos(&state, &*host)
                 .await
                 .map_err(kernel_error)?;
             let _ = wake::reconcile_startup(&state, &*host).await;
-            wake::schedule_tick(&*host).await;
+            state.timers.schedule_tick(&*host).await;
             Ok(())
         })
     }
@@ -203,9 +211,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
+                host.state.timers.stop(&host).await;
                 tools::unregister_tools(&host).await;
                 commands::unregister(&host).await;
-                wake::cancel_tick(&host).await;
             }
             Ok(())
         })
@@ -270,7 +278,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
-                        wake::on_batch_wake(&host, value);
+                        state.timers.on_batch(&host, value).await;
                     }
                 }
                 TOPIC_OP_DECIDED => {

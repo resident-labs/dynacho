@@ -742,3 +742,41 @@ async fn ensure_fails_closed_when_container_identity_missing_or_ready_intercept_
     assert!(res.output.contains("repo checkout conflict"));
     assert!(host.sandbox_calls().is_empty());
 }
+
+#[tokio::test]
+async fn ensure_maps_workspace_lost_to_plain_message_without_clear_or_dispatch() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.queue_compute_ensure_error(Some(crate::host::HostError::new(
+        "workspace_lost_unexpectedly",
+        "container stopped without a committed workspace snapshot",
+    )));
+    let res = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo should-not-run" }),
+    )
+    .await;
+    assert!(!res.ok);
+    assert!(res.output.contains("compute workspace was lost"));
+    assert!(res.output.contains("Uncommitted work in compute is gone"));
+    assert!(res.output.contains("next call will re-hydrate"));
+    assert_eq!(host.compute_ensure_calls(), 1);
+    assert_eq!(host.compute_clear_calls(), 0);
+    assert!(host.compute_ready_events().is_empty());
+    assert!(host.started().is_empty());
+
+    host.finish_on_start(0, "rehydrated-ok\n");
+    let next = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo ok" }),
+    )
+    .await;
+    assert!(next.ok);
+    assert!(next.output.contains("rehydrated-ok"));
+    assert_eq!(host.compute_ensure_calls(), 2);
+    assert_eq!(host.compute_ready_events().len(), 1);
+}

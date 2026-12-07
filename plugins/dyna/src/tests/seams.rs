@@ -75,6 +75,71 @@ async fn rooms_session_inbox_delivers_and_dedupes() {
 }
 
 #[tokio::test]
+async fn rooms_session_inbox_notify_only_stays_visible_without_starting_a_turn() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let text = "stalled responsibility escalated to the owner";
+    let res: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_DELIVER,
+            json!({ "session_id": root_id, "text": text, "kind": "checkin", "wake": false }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: false });
+
+    let live_wakes = std::mem::take(&mut *host.wakes.lock().unwrap());
+    let restarted = RoomsState::new(RoomsConfig::default());
+    crate::wake::reconcile_startup(&restarted, &host).await.unwrap();
+    let startup_wakes = std::mem::take(&mut *host.wakes.lock().unwrap());
+    crate::wake::wake_session(&restarted, &host, room_id, root_id)
+        .await
+        .unwrap();
+    assert!(
+        host.turn_reqs.lock().unwrap().is_empty(),
+        "notify-only post started a turn after reconciliation"
+    );
+    assert!(live_wakes.is_empty(), "notify-only post queued a wake at delivery");
+    assert!(startup_wakes.is_empty(), "notify-only post queued a wake on restart");
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let notice = feed.iter().find(|entry| entry.post.text == text).unwrap();
+    assert_eq!(notice.deliveries.len(), 1);
+    assert_eq!(notice.deliveries[0].to.session_id(), Some(root_id.as_str()));
+    assert!(!notice.deliveries[0].wake);
+
+    let res: DeliverRes = decode(
+        inbox_call(
+            &restarted,
+            &host,
+            METHOD_DELIVER,
+            json!({ "session_id": root_id, "text": "ordinary check-in", "kind": "checkin", "wake": true }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, DeliverRes { delivered: true, woke: true });
+    assert_eq!(
+        *host.wakes.lock().unwrap(),
+        vec![(room_id.clone(), root_id.clone())]
+    );
+    crate::wake::wake_session(&restarted, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let turns = host.turn_reqs.lock().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].prompt.contains("ordinary check-in"));
+    assert!(turns[0].prompt.contains(text));
+}
+
+#[tokio::test]
 async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

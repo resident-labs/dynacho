@@ -614,3 +614,54 @@ async fn stamp_slot_storage_faults_propagate_and_retain_lease() {
     let kept: PushSlot = crate::store::get_kv(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().unwrap();
     assert!(kept.op_id.is_none());
 }
+
+#[tokio::test]
+async fn pre_loss_push_approval_fails_closed_after_rehydrate() {
+    let transfer = Arc::new(FakePushTransfer::default());
+    let state = Arc::new(
+        RoomsState::new(RoomsConfig::default())
+            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
+    );
+    let host = ColdRestoreHost { push: PushTestHost::new(Arc::clone(&state)) };
+    let (room_id, sid) = setup_bound_room(&state, &host.push, "acme/demo", "root").await;
+    let slot_key = push_slot_key(&sid, "acme/demo", "root");
+    let pre_slot = PushSlot {
+        nonce: "push_pre_loss".to_owned(), room_id: room_id.clone(), session_id: sid.clone(),
+        repo: "acme/demo".to_owned(), branch: "root".to_owned(),
+        reserved_at_ms: 10_000, op_id: Some("op_pre_loss".to_owned()),
+    };
+    crate::store::put_kv(&host, NS_PUSH_SLOT, &slot_key, &pre_slot).await.unwrap();
+    host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "main", "commit_sha": SHA_PARENT_1, "tree_sha": SHA_TREE_0, "parents": [] }));
+    host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root", "parents": [] }));
+    let replacement = ComputeReady {
+        session_id: sid.clone(), provider_id: "cf-container".to_owned(),
+        service: "service.compute.cf".to_owned(), generation: "gen-2".to_owned(), workspace_id: "ws-2".to_owned(),
+    };
+    on_compute_ready(&state, &host, &replacement).await.unwrap();
+    *transfer.identity.lock().unwrap() = crate::attachments::WorkspaceIdentity {
+        generation: "gen-2".to_owned(), workspace_id: "ws-2".to_owned(),
+    };
+    host.push.set_pin_generation("gen-2");
+    let mut empty = make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], Vec::new());
+    empty.generation = "gen-2".to_owned();
+    empty.workspace_id = "ws-2".to_owned();
+    transfer.queue_export(empty);
+    let err = crate::push::execute_approved(
+        &state,
+        &host,
+        ExecuteApprovedReq {
+            op_id: "op_pre_loss".to_owned(), kind: PUSH_OP_KIND.to_owned(), room_id,
+            actor: Principal::session(&sid),
+            args: json!({
+                "nonce": "push_pre_loss", "repo": "acme/demo", "branch": "root",
+                "create_branch": true, "parent_sha": SHA_PARENT_1,
+                "base_tree_sha": SHA_TREE_0, "expected_tree_sha": SHA_TREE_1, "message": "pre-loss commit",
+            }),
+            requested_by: crate::manifest::ID.to_owned(),
+        },
+    ).await.unwrap_err();
+    assert_eq!(err.code, "stale_changes");
+    assert!(host.push.github_calls.lock().unwrap().is_empty());
+    assert!(crate::store::get_kv::<_, PushSlot>(&host, NS_PUSH_SLOT, &slot_key).await.unwrap().is_none());
+}

@@ -14,7 +14,8 @@ use crate::integrations::{
     load_tree, schedule_next_timer,
 };
 use crate::manifest::{
-    SERVICE, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+    SERVICE, TOPIC_GITHUB_CREATED, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK,
 };
 use crate::models::{
     AddReq, AddRes, DeliverEventReq, DeliverEventRes, DigestBuffer, DigestEntry, EventFields,
@@ -137,13 +138,7 @@ async fn commit_new_sub<H: Host + ?Sized>(
     let (every_ms, now_ms) = timing;
     let _hold = gate.hold().await;
     let mut counter = store::get_counter(host).await?;
-    let id = loop {
-        counter.next_seq = counter.next_seq.saturating_add(1);
-        let id = format!("sub_{}", counter.next_seq);
-        if store::get_sub(host, &id).await?.is_none() {
-            break id;
-        }
-    };
+    let id = store::next_sub_id(host, &mut counter).await?;
     let record = build_sub_record(id, req, deliver_owner, every_ms, now_ms);
     store::put_sub(host, &record).await?;
     let _ = store::put_counter(host, &counter).await;
@@ -925,6 +920,9 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
         TOPIC_ROOM_REPOS_UPDATED => {
             crate::github_poll::rearm_github_timer(host, gate).await;
         }
+        TOPIC_GITHUB_CREATED => {
+            crate::github_created::handle_github_created(host, gate, data).await;
+        }
         TOPIC_SESSION_CLOSED => {
             if let Ok(ev) = decode::<SessionClosedEvent>(data) {
                 handle_session_closed(host, gate, ev).await;
@@ -939,24 +937,30 @@ async fn handle_session_closed<H: Host + ?Sized>(host: &H, gate: &Gate, ev: Sess
         return;
     }
     let closed_set: BTreeSet<&str> = ev.closed.iter().map(String::as_str).collect();
-    let Ok(subs) = store::list_subs(host).await else {
-        return;
+    let removed = {
+        let _hold = gate.hold().await;
+        let Ok(subs) = store::list_subs(host).await else {
+            return;
+        };
+        let mut removed = Vec::new();
+        for sub in subs {
+            if sub.room_id != ev.room_id {
+                continue;
+            }
+            let owned_closed = sub.scope == SubscriptionScope::Session
+                && closed_set.contains(sub.session_id.as_str());
+            let wake_closed = !sub.wake.is_empty() && closed_set.contains(sub.wake.as_str());
+            if owned_closed || wake_closed {
+                let _ = store::delete_sub(host, &sub.id).await;
+                removed.push(sub);
+            }
+        }
+        removed
     };
-    let mut removed_any = false;
-    for sub in subs {
-        if sub.room_id != ev.room_id {
-            continue;
-        }
-        let owned_closed = sub.scope == SubscriptionScope::Session
-            && closed_set.contains(sub.session_id.as_str());
-        let wake_closed = !sub.wake.is_empty() && closed_set.contains(sub.wake.as_str());
-        if owned_closed || wake_closed {
-            let _ = delete_subscription(host, gate, &sub.id).await;
-            call_deliver_lifecycle(host, &sub, "remove").await;
-            removed_any = true;
-        }
+    for sub in &removed {
+        call_deliver_lifecycle(host, sub, "remove").await;
     }
-    if removed_any {
+    if !removed.is_empty() {
         rearm_timer(host, host.now_ms()).await;
         crate::github_poll::rearm_github_timer(host, gate).await;
     }
