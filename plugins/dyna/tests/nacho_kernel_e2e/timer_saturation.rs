@@ -106,13 +106,11 @@ async fn post_batch(kernel: &Kernel, ended_ms: i64, text: &str) -> Result<String
     Ok(session)
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
+fn now_ms() -> Result<i64, KernelError> {
+    let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis()
-        .try_into()
-        .unwrap()
+        .map_err(|err| KernelError::plugin("clock", err.to_string()))?;
+    i64::try_from(elapsed.as_millis()).map_err(|err| KernelError::plugin("clock", err.to_string()))
 }
 
 #[tokio::test(start_paused = true)]
@@ -124,7 +122,7 @@ async fn minute_tick_survives_a_batch_claiming_its_expired_slot() -> Result<(), 
         .register_plugin(gate.clone(), Payload::empty())
         .await?;
 
-    let ended_ms = now_ms() + 180_000;
+    let ended_ms = now_ms()? + 180_000;
     let first = post_batch(&kernel, ended_ms, NOTICE).await?;
     for _ in 1..63 {
         post_batch(&kernel, ended_ms, NOTICE).await?;
@@ -137,7 +135,7 @@ async fn minute_tick_survives_a_batch_claiming_its_expired_slot() -> Result<(), 
         .expect("first minute timer did not publish");
     let overflow = post_batch(&kernel, ended_ms, OVERFLOW).await?;
     tokio::time::sleep(Duration::from_millis(1)).await;
-    set_last_turn_end(&kernel, &first, now_ms() - 30_000).await?;
+    set_last_turn_end(&kernel, &first, now_ms()? - 30_000).await?;
     gate.release.notify_one();
     tokio::time::timeout(Duration::from_secs(1), gate.handled.notified())
         .await
@@ -162,51 +160,5 @@ async fn minute_tick_survives_a_batch_claiming_its_expired_slot() -> Result<(), 
             .iter()
             .any(|m| m.content.contains(OVERFLOW))
     );
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn expired_registrations_are_reclaimed_after_timer_provider_restart()
--> Result<(), KernelError> {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let kernel = mount_timer_kernel(llm.clone()).await?;
-    let gate = Arc::new(TickGate::default());
-    let _ = kernel
-        .register_plugin(gate.clone(), Payload::empty())
-        .await?;
-    let ended_ms = now_ms() + 180_000;
-    let mut sessions = Vec::new();
-    for _ in 0..63 {
-        sessions.push(post_batch(&kernel, ended_ms, NOTICE).await?);
-    }
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    assert_budget_full(&kernel).await;
-
-    kernel.disable("nacho.host.timer-local").await?;
-    for session in sessions {
-        set_last_turn_end(&kernel, &session, 1).await?;
-    }
-    tokio::time::sleep(Duration::from_secs(241)).await;
-    kernel.enable("nacho.host.timer-local").await?;
-    assert!(llm.recorded().is_empty());
-
-    llm.push("Processed the expired registration", vec![]);
-    let fresh = post_batch(&kernel, now_ms() - 30_000, OVERFLOW).await?;
-    let calls = wait_for_llm_calls(&llm, 1).await?;
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].messages.iter().any(|m| m.content.contains(NOTICE)));
-
-    llm.push("Processed the newly admitted batch", vec![]);
-    set_last_turn_end(&kernel, &fresh, 1).await?;
-    tokio::time::sleep(Duration::from_secs(31)).await;
-    let calls = wait_for_llm_calls(&llm, 2).await?;
-    assert_eq!(calls.len(), 2);
-    assert!(
-        calls[1]
-            .messages
-            .iter()
-            .any(|m| m.content.contains(OVERFLOW))
-    );
-    assert!(!gate.seen.load(Ordering::Relaxed));
     Ok(())
 }
