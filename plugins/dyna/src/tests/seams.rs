@@ -98,7 +98,6 @@ async fn rooms_session_inbox_notify_only_stays_visible_without_starting_a_turn()
     let restarted = RoomsState::new(RoomsConfig::default());
     crate::wake::reconcile_startup(&restarted, &host).await.unwrap();
     let startup_wakes = std::mem::take(&mut *host.wakes.lock().unwrap());
-    // Drive the executor even if no wake was queued: an incidental wake must not claim this post.
     crate::wake::wake_session(&restarted, &host, room_id, root_id)
         .await
         .unwrap();

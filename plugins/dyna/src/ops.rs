@@ -507,7 +507,6 @@ fn route_delivery_target(
 ) {
     let (target_id, seq) = at;
     let (to_wake, handler_deliveries) = acc;
-    // A handler consumes the post directly, independently of agent wake policy.
     if let Some(handler) = sess.and_then(|rec| HandlerDelivery::for_session(rec, seq)) {
         handler_deliveries.push(handler);
         return;
