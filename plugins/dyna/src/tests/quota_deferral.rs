@@ -483,13 +483,20 @@ async fn a_deferred_wait_survives_a_restart_and_rechecks_at_once() {
         .clear();
 
     let restarted = RoomsState::new(RoomsConfig::default());
-    host.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    host.timers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let recovered = wake::reconcile_startup(&restarted, &host).await.unwrap();
     assert_eq!(recovered, 0);
 
     let timers = host.availability_timers();
-    assert_eq!(timers.len(), 1, "the stored wait rechecks on startup: {timers:?}");
+    assert_eq!(
+        timers.len(),
+        1,
+        "the stored wait rechecks on startup: {timers:?}"
+    );
     assert!(
         timers[0].delay_ms <= 1_000,
         "startup re-probes at once instead of trusting the stored time: {timers:?}"
@@ -501,7 +508,10 @@ async fn a_deferred_wait_survives_a_restart_and_rechecks_at_once() {
         .unwrap();
     assert_eq!(host.availability_asks().len(), 1, "the restart rechecks");
     assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], retry_at);
-    assert!(turn_requests(&host).is_empty(), "a restart does not start early");
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a restart does not start early"
+    );
 
     host.set_availability_default(not_deferred());
     host.set_now_ms(retry_at);
@@ -526,7 +536,10 @@ async fn a_clear_while_rooms_was_down_is_seen_on_the_restart_recheck() {
 
     host.set_availability_default(not_deferred());
     let restarted = RoomsState::new(RoomsConfig::default());
-    host.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    host.timers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     wake::reconcile_startup(&restarted, &host).await.unwrap();
     let timers = host.availability_timers();
     assert_eq!(timers.len(), 1, "startup arms one recheck: {timers:?}");
@@ -536,7 +549,11 @@ async fn a_clear_while_rooms_was_down_is_seen_on_the_restart_recheck() {
     wake::wake_session(&restarted, &host, &room_id, &root_id)
         .await
         .unwrap();
-    assert_eq!(turn_requests(&host).len(), 1, "the cleared quota resumes at once");
+    assert_eq!(
+        turn_requests(&host).len(),
+        1,
+        "the cleared quota resumes at once"
+    );
     assert_eq!(runtime_wait(&host, &root_id).await, Value::Null);
 }
 
@@ -922,10 +939,7 @@ async fn a_profile_change_during_the_probe_requeues_instead_of_claiming() {
         }
     );
 
-    assert!(
-        moved,
-        "the lookup is held while the profile moves under it"
-    );
+    assert!(moved, "the lookup is held while the profile moves under it");
     woke.unwrap();
     assert!(
         turn_requests(&host).is_empty(),
@@ -1061,7 +1075,9 @@ async fn a_claimed_turn_dispatches_with_the_model_the_probe_carried() {
         .insert("blocked".to_owned(), "other-provider".to_owned());
     let created = setup_room(&state, &host).await;
     let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
-    let carried = crate::profile::resolve_profile(&host, "test").await.unwrap();
+    let carried = crate::profile::resolve_profile(&host, "test")
+        .await
+        .unwrap();
     set_session_profile(&host, &room_id, &root_id, "blocked").await;
     queue_turn(&host, &root_id, 1, "done");
 
@@ -1297,7 +1313,7 @@ async fn a_profile_edit_during_the_first_probe_does_not_dispatch_the_old_route()
 }
 
 #[tokio::test]
-async fn a_profile_edit_during_the_claim_save_undoes_the_claim() {
+async fn a_profile_edit_during_the_claim_save_applies_to_the_next_claim() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -1305,6 +1321,7 @@ async fn a_profile_edit_during_the_claim_save_undoes_the_claim() {
     host.set_availability_default(not_deferred());
     owner_dm(&state, &host, &room_id, &root_id, "go").await;
 
+    queue_turn(&host, &root_id, 1, "done");
     let saving = host.barrier_after("service.storage.kv_put", 2);
     let (woke, edited) = tokio::join!(
         wake::wake_session(&state, &host, &room_id, &root_id),
@@ -1325,25 +1342,11 @@ async fn a_profile_edit_during_the_claim_save_undoes_the_claim() {
 
     assert!(edited, "the claim save is held while the profile is edited");
     woke.unwrap();
-    assert!(
-        turn_requests(&host).is_empty(),
-        "a claim invalidated during its own save dispatches nothing"
-    );
-    let runtime = load_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap()
-        .value;
-    assert!(runtime.active_turn.is_none(), "the stale claim is undone");
-    let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
-    assert_eq!(
-        feed_texts(&feed),
-        vec!["go".to_owned()],
-        "the input stays queued"
-    );
-    assert!(
-        !host.availability_timers().is_empty(),
-        "the start requeues for the edited definition"
-    );
+    let requests = turn_requests(&host);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].model_config.provider, "mock");
+    assert!(requests[0].prompt.contains("go"));
+    assert!(host.availability_timers().is_empty());
 }
 
 #[tokio::test]
@@ -1393,4 +1396,53 @@ async fn a_profile_edit_during_the_runtime_read_never_claims_the_route() {
         !host.availability_timers().is_empty(),
         "the start requeues for the edited definition"
     );
+}
+
+#[tokio::test]
+async fn invalidating_prepared_job_input_leaves_the_hold_and_delivery_pending() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    let job = "background-job";
+    host.add_resp_hold(sid, crate::resp::KIND_JOB, job, "Build");
+    crate::seams::dispatch_inbox(
+        &state,
+        &host,
+        dyna_session_contracts::METHOD_DELIVER,
+        json!({
+            "session_id": sid, "kind": "job", "text": "Build complete",
+            "job_completion": {"id": job, "status": "finished"},
+            "wake": true, "immediate": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let _ = load_session(&state, &host, room, sid).await.unwrap();
+    host.set_availability_default(not_deferred());
+    let feed = host.barrier_after("service.storage.log_read", 4);
+    let (wake, invalidated) = tokio::join!(wake::wake_session(&state, &host, room, sid), async {
+        let hit = tokio::time::timeout(std::time::Duration::from_secs(2), feed.entered.notified())
+            .await
+            .is_ok();
+        crate::availability::on_profile_changed(&state, &host).await;
+        feed.release.notify_one();
+        hit
+    });
+    assert!(
+        invalidated,
+        "the prepared input read overlaps the profile edit"
+    );
+    wake.unwrap();
+    assert_nothing_started(&host);
+    let holds = crate::resp::list_holds(&host, sid).await.unwrap();
+    assert!(holds.iter().any(|hold| hold.id == job));
+    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert!(runtime.active_turn.is_none());
+    let [delivery] = runtime.open_deliveries.as_slice() else {
+        panic!("the job completion should be the only delivery");
+    };
+    assert_eq!(delivery.state, DeliveryState::Pending);
+    assert!(delivery.turn.is_none());
+    assert!(availability_delay(&host).is_some());
 }
