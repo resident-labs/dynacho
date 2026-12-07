@@ -140,7 +140,7 @@ async fn deliver<H: Host + ?Sized>(
         .map(|id| format!("inbox_dedupe:{dedupe_scope}:{id}"));
     deliver_once(state, host, &dedupe_scope, dedupe_key.as_deref(), async {
         let has_target = target_session_id.is_some();
-        ops::post_notice(
+        ops::post_notice_with_wake(
             state,
             host,
             PostNoticeReq {
@@ -152,6 +152,7 @@ async fn deliver<H: Host + ?Sized>(
                 immediate: req.immediate,
                 attachments: req.attachments,
             },
+            req.wake,
         )
         .await?;
         Ok(DeliverRes {
