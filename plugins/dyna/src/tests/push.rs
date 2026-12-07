@@ -676,7 +676,7 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
             vec![file_entry("a.txt", "100644", b"x")],
         ));
     }
-    host.queue_commit_err("tree_mismatch", "tree did not match");
+    host.queue_commit_err("pre_publish_failed", "tree_mismatch: tree did not match");
     let mismatch = invoke_push(
         &state,
         &host,
@@ -685,7 +685,12 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
         json!({ "repo": "acme/demo", "branch": "main" }),
     )
     .await;
-    assert!(!mismatch.ok && mismatch.summary.contains("tree_mismatch"));
+    assert!(
+        !mismatch.ok
+            && mismatch.summary.contains("pre_publish_failed")
+            && mismatch.output.contains("tree_mismatch")
+            && mismatch.output.contains("nothing published, safe to retry")
+    );
     assert!(transfer.mark_calls.lock().unwrap().is_empty());
 
     for _ in 0..2 {
@@ -1258,7 +1263,12 @@ async fn push_refuses_pre_publish_tip_404_and_retry_succeeds() {
     );
     let args = json!({ "repo": "acme/demo", "branch": "feat-race" });
     let first = invoke_push(&state, &host, &room_id, &sid, args.clone()).await;
-    assert!(!first.ok && first.summary.contains("pre_publish_failed"));
+    assert!(
+        !first.ok
+            && first.summary.contains("pre_publish_failed")
+            && first.output.contains("nothing published, safe to retry")
+            && first.output.contains("404")
+    );
     assert!(!first.summary.contains("published_unreconciled"));
     let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
     assert!(

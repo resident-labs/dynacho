@@ -24,11 +24,11 @@ dyna-ops = { path = "ops", features = ["native"] }
 dyna-responsibilities = { path = "responsibilities", features = ["native"] }
 dyna-skills = { path = "skills" }
 dyna-subscriptions = { path = "subscriptions", features = ["native"] }
-nacho-compute-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "4f402a508309e2ac05630f33ccd4ae3ca1ae5fdd", features = ["native"] }
-nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "4f402a508309e2ac05630f33ccd4ae3ca1ae5fdd", features = ["native"] }
-nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "4f402a508309e2ac05630f33ccd4ae3ca1ae5fdd", features = ["native"] }
-nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "4f402a508309e2ac05630f33ccd4ae3ca1ae5fdd", features = ["native"] }
-session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "4f402a508309e2ac05630f33ccd4ae3ca1ae5fdd", features = ["native"] }
+nacho-compute-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "38e66c999c1c0d02907c6f5fcd030857dcf422f7", features = ["native"] }
+nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "38e66c999c1c0d02907c6f5fcd030857dcf422f7", features = ["native"] }
+nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "38e66c999c1c0d02907c6f5fcd030857dcf422f7", features = ["native"] }
+nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "38e66c999c1c0d02907c6f5fcd030857dcf422f7", features = ["native"] }
+session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "38e66c999c1c0d02907c6f5fcd030857dcf422f7", features = ["native"] }
 
 [lints]
 workspace = true

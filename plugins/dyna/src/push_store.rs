@@ -489,5 +489,5 @@ pub(crate) fn approval_unavailable_error() -> HostError {
 }
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {
-    matches!(code, "pre_publish_failed" | "tree_mismatch")
+    code == "pre_publish_failed"
 }

@@ -868,7 +868,12 @@ async fn invoke_commit_files<H: Host + ?Sized>(
 ) -> Result<CommitFilesReceipt, HostError> {
     let raw = match host.call(services::GITHUB, "commit_files", payload).await {
         Ok(val) => val,
-        Err(err) if is_pre_publish_error(&err.code) => return Err(err),
+        Err(err) if is_pre_publish_error(&err.code) => {
+            return Err(HostError::new(
+                err.code,
+                format!("nothing published, safe to retry: {}", err.message),
+            ));
+        }
         Err(err) => {
             return Err(HostError::new(
                 "published_unreconciled",
