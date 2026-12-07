@@ -1,4 +1,4 @@
-use nacho_contracts::ui::{Axis, UiNode, UiSurface};
+use nacho_contracts::ui::{Axis, ButtonVariant, UiNode, UiSurface, UiTone};
 
 use super::*;
 
@@ -41,38 +41,68 @@ async fn quota_status_shows_the_known_reset_or_explains_that_none_is_known() {
     assert!(clock_row_text_cell(&page(&host).await.root).is_none());
 
     for (retry_at_ms, expected_reset) in [
-        (Some(host.now_ms() + 3_600_000), "estimated reset 11:13 PM"),
+        (Some(host.now_ms() + 3_600_000), "resets 11:13 PM"),
         (
             Some(host.now_ms() + 2 * 86_400_000),
-            "estimated reset Nov 16, 10:13 PM",
+            "resets Nov 16, 10:13 PM",
         ),
-        (None, "no reset known"),
+        (None, "reset unknown"),
     ] {
         host.rooms_kv_put(
             &format!("dyna_rooms_work_{room_id}"),
             &format!("quota_wait/{session_id}"),
-            json!({"provider_id": "mock", "retry_at_ms": retry_at_ms}),
+            json!({
+                "provider_id": "mock",
+                "provider_name": "Mock Provider",
+                "retry_at_ms": retry_at_ms,
+            }),
         )
         .await;
         let surface = page(&host).await;
         let rendered = serde_json::to_string(&surface).unwrap();
-        assert_eq!(rendered.matches("Waiting for mock quota").count(), 1);
-        let text = clock_row_text_cell(&surface.root).expect("expected a clock row");
-        let [UiNode::Box { style, children }] = text else {
-            panic!("expected a single text column beside the clock: {text:?}");
-        };
-        assert_eq!(style.axis, Axis::Vertical);
-        let [
-            UiNode::RichText { value: heading, .. },
-            UiNode::RichText { value: hint, .. },
-        ] = children.as_slice()
-        else {
-            panic!("expected the wait heading and hint in the same column");
-        };
         assert_eq!(
-            heading,
-            &format!("Waiting for mock quota · {expected_reset}")
+            rendered.matches("Waiting for Mock Provider quota").count(),
+            1
         );
-        assert!(hint.contains("Settings > Accounts"));
+        let badge = UiNode::Badge {
+            label: "waiting".to_owned(),
+            tone: UiTone::Warning,
+        };
+        assert!(rendered.contains(&serde_json::to_string(&badge).unwrap()));
+        assert_quota_row(&surface.root, expected_reset);
     }
+}
+
+fn assert_quota_row(root: &UiNode, expected_reset: &str) {
+    let text = clock_row_text_cell(root).expect("expected a clock row");
+    let [UiNode::Box { style, children }] = text else {
+        panic!("expected a single text column beside the clock: {text:?}");
+    };
+    assert_eq!(style.axis, Axis::Vertical);
+    assert_eq!(style.gap, Some(4));
+    let [
+        UiNode::RichText { value: heading, .. },
+        UiNode::ActionButton {
+            label: Some(label),
+            variant: ButtonVariant::Ghost,
+            service,
+            plugin_id,
+            action_id,
+            payload,
+            disabled: false,
+            ..
+        },
+    ] = children.as_slice()
+    else {
+        panic!("expected the wait heading above the accounts button");
+    };
+    assert_eq!(
+        heading,
+        &format!("Waiting for Mock Provider quota · {expected_reset}")
+    );
+    assert_eq!(label, "Open Accounts");
+    assert_eq!(service, crate::ui::UI_SERVICE);
+    assert_eq!(plugin_id, ID);
+    assert_eq!(action_id, "ui.set_settings_tab");
+    assert_eq!(payload, &json!({ "tab": "accounts" }));
 }

@@ -113,7 +113,7 @@ async fn each_row_says_its_state_in_one_muted_line() {
 }
 
 #[tokio::test]
-async fn the_dot_is_accent_while_working_and_muted_otherwise() {
+async fn the_dot_is_accent_while_working_and_muted_while_waiting_on_a_child() {
     let host = FakeHost::default();
     let created = setup_room(&host).await;
     let room_id = &created.room.id;
@@ -124,6 +124,24 @@ async fn the_dot_is_accent_while_working_and_muted_otherwise() {
     assert_eq!(row_dot(&root, 0)["tone"], "muted");
     assert_eq!(row_dot(&root, 1)["tone"], "accent");
     assert_eq!(row_text(&root, 0).1, "Waiting on 1 child");
+}
+
+#[tokio::test]
+async fn a_quota_deferred_session_reads_waiting_with_a_warning_dot() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let session_id = &created.root_session.id;
+    host.rooms_kv_put(
+        &format!("dyna_rooms_work_{room_id}"),
+        &format!("quota_wait/{session_id}"),
+        json!({ "provider_id": "mock", "provider_name": "Mock Provider", "retry_at_ms": null }),
+    )
+    .await;
+    select(&host, room_id, None);
+    let root = render_sidebar(&host).await;
+    assert_eq!(row_dot(&root, 0)["tone"], "warning");
+    assert_eq!(row_text(&root, 0).1, "Waiting");
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@ use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
 use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
-use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{Align, Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,6 +17,7 @@ use super::nodes;
 use super::pending;
 use crate::host::{Host, call_json};
 use crate::manifest::PROFILES_SERVICE;
+use crate::ui::UI_SERVICE;
 
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.session-composer.";
@@ -387,26 +388,27 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
 
 async fn quota_status<H: Host + ?Sized>(host: &H, wait: &SessionDeferred) -> UiNode {
     let reset = match wait.retry_at_ms {
-        Some(at) => format!("estimated reset {}", crate::ui::clock(host).await.stamp(at)),
-        None => "no reset known".to_owned(),
+        Some(at) => format!("resets {}", crate::ui::clock(host).await.stamp(at)),
+        None => "reset unknown".to_owned(),
     };
     let label = nodes::text(
-        format!("Waiting for {} quota · {reset}", wait.provider_id),
+        format!("Waiting for {} quota · {reset}", wait.provider_name),
         TextSize::Xs,
         UiTone::Muted,
     );
-    let hint = nodes::text(
-        "Review the limit in Settings > Accounts.",
-        TextSize::Xs,
-        UiTone::Muted,
-    );
+    let accounts = nodes::Action::new("quota-open-accounts", UI_SERVICE, "ui.set_settings_tab")
+        .label("Open Accounts")
+        .variant(ButtonVariant::Ghost)
+        .payload(json!({ "tab": "accounts" }))
+        .build();
     let text = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(2),
+            align: Some(Align::Start),
+            gap: Some(4),
             ..NodeStyle::default()
         },
-        vec![label, hint],
+        vec![label, accounts],
     );
     nodes::plain_activity_row("clock", text, None, None)
 }

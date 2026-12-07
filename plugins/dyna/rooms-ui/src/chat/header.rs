@@ -23,6 +23,7 @@ pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary, panel_open: 
     let (label, tone) = match (selected.session.state, selected.busy) {
         (SessionState::Closed, _) => ("closed", UiTone::Danger),
         (SessionState::Closing, _) => ("closing", UiTone::Warning),
+        _ if selected.deferred.is_some() => ("waiting", UiTone::Warning),
         (_, true) => ("busy", UiTone::Success),
         (_, false) => ("idle", UiTone::Muted),
     };
