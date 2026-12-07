@@ -122,6 +122,7 @@ async fn failed_api_turn(
             attachments: Vec::new(),
             step_budget: None,
             provenance: None,
+            model: None,
         },
     )
     .await;
@@ -223,6 +224,7 @@ async fn account_switch_with_unavailable_codemode_fails_closed_before_clearing_c
             attachments: Vec::new(),
             step_budget: None,
             provenance: None,
+            model: None,
         },
     )
     .await;

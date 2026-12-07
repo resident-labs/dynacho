@@ -11,8 +11,6 @@ impl QuotaRouter {
         now_ms: i64,
     ) -> Result<StartAvailability, QuotaError> {
         let requested = non_empty(req.requested_account_id.as_deref());
-        // A non-handoff pin never reaches acquire: Rooms checks the pin against the
-        // routing snapshot, so answer it from that gate and the account's own evidence.
         if !quota_handoff && let Some(pin) = requested {
             return self.pinned_gate_availability(&req.provider_id, &req.model, pin, now_ms);
         }
@@ -23,7 +21,7 @@ impl QuotaRouter {
             session_id: non_empty(Some(&req.session_id)).map(str::to_owned),
             previous_account_id: non_empty(req.previous_account_id.as_deref()).map(str::to_owned),
             requested_account_id: requested.map(str::to_owned),
-            continuing: req.continuing && excluded.is_none(),
+            continuing: req.continuing,
             tried: excluded
                 .map(|account_id| vec![account_id.to_owned()])
                 .unwrap_or_default(),

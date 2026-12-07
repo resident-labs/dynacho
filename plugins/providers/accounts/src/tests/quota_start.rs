@@ -11,6 +11,7 @@ use nacho_kernel::Payload;
 use serde_json::{Value, json};
 
 use crate::quota::{DEFAULT_REFUSAL_TTL_SECS, now_unix_secs};
+use crate::store::StoredLimit;
 use crate::tests::support::{FakeStorage, TestHost, sample_provider};
 use crate::ui::ACTION_CLEAR_LIMIT;
 use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
@@ -1215,6 +1216,41 @@ fn continuing_fixtures() -> Vec<Fixture> {
 fn exclusion_fixtures() -> Vec<Fixture> {
     vec![
         Fixture {
+            name: "excluded exact pin is not dispatched",
+            handoff: true,
+            limits: &[("a1", 600)],
+            requested: Some("a1"),
+            excluded: Some("a1"),
+            acquire: ExpectAcquire::Unavailable {
+                code: "account_pin_unavailable",
+                retry_ms: None,
+            },
+            start: ExpectStart::TimedOf("a1"),
+            ..Fixture::default()
+        },
+        Fixture {
+            name: "excluded soft pin is dropped",
+            handoff: true,
+            pin: Some("a1"),
+            excluded: Some("a1"),
+            acquire: ExpectAcquire::Use("a2"),
+            ..Fixture::default()
+        },
+        Fixture {
+            name: "tried alternate is not a switch",
+            handoff: true,
+            limits: &[("a1", 7_200)],
+            previous: Some("a1"),
+            continuing: true,
+            excluded: Some("a2"),
+            acquire: ExpectAcquire::Unavailable {
+                code: "quota_spent",
+                retry_ms: Some(7_200_000),
+            },
+            start: ExpectStart::TimedOf("a1"),
+            ..Fixture::default()
+        },
+        Fixture {
             name: "handoff exclusion drops the continuation",
             handoff: true,
             previous: Some("a1"),
@@ -1299,6 +1335,97 @@ async fn acquire_and_availability_fixture_table() {
     for fixture in fixtures {
         run_fixture(&fixture).await;
     }
+}
+
+async fn aged_spent_with_a_short_limit(host: &TestHost, plugin: &DynaAccountsPlugin) -> i64 {
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    let now = now_unix_secs();
+    let reset_at = now + 7_200;
+    publish_reading_at(
+        host,
+        plugin,
+        "a1",
+        QuotaReading {
+            observed_at: now - 1_200,
+            windows: vec![QuotaWindow {
+                model: None,
+                window_secs: 604_800,
+                used_percent: 100.0,
+                reset_at: Some(reset_at),
+            }],
+            balance: BalanceState::Subscription,
+        },
+    )
+    .await;
+    plugin
+        .store()
+        .set_limit(
+            "a1",
+            StoredLimit {
+                until: now + 600,
+                model: None,
+                observed_at: now,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(limit_retry_at_ms(plugin, "a1") < reset_at.saturating_mul(1000));
+    reset_at.saturating_mul(1000)
+}
+
+#[tokio::test]
+async fn an_excluded_id_keeps_the_answer_for_a_legacy_pin() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.upsert_account("a1", PROVIDER, "Claude 1", AccountState::Active)
+        .await;
+    host.upsert_account("a2", PROVIDER, "Claude 2", AccountState::Active)
+        .await;
+    refuse(&host, "a1", None, Some(600)).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a1".to_owned());
+    req.excluded_account_id = Some("a1".to_owned());
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: limit_retry_at_ms(&plugin, "a1")
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_short_refusal_does_not_shorten_a_stale_window_on_an_exact_pin() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    let reset_at_ms = aged_spent_with_a_short_limit(&host, &plugin).await;
+
+    let mut req = request("s1");
+    req.requested_account_id = Some("a1".to_owned());
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: reset_at_ms
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_short_refusal_does_not_shorten_a_stale_window_of_the_owner() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    let reset_at_ms = aged_spent_with_a_short_limit(&host, &plugin).await;
+    succeed(&host, "a1", "s1").await;
+
+    let mut req = request("s1");
+    req.continuing = true;
+    assert_eq!(
+        send(&host, req).await,
+        StartAvailability::TimedQuota {
+            retry_at_ms: reset_at_ms
+        }
+    );
 }
 
 #[tokio::test]

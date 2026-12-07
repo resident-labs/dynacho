@@ -110,6 +110,7 @@ struct FakeHost {
     native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
+    fail_provider_list: Mutex<bool>,
     clear_failure: Mutex<Option<String>>,
     clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
@@ -412,7 +413,12 @@ impl FakeHost {
             (
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
-            ) => Ok(json!({"providers": *self.account_providers.lock().unwrap()})),
+            ) => {
+                if *self.fail_provider_list.lock().unwrap() {
+                    return Err(HostError::new("unavailable", "provider list failed"));
+                }
+                Ok(json!({"providers": *self.account_providers.lock().unwrap()}))
+            }
             (dyna_accounts_contracts::ACCOUNTS_SERVICE, "start_availability") => {
                 self.start_availability(input)
             }
@@ -503,43 +509,7 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((method.to_owned(), input.clone()));
         match method {
-            "resolve" => {
-                let name = input["name"].as_str().unwrap_or_default();
-                let runtime_id = self
-                    .profile_runtimes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(name)
-                    .cloned();
-                let provider = self
-                    .profile_providers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| "mock".to_owned());
-                let mut res = json!({
-                    "model_config": {"provider": provider, "model": "default"},
-                    "supports_vision": false,
-                    "context_window": 200000
-                });
-                if let Some(runtime_id) = runtime_id {
-                    res["runtime_id"] = json!(runtime_id);
-                }
-                if let Some(binding) = self.profile_api_bindings.lock().unwrap().get(name) {
-                    res["api_binding"] = encode(binding)?;
-                }
-                let account = self
-                    .profile_accounts
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(name)
-                    .cloned();
-                if let Some(account) = account {
-                    res["model_config"]["account_id"] = json!(account);
-                }
-                Ok(res)
-            }
+            "resolve" => self.resolve_profile(input["name"].as_str().unwrap_or_default()),
             METHOD_STAGE_API_TURN => {
                 let req: StageApiTurnReq = decode(input)?;
                 Ok(json!({"model_config": {
@@ -556,6 +526,46 @@ impl FakeHost {
             "create" => Ok(input),
             _ => Err(HostError::new("service_not_found", format!("profiles.{method}"))),
         }
+    }
+
+    fn resolve_profile(&self, name: &str) -> Result<Value, HostError> {
+        if name == "missing" {
+            return Err(HostError::new("profile_not_found", "no profile named 'missing'"));
+        }
+        let runtime_id = self
+            .profile_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned();
+        let provider = self
+            .profile_providers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "mock".to_owned());
+        let mut res = json!({
+            "model_config": {"provider": provider, "model": "default"},
+            "supports_vision": false,
+            "context_window": 200000
+        });
+        if let Some(runtime_id) = runtime_id {
+            res["runtime_id"] = json!(runtime_id);
+        }
+        if let Some(binding) = self.profile_api_bindings.lock().unwrap().get(name) {
+            res["api_binding"] = encode(binding)?;
+        }
+        let account = self
+            .profile_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .cloned();
+        if let Some(account) = account {
+            res["model_config"]["account_id"] = json!(account);
+        }
+        Ok(res)
     }
 
     fn profiles_calls_to(&self, method: &str) -> Vec<Value> {

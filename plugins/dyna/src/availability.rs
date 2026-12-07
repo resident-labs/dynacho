@@ -14,6 +14,7 @@ use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{ID, TOPIC_ROOMS_AVAILABILITY, availability_timer_id};
 use crate::models::SessionRuntime;
 use crate::profile;
+use crate::profile::TurnModel;
 use crate::redraw;
 use crate::store::{self, NS_SESS, get_kv, get_meta, get_tree_for_room, sess_key};
 
@@ -29,17 +30,31 @@ pub(crate) struct AvailabilityWait {
     pub retry_at_ms: i64,
 }
 
+enum Registration {
+    Persisted,
+    Stale,
+    Stop,
+}
+
+pub(crate) enum Startability {
+    Ready {
+        route: u64,
+        model: Option<Box<TurnModel>>,
+    },
+    Deferred,
+}
+
+struct Probed {
+    model: TurnModel,
+    selection: Selection,
+}
+
 struct Wait<'a> {
     provider_id: &'a str,
     model: &'a str,
     retry_at_ms: i64,
     signal: u64,
-}
-
-enum Registration {
-    Persisted,
-    Stale,
-    Stop,
+    route: u64,
 }
 
 pub(crate) async fn defer_start<H: Host + ?Sized>(
@@ -48,39 +63,115 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     profile_name: &str,
-) -> Result<bool, HostError> {
-    let profile_name = profile_name.trim();
-    if profile_name.is_empty() {
-        return Ok(false);
-    }
-    let Ok(model) = profile::resolve_profile(host, profile_name).await else {
-        return Ok(false);
-    };
-    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
-    else {
-        return Ok(false);
-    };
-    for _ in 0..2 {
+) -> Result<Startability, HostError> {
+    let mut profile = profile_name.trim().to_owned();
+    for attempt in 0..2 {
+        let route = state.profile_signal();
+        if attempt > 0 {
+            let Some(current) = session_profile(host, room_id, session_id).await? else {
+                return ready_after_release(state, host, room_id, session_id).await;
+            };
+            profile = current;
+        }
+        let Some(probed) = probed(host, session_id, &profile).await? else {
+            return ready_after_release(state, host, room_id, session_id).await;
+        };
         let signal = state.availability_signal();
-        let reply = probe(host, &selection, session_id).await;
+        let reply = probe(host, &probed.selection, session_id).await;
         let Ok(Some(retry_at_ms)) = reply else {
-            release(state, host, room_id, session_id).await?;
-            return Ok(false);
+            if state.profile_signal() == route {
+                let model = Box::new(probed.model);
+                return ready_with(state, host, (room_id, session_id), route, Some(model)).await;
+            }
+            continue;
         };
         let wait = Wait {
-            provider_id: &selection.provider_id,
-            model: &selection.model,
+            provider_id: &probed.selection.provider_id,
+            model: &probed.selection.model,
             retry_at_ms,
             signal,
+            route,
         };
         match retain(state, host, (room_id, session_id), wait).await? {
-            Registration::Persisted | Registration::Stop => return Ok(true),
+            Registration::Persisted | Registration::Stop => return Ok(Startability::Deferred),
             Registration::Stale => continue,
         }
     }
-    // Two clears raced both registrations: never spend a wait's clearance as
-    // permission to start. Leave the input queued for the next recheck.
-    Ok(true)
+    schedule_retry(
+        host,
+        room_id,
+        session_id,
+        host.now_ms() + STARTUP_RECHECK_DELAY_MS,
+    )
+    .await;
+    Ok(Startability::Deferred)
+}
+
+async fn ready_after_release<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Startability, HostError> {
+    let route = state.profile_signal();
+    ready_with(state, host, (room_id, session_id), route, None).await
+}
+
+async fn ready_with<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    route: u64,
+    model: Option<Box<TurnModel>>,
+) -> Result<Startability, HostError> {
+    release(state, host, room_id, session_id).await?;
+    Ok(Startability::Ready { route, model })
+}
+
+async fn probed<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    profile: &str,
+) -> Result<Option<Probed>, HostError> {
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let Ok(model) = profile::resolve_profile(host, profile).await else {
+        return Ok(None);
+    };
+    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Probed { model, selection }))
+}
+
+async fn session_profile<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<String>, HostError> {
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(None);
+    };
+    Ok(tree
+        .sessions
+        .get(session_id)
+        .map(|sess| sess.profile.trim().to_owned()))
+}
+
+pub(crate) async fn invalidate<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) {
+    if matches!(release(state, host, room_id, session_id).await, Ok(true)) {
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+    }
 }
 
 async fn probe<H: Host + ?Sized>(
@@ -131,7 +222,7 @@ async fn retain<H: Host + ?Sized>(
         retry_at_ms,
     });
     rt.save(host).await?;
-    if state.availability_signal() != wait.signal {
+    if state.availability_signal() != wait.signal || state.profile_signal() != wait.route {
         rt.value.availability_wait = None;
         rt.save(host).await?;
         return Ok(Registration::Stale);
@@ -169,16 +260,16 @@ async fn release<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
-) -> Result<(), HostError> {
+) -> Result<bool, HostError> {
     let mut rt = load_session(state, host, room_id, session_id).await?;
     if rt.value.availability_wait.take().is_none() {
-        return Ok(());
+        return Ok(false);
     }
     rt.save(host).await?;
     drop(rt);
     cancel_retry(host, session_id).await;
     redraw::emit_ui_updated(host, CLEARED_REDRAW_KIND).await;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) async fn schedule_retry<H: Host + ?Sized>(

@@ -52,6 +52,7 @@ pub(crate) async fn checkpoint<H: Host + ?Sized>(
         .map_err(|error| HostError::new("checkpoint_decode", error.to_string()))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Selection {
     pub provider_id: String,
     pub model: String,

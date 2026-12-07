@@ -34,6 +34,7 @@ pub(crate) struct RoomsState {
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
     gates: Mutex<HashMap<String, Gate>>,
     availability_signal: AtomicU64,
+    profile_signal: AtomicU64,
 }
 
 impl RoomsState {
@@ -44,6 +45,7 @@ impl RoomsState {
             compute_hydrate: None,
             gates: Mutex::new(HashMap::new()),
             availability_signal: AtomicU64::new(0),
+            profile_signal: AtomicU64::new(0),
         }
     }
 
@@ -69,6 +71,14 @@ impl RoomsState {
 
     pub(crate) fn bump_availability_signal(&self) -> u64 {
         self.availability_signal.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn profile_signal(&self) -> u64 {
+        self.profile_signal.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_profile_signal(&self) -> u64 {
+        self.profile_signal.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {

@@ -15,8 +15,8 @@ async fn close_during_preparation(
         .value
         .active_turn;
     assert!(
-        active.is_some(),
-        "the wake should claim its turn before preparing the workspace"
+        active.is_none(),
+        "the wake asks for the profile before it claims the input"
     );
     let closed = owner_call(
         state,
@@ -57,7 +57,7 @@ async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
             },
             steps_executed: 1,
         }));
-    let barrier = host.barrier_after(&format!("topic:{TOPIC_PROFILES_LOOKUP}"), 2);
+    let barrier = host.barrier(&format!("topic:{TOPIC_PROFILES_LOOKUP}"));
 
     let wake = wake::wake_session(&state, &host, &room_id, &worker_id);
     let (wake_res, ()) = tokio::join!(
@@ -68,7 +68,7 @@ async fn a_close_during_profile_lookup_stops_the_wake_before_it_dispatches() {
     wake_res.unwrap();
     assert!(
         host.turn_reqs.lock().unwrap().is_empty(),
-        "the wake dispatched run_turn after the session closed during preparation"
+        "the wake dispatched run_turn after the session closed during the probe"
     );
     assert!(host.resume_reqs.lock().unwrap().is_empty());
 }

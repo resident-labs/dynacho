@@ -9,6 +9,7 @@ use nacho_contracts::topics;
 use nacho_kernel::{Context, Payload};
 use serde_json::json;
 
+use super::handoff::Handoff;
 use super::rank::{QuotaHealth, RoutingPolicy, compute_rank};
 use super::recheck::{
     PoolEvidence, account_evidence, alternative_deadline, duration_ms,
@@ -136,11 +137,16 @@ impl QuotaRouter {
     ) -> Result<AcquireDecision, QuotaError> {
         let session_id = req.session_id.as_deref().filter(|s| !s.is_empty());
         let tried: HashSet<String> = req.tried.iter().cloned().collect();
-        let continuing = req.continuing && !self.excludes_owner(req, session_id, &tried)?;
+        let continuing = req.continuing && tried.is_empty();
         if quota_handoff {
-            if let Some(decision) =
-                self.quota_handoff_decision(req, session_id, continuing, now_ms)?
-            {
+            let handoff = Handoff {
+                req,
+                session_id,
+                tried: &tried,
+                continuing,
+                now_ms,
+            };
+            if let Some(decision) = self.quota_handoff_decision(handoff)? {
                 return Ok(decision);
             }
         } else if continuing
@@ -157,23 +163,6 @@ impl QuotaRouter {
             session_id: req.session_id.clone(),
         };
         self.pool_decision(&route, &tried, now_ms)
-    }
-
-    fn excludes_owner(
-        &self,
-        req: &AcquireAccountReq,
-        session_id: Option<&str>,
-        tried: &HashSet<String>,
-    ) -> Result<bool, QuotaError> {
-        if tried.is_empty() {
-            return Ok(false);
-        }
-        let affinity = match session_id {
-            Some(session_id) => self.store.get_session_affinity(session_id, &req.provider_id)?,
-            None => None,
-        };
-        let owner = req.previous_account_id.as_deref().or(affinity.as_deref());
-        Ok(owner.is_some_and(|owner| tried.contains(owner)))
     }
 
     fn pool_decision(

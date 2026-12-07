@@ -321,8 +321,6 @@ async fn a_timed_recheck_a_lift_and_a_post_start_the_turn_once() {
     assert_eq!(wait["retry_at_ms"], retry_at, "the stall is stored: {wait}");
     assert!(llm.recorded().is_empty());
 
-    // The retry timer, the lift and a fresh owner post arrive together, and the
-    // recheck they trigger now sees the limit cleared.
     accounts.set_default(json!({ "kind": "not_deferred" }));
     let timer = kernel.emit(
         "dyna.rooms.availability",

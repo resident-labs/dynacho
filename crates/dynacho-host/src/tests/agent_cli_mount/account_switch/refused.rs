@@ -84,14 +84,14 @@ async fn wait_for_quota_deferral(room: &SwitchRoom) -> Value {
 }
 
 fn assert_exact_pin_resumed(room: &SwitchRoom) {
-    assert_eq!(room.launches(), [A]);
+    assert_eq!(room.launches(), [A, A]);
     assert_eq!(room.switches.count(), 0);
     let frames = room.wire();
     let [_, resumed] = prompts(&frames)[..] else {
         panic!("expected the refused prompt and one resumed prompt: {frames:?}");
     };
     assert_eq!(resumed["account"], A);
-    assert_eq!(resumed["params"]["sessionId"], A_HANDLE);
+    assert_ne!(resumed["params"]["sessionId"], A_HANDLE);
     assert_eq!(prompt_text(resumed).matches(NEXT).count(), 1);
 }
 

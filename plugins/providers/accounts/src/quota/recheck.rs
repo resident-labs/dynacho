@@ -57,13 +57,31 @@ pub(crate) fn account_evidence(
         return Ok(None);
     }
     let state = router.state.read().map_err(|_| QuotaError::LockPoisoned)?;
-    let block = pool_block(&router.store, &state, &account, model, now_ms)?;
+    Ok(usable_deadline_ms(
+        &router.store,
+        &state,
+        &account,
+        model,
+        now_ms,
+    )?)
+}
+
+fn usable_deadline_ms(
+    store: &AccountStore,
+    state: &QuotaState,
+    account: &AccountRecord,
+    model: &str,
+    now_ms: i64,
+) -> Result<Option<i64>, StoreError> {
+    let block = pool_block(store, state, account, model, now_ms)?;
     if block.undated {
         return Ok(None);
     }
-    Ok(block
-        .deadline_ms
-        .or_else(|| rank_recovery_ms(&state, &account, model, now_ms)))
+    let ranked = rank_recovery_ms(state, account, model, now_ms);
+    Ok(match (block.deadline_ms, ranked) {
+        (Some(blocked), Some(ranked)) => Some(blocked.max(ranked)),
+        (blocked, ranked) => blocked.or(ranked),
+    })
 }
 
 pub(crate) fn pool_evidence(
@@ -87,6 +105,10 @@ pub(crate) fn pool_evidence(
         let Some(deadline) = block.deadline_ms else {
             return Ok(PoolEvidence::None);
         };
+        let deadline = match rank_recovery_ms(&state, account, model, now_ms) {
+            Some(ranked) => deadline.max(ranked),
+            None => deadline,
+        };
         earliest = Some(earliest.map_or(deadline, |held| held.min(deadline)));
     }
     Ok(match earliest {
@@ -109,14 +131,7 @@ pub(crate) fn alternative_deadline(
         if account.id == owner_id || account.state != AccountState::Active {
             continue;
         }
-        let block = pool_block(&router.store, &state, account, model, now_ms)?;
-        if block.undated {
-            continue;
-        }
-        if let Some(deadline) = block
-            .deadline_ms
-            .or_else(|| rank_recovery_ms(&state, account, model, now_ms))
-        {
+        if let Some(deadline) = usable_deadline_ms(&router.store, &state, account, model, now_ms)? {
             earliest = Some(earliest.map_or(deadline, |held| held.min(deadline)));
         }
     }

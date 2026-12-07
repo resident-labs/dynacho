@@ -148,6 +148,7 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
     }
     require_known(host, &profile).await?;
     let _ = write_profile(state, host, &req.room_id, &target, &profile).await?;
+    crate::availability::invalidate(state, host, &req.room_id, &target).await;
     redraw::emit_ui_updated(host, "session_profile_changed").await;
     Ok(SetProfileRes {
         session_id: target,
@@ -200,6 +201,7 @@ async fn write_profile<H: Host + ?Sized>(
         None
     };
     put_tree(host, room_id, &tree).await?;
+    state.bump_profile_signal();
     Ok(updated)
 }
 

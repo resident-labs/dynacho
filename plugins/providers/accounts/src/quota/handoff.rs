@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use dyna_accounts_contracts::{
     AccountOutcome, AcquireAccountReq, AcquireAccountRes, ReportOutcomeReq,
 };
@@ -16,14 +18,26 @@ struct HandoffStatus<'a> {
     now_ms: i64,
 }
 
+pub(super) struct Handoff<'a> {
+    pub req: &'a AcquireAccountReq,
+    pub session_id: Option<&'a str>,
+    pub tried: &'a HashSet<String>,
+    pub continuing: bool,
+    pub now_ms: i64,
+}
+
 impl QuotaRouter {
     pub(super) fn quota_handoff_decision(
         &self,
-        req: &AcquireAccountReq,
-        session_id: Option<&str>,
-        continuing: bool,
-        now_ms: i64,
+        handoff: Handoff<'_>,
     ) -> Result<Option<AcquireDecision>, QuotaError> {
+        let Handoff {
+            req,
+            session_id,
+            tried,
+            continuing,
+            now_ms,
+        } = handoff;
         let affinity = session_id
             .map(|sid| self.store.get_session_affinity(sid, &req.provider_id))
             .transpose()?
@@ -34,11 +48,16 @@ impl QuotaRouter {
         {
             return Ok(Some(decision));
         }
+        let requested = req.requested_account_id.as_deref();
+        if let Some(pin) = requested.filter(|pin| tried.contains(*pin)) {
+            return Ok(Some(self.excluded_pin_decision(req, pin, now_ms)));
+        }
         let pin = session_id
             .map(|sid| self.get_soft_pin(sid, &req.provider_id))
             .transpose()?
-            .flatten();
-        let exact = pin.as_deref().or(req.requested_account_id.as_deref());
+            .flatten()
+            .filter(|pin| !tried.contains(pin));
+        let exact = pin.as_deref().or(requested);
         let Some(account) = exact.or(owner.filter(|_| continuing)) else {
             return Ok(None);
         };
@@ -51,6 +70,22 @@ impl QuotaRouter {
             now_ms,
         };
         Ok(Some(self.handoff_status_decision(branch, status)?))
+    }
+
+    fn excluded_pin_decision(
+        &self,
+        req: &AcquireAccountReq,
+        account_id: &str,
+        now_ms: i64,
+    ) -> AcquireDecision {
+        let recheck = account_recheck(self, &req.provider_id, &req.model, account_id, now_ms);
+        AcquireDecision::new(AcquireAccountRes::Unavailable {
+            code: "account_pin_unavailable".to_owned(),
+            message: "The pinned account is not available: this start excludes it. Check Settings > Accounts."
+                .to_owned(),
+            retry_after_ms: None,
+        })
+        .recheck(recheck)
     }
 
     fn handoff_status_decision(

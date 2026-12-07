@@ -10,8 +10,9 @@ use crate::api::RoomsState;
 use crate::fold::{Session, load_session};
 use crate::host::{Host, HostError};
 use crate::models::{ActiveTurn, ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
+use crate::profile::TurnModel;
 use crate::resp;
-use crate::store::{self, generate_id, get_meta, get_tree_for_room};
+use crate::store::{self, generate_id, get_meta, get_tree_for_room, room_key};
 use crate::turn_handoff::WakeAction;
 use crate::turn_settlement::{self, PendingSettlement};
 use crate::waiting::has_pending_wake;
@@ -233,22 +234,35 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
     }
     let profile_name = sess.profile.clone();
     drop(rt);
-    if crate::availability::defer_start(state, host, room_id, session_id, &profile_name).await? {
+    let start =
+        crate::availability::defer_start(state, host, room_id, session_id, &profile_name).await?;
+    let crate::availability::Startability::Ready { route, model } = start else {
         return Ok(None);
-    }
+    };
     let rt = load_session(state, host, room_id, session_id).await?;
     if !still_startable(host, room_id, session_id, meta.paused, &rt).await? {
         return Ok(None);
     }
-    claim_fresh_turn(
-        host,
-        &tree,
-        (room_id, session_id, &turn_id),
+    let Some(room) = hold_route(state, room_id, route).await else {
+        return Ok(None);
+    };
+    let request = FreshClaim {
+        ids: (room_id, session_id, &turn_id),
         step_budget,
-        rt,
-    )
-    .await
-    .map(|action| action.map(ClaimedWake::Run))
+        model,
+    };
+    let action = claim_fresh_turn(host, &tree, request, rt).await;
+    drop(room);
+    action.map(|action| action.map(ClaimedWake::Run))
+}
+
+async fn hold_route(
+    state: &RoomsState,
+    room_id: &str,
+    route: u64,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let held = state.gate(&room_key(room_id)).hold_owned().await;
+    (state.profile_signal() == route).then_some(held)
 }
 
 async fn still_startable<H: Host + ?Sized>(
@@ -289,13 +303,23 @@ async fn try_unpark_turn<H: Host + ?Sized>(
     Ok(Some(action))
 }
 
+struct FreshClaim<'a> {
+    ids: (&'a str, &'a str, &'a str),
+    step_budget: Option<u32>,
+    model: Option<Box<TurnModel>>,
+}
+
 async fn claim_fresh_turn<H: Host + ?Sized>(
     host: &H,
     tree: &RoomTree,
-    ids: (&str, &str, &str),
-    step_budget: Option<u32>,
+    request: FreshClaim<'_>,
     mut rt: Session,
 ) -> Result<Option<WakeAction>, HostError> {
+    let FreshClaim {
+        ids,
+        step_budget,
+        model,
+    } = request;
     let (room_id, session_id, turn_id) = ids;
     let claim = Claim {
         room_id,
@@ -332,5 +356,6 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         attachments,
         step_budget,
         provenance,
+        model,
     }))
 }

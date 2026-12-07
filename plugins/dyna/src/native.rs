@@ -27,6 +27,21 @@ use crate::pre_model;
 use crate::tools;
 use crate::wake;
 
+async fn on_quota_event<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    topic: &str,
+    data: &Payload,
+) {
+    if topic == LIMIT_CLEARED_EVENT {
+        crate::availability::on_limit_cleared(state, host).await;
+        return;
+    }
+    if let Ok(value) = data.parse_json() {
+        crate::availability::on_retry_timer(host, value);
+    }
+}
+
 struct MountedState {
     ctx: Context,
     state: Arc<RoomsState>,
@@ -282,13 +297,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
                         crate::push::on_op_decided(&state, &host, value).await;
                     }
                 }
-                TOPIC_ROOMS_AVAILABILITY => {
-                    if let Ok(value) = data.parse_json() {
-                        crate::availability::on_retry_timer(&host, value);
-                    }
-                }
-                LIMIT_CLEARED_EVENT => {
-                    crate::availability::on_limit_cleared(&state, &host).await;
+                TOPIC_ROOMS_AVAILABILITY | LIMIT_CLEARED_EVENT => {
+                    on_quota_event(&state, &host, topic, &data).await;
                 }
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {
