@@ -231,10 +231,12 @@ async fn history_requires_open_membership_without_changing_other_native_tools() 
         direct(&kernel, &child, args).await.unwrap_err(),
         "unauthorized",
     );
-    let response = invoke_session_tool(&kernel, &child, "session", json!({"action":"list"}))
-        .await
-        .unwrap();
-    assert!(response.ok);
+    error_code(
+        invoke_session_tool(&kernel, &child, "session", json!({"action":"list"}))
+            .await
+            .unwrap_err(),
+        "unauthorized",
+    );
 }
 
 #[tokio::test]

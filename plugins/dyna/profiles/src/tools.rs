@@ -1,3 +1,4 @@
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
@@ -5,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::edit::{apply_edit, decode_create_profile, require};
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Edit, Profile};
 use crate::store;
@@ -88,13 +89,36 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
     host: &H,
     req: InvokeToolReq,
 ) -> Result<InvokeToolRes, HostError> {
-    if req.session_id.trim().is_empty() {
+    verify_open_session(host, &req.session_id).await?;
+    Ok(run_tool(host, &req.tool_name, req.arguments).await)
+}
+
+async fn verify_open_session<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    if session_id.is_empty() || session_id.trim() != session_id {
         return Err(HostError::new(
             "invalid_input",
             "the profile tool needs the calling session's id",
         ));
     }
-    Ok(run_tool(host, &req.tool_name, req.arguments).await)
+    let node: SessionTreeNode = call_json(
+        host,
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await?;
+    if !node.active || node.scope_id.trim().is_empty() {
+        return Err(HostError::new(
+            "session_closed",
+            "calling session is not an active room session",
+        ));
+    }
+    Ok(())
 }
 
 async fn run_tool<H: Host + ?Sized>(

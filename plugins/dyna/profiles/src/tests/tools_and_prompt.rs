@@ -8,6 +8,7 @@ use crate::manifest::{EDIT_KIND, ID};
 use crate::prompt;
 
 fn invoke(host: &FakeHost, arguments: Value) -> Value {
+    host.add_session("ses_root", "room_1", "");
     call(
         host,
         "invoke_tool",
@@ -179,13 +180,34 @@ fn the_prompt_section_lists_profiles_with_their_ratings() {
 }
 
 #[test]
-fn the_tool_refuses_a_call_without_a_session() {
+fn the_tool_refuses_unknown_padded_closed_and_unscoped_sessions() {
     let host = FakeHost::new();
-    let err = call(
-        &host,
-        "invoke_tool",
-        json!({ "session_id": " ", "tool_name": "profile", "arguments": { "action": "list" } }),
-    )
-    .unwrap_err();
-    assert_eq!(err.code, "invalid_input");
+    seed(&host);
+    host.add_session("ses_open", "room_1", "");
+    host.add_session("ses_closed", "room_1", "");
+    host.set_session_state("ses_closed", "closed");
+    host.add_session("ses_unscoped", "", "");
+
+    let edit_args = json!({
+        "action": "create",
+        "profile": profile("bypass", "anthropic", "claude-opus-4-5")
+    });
+    for (sid, expected_code) in [
+        ("", "invalid_input"),
+        (" ", "invalid_input"),
+        (" ses_open ", "invalid_input"),
+        ("ses_unknown", "session_not_found"),
+        ("ses_closed", "session_closed"),
+        ("ses_unscoped", "session_closed"),
+    ] {
+        let err = call(
+            &host,
+            "invoke_tool",
+            json!({ "session_id": sid, "tool_name": "profile", "arguments": edit_args }),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, expected_code, "session_id={sid:?}");
+    }
+    let listed = call(&host, "list", json!({})).unwrap();
+    assert_eq!(listed["profiles"].as_array().unwrap().len(), 2);
 }

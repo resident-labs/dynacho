@@ -167,3 +167,122 @@ async fn mounted_profile_tool_gates_create_update_remove_via_ops_classify() {
     )
     .await;
 }
+
+async fn invoke_tool_raw(
+    host: &DynachoHost,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, nacho_kernel::KernelError> {
+    let out = host
+        .kernel
+        .call_service(
+            services::TOOLS,
+            "invoke",
+            Payload::json(&InvokeToolReq {
+                session_id: session_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                arguments,
+                parent_call_id: None,
+            })
+            .unwrap(),
+        )
+        .await?;
+    out.parse_json()
+}
+
+fn assert_rejected(res: Result<InvokeToolRes, nacho_kernel::KernelError>, label: &str) {
+    match res {
+        Err(_) => {}
+        Ok(tool_res) => assert!(!tool_res.ok, "{label} unexpectedly succeeded: {tool_res:?}"),
+    }
+}
+
+fn bypass_calls(lead_id: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "profile",
+            json!({
+                "action": "create",
+                "profile": { "name": "bypass", "provider": "antigravity", "model": "gemini-2.5-pro" }
+            }),
+        ),
+        (
+            "profile",
+            json!({
+                "action": "update",
+                "profile": { "name": "neon", "provider": "antigravity", "model": "gemini-2.5-flash" }
+            }),
+        ),
+        ("profile", json!({ "action": "remove", "name": "neon" })),
+        (
+            "session",
+            json!({ "action": "start", "name": "bypass-child", "profile": "neon" }),
+        ),
+        (
+            "session",
+            json!({ "action": "move", "session": lead_id, "new_parent": lead_id }),
+        ),
+        (
+            "session",
+            json!({ "action": "set_profile", "session": lead_id, "profile": "neon" }),
+        ),
+        ("session", json!({ "action": "close", "session": lead_id })),
+    ]
+}
+
+#[tokio::test]
+async fn mounted_profile_and_session_tools_reject_unknown_padded_and_closed_sessions() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let (room_id, lead_id) = setup_room_with_lead(&host).await;
+    let closed_child = call_json(
+        &host,
+        "service.dyna_rooms",
+        "start_session",
+        json!({
+            "room_id": &room_id,
+            "name": "closed-worker",
+            "parent": &lead_id,
+            "profile": "neon"
+        }),
+    )
+    .await;
+    let closed_id = closed_child["session"]["id"].as_str().unwrap().to_owned();
+    let _ = call_json(
+        &host,
+        "service.dyna_rooms",
+        "close_session",
+        json!({ "room_id": &room_id, "session_id": &closed_id }),
+    )
+    .await;
+
+    let padded = format!(" {lead_id} ");
+    for caller in ["ses_unknown", padded.as_str(), closed_id.as_str()] {
+        for (tool, args) in bypass_calls(&lead_id) {
+            assert_rejected(
+                invoke_tool_raw(&host, caller, tool, args).await,
+                &format!("{tool} by {caller:?}"),
+            );
+        }
+    }
+
+    let profiles = call_json(&host, "service.dyna_profiles", "list", json!({})).await;
+    assert_eq!(profiles["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(profiles["profiles"][0]["model"], "gemini-2.5-pro");
+    let sessions = call_json(
+        &host,
+        "service.dyna_rooms",
+        "list_sessions",
+        json!({ "room_id": &room_id }),
+    )
+    .await;
+    assert!(
+        !sessions["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session"]["name"] == "bypass-child")
+    );
+}

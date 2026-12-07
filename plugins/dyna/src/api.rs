@@ -330,7 +330,7 @@ async fn dispatch_tool<H: Host + ?Sized>(
         })?;
     if matches!(
         req.tool_name.as_str(),
-        dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
+        "session" | dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
     ) || crate::github_tools::is_github_tool(&req.tool_name)
     {
         verify_open_session(host, &room_id, &req.session_id).await?;

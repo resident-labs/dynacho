@@ -217,13 +217,14 @@ impl FakeHost {
 
     fn get_node(&self, input: Value) -> Result<Value, HostError> {
         let req: GetNodeReq = decode(input)?;
-        let (node, _) = self
+        let (mut node, open) = self
             .sessions
             .lock()
             .unwrap()
             .get(&req.session_id)
             .cloned()
             .ok_or_else(|| HostError::new("session_not_found", &req.session_id))?;
+        node.active = open;
         encode(&node)
     }
 
