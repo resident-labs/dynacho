@@ -6,6 +6,7 @@ use nacho_contracts::agent::PreModelMessage;
 use nacho_contracts::topics;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
 
 use super::*;
 use crate::mcp::{McpRegistry, SessionMcpAuth};
@@ -14,14 +15,24 @@ struct DrainingHost {
     inner: FakeHost,
     pending: Mutex<Vec<PreModelMessage>>,
     pre_model_steps: Mutex<Vec<(u64, u32)>>,
+    hold_path: Option<String>,
+    entered: Notify,
+    release: Notify,
 }
 
 impl DrainingHost {
     fn new() -> Self {
+        Self::with_hold(None)
+    }
+
+    fn with_hold(hold_path: Option<&str>) -> Self {
         Self {
             inner: FakeHost::new(),
             pending: Mutex::new(Vec::new()),
             pre_model_steps: Mutex::new(Vec::new()),
+            hold_path: hold_path.map(str::to_owned),
+            entered: Notify::new(),
+            release: Notify::new(),
         }
     }
 
@@ -43,6 +54,19 @@ impl Host for DrainingHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == TOOLS_SERVICE
+            && method == "invoke"
+            && self
+                .hold_path
+                .as_deref()
+                .is_some_and(|p| input["arguments"]["path"].as_str() == Some(p))
+        {
+            return Box::pin(async move {
+                self.entered.notify_one();
+                self.release.notified().await;
+                self.inner.call(service, method, input).await
+            });
+        }
         self.inner.call(service, method, input)
     }
 
@@ -94,6 +118,22 @@ async fn post_mcp(url: &str, body: Value) -> (u16, Value) {
     (status, json)
 }
 
+async fn call_read(url: &str, id: u64, path: &str) -> String {
+    let (status, reply) = post_mcp(
+        url,
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": path } }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 async fn run_init_with_reply(reply_version: u64) -> (u64, u64) {
     let (client_in, server_out) = tokio::io::duplex(4096);
     let (server_in, client_out) = tokio::io::duplex(4096);
@@ -123,52 +163,11 @@ async fn run_init_with_reply(reply_version: u64) -> (u64, u64) {
 }
 
 #[tokio::test]
-async fn initialize_negotiates_protocol_version_and_gates_mcp_drain() {
+async fn initialize_offers_v1_and_records_cli_protocol_version() {
     let (req_v1, neg_v1) = run_init_with_reply(1).await;
-    assert_eq!((req_v1, neg_v1), (2, 1));
+    assert_eq!((req_v1, neg_v1), (1, 1));
     let (req_v2, neg_v2) = run_init_with_reply(2).await;
-    assert_eq!((req_v2, neg_v2), (2, 2));
-
-    let host = Arc::new(DrainingHost::new());
-    let registry = Arc::new(McpRegistry::default());
-    registry.insert("s_v2".to_owned(), make_auth());
-    let server = spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
-    let url = format!("http://{}/mcp/s_v2/sandbox", server.addr);
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    let guard = registry.begin_turn("s_v2", 7, neg_v2 < 2, &cancel);
-    assert!(guard.is_none());
-    host.push_message("[Dyna] From the owner.\n\nshould stay pending for v2");
-
-    let (status, reply) = post_mcp(
-        &url,
-        json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": "a.rs" } }
-        }),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(!text.contains("should stay pending for v2"));
-    assert!(host.pre_model_steps.lock().unwrap().is_empty());
-    assert_eq!(host.pending.lock().unwrap().len(), 1);
-}
-
-async fn call_read(url: &str, id: u64, path: &str) -> String {
-    let (status, reply) = post_mcp(
-        url,
-        json!({
-            "jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": path } }
-        }),
-    )
-    .await;
-    assert_eq!(status, 200);
-    reply["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    assert_eq!((req_v2, neg_v2), (1, 2));
 }
 
 #[tokio::test]
@@ -180,7 +179,7 @@ async fn mcp_tool_call_drains_mid_turn_once_without_polluting_telemetry() {
     let url = format!("http://{}/mcp/s_v1/sandbox", server.addr);
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let _guard = registry.begin_turn("s_v1", 9, true, &cancel).unwrap();
+    let _guard = registry.begin_turn("s_v1", 9, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nfirst mid-turn");
 
     let first_text = call_read(&url, 1, "a.rs").await;
@@ -213,7 +212,7 @@ async fn mcp_tool_call_skips_mid_turn_drain_after_cancel_or_turn_end() {
     let url = format!("http://{}/mcp/s_cancel/sandbox", server.addr);
 
     let cancel = Arc::new(AtomicBool::new(true));
-    let guard = registry.begin_turn("s_cancel", 10, true, &cancel).unwrap();
+    let mut guard = registry.begin_turn("s_cancel", 10, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nsurvives cancel");
 
     let cancelled_text = call_read(&url, 1, "c.rs").await;
@@ -221,9 +220,33 @@ async fn mcp_tool_call_skips_mid_turn_drain_after_cancel_or_turn_end() {
     assert_eq!(host.pending.lock().unwrap().len(), 1);
     assert!(host.pre_model_steps.lock().unwrap().is_empty());
 
+    guard.close();
     cancel.store(false, Ordering::SeqCst);
-    drop(guard);
     let after_end = call_read(&url, 2, "d.rs").await;
     assert!(!after_end.contains("survives cancel"));
     assert_eq!(host.pending.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn stale_tool_call_from_turn_a_cannot_drain_turn_b_message() {
+    let host = Arc::new(DrainingHost::with_hold(Some("hold.rs")));
+    let registry = Arc::new(McpRegistry::default());
+    registry.insert("s_ab".to_owned(), make_auth());
+    let server = spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
+    let url = format!("http://{}/mcp/s_ab/sandbox", server.addr);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut guard_a = registry.begin_turn("s_ab", 1, &cancel).unwrap();
+    let (stale_text, turn_b_text) = tokio::join!(call_read(&url, 1, "hold.rs"), async {
+        host.entered.notified().await;
+        guard_a.close();
+        let _guard_b = registry.begin_turn("s_ab", 2, &cancel).unwrap();
+        host.push_message("[Dyna] From the owner.\n\nfor turn B");
+        host.release.notify_one();
+        tokio::task::yield_now().await;
+        call_read(&url, 2, "next.rs").await
+    });
+    assert!(!stale_text.contains("for turn B"));
+    assert!(turn_b_text.contains("for turn B"));
+    assert_eq!(*host.pre_model_steps.lock().unwrap(), vec![(2, 1)]);
 }

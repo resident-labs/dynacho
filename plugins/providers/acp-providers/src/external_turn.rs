@@ -133,10 +133,9 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         return Ok(ok_result("Stopped.".to_owned()));
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let _mid_turn = state.mcp_registry.begin_turn(
+    let mut mid_turn = state.mcp_registry.begin_turn(
         session_id,
         turn.turn_id,
-        ctx.managed.client.negotiated_protocol_version() < 2,
         &ctx.managed.cancel_requested,
     );
     let mut projection = TurnProjection::with_mcp(
@@ -169,6 +168,9 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             Err(err)
         }
     };
+    if let Some(guard) = mid_turn.as_mut() {
+        guard.close();
+    }
     finish_external_prompt(state, host, vendor, ctx, (session_id, projection, res)).await
 }
 

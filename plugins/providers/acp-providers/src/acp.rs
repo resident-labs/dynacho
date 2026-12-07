@@ -114,7 +114,7 @@ impl AcpClient {
             .request(
                 "initialize",
                 json!({
-                    "protocolVersion": 2,
+                    "protocolVersion": 1,
                     "clientCapabilities": {},
                     "clientInfo": { "name": "dyna-agent-cli", "version": "0.1.0" },
                 }),

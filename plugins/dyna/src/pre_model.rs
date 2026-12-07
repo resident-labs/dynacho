@@ -84,9 +84,13 @@ async fn allow_steer<H: Host + ?Sized>(
     payload: &PreModelPayload,
     active: &crate::models::ActiveTurn,
 ) -> Result<bool, HostError> {
-    Ok(payload.step > 0
-        || !crate::handoff_state::externally_driven(host, &payload.session_id, Some(active))
-            .await?)
+    let Some(admitted) = crate::handoff_state::read(host, &payload.session_id)
+        .await?
+        .filter(|turn| turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some())
+    else {
+        return Ok(true);
+    };
+    Ok(payload.step > 0 && admitted.loop_turn_id == payload.turn_id)
 }
 
 fn steer_message(item: crate::models::SteerItem) -> PreModelMessage {

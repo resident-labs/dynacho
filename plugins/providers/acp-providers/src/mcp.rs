@@ -381,9 +381,10 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
             arguments: req.arguments.clone(),
         })
     });
+    let captured_turn_id = auth.capture_mid_turn();
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
-    let mid_turn_note = drain_mid_turn_messages(host, sid, &auth).await;
+    let mid_turn_note = drain_mid_turn_messages(host, sid, &auth, captured_turn_id).await;
     Ok(cli_result(
         &auth,
         res,
@@ -397,8 +398,10 @@ async fn drain_mid_turn_messages<H: Host + ?Sized>(
     host: &H,
     sid: &str,
     auth: &SessionMcpAuth,
+    captured_turn_id: Option<u64>,
 ) -> Option<String> {
-    let (turn_id, step) = auth.next_mid_turn_step()?;
+    let expected_turn_id = captured_turn_id?;
+    let (turn_id, step) = auth.next_mid_turn_step(expected_turn_id)?;
     let payload = PreModelPayload {
         session_id: sid.to_owned(),
         turn_id,

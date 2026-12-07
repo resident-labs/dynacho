@@ -14,6 +14,7 @@ use super::{constant_time_eq, tool_is_excluded};
 pub(crate) struct ActiveMidTurn {
     turn_id: u64,
     next_step: u32,
+    closed: bool,
     cancel_requested: Arc<AtomicBool>,
 }
 
@@ -46,10 +47,19 @@ impl SessionMcpAuth {
             .collect()
     }
 
-    pub(crate) fn next_mid_turn_step(&self) -> Option<(u64, u32)> {
+    pub(crate) fn capture_mid_turn(&self) -> Option<u64> {
+        let guard = self.mid_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let active = guard.as_ref()?;
+        (!active.closed && !active.cancel_requested.load(Ordering::SeqCst)).then_some(active.turn_id)
+    }
+
+    pub(crate) fn next_mid_turn_step(&self, expected_turn_id: u64) -> Option<(u64, u32)> {
         let mut guard = self.mid_turn.lock().unwrap_or_else(|e| e.into_inner());
         let active = guard.as_mut()?;
-        if active.cancel_requested.load(Ordering::SeqCst) {
+        if active.turn_id != expected_turn_id
+            || active.closed
+            || active.cancel_requested.load(Ordering::SeqCst)
+        {
             return None;
         }
         let step = active.next_step;
@@ -269,7 +279,6 @@ impl McpRegistry {
         &self,
         session_id: &str,
         turn_id: u64,
-        enabled: bool,
         cancel_requested: &Arc<AtomicBool>,
     ) -> Option<MidTurnGuard> {
         let slot = self
@@ -279,13 +288,10 @@ impl McpRegistry {
             .get(session_id)
             .map(|auth| Arc::clone(&auth.mid_turn))?;
         let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
-        if !enabled {
-            *guard = None;
-            return None;
-        }
         *guard = Some(ActiveMidTurn {
             turn_id,
             next_step: 1,
+            closed: false,
             cancel_requested: Arc::clone(cancel_requested),
         });
         drop(guard);
@@ -298,12 +304,19 @@ pub(crate) struct MidTurnGuard {
     turn_id: u64,
 }
 
-impl Drop for MidTurnGuard {
-    fn drop(&mut self) {
+impl MidTurnGuard {
+    pub(crate) fn close(&mut self) {
         let mut guard = self.slot.lock().unwrap_or_else(|err| err.into_inner());
-        if guard.as_ref().is_some_and(|active| active.turn_id == self.turn_id) {
+        if let Some(active) = guard.as_mut().filter(|a| a.turn_id == self.turn_id) {
+            active.closed = true;
             *guard = None;
         }
+    }
+}
+
+impl Drop for MidTurnGuard {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

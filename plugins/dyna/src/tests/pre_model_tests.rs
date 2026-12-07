@@ -167,10 +167,16 @@ async fn live_context_ends_with_the_turn_start_in_utc_and_owner_time() {
     assert!(next.messages.is_empty());
 }
 
-async fn seed_acp_turn(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str, turn: &str) {
+async fn seed_acp_turn(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    sid: &str,
+    (room_turn, loop_turn): (&str, u64),
+) {
     use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
 
-    set_active_turn(state, host, room_id, sid, turn).await;
+    set_active_turn(state, host, room_id, sid, room_turn).await;
     handoff_state::save(
         host,
         sid,
@@ -182,8 +188,8 @@ async fn seed_acp_turn(state: &RoomsState, host: &FakeHost, room_id: &str, sid: 
                 reasoning: None,
                 runtime: Some("agent-cli".into()),
             },
-            room_turn_id: turn.into(),
-            loop_turn_id: 1,
+            room_turn_id: room_turn.into(),
+            loop_turn_id: loop_turn,
             route_provider: "mistral-vibe".into(),
             route_model: "default".into(),
             acp_direct_tool: None,
@@ -206,13 +212,28 @@ async fn send_dm(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str, 
     .unwrap();
 }
 
+async fn pending_texts(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str) -> Vec<String> {
+    let pending: Vec<crate::models::FeedEntry> = decode(
+        owner_call(
+            state,
+            host,
+            "owner_pending",
+            json!({ "room_id": room_id, "session_id": sid }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    pending.into_iter().map(|e| e.post.text).collect()
+}
+
 #[tokio::test]
 async fn acp_session_drains_mid_turn_once_and_wakes_tail_at_turn_end() {
     use crate::wake::SettleRequest;
     use dyna_room::types::{TurnCause, TurnOutcome};
 
     let (state, host, room_id, sid) = worker_host().await;
-    seed_acp_turn(&state, &host, &room_id, &sid, "turn_1").await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_1", 1)).await;
     send_dm(&state, &host, &room_id, &sid, "m1").await;
 
     let step0 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 0, Vec::new())).await.unwrap();
@@ -234,20 +255,23 @@ async fn acp_session_drains_mid_turn_once_and_wakes_tail_at_turn_end() {
         error: String::new(),
     }).await.unwrap();
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
-    let pending: Vec<crate::models::FeedEntry> = decode(
-        owner_call(&state, &host, "owner_pending", json!({ "room_id": &room_id, "session_id": &sid })).await.unwrap(),
-    ).unwrap();
-    assert_eq!(pending.iter().map(|e| e.post.text.as_str()).collect::<Vec<_>>(), vec!["m2"]);
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m2"]);
 }
 
 #[tokio::test]
-async fn acp_session_preserves_undrained_messages_across_cancel() {
+async fn acp_session_rejects_stale_loop_turn_id_and_replays_steered_on_stop_or_disconnect() {
     use crate::wake::SettleRequest;
     use dyna_room::types::{TurnCause, TurnOutcome};
 
     let (state, host, room_id, sid) = worker_host().await;
-    seed_acp_turn(&state, &host, &room_id, &sid, "turn_2").await;
-    send_dm(&state, &host, &room_id, &sid, "m3").await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_2", 2)).await;
+    send_dm(&state, &host, &room_id, &sid, "m_stop").await;
+
+    let stale = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new())).await.unwrap();
+    assert!(stale.messages.iter().all(|m| !m.content.contains("m_stop")));
+    let claimed = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 2, 1, Vec::new())).await.unwrap();
+    assert!(claimed.messages.iter().any(|m| m.visible && m.content.contains("m_stop")));
+
     host.wakes.lock().unwrap().clear();
     wake::settle_active_turn(&state, &host, SettleRequest {
         room_id: room_id.clone(),
@@ -259,8 +283,21 @@ async fn acp_session_preserves_undrained_messages_across_cancel() {
         error: String::new(),
     }).await.unwrap();
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
-    let pending: Vec<crate::models::FeedEntry> = decode(
-        owner_call(&state, &host, "owner_pending", json!({ "room_id": &room_id, "session_id": &sid })).await.unwrap(),
-    ).unwrap();
-    assert_eq!(pending.iter().map(|e| e.post.text.as_str()).collect::<Vec<_>>(), vec!["m3"]);
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m_stop"]);
+
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_3", 3)).await;
+    let replayed = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 3, 1, Vec::new())).await.unwrap();
+    assert!(replayed.messages.iter().any(|m| m.visible && m.content.contains("m_stop")));
+    host.wakes.lock().unwrap().clear();
+    wake::settle_active_turn(&state, &host, SettleRequest {
+        room_id: room_id.clone(),
+        session_id: sid.clone(),
+        turn_id: "turn_3".into(),
+        outcome: TurnOutcome::Failed,
+        cause: TurnCause::None,
+        final_text: String::new(),
+        error: "acp_closed".into(),
+    }).await.unwrap();
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m_stop"]);
 }

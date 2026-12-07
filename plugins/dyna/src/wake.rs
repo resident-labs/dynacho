@@ -288,6 +288,7 @@ async fn commit_settle<H: Host + ?Sized>(
     if req.cause == TurnCause::InputUnsent {
         requeue_session_input(&mut rt.value, req);
     }
+    requeue_external_steers(host, &mut rt.value, &active, req).await?;
     rt.value.replies_owed = out.next_owed.clone();
     let now = host.now_ms();
     rt.value.last_activity_ms = now;
@@ -336,6 +337,30 @@ fn requeue_session_input(rt: &mut SessionRuntime, req: &SettleRequest) {
         d.wake = false;
         d.steered = false;
     }
+}
+
+async fn requeue_external_steers<H: Host + ?Sized>(
+    host: &H,
+    rt: &mut SessionRuntime,
+    active: &ActiveTurn,
+    req: &SettleRequest,
+) -> Result<(), HostError> {
+    if req.outcome == TurnOutcome::Completed
+        || !crate::handoff_state::externally_driven(host, &req.session_id, Some(active)).await?
+    {
+        return Ok(());
+    }
+    for d in rt.open_deliveries.iter_mut().filter(|d| {
+        d.to.session_id() == Some(req.session_id.as_str())
+            && d.turn.as_deref() == Some(req.turn_id.as_str())
+            && d.steered
+            && matches!(d.state, DeliveryState::Taken | DeliveryState::Read)
+    }) {
+        d.state = DeliveryState::Pending;
+        d.turn = None;
+        d.steered = false;
+    }
+    Ok(())
 }
 
 async fn finish_reply_targets<H: Host + ?Sized>(
