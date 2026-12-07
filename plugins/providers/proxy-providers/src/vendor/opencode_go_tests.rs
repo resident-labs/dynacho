@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use futures_util::stream;
 use nacho_kernel::BoxFuture;
 
 use crate::http_client::{
@@ -47,11 +48,12 @@ impl HttpTransport for FakeHttp {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpClientError>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push((false, request));
-            self.buffered
-                .lock()
-                .unwrap()
-                .take()
-                .expect("unexpected buffered HTTP request")
+            let buffered = self.buffered.lock().unwrap().take();
+            let streamed = self.streamed.lock().unwrap().take();
+            match buffered {
+                Some(result) => result,
+                None => streamed.expect("unexpected HTTP request").collect().await,
+            }
         })
     }
 
@@ -61,12 +63,24 @@ impl HttpTransport for FakeHttp {
     ) -> BoxFuture<'_, Result<HttpStreamResponse, HttpClientError>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push((true, request));
-            Ok(self
-                .streamed
+            if let Some(response) = self.streamed.lock().unwrap().take() {
+                return Ok(response);
+            }
+            let HttpResponse {
+                status,
+                headers,
+                body,
+            } = self
+                .buffered
                 .lock()
                 .unwrap()
                 .take()
-                .expect("unexpected streaming HTTP request"))
+                .expect("unexpected HTTP request")?;
+            Ok(HttpStreamResponse {
+                status,
+                headers,
+                body: Box::pin(stream::once(async move { Ok(body) })),
+            })
         })
     }
 }
