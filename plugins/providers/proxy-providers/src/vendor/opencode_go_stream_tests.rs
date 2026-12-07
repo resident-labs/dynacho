@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
+use nacho_contracts::llm::CompleteRes;
 use nacho_contracts::topics;
 use serde_json::json;
 use tokio::sync::{Notify, oneshot};
@@ -144,6 +145,52 @@ async fn stop_drops_an_idle_stream_and_never_parses_a_truncated_response() {
         assert!(res.usage.is_none());
         fake.request(true);
     }
+}
+
+async fn complete_openai_stream(body: &str) -> Result<CompleteRes, VendorError> {
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(stream::iter([Ok(body.as_bytes().to_vec())])),
+    });
+    OpenCodeGoAdapter::new(fake, ROOT)
+        .complete(&account(), complete_req("opencode-go", "glm-5.3", "sid"))
+        .await
+}
+
+#[tokio::test]
+async fn openai_stream_rejects_eof_without_a_terminal_marker() {
+    for body in [
+        r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}"#,
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":""}]}"#,
+    ] {
+        let err = complete_openai_stream(body).await.unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn openai_stream_accepts_terminal_markers_and_json_fallback() {
+    let delta = r#"data: {"choices":[{"delta":{"content":"ok"}}]}"#;
+    let finish = r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+    let usage = r#"data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}"#;
+    for body in [
+        format!("{delta}\n\ndata:[DONE]"),
+        format!("{delta}\n\n{usage}\n\n{finish}"),
+        r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#.to_owned(),
+    ] {
+        let res = complete_openai_stream(&body).await.unwrap();
+        assert_eq!(res.content, "ok");
+        assert_eq!(res.finish_reason, "stop");
+    }
+    let res = complete_openai_stream(&format!("{delta}\n\n{finish}\n\n{usage}"))
+        .await
+        .unwrap();
+    let usage = res.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (7, 3));
 }
 
 #[tokio::test]

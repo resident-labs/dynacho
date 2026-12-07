@@ -83,12 +83,15 @@ impl CodecTransport {
         if let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        codec_response(HttpResponse {
+        let response = codec_response(HttpResponse {
             status: resp.status,
             headers: resp.headers,
             body,
-        })
-        .map(Some)
+        })?;
+        if request.protocol == llm::openai::PROTOCOL && openai_stream_is_incomplete(&response.body) {
+            return Err(Fault::new("pool_incomplete_stream", ""));
+        }
+        Ok(Some(response))
     }
 }
 
@@ -126,6 +129,31 @@ impl Transport for CodecTransport {
             "OpenCode Go codec service calls are unsupported",
         ))
     }
+}
+
+fn openai_stream_is_incomplete(body: &str) -> bool {
+    let mut saw_data = false;
+    for data in body
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("data:"))
+        .map(str::trim)
+    {
+        saw_data = true;
+        if data == "[DONE]"
+            || serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
+                chunk
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|choices| choices.first())
+                    .and_then(|choice| choice.get("finish_reason"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|reason| !reason.is_empty())
+            })
+        {
+            return false;
+        }
+    }
+    saw_data
 }
 
 fn extract_text(
