@@ -118,7 +118,7 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     let adapter = OpenCodeGoAdapter::new(transport.clone(), ROOT);
     adapter.verify_key(&SecretString::new(KEY)).await.unwrap();
 
-    let sent = transport.request(false);
+    let sent = transport.request(true);
     assert_eq!(sent.method, HttpMethod::Get);
     assert_eq!(sent.url, "https://opencode.test/zen/go/v1/usage");
     assert_eq!(sent.redirect, RedirectMode::None);
@@ -147,6 +147,31 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     );
 }
 
+#[tokio::test]
+async fn verify_key_reports_refusal_without_reading_the_body() {
+    for status in [401, 403] {
+        let transport = FakeHttp::streamed(HttpStreamResponse {
+            status,
+            headers: Vec::new(),
+            body: Box::pin(stream::poll_fn(|_| panic!("key refusal body was polled"))),
+        });
+        let adapter = OpenCodeGoAdapter::new(transport, ROOT);
+        let err = adapter
+            .verify_key(&SecretString::new(KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::HttpStatus {
+                status,
+                code: "key_verify_error".to_owned(),
+                message: format!("key check returned status {status}"),
+                retry_after_secs: None,
+            }
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn verify_key_times_out_when_the_body_stalls() {
     use std::time::Duration;
@@ -166,7 +191,7 @@ async fn verify_key_times_out_when_the_body_stalls() {
     .expect("key verification should return before the outer deadline")
     .unwrap_err();
     assert!(started.elapsed() >= Duration::from_secs(5));
-    assert_eq!(transport.request(false).method, HttpMethod::Get);
+    assert_eq!(transport.request(true).method, HttpMethod::Get);
     assert_eq!(
         err,
         VendorError::Network("OpenCode Go key check timed out".to_owned())
