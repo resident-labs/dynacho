@@ -7,8 +7,10 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use dyna_session_contracts::{TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
+use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
+use nacho_contracts::topics;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -381,22 +383,84 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     });
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
+    let mid_turn_note = drain_mid_turn_messages(host, sid, &auth).await;
     Ok(cli_result(
         &auth,
         res,
+        mid_turn_note.as_deref(),
         pending,
         (mcp_started_at_ms, started),
+    ))
+}
+
+async fn drain_mid_turn_messages<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    auth: &SessionMcpAuth,
+) -> Option<String> {
+    let (turn_id, step) = auth.next_mid_turn_step()?;
+    let payload = PreModelPayload {
+        session_id: sid.to_owned(),
+        turn_id,
+        step,
+        messages: Vec::new(),
+    };
+    let encoded = encode(&payload).ok()?;
+    let raw = host.emit(topics::AGENT_PRE_MODEL, encoded).await.ok()?;
+    let resolved: PreModelPayload = decode(raw).ok()?;
+    format_mid_turn_messages(host, sid, resolved.messages).await
+}
+
+async fn format_mid_turn_messages<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    messages: Vec<PreModelMessage>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    for msg in messages {
+        let (suffix, _) = crate::attachments::resolve_attachments(
+            host,
+            sid,
+            msg.attachments,
+            false,
+            msg.images.len(),
+        )
+        .await;
+        let mut text = crate::attachments::append_suffix(msg.content.trim(), &suffix);
+        if !msg.images.is_empty() {
+            let note = if msg.images.len() == 1 {
+                "[1 image omitted: CLI route does not support mid-turn tool images]".to_owned()
+            } else {
+                format!(
+                    "[{} images omitted: CLI route does not support mid-turn tool images]",
+                    msg.images.len()
+                )
+            };
+            text = crate::attachments::append_suffix(&text, &note);
+        }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "\n\n---\n[New Dyna messages received while this tool ran]\n\n{}",
+        parts.join("\n\n")
     ))
 }
 
 fn cli_result(
     auth: &SessionMcpAuth,
     res: InvokeToolRes,
+    mid_turn_note: Option<&str>,
     pending: Option<Arc<OnceLock<ToolCallTelemetry>>>,
     (mcp_started_at_ms, started): (u64, Instant),
 ) -> Value {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
+    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes(), mid_turn_note);
     let output = (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned());
     if let Some(pending) = pending {
         let _ = pending.set(ToolCallTelemetry {
@@ -427,7 +491,11 @@ fn mcp_tool_json(def: ToolDef) -> Value {
     })
 }
 
-fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow<'_, str>) {
+fn mcp_tool_result<'a>(
+    res: &'a InvokeToolRes,
+    max_bytes: Option<usize>,
+    mid_turn_note: Option<&str>,
+) -> (Value, Cow<'a, str>) {
     let raw_text = if res.output.is_empty() {
         res.summary.as_str()
     } else {
@@ -437,7 +505,7 @@ fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow
         Some(limit) if raw_text.len() > limit => Cow::Owned(shorten_tool_result(raw_text, limit)),
         _ => Cow::Borrowed(raw_text),
     };
-    let cli_text = if res.images.is_empty() {
+    let mut cli_text = if res.images.is_empty() {
         text.clone()
     } else {
         let note = if res.images.len() == 1 {
@@ -450,6 +518,9 @@ fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow
         };
         Cow::Owned(append_omission_within_limit(raw_text, &note, max_bytes))
     };
+    if let Some(note) = mid_turn_note {
+        cli_text.to_mut().push_str(note);
+    }
     let reply = json!({
         "content": [{ "type": "text", "text": cli_text }],
         "isError": !res.ok,

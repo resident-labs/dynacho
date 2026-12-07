@@ -50,8 +50,9 @@ async fn deliver<H: Host + ?Sized>(
     if !room_paused
         && !rt.value.paused
         && let Some(active) = rt.value.active_turn.clone()
-        && !crate::handoff_state::externally_driven(host, &payload.session_id, Some(&active))
-            .await?
+        && (payload.step > 0
+            || !crate::handoff_state::externally_driven(host, &payload.session_id, Some(&active))
+                .await?)
     {
         let claim = Claim {
             room_id,

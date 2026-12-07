@@ -30,6 +30,7 @@ pub struct PromptInput<'a> {
 
 pub struct AcpClient {
     next_id: AtomicU64,
+    negotiated_protocol_version: AtomicU64,
     writer: WriterHandle,
     pending: PendingMap,
     updates_tx: UpdateSink,
@@ -86,6 +87,7 @@ impl AcpClient {
         );
         Self {
             next_id: AtomicU64::new(1),
+            negotiated_protocol_version: AtomicU64::new(1),
             writer,
             pending,
             updates_tx,
@@ -93,6 +95,10 @@ impl AcpClient {
             process: Arc::new(tokio::sync::Mutex::new(process)),
             reader_task: Mutex::new(Some(reader_task)),
         }
+    }
+
+    pub fn negotiated_protocol_version(&self) -> u64 {
+        self.negotiated_protocol_version.load(Ordering::SeqCst)
     }
 
     fn set_allowed_mcp_servers(&self, mcp_servers: &[Value]) {
@@ -104,15 +110,23 @@ impl AcpClient {
     }
 
     pub async fn initialize(&self) -> Result<Value, HostError> {
-        self.request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": { "name": "dyna-agent-cli", "version": "0.1.0" },
-            }),
-        )
-        .await
+        let res = self
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": 2,
+                    "clientCapabilities": {},
+                    "clientInfo": { "name": "dyna-agent-cli", "version": "0.1.0" },
+                }),
+            )
+            .await?;
+        let negotiated = res
+            .get("protocolVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        self.negotiated_protocol_version
+            .store(negotiated, Ordering::SeqCst);
+        Ok(res)
     }
 
     pub async fn authenticate(&self, method_id: &str) -> Result<Value, HostError> {

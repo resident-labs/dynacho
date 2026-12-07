@@ -45,6 +45,7 @@ mod external_turn;
 mod installer;
 mod login_isolation;
 mod mcp_and_accounts;
+mod mcp_mid_turn;
 mod process_stream;
 mod reserved_account_id;
 mod session_binding;

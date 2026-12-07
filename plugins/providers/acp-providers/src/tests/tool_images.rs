@@ -67,6 +67,7 @@ fn make_auth(vendor: Arc<dyn crate::vendor::AcpVendor>) -> SessionMcpAuth {
             native_session_id: "native".to_owned(),
         }),
         telemetry: Some(Arc::default()),
+        mid_turn: Arc::default(),
     }
 }
 
