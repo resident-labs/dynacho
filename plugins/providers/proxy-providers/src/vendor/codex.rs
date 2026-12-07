@@ -754,6 +754,7 @@ fn classify_codex_refresh_error(
     let message = sanitize_error_message(&raw_msg, &secrets);
     let raw_lower = format!("{} {}", code, raw_msg.to_ascii_lowercase());
     let is_permanent = status == 401
+        || status == 400
         || [
             "refresh_token_reused",
             "refresh_token_expired",

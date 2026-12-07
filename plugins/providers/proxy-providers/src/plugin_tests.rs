@@ -20,6 +20,135 @@ use crate::vendor::{
 
 mod account_vendor;
 
+struct RefreshingAdapter {
+    refresh_result: Result<(), VendorError>,
+}
+
+fn unauthorized() -> VendorError {
+    VendorError::HttpStatus {
+        status: 401,
+        code: "authentication_error".to_owned(),
+        message: "expired".to_owned(),
+        retry_after_secs: None,
+    }
+}
+
+impl VendorAdapter for RefreshingAdapter {
+    fn vendor_id(&self) -> Vendor {
+        Vendor::Codex
+    }
+
+    fn complete<'a>(
+        &'a self,
+        _account: &'a AccountRecord,
+        _req: CompleteReq,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        Box::pin(async { Err(unauthorized()) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        _account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
+        let result = self.refresh_result.clone();
+        Box::pin(async move {
+            result.map(|()| RefreshOutcome {
+                grant: TokenGrant {
+                    access_token: SecretString::new("access-refreshed"),
+                    refresh_token: SecretString::new("refresh-refreshed"),
+                    expires_at: 9_000_000_000,
+                },
+                vendor_meta_json: None,
+            })
+        })
+    }
+
+    fn start_oauth<'a>(
+        &'a self,
+        _req: StartOAuthReq,
+    ) -> BoxFuture<'a, Result<StartOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("start_oauth")) })
+    }
+
+    fn exchange_oauth<'a>(
+        &'a self,
+        _req: ExchangeOAuthReq,
+    ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("exchange_oauth")) })
+    }
+}
+
+async fn complete_after_unauthorized(
+    refresh_result: Result<(), VendorError>,
+) -> (KernelError, AccountState) {
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(RefreshingAdapter { refresh_result })])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x1".to_owned());
+    let err = plugin
+        .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+        .await
+        .unwrap_err();
+    let state = host.accounts.get("x1").unwrap().state;
+    (err, state)
+}
+
+fn assert_plugin_code(err: KernelError, expected: &str) -> String {
+    match err {
+        KernelError::Plugin { code, message } => {
+            assert_eq!(code, expected);
+            message
+        }
+        other => panic!("expected plugin error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn refresh_ok_but_retry_unauthorized_cools_down_and_keeps_account_active() {
+    let (err, state) = complete_after_unauthorized(Ok(())).await;
+    let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
+    assert!(message.contains("retry_after_secs="));
+    assert_eq!(state, AccountState::Active);
+}
+
+#[tokio::test]
+async fn refresh_invalid_grant_signs_account_out() {
+    let (err, state) = complete_after_unauthorized(Err(VendorError::InvalidGrant {
+        permanent: true,
+        message: "refresh token revoked".to_owned(),
+    }))
+    .await;
+    assert_plugin_code(err, ProviderErrorKind::AuthExpired.code());
+    assert_eq!(state, AccountState::SignInExpired);
+}
+
+#[tokio::test]
+async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
+    for refresh_err in [
+        VendorError::HttpStatus {
+            status: 503,
+            code: "unavailable".to_owned(),
+            message: "try later".to_owned(),
+            retry_after_secs: None,
+        },
+        VendorError::HttpStatus {
+            status: 429,
+            code: "rate_limit".to_owned(),
+            message: "slow down".to_owned(),
+            retry_after_secs: Some(5),
+        },
+        VendorError::Network("connection reset".to_owned()),
+    ] {
+        let (err, state) = complete_after_unauthorized(Err(refresh_err)).await;
+        let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
+        assert!(message.contains("retry_after_secs="));
+        assert_eq!(state, AccountState::Active);
+    }
+}
+
 struct MockAdapter {
     vendor: Vendor,
     fail_with: Option<VendorError>,
