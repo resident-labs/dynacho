@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use dyna_accounts_contracts::ModelOption;
 use serde::Deserialize;
 
@@ -7,6 +9,7 @@ use crate::vendor::codex::{
     CodexConfig, CodexHttpMethod, CodexHttpRequest, CodexTransport, resolve_chatgpt_account_id,
 };
 
+const CODEX_MODELS_TIMEOUT: Duration = Duration::from_secs(5);
 const CODEX_MODELS_CLIENT_VERSION: &str = "0.174.0";
 
 const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
@@ -80,15 +83,16 @@ pub(crate) async fn fetch_codex_models(
     if let Some(account_id) = resolve_chatgpt_account_id(&account.vendor_meta_json) {
         headers.push(("ChatGPT-Account-Id".to_owned(), account_id));
     }
-    let resp = transport
-        .execute(CodexHttpRequest {
-            method: CodexHttpMethod::Get,
-            url,
-            headers,
-            body: Vec::new(),
-            allow_redirects: false,
-        })
-        .await?;
+    let request = CodexHttpRequest {
+        method: CodexHttpMethod::Get,
+        url,
+        headers,
+        body: Vec::new(),
+        allow_redirects: false,
+    };
+    let resp = tokio::time::timeout(CODEX_MODELS_TIMEOUT, transport.execute(request))
+        .await
+        .map_err(|_| VendorError::Network("codex models request timed out".to_owned()))??;
     if resp.status != 200 {
         return Err(VendorError::HttpStatus {
             status: resp.status,

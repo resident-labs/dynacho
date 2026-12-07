@@ -367,6 +367,44 @@ async fn handle_list_models_still_tries_live_discovery_after_transient_refresh_f
     assert_eq!(requests[1].header("authorization"), Some("Bearer stale-tok"));
 }
 
+#[derive(Default)]
+struct StalledCodexTransport(std::sync::atomic::AtomicUsize);
+
+impl CodexTransport for StalledCodexTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, crate::vendor::VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Get);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handle_list_models_falls_back_when_discovery_stalls() {
+    use std::time::Duration;
+
+    let transport = Arc::new(StalledCodexTransport::default());
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport.clone()))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    let started = tokio::time::Instant::now();
+    let res = tokio::time::timeout(
+        Duration::from_secs(6),
+        invoke_list_models(&plugin, "openai"),
+    )
+    .await
+    .expect("catalog fallback before outer deadline");
+    assert_eq!(res.models, codex_static_models());
+    assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(host.accounts.get("x1").unwrap().state, AccountState::Active);
+}
+
 #[test]
 fn opencode_go_derives_clean_display_labels() {
     assert_eq!(derive_model_label("glm-5").as_deref(), Some("GLM 5"));
