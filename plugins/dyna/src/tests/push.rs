@@ -1486,4 +1486,108 @@ async fn two_topic_branches_pushed_in_turn_from_one_checkout() {
     assert_eq!(calls[1]["parent_sha"], SHA_PARENT_1);
     assert_eq!(calls[2]["parent_sha"], SHA_PARENT_2);
     assert_eq!(calls[2]["create_branch"], false);
+    let marks = transfer.mark_calls.lock().unwrap();
+    assert_eq!(marks[0].branch.as_deref(), Some("root-topic-a"));
+    assert_eq!(marks[1].branch.as_deref(), Some("root-topic-b"));
+    assert_eq!(marks[2].branch.as_deref(), Some("root-topic-a"));
+}
+
+#[tokio::test]
+async fn unseen_existing_topic_refused_with_zero_compute_calls() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "root").await;
+    host.queue_read_branch_ok(json!({
+        "exists": true, "branch": "root-existing",
+        "commit_sha": SHA_PARENT_2, "tree_sha": SHA_TREE_1, "parents": [SHA_PARENT_1],
+    }));
+
+    let res = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "root-existing" }),
+    )
+    .await;
+    assert!(!res.ok && res.summary.contains("branch_not_owned"));
+    assert!(res
+        .output
+        .contains("pick a new root-<topic> name; this checkout cannot continue a branch it didn't push"));
+    assert!(transfer.export_calls.lock().unwrap().is_empty());
+    assert!(host.github_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn legacy_inflight_surviving_failed_reconcile_blocks_push() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "root").await;
+    let legacy_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
+    let inflight = crate::push::PushInFlight {
+        nonce: "push_legacy".to_owned(),
+        room_id: room_id.clone(),
+        session_id: sid.clone(),
+        provider_id: "cf".to_owned(),
+        service: "service.runtime.cloudflare".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        generation: "gen-1".to_owned(),
+        repo_subpath: Some("acme/demo".to_owned()),
+        repo: "acme/demo".to_owned(),
+        branch: "root".to_owned(),
+        create_branch: false,
+        parent_sha: SHA_PARENT_1.to_owned(),
+        expected_tree_sha: SHA_TREE_1.to_owned(),
+        head_sha: Some(SHA_HEAD_1.to_owned()),
+        files_committed: 1,
+        files_deleted: 0,
+        state: crate::push::InFlightState::InFlight,
+    };
+    crate::store::put_kv(&host, crate::push::NS_PUSH_INFLIGHT, &legacy_key, &inflight)
+        .await
+        .unwrap();
+    host.queue_read_branch_err("rate_limited", "github 429");
+    let _ = crate::wake::reconcile_startup(&state, &host).await.unwrap();
+
+    let blocked = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "root-topic-a" }),
+    )
+    .await;
+    assert!(!blocked.ok && blocked.summary.contains("published_unreconciled"));
+    assert!(transfer.export_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn session_close_sweeps_sibling_branch_states_without_binding() {
+    let (state, _transfer, host) = state_and_host();
+    let (_room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "root").await;
+    let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
+    crate::store::del_kv(&host, crate::hydrate::NS_PUSH_BINDING, &binding_key)
+        .await
+        .unwrap();
+    let key_a = crate::push::push_branch_key(&sid, "acme/demo", "root-topic-a");
+    let key_b = crate::push::push_branch_key(&sid, "acme/demo", "root-topic-b");
+    let key_c = crate::push::push_branch_key(&sid, "acme/demo", "root-topic-c");
+    let bstate = crate::push::BranchPushState {
+        commit_sha: SHA_PARENT_2.to_owned(),
+        tree_sha: SHA_TREE_1.to_owned(),
+        last_head_sha: Some(SHA_HEAD_1.to_owned()),
+    };
+    for key in [&key_a, &key_b, &key_c] {
+        crate::store::put_kv(&host, crate::push::NS_PUSH_BRANCH, key, &bstate)
+            .await
+            .unwrap();
+    }
+    crate::store::put_kv(&host, crate::push::NS_PUSH_INFLIGHT, &key_c, &json!({"pending": true}))
+        .await
+        .unwrap();
+
+    let failed = crate::hydrate::on_sessions_closed(&state, &host, std::slice::from_ref(&sid)).await;
+    assert!(failed.is_empty());
+    assert!(crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_BRANCH, &key_a).await.unwrap().is_none());
+    assert!(crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_BRANCH, &key_b).await.unwrap().is_none());
+    assert!(crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_BRANCH, &key_c).await.unwrap().is_some());
+    assert!(crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &key_c).await.unwrap().is_some());
 }

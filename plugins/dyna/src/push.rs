@@ -24,11 +24,13 @@ pub(crate) use crate::push_store::{
     BranchPushState, InFlightState, MAX_PUSH_ENTRIES, MAX_PUSH_FILE_BYTES, MAX_PUSH_TOTAL_BYTES,
     NS_PUSH_BRANCH, NS_PUSH_INFLIGHT, NS_PUSH_SLOT, PUSH_OP_KIND, PushInFlight, PushSlot,
     ReadyBinding, approval_unavailable_error, clear_branch_states, compute_unavailable_error,
-    count_entries, denied_op_error, failed_op_error, fetch_op_record, is_hex_sha,
-    is_pre_publish_error, list_slots, load_ready_binding, push_branch_key, push_slot_key,
+    count_entries, denied_op_error, failed_op_error, fetch_op_record,
+    has_inflight_for_branch_or_legacy, is_hex_sha, is_pre_publish_error, list_slots,
+    load_ready_binding, load_ready_binding_for_branch, push_branch_key, push_slot_key,
     release_slot_if_owner, reserve_slot_under_gate, resolve_commit_message, sandbox_required_error,
-    stamp_slot_op_under_gate, summarize_paths, validate_branch, validate_exported_entries,
-    validate_hex_sha, validate_repo, withdraw_displaced_op,
+    stamp_slot_op_under_gate, summarize_paths, sweep_session_branch_states, validate_branch,
+    validate_exported_entries, validate_hex_sha, validate_repo, verify_binding_workspace,
+    withdraw_displaced_op,
 };
 use crate::store;
 
@@ -167,11 +169,7 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     validate_repo(&req.repo)?;
     validate_branch(&req.branch)?;
     require_room_repo(host, room_id, &req.repo).await?;
-    let branch_key = push_branch_key(session_id, &req.repo, &req.branch);
-    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &branch_key)
-        .await?
-        .is_some()
-    {
+    if has_inflight_for_branch_or_legacy(host, session_id, &req.repo, &req.branch).await? {
         return Err(HostError::new(
             "published_unreconciled",
             format!(
@@ -180,10 +178,10 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
             ),
         ));
     }
-    let live = resolve_live_compute(state, host, session_id).await?;
-    let ready =
-        load_ready_binding(host, session_id, &live.workspace_id, &req.repo, &req.branch).await?;
+    let ready = load_ready_binding_for_branch(host, session_id, &req.repo, &req.branch).await?;
     let base = resolve_branch_push_base(host, &ready, &req.branch).await?;
+    let live = resolve_live_compute(state, host, session_id).await?;
+    verify_binding_workspace(&ready, &live.workspace_id)?;
     let exported = export_changes(
         &live,
         session_id,
@@ -465,15 +463,14 @@ async fn resolve_branch_push_base<H: Host + ?Sized>(
             create_branch,
         });
     }
-    if target_tip.exists
-        && let (Some(tip_sha), Some(tip_tree)) = (target_tip.commit_sha, target_tip.tree_sha)
-    {
-        return Ok(BranchPushBase {
-            parent_sha: tip_sha,
-            base_tree_sha: tip_tree,
-            last_head_sha: ready.last_head_sha.clone(),
-            create_branch: false,
-        });
+    if branch != ready.binding.branch && target_tip.exists {
+        return Err(HostError::new(
+            "branch_not_owned",
+            format!(
+                "pick a new {}-<topic> name; this checkout cannot continue a branch it didn't push",
+                ready.binding.branch
+            ),
+        ));
     }
     Ok(BranchPushBase {
         parent_sha: ready.github_parent_sha.clone(),
@@ -527,10 +524,7 @@ async fn run_approved_push<H: Host + ?Sized>(
         ));
     }
     let branch_key = push_branch_key(session_id, &args.repo, &args.branch);
-    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &branch_key)
-        .await?
-        .is_some()
-    {
+    if has_inflight_for_branch_or_legacy(host, session_id, &args.repo, &args.branch).await? {
         return Err(HostError::new(
             "published_unreconciled",
             format!("an earlier push to {}:{} is awaiting host reconciliation", args.repo, args.branch),
@@ -593,10 +587,7 @@ async fn reserve_inflight_under_room_gate<H: Host + ?Sized>(
     let fresh =
         load_ready_binding(host, session_id, &live.workspace_id, &args.repo, &args.branch).await?;
     let _ = verify_approved_branch_base(host, &fresh, args).await?;
-    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, branch_key)
-        .await?
-        .is_some()
-    {
+    if has_inflight_for_branch_or_legacy(host, session_id, &args.repo, &args.branch).await? {
         return Err(HostError::new(
             "published_unreconciled",
             "an earlier push intent is still unsettled",
@@ -1034,6 +1025,7 @@ async fn mark_published_best_effort(
         provider_id: inflight.provider_id.clone(),
         service: inflight.service.clone(),
         repo_subpath: inflight.repo_subpath.clone(),
+        branch: Some(inflight.branch.clone()),
         snapshot_tree_sha: inflight.expected_tree_sha.clone(),
         expected_generation: inflight.generation.clone(),
         expected_workspace_id: inflight.workspace_id.clone(),

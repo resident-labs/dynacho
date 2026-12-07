@@ -170,6 +170,8 @@ pub struct MarkWorkspacePublishedReq {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_subpath: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub snapshot_tree_sha: String,
     pub expected_generation: String,
     pub expected_workspace_id: String,

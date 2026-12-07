@@ -116,10 +116,48 @@ pub(crate) async fn clear_branch_states<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
+pub(crate) async fn sweep_session_branch_states<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    workspace_id: &str,
+) -> Result<(), HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_BRANCH.to_owned(),
+        prefix: format!("{session_id}:"),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    for entry in res.entries {
+        let has_inflight = store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &entry.key)
+            .await?
+            .is_some();
+        if !has_inflight {
+            store::del_kv(host, NS_PUSH_BRANCH, &entry.key).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn has_inflight_for_branch_or_legacy<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostError> {
+    let branch_key = push_branch_key(session_id, repo, branch);
+    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &branch_key)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let legacy_key = push_binding_key(session_id, repo);
+    Ok(store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &legacy_key)
+        .await?
+        .is_some())
+}
+
+pub(crate) async fn load_ready_binding_for_branch<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
     repo: &str,
     branch: &str,
 ) -> Result<ReadyBinding, HostError> {
@@ -157,15 +195,6 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
             ),
         ));
     }
-    if binding.workspace_id != workspace_id {
-        return Err(HostError::new(
-            "checkout_unbound",
-            format!(
-                "host checkout binding for '{repo}' did not match live workspace '{workspace_id}' (bound to '{}')",
-                binding.workspace_id
-            ),
-        ));
-    }
     if !is_allowed_push_branch(&binding.branch, branch) {
         return Err(HostError::new(
             "branch_not_allowed",
@@ -181,6 +210,34 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
         expected_base_tree_sha,
         last_head_sha,
     })
+}
+
+pub(crate) fn verify_binding_workspace(
+    ready: &ReadyBinding,
+    workspace_id: &str,
+) -> Result<(), HostError> {
+    if ready.binding.workspace_id != workspace_id {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!(
+                "host checkout binding for '{}' did not match live workspace '{workspace_id}' (bound to '{}')",
+                ready.binding.repo, ready.binding.workspace_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    workspace_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<ReadyBinding, HostError> {
+    let ready = load_ready_binding_for_branch(host, session_id, repo, branch).await?;
+    verify_binding_workspace(&ready, workspace_id)?;
+    Ok(ready)
 }
 
 pub(crate) async fn fetch_op_record<H: Host + ?Sized>(
