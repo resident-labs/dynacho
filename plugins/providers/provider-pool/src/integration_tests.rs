@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountProvider, AccountState,
-    AuthKind, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME, ROUTING_SNAPSHOT,
-    RegisterProviderReq, ReportOutcomeReq, RoutingAccountView, RoutingSnapshotReq,
-    RoutingSnapshotRes, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
+    AuthKind, MODEL_CAPACITY_COOLDOWN_CODE, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME,
+    ROUTING_SNAPSHOT, RegisterProviderReq, ReportOutcomeReq, RoutingAccountView,
+    RoutingSnapshotReq, RoutingSnapshotRes, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
@@ -180,13 +180,17 @@ async fn call_accounts(kernel: &Kernel, method: &str, body: &impl serde::Seriali
 }
 
 async fn snapshot(kernel: &Kernel) -> Vec<RoutingAccountView> {
+    snapshot_model(kernel, MODEL).await
+}
+
+async fn snapshot_model(kernel: &Kernel, model: &str) -> Vec<RoutingAccountView> {
     let res: RoutingSnapshotRes = kernel
         .call_service(
             ACCOUNTS_SERVICE,
             ROUTING_SNAPSHOT,
             Payload::json(&RoutingSnapshotReq {
                 provider_id: PROVIDER.to_owned(),
-                model: MODEL.to_owned(),
+                model: model.to_owned(),
             })
             .unwrap(),
         )
@@ -201,13 +205,13 @@ fn view<'a>(views: &'a [RoutingAccountView], id: &str) -> &'a RoutingAccountView
     views.iter().find(|v| v.account_id == id).unwrap()
 }
 
-fn pre_turn(turn_id: u64) -> PreTurnPayload {
+fn pre_turn(session: &str, model: &str, turn_id: u64) -> PreTurnPayload {
     PreTurnPayload {
-        session_id: SESSION.to_owned(),
+        session_id: session.to_owned(),
         turn_id,
         model_config: ModelConfig {
             provider: PROVIDER.to_owned(),
-            model: MODEL.to_owned(),
+            model: model.to_owned(),
             base_url: None,
             api_key: None,
             account_id: None,
@@ -220,10 +224,14 @@ fn pre_turn(turn_id: u64) -> PreTurnPayload {
 }
 
 async fn admit(kernel: &Kernel, turn_id: u64) -> PreTurnPayload {
+    admit_as(kernel, SESSION, MODEL, turn_id).await
+}
+
+async fn admit_as(kernel: &Kernel, session: &str, model: &str, turn_id: u64) -> PreTurnPayload {
     kernel
         .emit(
             topics::AGENT_PRE_TURN,
-            Payload::json(&pre_turn(turn_id)).unwrap(),
+            Payload::json(&pre_turn(session, model, turn_id)).unwrap(),
         )
         .await
         .unwrap()
@@ -232,8 +240,18 @@ async fn admit(kernel: &Kernel, turn_id: u64) -> PreTurnPayload {
 }
 
 async fn finish(kernel: &Kernel, turn_id: u64, account_id: &str, error: Option<(&str, &str)>) {
+    finish_as(kernel, SESSION, turn_id, account_id, error).await;
+}
+
+async fn finish_as(
+    kernel: &Kernel,
+    session: &str,
+    turn_id: u64,
+    account_id: &str,
+    error: Option<(&str, &str)>,
+) {
     let mut event = json!({
-        "session_id": SESSION,
+        "session_id": session,
         "turn_id": turn_id,
         "account_id": account_id,
     });
@@ -394,4 +412,91 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
     assert_eq!(view(&after, &account).state, "cooldown");
     assert_eq!(view(&after, other).state, "eligible");
     assert!(switches.lock().unwrap().is_empty());
+}
+
+const OTHER_MODEL: &str = "other-model";
+const OTHER_SESSION: &str = "s2";
+const CAPACITY_ERROR: &str = "upstream http 429 (model_at_capacity): busy (retry_after_secs=30)";
+
+async fn assert_capacity_cooldown_keeps_hour_limit(fixture: &Fixture, account: &str) {
+    let Fixture {
+        kernel,
+        accounts,
+        switches,
+    } = fixture;
+    seed_account_wide_hour_limit(kernel, account).await;
+    let limit = accounts
+        .store()
+        .get_limit(account)
+        .unwrap()
+        .expect("hour limit stored");
+    assert_eq!(limit.model, None);
+    switches.lock().unwrap().clear();
+    finish_as(
+        kernel,
+        OTHER_SESSION,
+        1,
+        account,
+        Some((MODEL_CAPACITY_COOLDOWN_CODE, CAPACITY_ERROR)),
+    )
+    .await;
+
+    assert_eq!(accounts.store().get_limit(account).unwrap(), Some(limit));
+    let cooled = snapshot_model(kernel, OTHER_MODEL).await;
+    assert_eq!(view(&cooled, account).state, "cooldown");
+    assert!(switches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwrite() {
+    let fixture = fixture().await;
+    let Fixture {
+        kernel,
+        accounts,
+        switches,
+    } = &fixture;
+
+    let first = admit(kernel, 1).await;
+    assert_eq!(first.abort_reason, None);
+    let account = first
+        .model_config
+        .account_id
+        .clone()
+        .expect("account chosen");
+    finish(kernel, 1, &account, None).await;
+    let second = admit(kernel, 2).await;
+    assert_eq!(second.abort_reason, None);
+    assert_eq!(
+        second.model_config.account_id.as_deref(),
+        Some(account.as_str())
+    );
+    let alternate = if account == "acct-1" {
+        "acct-2"
+    } else {
+        "acct-1"
+    };
+    let limited = admit_as(kernel, OTHER_SESSION, OTHER_MODEL, 1).await;
+    assert_eq!(limited.abort_reason, None);
+    let limited_account = limited
+        .model_config
+        .account_id
+        .clone()
+        .expect("account chosen");
+
+    finish(
+        kernel,
+        2,
+        &account,
+        Some((MODEL_CAPACITY_COOLDOWN_CODE, CAPACITY_ERROR)),
+    )
+    .await;
+
+    assert_eq!(accounts.store().get_limit(&account).unwrap(), None);
+    let scoped = snapshot(kernel).await;
+    assert_eq!(view(&scoped, &account).state, "cooldown");
+    assert_eq!(view(&scoped, alternate).state, "eligible");
+    let other = snapshot_model(kernel, OTHER_MODEL).await;
+    assert_eq!(view(&other, &account).state, "eligible");
+    assert!(switches.lock().unwrap().is_empty());
+    assert_capacity_cooldown_keeps_hour_limit(&fixture, &limited_account).await;
 }

@@ -1,6 +1,8 @@
 use dyna_accounts_contracts::{
     ACQUIRE_ACCOUNT, AUTH_RETRY_COOLDOWN_CODE, AUTH_RETRY_COOLDOWN_MS, AccountOutcome,
-    AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq,
+    AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
+    MODEL_CAPACITY_COOLDOWN_CODE, MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS,
+    MODEL_CAPACITY_MAX_COOLDOWN_SECS, REPORT_OUTCOME, ReportOutcomeReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
@@ -193,6 +195,15 @@ fn classify_done_error(error_code: Option<&str>, message: &str) -> Option<Accoun
         return Some(AccountOutcome::Cooldown {
             duration_ms: AUTH_RETRY_COOLDOWN_MS,
             model_scoped: false,
+        });
+    }
+    if code == MODEL_CAPACITY_COOLDOWN_CODE {
+        return Some(AccountOutcome::Cooldown {
+            duration_ms: parse_retry_after_secs(message)
+                .unwrap_or(MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS)
+                .min(MODEL_CAPACITY_MAX_COOLDOWN_SECS)
+                * 1000,
+            model_scoped: true,
         });
     }
     match ProviderErrorKind::from_error_code(code) {
