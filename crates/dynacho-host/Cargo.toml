@@ -45,15 +45,15 @@ dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["n
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae" }
-nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae", features = ["native"] }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f" }
+nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f", features = ["native"] }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae" }
-nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae", features = ["native"] }
-nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae", features = ["native"] }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f" }
+nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f", features = ["native"] }
+nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f", features = ["native"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "893ce747c16b2abc2d6a47432fe02dbd2d756eae" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
