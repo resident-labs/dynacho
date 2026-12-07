@@ -10,6 +10,7 @@ pub const NAMESPACE: &str = "dyna_profiles";
 pub const ACCOUNTS_SERVICE: &str = dyna_accounts_contracts::ACCOUNTS_SERVICE;
 pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
 pub const TOPIC_PROFILES_LOOKUP: &str = "dyna.profiles.lookup";
+pub const TOPIC_PROFILES_CHANGED: &str = "dyna.profiles.changed";
 pub const EDIT_KIND: &str = "profiles.edit";
 pub const SYSTEM_PROMPT_PRIORITY: i32 = 55;
 pub const PRE_TURN_RESOLVE_PRIORITY: i32 = 0;

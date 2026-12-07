@@ -19,8 +19,8 @@ use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_ROOMS_AVAILABILITY, TOPIC_ROOMS_BATCH,
-    TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_PROFILES_CHANGED,
+    TOPIC_ROOMS_AVAILABILITY, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -40,6 +40,21 @@ async fn on_quota_event<H: Host + ?Sized>(
     if let Ok(value) = data.parse_json() {
         crate::availability::on_retry_timer(host, value);
     }
+}
+
+fn watches(topic: &str) -> bool {
+    matches!(
+        topic,
+        TOPIC_ROOMS_TICK
+            | TOPIC_ROOMS_BATCH
+            | TOPIC_ROOMS_AVAILABILITY
+            | TOPIC_SESSION_CLOSED
+            | TOPIC_OP_DECIDED
+            | TOPIC_ACCOUNT_SWITCH
+            | TOPIC_PROFILES_CHANGED
+            | LIMIT_CLEARED_EVENT
+            | topics::UI_UPDATED
+    )
 }
 
 struct MountedState {
@@ -180,6 +195,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_AVAILABILITY)?;
             let _ = ctx.subscribe(LIMIT_CLEARED_EVENT)?;
+            let _ = ctx.subscribe(TOPIC_PROFILES_CHANGED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_OP_DECIDED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
@@ -255,18 +271,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let interested = matches!(
-                topic,
-                TOPIC_ROOMS_TICK
-                    | TOPIC_ROOMS_BATCH
-                    | TOPIC_ROOMS_AVAILABILITY
-                    | TOPIC_SESSION_CLOSED
-                    | TOPIC_OP_DECIDED
-                    | TOPIC_ACCOUNT_SWITCH
-                    | LIMIT_CLEARED_EVENT
-                    | topics::UI_UPDATED
-            );
-            if !interested {
+            if !watches(topic) {
                 return Ok(());
             }
             let Ok((ctx, state)) = self.mounted_pair() else {
@@ -299,6 +304,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_ROOMS_AVAILABILITY | LIMIT_CLEARED_EVENT => {
                     on_quota_event(&state, &host, topic, &data).await;
+                }
+                TOPIC_PROFILES_CHANGED => {
+                    crate::availability::on_profile_changed(&host).await;
                 }
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {

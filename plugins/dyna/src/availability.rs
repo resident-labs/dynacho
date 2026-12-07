@@ -63,10 +63,10 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<Startability, HostError> {
     let Some(profile) = snapshot_profile(state, host, room_id, session_id).await? else {
-        return ready_after_release(state, host, room_id, session_id).await;
+        return ready(state, host, room_id, session_id, (String::new(), None)).await;
     };
     let Some(probed) = probed(host, session_id, &profile).await? else {
-        return ready_after_release(state, host, room_id, session_id).await;
+        return ready(state, host, room_id, session_id, (profile, None)).await;
     };
     let signal = state.availability_signal();
     let reply = probe(host, &probed.selection, session_id).await;
@@ -104,18 +104,6 @@ async fn snapshot_profile<H: Host + ?Sized>(
     let profile = session_profile(host, room_id, session_id).await?;
     drop(room);
     Ok(profile)
-}
-
-async fn ready_after_release<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) -> Result<Startability, HostError> {
-    let profile = session_profile(host, room_id, session_id)
-        .await?
-        .unwrap_or_default();
-    ready(state, host, room_id, session_id, (profile, None)).await
 }
 
 async fn ready<H: Host + ?Sized>(
@@ -317,6 +305,14 @@ pub(crate) fn on_retry_timer<H: Host + ?Sized>(host: &H, payload: Value) {
 
 pub(crate) async fn on_limit_cleared<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     state.bump_availability_signal();
+    wake_waiting(host).await;
+}
+
+pub(crate) async fn on_profile_changed<H: Host + ?Sized>(host: &H) {
+    wake_waiting(host).await;
+}
+
+async fn wake_waiting<H: Host + ?Sized>(host: &H) {
     for room_id in store::get_room_ids(host).await.unwrap_or_default() {
         let Some(meta) = get_meta(host, &room_id).await.ok().flatten() else {
             continue;

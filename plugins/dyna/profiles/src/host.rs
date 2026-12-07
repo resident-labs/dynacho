@@ -39,6 +39,14 @@ pub(crate) trait Host: Sync {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move { Ok(data) })
     }
+
+    fn publish<'a>(
+        &'a self,
+        _topic: &'a str,
+        _data: Value,
+    ) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async move { Ok(()) })
+    }
 }
 
 pub(crate) async fn call_json<H, Req, Res>(

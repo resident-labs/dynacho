@@ -358,3 +358,49 @@ async fn a_timed_recheck_a_lift_and_a_post_start_the_turn_once() {
     );
     assert_eq!(stored_wait(&kernel, &root_id).await.unwrap(), Value::Null);
 }
+
+const PROFILES_CHANGED_TOPIC: &str = "dyna.profiles.changed";
+
+#[tokio::test]
+async fn a_profile_change_reprobes_a_deferred_session_through_the_kernel() {
+    let retry_at = retry_time_ms();
+    let llm = Arc::new(MockLlmPlugin::default());
+    llm.push("done", Vec::new());
+    let accounts = Arc::new(MockAccountsPlugin::new(
+        json!({ "kind": "timed_quota", "retry_at_ms": retry_at }),
+    ));
+    let (kernel, _rooms) =
+        mount_rooms_kernel(Arc::clone(&llm), Arc::new(MockCodeModePlugin::default()))
+            .await
+            .unwrap();
+    let _ = kernel
+        .register_plugin(accounts.clone(), Payload::empty())
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    owner_dm(&kernel, &room_id, &root_id, "go").await.unwrap();
+
+    let probed = wait_until(|| accounts.calls().len() == 1).await;
+    assert!(probed, "a fresh start asks the accounts service first");
+    let wait = wait_for_wait_record(&kernel, &root_id).await.unwrap();
+    assert_eq!(wait["retry_at_ms"], retry_at, "the stall is stored: {wait}");
+
+    let payload = Payload::json(&json!({ "name": "mock" })).unwrap();
+    let _ = kernel.emit(PROFILES_CHANGED_TOPIC, payload).await.unwrap();
+
+    let reprobed = wait_until(|| accounts.calls().len() == 2).await;
+    assert!(
+        reprobed,
+        "a profile change rechecks the deferred session: {:?}",
+        accounts.calls()
+    );
+    assert!(
+        llm.recorded().is_empty(),
+        "a recheck while still deferred dispatches no turn"
+    );
+    let again = wait_for_wait_record(&kernel, &root_id).await.unwrap();
+    assert_eq!(
+        again["retry_at_ms"], retry_at,
+        "the recheck keeps the stored round: {again}"
+    );
+}

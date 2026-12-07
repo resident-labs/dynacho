@@ -1086,3 +1086,98 @@ async fn a_claimed_turn_dispatches_with_the_model_the_probe_carried() {
     );
     assert_eq!(requests[0].model_config.model, "default");
 }
+
+#[tokio::test]
+async fn a_failed_lookup_for_the_old_profile_does_not_reroute_to_the_new_one() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    host.profile_providers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert("blocked".to_owned(), "other-provider".to_owned());
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(not_deferred());
+    set_session_profile(&host, &room_id, &root_id, "missing").await;
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let looking_up = host.barrier("topic:dyna.profiles.lookup");
+    let (woke, moved) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                looking_up.entered.notified(),
+            )
+            .await
+            .is_ok();
+            set_session_profile(&host, &room_id, &root_id, "blocked").await;
+            looking_up.release.notify_one();
+            held
+        }
+    );
+
+    assert!(moved, "the failing lookup is held while the profile moves");
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a failed lookup for the old profile never starts the new one"
+    );
+    fire_recheck(&state, &host, &room_id, &root_id).await;
+    assert_eq!(
+        turn_requests(&host).len(),
+        1,
+        "the recheck asks about the profile the session now has"
+    );
+    let asks = host.availability_asks();
+    assert_eq!(
+        asks.last().map(|ask| ask["provider_id"].clone()),
+        Some(json!("other-provider")),
+        "the recheck probes the moved route: {asks:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_definition_change_wakes_a_deferred_session() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    let later = host.now_ms() + 1_200_000;
+    host.set_availability("mock", timed_quota(host.now_ms() + 3_600_000));
+    host.set_availability("other-provider", timed_quota(later));
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert_eq!(runtime_wait(&host, &root_id).await["provider_id"], "mock");
+    host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+    host.profile_providers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert("test".to_owned(), "other-provider".to_owned());
+    crate::availability::on_profile_changed(&host).await;
+
+    let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(
+        wakes
+            .iter()
+            .any(|(room, session)| room == &room_id && session == &root_id),
+        "the deferred session is woken when its profile changes: {wakes:?}"
+    );
+
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "the new route is still spent, so nothing starts"
+    );
+    assert_eq!(
+        runtime_wait(&host, &root_id).await["provider_id"],
+        "other-provider",
+        "the recheck registers the wait for the route the profile now uses"
+    );
+    assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], later);
+}

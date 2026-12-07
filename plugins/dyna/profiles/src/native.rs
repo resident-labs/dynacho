@@ -56,6 +56,15 @@ struct ContextHost {
 }
 
 impl Host for ContextHost {
+    fn publish<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let payload = Payload::json(&data).map_err(host_error)?;
+            ctx.emit(topic, payload).await.map_err(host_error)?;
+            Ok(())
+        })
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,

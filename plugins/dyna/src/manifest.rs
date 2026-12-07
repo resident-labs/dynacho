@@ -10,6 +10,7 @@ pub const REQUIRES: [&str; 2] = [services::STORAGE, services::SESSION];
 pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
 pub const TOPIC_OP_DECIDED: &str = "dyna.op.decided";
 pub const TOPIC_PROFILES_LOOKUP: &str = "dyna.profiles.lookup";
+pub const TOPIC_PROFILES_CHANGED: &str = "dyna.profiles.changed";
 #[allow(dead_code)]
 pub const TOPIC_WORKSPACE_PREPARE: &str = "dyna.workspace.prepare";
 pub const RUNTIMES_SERVICE: &str = services::RUNTIMES;
