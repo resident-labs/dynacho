@@ -402,6 +402,32 @@ impl CodexTransport for IdleCodexTransport {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn stalled_401_body_classifies_from_status_after_two_seconds() {
+    use std::time::Duration;
+
+    let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+        status: 401,
+        chunk: Some(Vec::new()),
+        idle: Arc::new(tokio::sync::Notify::new()),
+        dropped: Mutex::new(None),
+    }));
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(3),
+        adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
+    )
+    .await
+    .expect("401 classified before outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(matches!(err, VendorError::HttpStatus { status: 401, .. }));
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
 #[tokio::test]
 async fn stop_drops_idle_codex_io_and_preserves_partial_text() {
     let terminal = TEXT_STREAM
@@ -414,6 +440,7 @@ async fn stop_drops_idle_codex_io_and_preserves_partial_text() {
             Some(TEXT_STREAM.as_bytes()[..terminal].to_vec()),
             "Héllo 🌍!",
         ),
+        (401, Some(b"{".to_vec()), ""),
         (429, None, ""),
         (429, Some(b"{\"error\":".to_vec()), ""),
         (503, None, ""),
