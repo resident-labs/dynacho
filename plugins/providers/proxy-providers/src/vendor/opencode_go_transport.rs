@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::context_cell::ContextCell;
 use crate::http_client::{
-    DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
-    OrderedHeaders, RedirectMode,
+    DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse,
+    HttpStreamResponse, HttpTransport, OrderedHeaders, RedirectMode,
 };
 use crate::line_buffer::LineBuffer;
 use crate::stop_watch::StopWatch;
@@ -60,12 +60,7 @@ impl CodecTransport {
         };
         let mut resp = resp.map_err(transport_fault)?;
         if !(200..300).contains(&resp.status) {
-            return codec_response(HttpResponse {
-                status: resp.status,
-                headers: resp.headers,
-                body: Vec::new(),
-            })
-            .map(Some);
+            return failed_response(resp).map(Some);
         }
         let extractor = request.delta_extractor.as_ref();
         let mut body = Vec::new();
@@ -102,14 +97,17 @@ impl Transport for CodecTransport {
     async fn request(&self, request: &CodecRequest) -> Result<CodecResponse, Fault> {
         let resp = self
             .http
-            .send(post(
+            .send_stream(post(
                 &request.url,
                 &request.headers,
                 request.body.as_deref(),
             ))
             .await
             .map_err(transport_fault)?;
-        codec_response(resp)
+        if !(200..300).contains(&resp.status) {
+            return failed_response(resp);
+        }
+        codec_response(resp.collect().await.map_err(transport_fault)?)
     }
 
     async fn request_stream(&self, request: &HttpStreamReq) -> Result<CodecResponse, Fault> {
@@ -204,6 +202,14 @@ fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
         status: resp.status,
         headers: resp.headers.into_iter().collect(),
         body,
+    })
+}
+
+fn failed_response(resp: HttpStreamResponse) -> Result<CodecResponse, Fault> {
+    codec_response(HttpResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body: Vec::new(),
     })
 }
 

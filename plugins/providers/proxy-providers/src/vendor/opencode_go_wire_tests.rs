@@ -89,7 +89,7 @@ async fn json_routes_use_the_pool_root_key_and_owned_headers() {
         assert_eq!(res.tool_calls[0].name, "ping");
         let usage = res.usage.unwrap();
         assert_eq!((usage.prompt_tokens, usage.completion_tokens), (7, 3));
-        let request = fake.request(false);
+        let request = fake.request(true);
         let url = format!("{}inference/go{route}", ROOT);
         if key_header == "x-goog-api-key" {
             assert_eq!(request.url, format!("{url}?key={KEY}"));
@@ -319,6 +319,28 @@ async fn completion_429_preserves_numeric_retry_hints() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn non_streaming_completion_classifies_429_before_reading_the_body() {
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 429,
+        headers: vec![("Retry-After".to_owned(), "30".to_owned())],
+        body: Box::pin(stream::poll_fn(|_| panic!("non-2xx body was polled"))),
+    });
+    let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+    let mut req = complete_req("opencode-go", "glm-5.3", "unused");
+    req.stream_session_id = None;
+    let err = adapter.complete(&account(), req).await.unwrap_err();
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 429,
+            code: "http_429".to_owned(),
+            message: "OpenCode Go returned HTTP 429".to_owned(),
+            retry_after_secs: Some(30),
+        }
+    );
 }
 
 #[tokio::test]
