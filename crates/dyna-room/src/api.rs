@@ -358,11 +358,21 @@ pub struct ListRoomsRes {
     pub rooms: Vec<RoomSummary>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDeferred {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: String,
+    pub retry_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub session: SessionRecord,
     pub depth: usize,
     pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<SessionDeferred>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
@@ -32,6 +33,7 @@ pub(crate) struct RoomsState {
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
     gates: Mutex<HashMap<String, Gate>>,
+    availability_signal: AtomicU64,
 }
 
 impl RoomsState {
@@ -41,6 +43,7 @@ impl RoomsState {
             compute_export: None,
             compute_hydrate: None,
             gates: Mutex::new(HashMap::new()),
+            availability_signal: AtomicU64::new(0),
         }
     }
 
@@ -58,6 +61,14 @@ impl RoomsState {
     ) -> Self {
         self.compute_hydrate = compute_hydrate;
         self
+    }
+
+    pub(crate) fn availability_signal(&self) -> u64 {
+        self.availability_signal.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_availability_signal(&self) -> u64 {
+        self.availability_signal.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {

@@ -231,6 +231,15 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
         schedule_batch_wake(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
+    let profile_name = sess.profile.clone();
+    drop(rt);
+    if crate::availability::defer_start(state, host, room_id, session_id, &profile_name).await? {
+        return Ok(None);
+    }
+    let rt = load_session(state, host, room_id, session_id).await?;
+    if !still_startable(host, room_id, session_id, meta.paused, &rt).await? {
+        return Ok(None);
+    }
     claim_fresh_turn(
         host,
         &tree,
@@ -240,6 +249,27 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
     )
     .await
     .map(|action| action.map(ClaimedWake::Run))
+}
+
+async fn still_startable<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    room_paused: bool,
+    rt: &Session,
+) -> Result<bool, HostError> {
+    if room_paused
+        || rt.value.paused
+        || rt.value.active_turn.is_some()
+        || !has_pending_wake(&rt.value)
+    {
+        return Ok(false);
+    }
+    if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
+        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(

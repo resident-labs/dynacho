@@ -4,7 +4,8 @@ use crate::{
     AccountAction, AccountItem, AccountOutcome, AccountProvider, AccountState, AccountSwitchEvent,
     AcquireAccountReq, AcquireAccountRes, AuthKind, BalanceState, PendingSignIn,
     ProviderCapability, QuotaReading, QuotaWindow, RegisterProviderReq, ReportOutcomeReq,
-    ReportOutcomeRes, SignInPendingRes, SignInStep, WindowStatus,
+    ReportOutcomeRes, SignInPendingRes, SignInStep, StartAvailability, StartAvailabilityRequest,
+    WindowStatus,
 };
 
 #[test]
@@ -281,5 +282,43 @@ fn outcome_switch_and_reading_contracts_round_trip() {
     assert_eq!(
         serde_json::from_value::<QuotaReading>(serde_json::to_value(&reading).unwrap()).unwrap(),
         reading
+    );
+}
+
+#[test]
+fn start_availability_contracts_round_trip() {
+    let req = StartAvailabilityRequest {
+        provider_id: "anthropic".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        session_id: "ses-1".to_owned(),
+        previous_account_id: Some("acc-2".to_owned()),
+        requested_account_id: Some("acc-1".to_owned()),
+        continuing: true,
+        excluded_account_id: None,
+    };
+    let encoded = serde_json::to_value(&req).unwrap();
+    assert!(encoded.get("excluded_account_id").is_none());
+    assert_eq!(encoded["continuing"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<StartAvailabilityRequest>(serde_json::to_value(&req).unwrap())
+            .unwrap(),
+        req
+    );
+
+    let deferred = StartAvailability::TimedQuota {
+        retry_at_ms: 1_700_000_000_000,
+    };
+    let encoded = serde_json::to_value(deferred).unwrap();
+    assert_eq!(
+        encoded,
+        json!({ "kind": "timed_quota", "retry_at_ms": 1_700_000_000_000_i64 })
+    );
+    assert_eq!(
+        serde_json::from_value::<StartAvailability>(encoded).unwrap(),
+        deferred
+    );
+    assert_eq!(
+        serde_json::to_value(StartAvailability::NotDeferred).unwrap(),
+        json!({ "kind": "not_deferred" })
     );
 }

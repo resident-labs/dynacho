@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
+use dyna_accounts_contracts::{LIMIT_CLEARED_EVENT, TOPIC_ACCOUNT_SWITCH};
 use dyna_session_contracts::{
     AcpToolAdmission, BoxedToolCall, ComputeReady, JobWait, TOPIC_ACP_TOOL_ADMISSION,
     TOPIC_BOXED_TOOL_CALL, TOPIC_COMPUTE_READY, TOPIC_JOB_WAIT,
@@ -19,8 +19,8 @@ use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK,
-    TOPIC_SESSION_CLOSED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_ROOMS_AVAILABILITY, TOPIC_ROOMS_BATCH,
+    TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -163,6 +163,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_COMPUTE_READY, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
+            let _ = ctx.subscribe(TOPIC_ROOMS_AVAILABILITY)?;
+            let _ = ctx.subscribe(LIMIT_CLEARED_EVENT)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_OP_DECIDED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
@@ -242,9 +244,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 topic,
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
+                    | TOPIC_ROOMS_AVAILABILITY
                     | TOPIC_SESSION_CLOSED
                     | TOPIC_OP_DECIDED
                     | TOPIC_ACCOUNT_SWITCH
+                    | LIMIT_CLEARED_EVENT
                     | topics::UI_UPDATED
             );
             if !interested {
@@ -277,6 +281,14 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     if let Ok(value) = data.parse_json() {
                         crate::push::on_op_decided(&state, &host, value).await;
                     }
+                }
+                TOPIC_ROOMS_AVAILABILITY => {
+                    if let Ok(value) = data.parse_json() {
+                        crate::availability::on_retry_timer(&host, value);
+                    }
+                }
+                LIMIT_CLEARED_EVENT => {
+                    crate::availability::on_limit_cleared(&state, &host).await;
                 }
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {

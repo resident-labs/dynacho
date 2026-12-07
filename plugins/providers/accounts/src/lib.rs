@@ -14,7 +14,7 @@ use dyna_accounts_contracts::{
     ClearSessionAffinityReq, ClearSoftPinReq, ImportAccountsReq, ListAccountProvidersRes,
     ListAccountsReq, ListAccountsRes, ListModelsReq, PublishReadingReq, RegisterProviderReq,
     ReportOutcomeReq, RoutingSnapshotReq, RoutingSnapshotRes, SetAccountStateReq, SetSoftPinReq,
-    UnregisterPluginReq, UpsertAccountReq,
+    StartAvailability, StartAvailabilityRequest, UnregisterPluginReq, UpsertAccountReq,
 };
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
@@ -112,6 +112,9 @@ impl DynaAccountsPlugin {
     ) -> Option<Result<Payload, KernelError>> {
         match method {
             contracts::ACQUIRE_ACCOUNT => Some(self.handle_acquire_account(input.clone()).await),
+            contracts::START_AVAILABILITY => {
+                Some(self.handle_start_availability(input.clone()).await)
+            }
             contracts::REPORT_OUTCOME => Some(self.handle_report_outcome(input.clone()).await),
             contracts::PUBLISH_READING => Some(self.handle_publish_reading(input.clone()).await),
             contracts::CLEAR_SESSION_AFFINITY => {
@@ -175,6 +178,16 @@ impl DynaAccountsPlugin {
             .acquire_account(ctx.as_ref(), req, now_unix_ms(), quota_handoff)
             .await
             .map_err(quota_to_kernel_err)?;
+        Payload::json(&res)
+    }
+
+    async fn handle_start_availability(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: StartAvailabilityRequest = input.parse_json()?;
+        let quota_handoff = self.supports_quota_handoff(&req.provider_id)?;
+        let res = self
+            .quota
+            .start_availability(&req, quota_handoff, now_unix_ms())
+            .unwrap_or(StartAvailability::NotDeferred);
         Payload::json(&res)
     }
 
@@ -409,7 +422,13 @@ impl DynaAccountsPlugin {
         self.quota
             .clear_limit(account_id)
             .await
-            .map_err(quota_to_kernel_err)
+            .map_err(quota_to_kernel_err)?;
+        if let Some(ctx) = self.ctx.get() {
+            let _ = ctx
+                .emit(contracts::LIMIT_CLEARED_EVENT, Payload::empty())
+                .await;
+        }
+        Ok(())
     }
 }
 

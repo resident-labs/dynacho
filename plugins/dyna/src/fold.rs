@@ -24,6 +24,7 @@ impl Session {
 pub(crate) struct Standing {
     pub paused: bool,
     pub busy: bool,
+    pub deferred: Option<crate::availability::AvailabilityWait>,
 }
 
 pub(crate) async fn standing<H: Host + ?Sized>(
@@ -35,10 +36,12 @@ pub(crate) async fn standing<H: Host + ?Sized>(
         Standing {
             paused: false,
             busy: false,
+            deferred: None,
         },
         |rt| Standing {
             paused: rt.paused,
             busy: rt.active_turn.is_some(),
+            deferred: rt.availability_wait,
         },
     ))
 }

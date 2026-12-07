@@ -577,11 +577,19 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
     let tree = room_tree.tree();
     let mut sessions = Vec::with_capacity(room_tree.sessions.len());
     for session in room_tree.sessions.values() {
-        let busy = standing(host, &session.id).await?.busy;
+        let standing = standing(host, &session.id).await?;
+        let deferred = standing
+            .deferred
+            .map(|wait| dyna_room::api::SessionDeferred {
+                provider_id: wait.provider_id,
+                model: wait.model,
+                retry_at_ms: wait.retry_at_ms,
+            });
         sessions.push(SessionSummary {
             depth: tree.depth(&session.id),
-            busy,
+            busy: standing.busy,
             session: session.clone(),
+            deferred,
         });
     }
     Ok(ListSessionsRes {

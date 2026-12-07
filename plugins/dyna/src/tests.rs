@@ -14,7 +14,7 @@ use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
     LogEntry, LogReadReq, LogReadRes,
 };
-use nacho_contracts::timer::ScheduleTimerReq;
+use nacho_contracts::timer::{CancelTimerReq, ScheduleTimerReq};
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
@@ -48,7 +48,10 @@ mod push_lifecycle;
 mod push_recovery;
 mod runtime_route;
 mod seams;
+mod quota_deferral;
 mod terminal_recovery;
+
+const AVAILABILITY_TOPIC: &str = "dyna.rooms.availability";
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
@@ -86,6 +89,7 @@ struct FakeHost {
     profile_runtimes: Mutex<BTreeMap<String, String>>,
     profile_providers: Mutex<BTreeMap<String, String>>,
     profile_api_bindings: Mutex<BTreeMap<String, ApiProfileBinding>>,
+    profile_accounts: Mutex<BTreeMap<String, String>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
     default_runtime_id: Mutex<Option<String>>,
     session_computes: Mutex<Vec<(String, Option<String>)>>,
@@ -110,13 +114,19 @@ struct FakeHost {
     clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
+    timer_cancels: Mutex<Vec<String>>,
+    availability_replies: Mutex<VecDeque<Result<Value, HostError>>>,
+    availability_by_provider: Mutex<BTreeMap<String, Value>>,
+    availability_default: Mutex<Option<Value>>,
+    availability_requests: Mutex<Vec<Value>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     sandbox_ensures: Mutex<Vec<(String, String)>>,
     sandbox_not_ready: Mutex<bool>,
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
-    barriers: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    barriers: Mutex<BTreeMap<String, (usize, Arc<Barrier>)>>,
+    barrier_hits: Mutex<BTreeMap<String, usize>>,
     fail_next_session_list: Mutex<bool>,
     list_session_calls: Mutex<usize>,
     timeline: Mutex<Vec<String>>,
@@ -136,21 +146,125 @@ impl FakeHost {
         *self.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
     }
 
+    fn push_availability(&self, reply: Value) {
+        self.availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Ok(reply));
+    }
+
+    fn fail_availability(&self, message: &str) {
+        self.availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Err(HostError::new("unavailable", message)));
+    }
+
+    fn set_availability(&self, provider_id: &str, reply: Value) {
+        self.availability_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(provider_id.to_owned(), reply);
+    }
+
+    fn set_availability_default(&self, reply: Value) {
+        *self
+            .availability_default
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(reply);
+    }
+
+    fn start_availability(&self, input: Value) -> Result<Value, HostError> {
+        self.availability_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input.clone());
+        if let Some(reply) = self
+            .availability_replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        {
+            return reply;
+        }
+        let provider = input["provider_id"].as_str().unwrap_or_default().to_owned();
+        if let Some(reply) = self
+            .availability_by_provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&provider)
+            .cloned()
+        {
+            return Ok(reply);
+        }
+        if let Some(reply) = self
+            .availability_default
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(reply);
+        }
+        Ok(json!({ "kind": "not_deferred" }))
+    }
+
+    fn availability_asks(&self) -> Vec<Value> {
+        self.availability_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn availability_timers(&self) -> Vec<ScheduleTimerReq> {
+        self.timers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|timer| timer.topic == AVAILABILITY_TOPIC)
+            .cloned()
+            .collect()
+    }
+
+    fn cancel_timer(&self, input: Value) -> Result<Value, HostError> {
+        let req: CancelTimerReq = decode(input)?;
+        self.timer_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req.timer_id);
+        Ok(json!({ "cancelled": true }))
+    }
+
     fn barrier(&self, key: &str) -> Arc<Barrier> {
+        self.barrier_after(key, 1)
+    }
+
+    fn barrier_after(&self, key: &str, nth: usize) -> Arc<Barrier> {
         let barrier = Arc::new(Barrier::default());
         self.barriers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key.to_owned(), Arc::clone(&barrier));
+            .insert(key.to_owned(), (nth, Arc::clone(&barrier)));
+        self.barrier_hits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), 0);
         barrier
     }
 
     async fn wait_at_barrier(&self, key: &str) {
-        let barrier = self
-            .barriers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        let hit = {
+            let mut hits = self.barrier_hits.lock().unwrap_or_else(|e| e.into_inner());
+            let hit = hits.entry(key.to_owned()).or_insert(0);
+            *hit += 1;
+            *hit
+        };
+        let barrier = {
+            let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+            match barriers.get(key) {
+                Some((nth, _)) if *nth == hit => barriers.remove(key).map(|(_, barrier)| barrier),
+                _ => None,
+            }
+        };
         let Some(barrier) = barrier else {
             return;
         };
@@ -206,6 +320,8 @@ impl FakeHost {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
             (services::TIMER, "schedule") => self.schedule_timer(input),
+            (services::TIMER, "cancel") => self.cancel_timer(input),
+            (services::TIMER, "cancel_owner") => Ok(json!({ "cancelled": 0 })),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -297,6 +413,9 @@ impl FakeHost {
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
             ) => Ok(json!({"providers": *self.account_providers.lock().unwrap()})),
+            (dyna_accounts_contracts::ACCOUNTS_SERVICE, "start_availability") => {
+                self.start_availability(input)
+            }
             (services::LOOP, "clear")
             | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
                 self.record_clear(service, input)
@@ -409,6 +528,15 @@ impl FakeHost {
                 }
                 if let Some(binding) = self.profile_api_bindings.lock().unwrap().get(name) {
                     res["api_binding"] = encode(binding)?;
+                }
+                let account = self
+                    .profile_accounts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .cloned();
+                if let Some(account) = account {
+                    res["model_config"]["account_id"] = json!(account);
                 }
                 Ok(res)
             }
