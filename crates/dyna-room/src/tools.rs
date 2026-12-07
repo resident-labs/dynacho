@@ -22,15 +22,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 fn push_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PUSH_TOOL,
-        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch; optionally pass message and create_branch (true to create a new branch ref). Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists. May return pending_approval with an op_id while awaiting approval.",
+        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch; optionally pass message. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists. May return pending_approval with an op_id while awaiting approval.",
         parameters: json!({
             "type": "object",
             "additionalProperties": false,
             "properties": {
                 "repo": { "type": "string" },
                 "branch": { "type": "string" },
-                "message": { "type": "string" },
-                "create_branch": { "type": "boolean" }
+                "message": { "type": "string" }
             },
             "required": ["repo", "branch"]
         }),

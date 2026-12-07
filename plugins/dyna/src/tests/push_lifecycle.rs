@@ -44,7 +44,7 @@ async fn push_tool_fails_closed_while_inflight_and_startup_reconciles_without_co
 
     let blocked = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!blocked.ok && blocked.summary.contains("published_unreconciled"));
-    assert!(host.read_branch_calls.lock().unwrap().is_empty());
+    assert_eq!(host.read_branch_calls.lock().unwrap().len(), 1);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
 
     host.queue_read_branch_ok(json!({
@@ -99,7 +99,7 @@ async fn verified_receipt_survives_binding_save_failure_and_settles_on_host_star
     crate::wake::reconcile_startup(&restarted_state, &host).await.unwrap();
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
-    assert!(host.read_branch_calls.lock().unwrap().is_empty());
+    assert_eq!(host.read_branch_calls.lock().unwrap().len(), 1);
     assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
 }
 
@@ -119,9 +119,9 @@ async fn github_unconfigured_and_inflight_persist_failure_clean_up_without_block
     for _ in 0..2 {
         transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
     }
-    host.queue_commit_err("github_unconfigured", "token missing");
+    host.queue_commit_err("pre_publish_failed", "github_unconfigured: token missing");
     let unconf = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
-    assert!(!unconf.ok && unconf.summary.contains("github_unconfigured"));
+    assert!(!unconf.ok && unconf.summary.contains("pre_publish_failed"));
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_SLOT), 0);
 
@@ -239,7 +239,6 @@ async fn invoke_kernel_push_with(
     let mut args = json!({
         "repo": repo,
         "branch": "worker",
-        "create_branch": true,
     });
     if let Some(msg) = message {
         args["message"] = json!(msg);

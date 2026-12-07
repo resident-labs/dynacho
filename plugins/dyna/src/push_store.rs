@@ -272,11 +272,20 @@ pub(crate) fn validate_repo(repo: &str) -> Result<(), HostError> {
 
 pub(crate) fn validate_branch(branch: &str) -> Result<(), HostError> {
     let invalid = branch.is_empty()
+        || branch == "@"
         || branch.starts_with('/')
         || branch.ends_with('/')
+        || branch.ends_with('.')
         || branch.contains("..")
-        || branch.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-        || branch.split('/').any(|seg| seg.is_empty() || seg == ".");
+        || branch.contains("@{")
+        || branch.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+        || branch
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg.starts_with('.') || seg.ends_with(".lock"));
     if invalid {
         return Err(HostError::new(
             "invalid_branch",
@@ -480,25 +489,5 @@ pub(crate) fn approval_unavailable_error() -> HostError {
 }
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {
-    matches!(
-        code,
-        "tree_mismatch"
-            | "invalid_argument"
-            | "invalid_branch"
-            | "invalid_parent_sha"
-            | "invalid_expected_tree_sha"
-            | "invalid_message"
-            | "empty_commit"
-            | "too_many_files"
-            | "invalid_path"
-            | "duplicate_path"
-            | "batch_too_large"
-            | "file_too_large"
-            | "invalid_base64"
-            | "missing_tree_sha"
-            | "missing_blob_sha"
-            | "missing_commit_sha"
-            | "github_unconfigured"
-            | "service_not_found"
-    )
+    code == "pre_publish_failed"
 }
