@@ -31,6 +31,7 @@ pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    pub timers: crate::timers::RoomsTimers,
     gates: Mutex<HashMap<String, Gate>>,
 }
 
@@ -40,6 +41,7 @@ impl RoomsState {
             config,
             compute_export: None,
             compute_hydrate: None,
+            timers: Default::default(),
             gates: Mutex::new(HashMap::new()),
         }
     }

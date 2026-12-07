@@ -35,6 +35,10 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 
 Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
 
+### Rooms timer budget
+
+Rooms reserves one of its 64 `service.timer` slots for the minute housekeeping tick, even while that one-shot is firing. Up to 63 sessions can have individual input-batch timers. Additional sessions keep their pending deliveries; the minute reconciliation revisits them without another post.
+
 ### `dyna.subscriptions` GitHub delivery semantics
 
 GitHub PR and issue wakes are **best-effort**: each poll advances the repo snapshot first and makes a single bounded delivery attempt to currently authorized recipients. There is no replay of missed changes across crashes or delivery failures, no ordering guarantee across failures, and no exactly-once workflow execution guarantee. Buffered digest flushes and waiting counts always check live room repository authorization and drop entries whose repository was removed or whose subscription target changed.

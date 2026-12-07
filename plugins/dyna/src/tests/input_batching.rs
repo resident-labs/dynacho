@@ -367,7 +367,7 @@ async fn restart_mid_window_schedules_remaining_delay_and_wakes_on_time() {
     );
 
     host.set_now_ms(1_060_000);
-    wake::on_batch_wake(&host, scheduled[0].payload.clone());
+    state.timers.on_batch(&host, scheduled[0].payload.clone()).await;
     assert_eq!(wakes(&host), vec![(room_id.clone(), root_id.clone())]);
     push_completed_turn(&host, root_id, 2, "resumed");
     wake::wake_session(&state, &host, room_id, root_id)
@@ -521,4 +521,44 @@ async fn settle_uses_feed_watermark_not_session_log_seq_for_batch_cutoff() {
     wake::wake_session(&state, &host, room_id, root_id).await.unwrap();
     assert!(turn_reqs(&host).is_empty(), "post-turn notice must batch even when last_log_seq >> feed seq");
     assert_eq!(timers(&host).len(), 1);
+}
+
+
+#[tokio::test]
+async fn only_current_batch_expiry_releases_a_timer_slot() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let clock = &state.timers;
+    let deadline = host.now_ms() + 10_000;
+    for n in 0..63 {
+        clock.schedule_batch(&host, "room", &n.to_string(), deadline).await;
+    }
+    let original = timers(&host)[0].payload.clone();
+    clock.schedule_batch(&host, "room", "0", deadline).await;
+    let replacement = timers(&host).last().unwrap().payload.clone();
+    clock.on_batch(&host, original).await;
+    clock.schedule_batch(&host, "room", "extra", deadline).await;
+    assert_eq!(timers(&host).len(), 64, "stale expiry freed the replacement");
+    assert!(wakes(&host).is_empty());
+
+    clock.on_batch(&host, replacement.clone()).await;
+    clock.schedule_batch(&host, "room", "extra", deadline).await;
+    assert_eq!(timers(&host).last().unwrap().payload["session_id"], "extra");
+    clock.on_batch(&host, replacement).await;
+    assert_eq!(wakes(&host), [("room".into(), "0".into())]);
+}
+
+#[tokio::test]
+async fn unmounted_state_cannot_wake_or_schedule_more_timers() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let deadline = host.now_ms() + 10_000;
+    state.timers.schedule_batch(&host, "room", "session", deadline).await;
+    let delayed = timers(&host)[0].payload.clone();
+    state.timers.stop(&host).await;
+    state.timers.on_batch(&host, delayed).await;
+    state.timers.schedule_batch(&host, "room", "session", deadline).await;
+    state.timers.schedule_tick(&host).await;
+    assert_eq!(timers(&host).len(), 1);
+    assert!(wakes(&host).is_empty());
 }
