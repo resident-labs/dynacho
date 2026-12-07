@@ -99,7 +99,15 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
     let transport = FakeCodexTransport::new(vec![
         codex_resp(
             200,
-            json!({ "models": [{ "slug": "gpt-5.3-codex", "display_name": "GPT-5.3 Codex" }] }),
+            json!({ "models": [
+                {
+                    "slug": "gpt-6.2-astra",
+                    "display_name": "GPT-6.2 Astra",
+                    "visibility": "list",
+                    "minimal_client_version": "0.166.0"
+                },
+                { "slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol" }
+            ] }),
         ),
         codex_resp(
             200,
@@ -118,10 +126,16 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
 
     assert_eq!(
         first,
-        vec![ModelOption {
-            id: "gpt-5.3-codex".to_owned(),
-            label: Some("GPT-5.3 Codex".to_owned()),
-        }]
+        vec![
+            ModelOption {
+                id: "gpt-6.2-astra".to_owned(),
+                label: Some("GPT-6.2 Astra".to_owned()),
+            },
+            ModelOption {
+                id: "gpt-6.2-sol".to_owned(),
+                label: Some("GPT-6.2 Sol".to_owned()),
+            },
+        ]
     );
     assert_eq!(
         second,
@@ -136,7 +150,7 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
     assert_eq!(reqs[0].method, CodexHttpMethod::Get);
     assert_eq!(
         reqs[0].url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.104.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.174.0"
     );
     assert!(!reqs[0].allow_redirects);
     assert_eq!(reqs[0].header("authorization"), Some("Bearer codex-tok-1"));
@@ -233,7 +247,7 @@ async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let models_req = codex_http.requests().pop().unwrap();
     assert_eq!(
         models_req.url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.104.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.174.0"
     );
     assert_eq!(
         models_req.header("authorization"),
