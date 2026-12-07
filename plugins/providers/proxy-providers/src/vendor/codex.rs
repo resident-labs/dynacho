@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
@@ -36,6 +37,7 @@ pub const CODEX_DEFAULT_COMPRESSION_MIN_BYTES: usize = 1024;
 pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
+const CODEX_AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERROR_MESSAGE_LEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,9 +324,24 @@ impl CodexAdapter {
         let Some(resp) = stop.wait(opening, &mut draft).await else {
             return Ok(codex_stream::stopped_response(&draft));
         };
-        let resp = resp?;
+        let mut resp = resp?;
         if !(200..300).contains(&resp.status) {
-            let Some(resp) = stop.wait(resp.collect(), &mut draft).await else {
+            let collect = async {
+                if resp.status != 401 {
+                    return resp.collect().await;
+                }
+                let headers = std::mem::take(&mut resp.headers);
+                let body = match tokio::time::timeout(CODEX_AUTH_BODY_TIMEOUT, resp.collect()).await {
+                    Ok(Ok(read)) => read.body,
+                    _ => Vec::new(),
+                };
+                Ok(CodexHttpResponse {
+                    status: 401,
+                    headers,
+                    body,
+                })
+            };
+            let Some(resp) = stop.wait(collect, &mut draft).await else {
                 return Ok(codex_stream::stopped_response(&draft));
             };
             let resp = resp?;
