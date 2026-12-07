@@ -113,13 +113,17 @@ async fn assert_restriction_holds(vendor: Vendor, code: i32, message: &str) {
     assert!(wait["retry_at_ms"].is_null());
     assert_only_refused_a(&room);
 
+    assert_restriction_holds_after_pin(assert_restriction_holds_after_pin(&room, wait)mut room, wait).await;
+    room.finish().await;
+}
+
+async fn assert_restriction_holds_after_pin(room: assert_restriction_holds_after_pin(room: &SwitchRoommut SwitchRoom, wait: Value) {
     room.pin(B).await;
     room.dm("A further ordinary request marked Opal-10.").await;
     room.quiet().await;
-    assert_eq!(quota_deferral(&room).await, wait);
-    assert_only_refused_a(&room);
+    assert_eq!(quota_deferral(room).await, wait);
+    assert_only_refused_a(room);
     assert_eq!(room.binding().await.owner.unwrap().account_id, A);
-    room.finish().await;
 }
 
 async fn refuse_and_assert_quarantined(room: &mut SwitchRoom, code: i32, message: &str) {

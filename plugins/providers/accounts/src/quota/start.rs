@@ -209,11 +209,7 @@ impl QuotaRouter {
             else {
                 continue;
             };
-            // Ordinary switches wait for the owner's cooldown. Once it ends, either
-            // the owner can resume or its remaining spend permits failover.
             let ordinary = ready.max(floor);
-            // Only a legacy soft-pin switch can preempt that cooldown, and only
-            // under the stricter pin gates, not merely failover eligibility.
             let at = if ready < floor && legacy_pin == Some(&account.id) {
                 soft_pin_opening(state.readings.get(&account.id), &req.model, ready, floor)
                     .unwrap_or(ordinary)
@@ -260,8 +256,6 @@ impl QuotaRouter {
     }
 }
 
-// A pin may already satisfy the preference gates when its hard constraints
-// expire, or become clear at a window reset or the long reserve horizon.
 fn soft_pin_opening(
     reading: Option<&QuotaReading>,
     model: &str,

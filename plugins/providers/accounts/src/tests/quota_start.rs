@@ -544,7 +544,6 @@ async fn start_probe_propagates_routing_lookup_errors() {
     assert!(err.to_string().contains("lock_poisoned"), "{err}");
 }
 
-// Fixed time drives both the read-only probe and real acquire. No sleeps or wall clock.
 const START_MS: i64 = 1_700_000_000_000;
 
 async fn check_boundary(
