@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AUTH_RETRY_COOLDOWN_CODE, AccountState, AuthKind,
-    DeleteAccountCredentialsReq, LIST_MODELS, ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH,
-    SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
+    DeleteAccountCredentialsReq, LIST_MODELS, ListModelsRes, MODEL_CAPACITY_COOLDOWN_CODE,
+    SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::ProviderErrorKind;
@@ -13,9 +13,10 @@ use serde_json::json;
 use crate::SERVICE_NAME;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::test_support::{TestHost, complete_req, seed_account};
+use crate::vendor::codex::classify_codex_vendor_error;
 use crate::vendor::{
-    ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
-    VendorAdapter, VendorError,
+    ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
+    StartOAuthRes, VendorAdapter, VendorError,
 };
 
 mod account_vendor;
@@ -129,6 +130,55 @@ fn assert_plugin_code(err: KernelError, expected: &str) -> String {
 }
 
 #[tokio::test]
+async fn complete_maps_model_capacity_to_scoped_cooldown_code_and_quota_to_rate_limit() {
+    for (code, status, retry, expected_code, suffix) in [
+        (
+            "model_at_capacity",
+            429,
+            Some(25),
+            MODEL_CAPACITY_COOLDOWN_CODE,
+            "retry_after_secs=25",
+        ),
+        (
+            "turn_rate_limit_exceeded",
+            429,
+            None,
+            MODEL_CAPACITY_COOLDOWN_CODE,
+            "retry_after_secs=15",
+        ),
+        (
+            "usage_limit_reached",
+            429,
+            Some(90),
+            ProviderErrorKind::RateLimited.code(),
+            "retry_after_secs=90",
+        ),
+    ] {
+        let host = TestHost::new().await;
+        let plugin = host
+            .plugin(vec![Arc::new(MockAdapter::failing(
+                Vendor::Codex,
+                VendorError::HttpStatus {
+                    status,
+                    code: code.to_owned(),
+                    message: "busy".to_owned(),
+                    retry_after_secs: retry,
+                },
+            ))])
+            .await;
+        seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+        let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+        req.config.account_id = Some("x1".to_owned());
+        let err = plugin
+            .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+            .await
+            .unwrap_err();
+        let message = assert_plugin_code(err, expected_code);
+        assert!(message.ends_with(&format!("({suffix})")), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_account_active() {
     for retry_error in [
         unauthorized(),
@@ -216,6 +266,10 @@ impl VendorAdapter for MockAdapter {
         self.vendor
     }
 
+    fn classify_error(&self, err: &VendorError) -> ErrorClassification {
+        classify_codex_vendor_error(err)
+    }
+
     fn complete<'a>(
         &'a self,
         account: &'a AccountRecord,
@@ -278,13 +332,23 @@ impl VendorAdapter for MockAdapter {
 #[tokio::test]
 async fn mount_registers_providers_and_complete_uses_single_account() {
     let host = TestHost::new().await;
-    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
+    let plugin = host
+        .plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))])
+        .await;
 
     let providers = host.accounts.providers.lock().unwrap().clone();
     assert_eq!(providers.len(), 2);
     assert!(!providers.iter().any(|p| p.id == "anthropic"));
-    assert!(providers.iter().any(|p| p.id == "openai" && p.auth_kind == AuthKind::SignIn));
-    assert!(providers.iter().any(|p| p.id == "opencode-go" && p.auth_kind == AuthKind::ApiKey));
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.id == "openai" && p.auth_kind == AuthKind::SignIn)
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.id == "opencode-go" && p.auth_kind == AuthKind::ApiKey)
+    );
 
     seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
     seed_account(&host, plugin.store(), "x2", Vendor::Codex, "b@test").await;
@@ -339,7 +403,14 @@ async fn complete_maps_rate_limit_and_auth_errors_to_structured_codes() {
             },
         ))])
         .await;
-    seed_account(&auth_host, auth_plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    seed_account(
+        &auth_host,
+        auth_plugin.store(),
+        "x1",
+        Vendor::Codex,
+        "a@test",
+    )
+    .await;
     let auth_err = auth_plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
         .await
@@ -356,7 +427,9 @@ async fn complete_maps_rate_limit_and_auth_errors_to_structured_codes() {
 #[tokio::test]
 async fn vendor_callbacks_handle_signin_refresh_and_delete() {
     let host = TestHost::new().await;
-    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
+    let plugin = host
+        .plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))])
+        .await;
 
     let started: dyna_accounts_contracts::PendingSignIn = plugin
         .invoke_service(
@@ -374,19 +447,29 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(pending.pending.as_ref().map(|p| &p.attempt_id), Some(&started.attempt_id));
+    assert_eq!(
+        pending.pending.as_ref().map(|p| &p.attempt_id),
+        Some(&started.attempt_id)
+    );
 
     let finished: SignInFinishRes = plugin
         .invoke_service(
             SERVICE_NAME,
             SIGNIN_FINISH,
-            Payload::json(&json!({ "attempt_id": started.attempt_id, "input": "code123" })).unwrap(),
+            Payload::json(&json!({ "attempt_id": started.attempt_id, "input": "code123" }))
+                .unwrap(),
         )
         .await
         .unwrap()
         .parse_json()
         .unwrap();
-    assert!(plugin.store().get_account(&finished.account_id).unwrap().is_some());
+    assert!(
+        plugin
+            .store()
+            .get_account(&finished.account_id)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         host.accounts.accounts.lock().unwrap()[&finished.account_id].state,
         AccountState::Active
@@ -404,13 +487,21 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
         )
         .await
         .unwrap();
-    assert!(plugin.store().get_account(&finished.account_id).unwrap().is_none());
+    assert!(
+        plugin
+            .store()
+            .get_account(&finished.account_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
     let host = TestHost::new().await;
-    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
+    let plugin = host
+        .plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))])
+        .await;
 
     let models: ListModelsRes = plugin
         .invoke_service(
@@ -446,7 +537,10 @@ async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
 
 #[test]
 fn vendor_icons_are_inline_current_color_svgs() {
-    for vendor in [crate::store::Vendor::Codex, crate::store::Vendor::OpenCodeGo] {
+    for vendor in [
+        crate::store::Vendor::Codex,
+        crate::store::Vendor::OpenCodeGo,
+    ] {
         let icon = crate::signin::vendor_icon(vendor);
         assert!(icon.starts_with("<svg "), "{vendor:?}: {icon}");
         assert!(icon.ends_with("</svg>"), "{vendor:?}: {icon}");

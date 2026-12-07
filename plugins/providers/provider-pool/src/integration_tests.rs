@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountProvider, AccountState,
-    AuthKind, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME, ROUTING_SNAPSHOT,
-    RegisterProviderReq, ReportOutcomeReq, RoutingAccountView, RoutingSnapshotReq,
-    RoutingSnapshotRes, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
+    AuthKind, MODEL_CAPACITY_COOLDOWN_CODE, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME,
+    ROUTING_SNAPSHOT, RegisterProviderReq, ReportOutcomeReq, RoutingAccountView,
+    RoutingSnapshotReq, RoutingSnapshotRes, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
@@ -180,13 +180,17 @@ async fn call_accounts(kernel: &Kernel, method: &str, body: &impl serde::Seriali
 }
 
 async fn snapshot(kernel: &Kernel) -> Vec<RoutingAccountView> {
+    snapshot_model(kernel, MODEL).await
+}
+
+async fn snapshot_model(kernel: &Kernel, model: &str) -> Vec<RoutingAccountView> {
     let res: RoutingSnapshotRes = kernel
         .call_service(
             ACCOUNTS_SERVICE,
             ROUTING_SNAPSHOT,
             Payload::json(&RoutingSnapshotReq {
                 provider_id: PROVIDER.to_owned(),
-                model: MODEL.to_owned(),
+                model: model.to_owned(),
             })
             .unwrap(),
         )
@@ -393,5 +397,63 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
     let after = snapshot(&kernel).await;
     assert_eq!(view(&after, &account).state, "cooldown");
     assert_eq!(view(&after, other).state, "eligible");
+    assert!(switches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwrite() {
+    let Fixture {
+        kernel,
+        accounts,
+        switches,
+    } = fixture().await;
+
+    let first = admit(&kernel, 1).await;
+    let account = first
+        .model_config
+        .account_id
+        .clone()
+        .expect("account chosen");
+    finish(&kernel, 1, &account, None).await;
+    let second = admit(&kernel, 2).await;
+    assert_eq!(
+        second.model_config.account_id.as_deref(),
+        Some(account.as_str())
+    );
+
+    finish(
+        &kernel,
+        2,
+        &account,
+        Some((
+            MODEL_CAPACITY_COOLDOWN_CODE,
+            "upstream http 429 (model_at_capacity): busy (retry_after_secs=30)",
+        )),
+    )
+    .await;
+
+    assert_eq!(accounts.store().get_limit(&account).unwrap(), None);
+    assert_eq!(view(&snapshot(&kernel).await, &account).state, "cooldown");
+    assert_eq!(
+        view(&snapshot_model(&kernel, "other-model").await, &account).state,
+        "eligible"
+    );
+    assert!(switches.lock().unwrap().is_empty());
+
+    seed_account_wide_hour_limit(&kernel, &account).await;
+    let limit = accounts
+        .store()
+        .get_limit(&account)
+        .unwrap()
+        .expect("hour limit stored");
+    admit(&kernel, 3).await;
+    finish(
+        &kernel,
+        3,
+        &account,
+        Some((MODEL_CAPACITY_COOLDOWN_CODE, "busy (retry_after_secs=30)")),
+    )
+    .await;
+    assert_eq!(accounts.store().get_limit(&account).unwrap(), Some(limit));
     assert!(switches.lock().unwrap().is_empty());
 }

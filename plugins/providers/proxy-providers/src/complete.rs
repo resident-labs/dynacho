@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dyna_accounts_contracts::{AUTH_RETRY_COOLDOWN_CODE, is_active_for_provider};
+use dyna_accounts_contracts::{
+    AUTH_RETRY_COOLDOWN_CODE, MODEL_CAPACITY_COOLDOWN_CODE, is_active_for_provider,
+};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
@@ -140,8 +142,15 @@ fn classify_complete_error(adapter: &dyn VendorAdapter, err: VendorError) -> Ker
             ProviderErrorKind::RateLimited.code(),
             format_rate_limit_message(&err, retry_after),
         ),
-        ErrorClassification::Cooldown { duration, .. } => KernelError::plugin(
-            ProviderErrorKind::RateLimited.code(),
+        ErrorClassification::Cooldown {
+            duration,
+            model_scoped,
+        } => KernelError::plugin(
+            if model_scoped {
+                MODEL_CAPACITY_COOLDOWN_CODE
+            } else {
+                ProviderErrorKind::RateLimited.code()
+            },
             format_rate_limit_message(&err, Some(duration)),
         ),
         ErrorClassification::Unauthorized | ErrorClassification::Quarantine { .. } => {
