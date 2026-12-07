@@ -36,6 +36,7 @@ use crate::wake;
 mod acp_admission;
 mod activity;
 mod attachments;
+mod github_tools;
 mod handoff_boundary;
 mod handoff_log;
 mod hydrate;

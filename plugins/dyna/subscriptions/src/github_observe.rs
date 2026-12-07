@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::render::wrap_outside;
 use dyna_room::repo::split_repo;
@@ -30,6 +30,10 @@ pub(crate) struct GithubRepoSnapshot {
     pub prs: BTreeMap<u64, PrSnapshot>,
     #[serde(default)]
     pub issues: BTreeMap<u64, IssueSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unannounced_prs: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unannounced_issues: BTreeSet<u64>,
 }
 
 impl Default for GithubRepoSnapshot {
@@ -40,6 +44,8 @@ impl Default for GithubRepoSnapshot {
             issue_point_read_cursor: 0,
             prs: BTreeMap::new(),
             issues: BTreeMap::new(),
+            unannounced_prs: BTreeSet::new(),
+            unannounced_issues: BTreeSet::new(),
         }
     }
 }
@@ -129,6 +135,8 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
             issue_point_read_cursor: 0,
             prs: fetched.prs,
             issues: fetched.issues,
+            unannounced_prs: BTreeSet::new(),
+            unannounced_issues: BTreeSet::new(),
         };
         store::put_github_snap(host, canon, &seed).await?;
         return Ok(ObserveOutcome {
@@ -152,6 +160,8 @@ pub(crate) async fn observe_repo<H: Host + ?Sized>(
         issue_point_read_cursor: issue_cursor,
         prs: fetched.prs,
         issues: fetched.issues,
+        unannounced_prs: BTreeSet::new(),
+        unannounced_issues: BTreeSet::new(),
     };
     store::put_github_snap(host, canon, &next).await?;
     Ok(ObserveOutcome {
@@ -236,6 +246,11 @@ async fn compute_transitions<H: Host + ?Sized>(
     let (next_issues, issues_truncated) = issues_state;
     let mut out = Vec::new();
     if prev.seeded {
+        for num in &prev.unannounced_prs {
+            if let Some(created) = prev.prs.get(num) {
+                out.push(pr_transition(display_repo, "pr.opened", created));
+            }
+        }
         out.extend(diff_open_prs(display_repo, &prev.prs, next_prs));
     }
     out.extend(
@@ -248,6 +263,11 @@ async fn compute_transitions<H: Host + ?Sized>(
         .await?,
     );
     if prev.seeded {
+        for num in &prev.unannounced_issues {
+            if let Some(created) = prev.issues.get(num) {
+                out.push(issue_transition(display_repo, "issue.opened", created));
+            }
+        }
         out.extend(diff_open_issues(display_repo, &prev.issues, next_issues));
     }
     out.extend(
@@ -460,7 +480,7 @@ fn parse_prs_into(raw: &Value, out: &mut BTreeMap<u64, PrSnapshot>) {
     }
 }
 
-fn parse_single_pr(item: &Value) -> Option<PrSnapshot> {
+pub(crate) fn parse_single_pr(item: &Value) -> Option<PrSnapshot> {
     let number = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0)?;
     Some(PrSnapshot {
         number,
@@ -490,7 +510,7 @@ fn parse_issues_into(raw: &Value, out: &mut BTreeMap<u64, IssueSnapshot>) {
     }
 }
 
-fn parse_single_issue(item: &Value) -> Option<IssueSnapshot> {
+pub(crate) fn parse_single_issue(item: &Value) -> Option<IssueSnapshot> {
     let number = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0)?;
     Some(IssueSnapshot {
         number,

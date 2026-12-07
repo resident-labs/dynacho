@@ -30,8 +30,10 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
         .collect()
 }
 
-pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H) {
-    for def in tool_defs() {
+pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H, github_tool_defs: &[ToolDef]) {
+    let mut defs = tool_defs();
+    defs.extend(crate::github_tools::filter_tool_defs(github_tool_defs));
+    for def in defs {
         let req = RegisterToolReq {
             plugin_id: ID.to_owned(),
             service: SERVICE.to_owned(),
@@ -110,6 +112,10 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             )
             .await
         }
+        other if crate::github_tools::is_github_tool(other) => Ok(
+            crate::github_tools::invoke_tool(host, target.room_id, target.session_id, other, arguments)
+                .await,
+        ),
         other => Err(HostError::new(
             "unknown_tool",
             format!("unsupported tool '{other}'"),
@@ -293,7 +299,7 @@ pub(crate) fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
     }
 }
 
-fn err_tool(code: &str, message: &str) -> InvokeToolRes {
+pub(crate) fn err_tool(code: &str, message: &str) -> InvokeToolRes {
     InvokeToolRes {
         ok: false,
         summary: format!("error [{code}]"),

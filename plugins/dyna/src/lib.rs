@@ -10,6 +10,7 @@ mod closed_turn;
 mod commands;
 mod fold;
 mod forward;
+mod github_tools;
 mod handoff_admission;
 mod handoff_boundary;
 mod handoff_context;
@@ -66,5 +67,7 @@ pub use hydrate::{
     HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
     push_binding_key,
 };
-pub use manifest::{TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
+pub use manifest::{
+    TOPIC_GITHUB_CREATED, TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
+};
 pub use native::DynaRoomsNativePlugin;
