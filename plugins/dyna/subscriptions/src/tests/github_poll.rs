@@ -515,3 +515,91 @@ fn timer_liveness_across_unrelated_changes_unmount_remount_and_repo_updates() {
     seed_room_repo(&host, "r1", "org/repo", true);
     assert_eq!(poll_with_gate(&host, &gate).seeded, 1);
 }
+
+#[test]
+fn github_created_seeds_snapshot_and_wakes_on_pre_poll_close() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+
+    block_on(api::on_event(
+        &host,
+        &gate,
+        crate::manifest::TOPIC_GITHUB_CREATED,
+        json!({
+            "room_id": "r1",
+            "session_id": "worker",
+            "repo": "org/repo",
+            "kind": "pr",
+            "item": pr_json(11, "Fix auth", "open", (false, false, "aaa"))
+        }),
+    ));
+    let subs = block_on(store::list_subs(&host)).unwrap();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].wake, "worker");
+    assert_eq!(subs[0].scope, crate::models::SubscriptionScope::Session);
+    assert_eq!(subs[0].where_clauses, vec!["repo=org/repo", "number=11"]);
+
+    host.gh_prs.lock().unwrap().insert(
+        "org/repo".to_owned(),
+        vec![pr_json(11, "Fix auth", "closed", (false, false, "aaa"))],
+    );
+    let polled = poll_with_gate(&host, &gate);
+    assert_eq!(polled.errors, 0);
+    let notices = host.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|(_, s, t)| s.as_deref() == Some("worker") && t.contains("pr.closed") && t.contains("#11")),
+        "expected pr.closed wake for worker: {notices:?}"
+    );
+}
+
+#[test]
+fn github_created_validates_target_and_cleans_up_on_session_close() {
+    let host = MockHost::new(1_000);
+    let gate = Gate::default();
+    setup_room(&host);
+    seed_room_repo(&host, "r1", "org/repo", false);
+
+    for (session_id, repo, num) in [
+        ("closed_session", "org/repo", 12),
+        ("worker", "other/unregistered", 13),
+    ] {
+        block_on(api::on_event(
+            &host,
+            &gate,
+            crate::manifest::TOPIC_GITHUB_CREATED,
+            json!({
+                "room_id": "r1",
+                "session_id": session_id,
+                "repo": repo,
+                "kind": "issue",
+                "item": issue_json(num, "Ignored", "open", &[])
+            }),
+        ));
+    }
+    assert!(block_on(store::list_subs(&host)).unwrap().is_empty());
+
+    block_on(api::on_event(
+        &host,
+        &gate,
+        crate::manifest::TOPIC_GITHUB_CREATED,
+        json!({
+            "room_id": "r1",
+            "session_id": "worker",
+            "repo": "org/repo",
+            "kind": "issue",
+            "item": issue_json(14, "Tracked", "open", &[])
+        }),
+    ));
+    assert_eq!(block_on(store::list_subs(&host)).unwrap().len(), 1);
+    block_on(api::on_event(
+        &host,
+        &gate,
+        crate::manifest::TOPIC_SESSION_CLOSED,
+        json!({ "room_id": "r1", "closed": ["worker"] }),
+    ));
+    assert!(block_on(store::list_subs(&host)).unwrap().is_empty());
+}

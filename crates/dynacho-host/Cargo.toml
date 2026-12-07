@@ -45,14 +45,15 @@ dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["n
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577" }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215" }
+nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215", features = ["native"] }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577" }
-nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577", features = ["native"] }
-nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577", features = ["native"] }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215" }
+nacho-runtime-cloudflare = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215", features = ["native"] }
+nacho-runtime-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215", features = ["native"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "36f48cee4fa8de5e03664ebc0012a832317ed215" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -72,7 +73,6 @@ dyna-session-adapter = { path = "../../plugins/dyna/session-adapter" }
 dyna-session-contracts = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
-nacho-github = { git = "https://github.com/resident-labs/nacho.git", rev = "41279ca9d4444b5a7d07dbec6ac3a28eeced5577" }
 p256 = "0.13"
 tokio-tungstenite = "0.29"
 tempfile = "3"

@@ -20,5 +20,6 @@ pub const TOPIC_ROOMS_TICK: &str = "dyna.rooms.tick";
 pub const TOPIC_ROOMS_BATCH: &str = "dyna.rooms.batch";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 pub const TOPIC_ROOM_REPOS_UPDATED: &str = "dyna.room.repos_updated";
+pub const TOPIC_GITHUB_CREATED: &str = "dyna.github.created";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;

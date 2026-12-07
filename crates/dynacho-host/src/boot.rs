@@ -722,7 +722,8 @@ async fn mount_stage_4_coordination(
     let hydrate_adapter = Arc::new(CloudflareComputeHydrate::new(Arc::clone(&cf_runtime)));
     let rooms = DynaRoomsNativePlugin::new()
         .with_compute_export(export_adapter)
-        .with_compute_hydrate(hydrate_adapter);
+        .with_compute_hydrate(hydrate_adapter)
+        .with_github_tool_defs(nacho_github::tool_defs());
     register(
         kernel,
         Arc::new(rooms),

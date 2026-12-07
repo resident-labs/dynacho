@@ -14,7 +14,8 @@ use crate::integrations::{
     load_tree, schedule_next_timer,
 };
 use crate::manifest::{
-    SERVICE, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+    SERVICE, TOPIC_GITHUB_CREATED, TOPIC_GITHUB_POLL, TOPIC_ROOM_REPOS_UPDATED,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK,
 };
 use crate::models::{
     AddReq, AddRes, DeliverEventReq, DeliverEventRes, DigestBuffer, DigestEntry, EventFields,
@@ -924,6 +925,9 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
         }
         TOPIC_ROOM_REPOS_UPDATED => {
             crate::github_poll::rearm_github_timer(host, gate).await;
+        }
+        TOPIC_GITHUB_CREATED => {
+            crate::github_created::handle_github_created(host, gate, data).await;
         }
         TOPIC_SESSION_CLOSED => {
             if let Ok(ev) = decode::<SessionClosedEvent>(data) {

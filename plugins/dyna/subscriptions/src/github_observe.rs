@@ -460,7 +460,7 @@ fn parse_prs_into(raw: &Value, out: &mut BTreeMap<u64, PrSnapshot>) {
     }
 }
 
-fn parse_single_pr(item: &Value) -> Option<PrSnapshot> {
+pub(crate) fn parse_single_pr(item: &Value) -> Option<PrSnapshot> {
     let number = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0)?;
     Some(PrSnapshot {
         number,
@@ -490,7 +490,7 @@ fn parse_issues_into(raw: &Value, out: &mut BTreeMap<u64, IssueSnapshot>) {
     }
 }
 
-fn parse_single_issue(item: &Value) -> Option<IssueSnapshot> {
+pub(crate) fn parse_single_issue(item: &Value) -> Option<IssueSnapshot> {
     let number = item.get("number").and_then(Value::as_u64).filter(|n| *n > 0)?;
     Some(IssueSnapshot {
         number,
