@@ -10,7 +10,7 @@ use crate::domain::{
     canonical_json_sha256, compute_expires_at, is_expired, is_one_shot_tool_grant,
 };
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
-use crate::integrations::{emit_event, is_service_not_found};
+use crate::integrations::{emit_event, emit_job_wait, is_service_not_found};
 use crate::manifest::{ID, TOPIC_OP_RAN, TOPIC_OPS_CLASSIFY};
 use crate::models::{
     ApprovalMode, ClassifyDecision, ClassifyGateSpec, ClassifyPayload, OpState, Operation,
@@ -123,6 +123,12 @@ async fn handle_gate<H: Host + ?Sized>(
             let decider = if deduplicated {
                 view.derive_decider(&op)
             } else {
+                let label = if op.summary.is_empty() {
+                    op.kind.as_str()
+                } else {
+                    op.summary.as_str()
+                };
+                emit_job_wait(host, &payload.session_id, &op.id, label).await;
                 let decider = notify_new_request(host, &op)
                     .await
                     .unwrap_or_else(|| view.derive_decider(&op));

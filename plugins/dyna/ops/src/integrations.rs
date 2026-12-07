@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::tree::{Node, Tree};
 use dyna_session_contracts::{
-    DeliverReq, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX,
-    SESSION_TREE,
+    DeliverReq, JobCompletion, JobWait, JobWaitTransition, ListNodesReq, ListNodesRes,
+    METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX, SESSION_TREE, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::services;
 #[cfg(feature = "native")]
@@ -127,6 +127,62 @@ async fn post_notice_with_timing<H: Host + ?Sized>(
     if let Ok(payload) = encode(&req) {
         let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
     }
+}
+
+pub(crate) async fn emit_job_wait<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    id: &str,
+    label: &str,
+) {
+    let event = JobWait {
+        session_id: session_id.to_owned(),
+        id: id.to_owned(),
+        label: label.to_owned(),
+        transition: JobWaitTransition::Background,
+        waiting: false,
+    };
+    if let Ok(payload) = encode(&event) {
+        let _ = host.emit_intercept(TOPIC_JOB_WAIT, payload).await;
+    }
+}
+
+pub(crate) async fn post_job_completion_notice<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    target_session_id: &str,
+    text: &str,
+    job_completion: JobCompletion,
+) {
+    if room_id.is_empty() || target_session_id.is_empty() {
+        return;
+    }
+    let req = DeliverReq {
+        session_id: target_session_id.to_owned(),
+        scope_id: None,
+        text: text.to_owned(),
+        kind: "ops".to_owned(),
+        wake: true,
+        immediate: true,
+        job_completion: Some(job_completion),
+        ..DeliverReq::default()
+    };
+    if let Ok(payload) = encode(&req) {
+        let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
+    }
+}
+
+pub(crate) async fn resp_release_job<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    job_id: &str,
+) {
+    let req = json!({
+        "session_id": session_id,
+        "kind": "job",
+        "id": job_id
+    });
+    let _ = host.call(RESP_SERVICE, "release", req).await;
 }
 
 pub(crate) async fn resp_hold_question<H: Host + ?Sized>(

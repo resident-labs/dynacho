@@ -9,12 +9,13 @@ use crate::decide::{
 };
 use crate::domain::{
     DedupKey, can_view_room, can_withdraw, canonical_json_sha256, compute_expires_at,
-    expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
+    expire_pending_in_bucket, find_live_pending_dedup, is_expired, is_one_shot_tool_grant,
+    op_targets_closed_session,
     request_scope, resolve_action_actor, resolve_submit_actor, should_run_immediately,
     sort_questions_for_list, validate_client_id, validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
-use crate::integrations::{emit_event, resp_release_question, schedule_tick};
+use crate::integrations::{emit_event, resp_release_job, resp_release_question, schedule_tick};
 use crate::manifest::{
     SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
     TOPIC_TICK, TOPIC_TRANSFERRED,
@@ -397,6 +398,10 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     .await;
     if actor != snapshot.actor {
         notify_op_outcome(host, &snapshot).await;
+    } else if is_one_shot_tool_grant(&snapshot)
+        && let Some(requester) = snapshot.actor.session_id()
+    {
+        resp_release_job(host, requester, &snapshot.id).await;
     }
     ui::emit_ui_updated(host, "op_withdrawn").await;
     Ok(OpWithdrawRes {
