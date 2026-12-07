@@ -475,3 +475,31 @@ async fn op_self_withdraw_releases_hold_and_settles_without_waiting() {
             .is_some_and(|t| t.contains("worker's turn ended; it is waiting"))
     }));
 }
+
+#[tokio::test]
+async fn repeated_reconcile_ticks_do_not_duplicate_op_job_completion() {
+    let h = setup_ops_harness().await.unwrap();
+    let op_id = start_blocked_worker_op(&h).await.unwrap();
+    set_paused(&h.kernel, &h.room_id, &h.worker_id, true).await.unwrap();
+
+    let _: Value = owner_ops_call(
+        &h.kernel,
+        "op_decide",
+        json!({"id": &op_id, "decision": "deny", "reason": "no"}),
+    )
+    .await
+    .unwrap();
+    let _ = h.kernel.emit("dyna.ops.tick", Payload::empty()).await.unwrap();
+    let _ = h.kernel.emit("dyna.ops.tick", Payload::empty()).await.unwrap();
+
+    let feed = read_feed(&h.kernel, &h.room_id).await.unwrap();
+    let denied_count = feed
+        .iter()
+        .filter(|e| {
+            e["post"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains(&op_id) && t.contains("denied"))
+        })
+        .count();
+    assert_eq!(denied_count, 1);
+}

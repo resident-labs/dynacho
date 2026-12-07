@@ -121,14 +121,9 @@ async fn handle_gate<H: Host + ?Sized>(
         }
         GateOutcome::Pending { op, deduplicated } => {
             let decider = if deduplicated {
+                emit_job_wait(host, &payload.session_id, &op.id, op_wait_label(&op)).await;
                 view.derive_decider(&op)
             } else {
-                let label = if op.summary.is_empty() {
-                    op.kind.as_str()
-                } else {
-                    op.summary.as_str()
-                };
-                emit_job_wait(host, &payload.session_id, &op.id, label).await;
                 let decider = notify_new_request(host, &op)
                     .await
                     .unwrap_or_else(|| view.derive_decider(&op));
@@ -231,6 +226,9 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
     let expires_at_ms = compute_expires_at(ctx.now_ms, None)?;
     let room_id = ctx.room_id;
     let created = build_pending_op(op_id, expires_at_ms, ctx);
+    if let Some(session_id) = created.actor.session_id() {
+        emit_job_wait(host, session_id, &created.id, op_wait_label(&created)).await;
+    }
     bucket.ops.push(created.clone());
     put_op_bucket(host, room_id, &bucket).await?;
     put_op_index(host, &created.id, room_id).await?;
@@ -238,6 +236,14 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
         op: created,
         deduplicated: false,
     })
+}
+
+fn op_wait_label(op: &Operation) -> &str {
+    if op.summary.is_empty() {
+        op.kind.as_str()
+    } else {
+        op.summary.as_str()
+    }
 }
 
 fn build_pending_op(id: String, expires_at_ms: i64, ctx: GateContext<'_>) -> Operation {

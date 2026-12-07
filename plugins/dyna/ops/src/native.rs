@@ -123,6 +123,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_indexes(&host).await;
+            let _ = api::reconcile_job_waits(&host).await;
             tools::register_tools(&host).await;
             ui::register_providers(&host).await;
             schedule_tick(&host).await;

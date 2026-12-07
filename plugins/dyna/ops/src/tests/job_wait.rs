@@ -42,7 +42,7 @@ fn request_push_op(host: &FakeHost, branch: &str) -> String {
 }
 
 #[test]
-fn pending_op_emits_job_wait_before_decider_notice_and_dedup_does_not_repeat() {
+fn pending_op_emits_job_wait_before_store_and_dedup_retry_heals_it() {
     let host = FakeHost::default();
     set_push_classifier(&host, "push feat");
 
@@ -50,6 +50,7 @@ fn pending_op_emits_job_wait_before_decider_notice_and_dedup_does_not_repeat() {
     let waits = host.job_waits.lock().unwrap().clone();
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0].1, 0);
+    assert!(!waits[0].2);
     assert_eq!(waits[0].0["session_id"], "worker");
     assert_eq!(waits[0].0["id"], op_id);
     assert_eq!(waits[0].0["label"], "push feat");
@@ -67,7 +68,10 @@ fn pending_op_emits_job_wait_before_decider_notice_and_dedup_does_not_repeat() {
 
     let dup_id = request_push_op(&host, "feat");
     assert_eq!(dup_id, op_id);
-    assert_eq!(host.job_waits.lock().unwrap().len(), 1);
+    let waits_after = host.job_waits.lock().unwrap().clone();
+    assert_eq!(waits_after.len(), 2);
+    assert!(waits_after[1].2);
+    assert_eq!(waits_after[1].0["id"], op_id);
 }
 
 #[test]
@@ -203,4 +207,61 @@ fn target_session_close_notifies_open_requester_with_cancelled_job_completion() 
     assert!(!host.notices.lock().unwrap().iter().any(|n| {
         n["session_id"] == "worker" && n["job_completion"]["id"] == second_id
     }));
+}
+
+#[test]
+fn reconcile_job_waits_reposts_denied_releases_self_withdraw_and_clears_orphans() {
+    let host = FakeHost::default();
+    set_push_classifier(&host, "push reconcile");
+
+    let denied_id = request_push_op(&host, "b-denied");
+    let _: OpDecideRes = decode(
+        call(
+            &host,
+            "op_decide",
+            json!({ "id": &denied_id, "decision": "deny", "actor_session": "root" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let self_id = request_push_op(&host, "b-self");
+    let _: OpWithdrawRes = decode(
+        call(
+            &host,
+            "op_withdraw",
+            json!({ "id": &self_id, "actor_session": "worker" }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let pending_id = request_push_op(&host, "b-pending");
+
+    host.notices.lock().unwrap().clear();
+    host.releases.lock().unwrap().clear();
+    *host.holds.lock().unwrap() = vec![
+        json!({ "session_id": "worker", "kind": "job", "id": &denied_id }),
+        json!({ "session_id": "worker", "kind": "job", "id": &self_id }),
+        json!({ "session_id": "worker", "kind": "job", "id": &pending_id }),
+        json!({ "session_id": "worker", "kind": "job", "id": "op_orphan_99" }),
+    ];
+
+    block_on(api::reconcile_job_waits(&host)).unwrap();
+
+    let notices = host.notices.lock().unwrap().clone();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["session_id"], "worker");
+    assert_eq!(notices[0]["job_completion"]["id"], denied_id);
+    assert_eq!(notices[0]["job_completion"]["status"], "cancelled");
+    assert_eq!(
+        notices[0]["dedupe_key"],
+        format!("op_outcome:{denied_id}:Denied")
+    );
+
+    let releases = host.releases.lock().unwrap().clone();
+    assert!(releases.iter().any(|r| r["id"] == self_id && r["kind"] == "job"));
+    assert!(releases.iter().any(|r| r["id"] == "op_orphan_99" && r["kind"] == "job"));
+    assert!(!releases.iter().any(|r| r["id"] == pending_id));
+    assert!(!releases.iter().any(|r| r["id"] == denied_id));
 }

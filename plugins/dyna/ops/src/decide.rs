@@ -172,17 +172,9 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
             }
             _ => return,
         };
-        post_job_completion_notice(
-            host,
-            &op.room_id,
-            target,
-            &text,
-            JobCompletion {
-                id: op.id.clone(),
-                status,
-            },
-        )
-        .await;
+        let job = JobCompletion { id: op.id.clone(), status };
+        let key = format!("op_outcome:{}:{:?}", op.id, op.state);
+        post_job_completion_notice(host, &op.room_id, target, &text, (job, key)).await;
     } else {
         post_notice(host, &op.room_id, Some(target), &text).await;
     }

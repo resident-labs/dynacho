@@ -111,6 +111,12 @@ async fn resolve_deliver_target<H: Host + ?Sized>(
     Ok((scope_id.to_owned(), None, format!("scope:{scope_id}")))
 }
 
+fn inbox_dedupe_key(scope: &str, key: Option<&str>) -> Option<String> {
+    key.map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|id| format!("inbox_dedupe:{scope}:{id}"))
+}
+
 async fn deliver<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -129,15 +135,18 @@ async fn deliver<H: Host + ?Sized>(
                 "job completion requires a session ID, job ID and wake",
             ));
         }
-        return crate::job_wait::post_completion(state, host, &req, job).await;
+        let dedupe_key = inbox_dedupe_key(&req.session_id, req.dedupe_key.as_deref());
+        return deliver_once(
+            state,
+            host,
+            &req.session_id,
+            dedupe_key.as_deref(),
+            crate::job_wait::post_completion(state, host, &req, job),
+        )
+        .await;
     }
     let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
-    let dedupe_key = req
-        .dedupe_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(|id| format!("inbox_dedupe:{dedupe_scope}:{id}"));
+    let dedupe_key = inbox_dedupe_key(&dedupe_scope, req.dedupe_key.as_deref());
     deliver_once(state, host, &dedupe_scope, dedupe_key.as_deref(), async {
         let has_target = target_session_id.is_some();
         ops::post_notice_with_wake(

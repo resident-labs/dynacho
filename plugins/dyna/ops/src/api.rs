@@ -15,7 +15,10 @@ use crate::domain::{
     sort_questions_for_list, validate_client_id, validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
-use crate::integrations::{emit_event, resp_release_job, resp_release_question, schedule_tick};
+use crate::integrations::{
+    emit_event, list_active_session_ids, list_job_hold_ids, resp_release_job,
+    resp_release_question, schedule_tick,
+};
 use crate::manifest::{
     SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
     TOPIC_TICK, TOPIC_TRANSFERRED,
@@ -652,6 +655,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
     match topic {
         TOPIC_TICK => {
             let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
+            let _ = reconcile_job_waits(host).await;
             schedule_tick(host).await;
         }
         TOPIC_TRANSFERRED => {
@@ -817,4 +821,34 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
         put_op_bucket(host, room_id, &bucket).await?;
     }
     Ok(withdrawn)
+}
+
+pub(crate) async fn reconcile_job_waits<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    for sid in list_active_session_ids(host).await? {
+        for hold_id in list_job_hold_ids(host, &sid).await? {
+            if !hold_id.starts_with("op_") {
+                continue;
+            }
+            let found = match get_op_index(host, &hold_id).await? {
+                Some(idx) => get_op_bucket(host, &idx.room_id)
+                    .await?
+                    .ops
+                    .into_iter()
+                    .find(|o| o.id == hold_id),
+                None => None,
+            };
+            match found {
+                None => resp_release_job(host, &sid, &hold_id).await,
+                Some(op) if op.state == OpState::Pending => {}
+                Some(op)
+                    if op.state == OpState::Withdrawn
+                        && op.decided_by.as_ref() == Some(&op.actor) =>
+                {
+                    resp_release_job(host, &sid, &hold_id).await;
+                }
+                Some(op) => notify_op_outcome(host, &op).await,
+            }
+        }
+    }
+    Ok(())
 }

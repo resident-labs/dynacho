@@ -152,11 +152,12 @@ pub(crate) async fn post_job_completion_notice<H: Host + ?Sized>(
     room_id: &str,
     target_session_id: &str,
     text: &str,
-    job_completion: JobCompletion,
+    completion: (JobCompletion, String),
 ) {
     if room_id.is_empty() || target_session_id.is_empty() {
         return;
     }
+    let (job_completion, dedupe_key) = completion;
     let req = DeliverReq {
         session_id: target_session_id.to_owned(),
         scope_id: None,
@@ -164,12 +165,57 @@ pub(crate) async fn post_job_completion_notice<H: Host + ?Sized>(
         kind: "ops".to_owned(),
         wake: true,
         immediate: true,
+        dedupe_key: Some(dedupe_key),
         job_completion: Some(job_completion),
         ..DeliverReq::default()
     };
     if let Ok(payload) = encode(&req) {
         let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
     }
+}
+
+pub(crate) async fn list_active_session_ids<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<String>, HostError> {
+    let req = ListNodesReq {
+        scope_id: None,
+        include_inactive: false,
+    };
+    let res = match call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req)
+        .await
+    {
+        Ok(r) => r,
+        Err(err) if is_service_not_found(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    Ok(res
+        .nodes
+        .into_iter()
+        .filter(|n| n.active)
+        .map(|n| n.session_id)
+        .collect())
+}
+
+pub(crate) async fn list_job_hold_ids<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Vec<String>, HostError> {
+    let req = json!({
+        "session_id": session_id,
+        "kind": "job"
+    });
+    let res = match host.call(RESP_SERVICE, "list", req).await {
+        Ok(val) => val,
+        Err(err) if is_service_not_found(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    Ok(res["holds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|h| h["kind"].as_str() == Some("job"))
+        .filter_map(|h| h["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 pub(crate) async fn resp_release_job<H: Host + ?Sized>(

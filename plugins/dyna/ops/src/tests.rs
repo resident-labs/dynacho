@@ -32,7 +32,7 @@ struct FakeHost {
     holds: Mutex<Vec<Value>>,
     releases: Mutex<Vec<Value>>,
     notices: Mutex<Vec<Value>>,
-    job_waits: Mutex<Vec<(Value, usize)>>,
+    job_waits: Mutex<Vec<(Value, usize, bool)>>,
     activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     classifier: Mutex<Option<ClassifyFn>>,
@@ -146,6 +146,18 @@ impl FakeHost {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
                 Ok(json!({}))
             }
+            (RESP_SERVICE, "list") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let holds: Vec<Value> = self
+                    .holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|h| h["session_id"].as_str() == Some(sid))
+                    .cloned()
+                    .collect();
+                Ok(json!({ "holds": holds }))
+            }
             (RESP_SERVICE, "release") => {
                 self.releases
                     .lock()
@@ -235,10 +247,16 @@ impl Host for FakeHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .len();
+            let op_id = data["id"].as_str().unwrap_or_default();
+            let already_stored = self
+                .kv
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&(NS_OP_INDEX.to_owned(), op_index_key(op_id)));
             self.job_waits
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((data.clone(), notices_len));
+                .push((data.clone(), notices_len, already_stored));
             return Box::pin(async move { Ok(data) });
         }
         let guard = self.classifier.lock().unwrap_or_else(|e| e.into_inner());
