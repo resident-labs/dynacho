@@ -1,5 +1,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dyna_accounts_contracts::ModelOption;
 
@@ -24,6 +25,7 @@ pub const OPENCODE_GO_DEFAULT_ROOT: &str = "https://opencode.ai";
 
 const SESSION_HEADER: &str = "x-opencode-session";
 const VERIFY_PATH: &str = "/zen/go/v1/usage";
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct OpenCodeGoAdapter {
     transport: Arc<dyn HttpTransport>,
@@ -108,11 +110,13 @@ impl OpenCodeGoAdapter {
     }
 
     async fn execute_verify_key(&self, key: &SecretString) -> Result<(), VendorError> {
-        let resp = self
-            .transport
-            .send(verify_request(self.verify_url(), key))
-            .await
-            .map_err(http_to_vendor_err)?;
+        let resp = tokio::time::timeout(
+            VERIFY_TIMEOUT,
+            self.transport.send(verify_request(self.verify_url(), key)),
+        )
+        .await
+        .map_err(|_| VendorError::Network("OpenCode Go key check timed out".to_owned()))?
+        .map_err(http_to_vendor_err)?;
         if resp.status != 200 {
             return Err(verify_status_error(resp));
         }
