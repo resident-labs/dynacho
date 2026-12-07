@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use dyna_accounts_contracts::ModelOption;
@@ -112,6 +113,7 @@ pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> 
     } else {
         parsed.models
     };
+    let mut seen = HashSet::new();
     Ok(items
         .into_iter()
         .filter(serde_json::Value::is_object)
@@ -128,6 +130,9 @@ pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> 
             }
             let id = non_empty_trimmed(entry.slug.as_deref())
                 .or_else(|| non_empty_trimmed(entry.id.as_deref()))?;
+            if !seen.insert(id.clone()) {
+                return None;
+            }
             let label = non_empty_trimmed(entry.display_name.as_deref());
             Some(ModelOption { id, label })
         })
