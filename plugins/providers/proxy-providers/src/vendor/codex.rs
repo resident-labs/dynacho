@@ -783,7 +783,7 @@ fn classify_codex_refresh_error(
         account.grant.refresh_token.expose(),
     ];
     let message = sanitize_error_message(&raw_msg, &secrets);
-    let transient = status == 429 || (500..=599).contains(&status);
+    let transient = matches!(status, 408 | 429) || (500..=599).contains(&status);
     let is_permanent = !transient
         && (status == 401
             || matches!(
