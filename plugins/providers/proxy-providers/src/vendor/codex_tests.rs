@@ -597,7 +597,13 @@ async fn refresh_token_endpoint_status_decides_quarantine_over_auth_looking_body
         br#"{"error":"invalid_grant","error_description":"refresh_token_reused"}"#,
         br#"{"error":{"code":"token_revoked","message":"invalid_grant: authentication_error"}}"#,
     ];
-    for (status, permanent) in [(400, true), (401, true), (429, false), (503, false)] {
+    for (status, permanent) in [
+        (400, true),
+        (401, true),
+        (408, false),
+        (429, false),
+        (503, false),
+    ] {
         for body in bodies {
             let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
                 status,
