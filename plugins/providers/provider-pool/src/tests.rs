@@ -284,7 +284,11 @@ async fn agent_done_reports_auth_retry_cooldown_without_quota_refusal() {
 
 #[tokio::test]
 async fn agent_done_reports_model_capacity_as_scoped_cooldown_with_carried_duration() {
-    for (message, duration_ms) in [("busy (retry_after_secs=25)", 25_000), ("busy", 15_000)] {
+    for (message, duration_ms) in [
+        ("busy (retry_after_secs=25)", 25_000),
+        ("busy", 15_000),
+        ("busy (retry_after_secs=3600)", 60_000),
+    ] {
         let state = Arc::new(Mutex::new(FakeAccountsState {
             accounts: vec![account("acct-1", "vendor-a")],
             ..Default::default()

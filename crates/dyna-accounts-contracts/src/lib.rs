@@ -10,6 +10,8 @@ pub const ACCOUNTS_SERVICE: &str = "service.dyna_accounts";
 pub const AUTH_RETRY_COOLDOWN_CODE: &str = "account_auth_retry_cooldown";
 pub const AUTH_RETRY_COOLDOWN_MS: u64 = 15_000;
 pub const MODEL_CAPACITY_COOLDOWN_CODE: &str = "model_capacity_cooldown";
+pub const MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS: u64 = 15;
+pub const MODEL_CAPACITY_MAX_COOLDOWN_SECS: u64 = 60;
 pub const TOPIC_ACCOUNT_SWITCH: &str = "dyna.accounts.switch";
 
 pub const REGISTER_PROVIDER: &str = "register_provider";
