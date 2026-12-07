@@ -247,6 +247,41 @@ async fn finish(kernel: &Kernel, turn_id: u64, account_id: &str, error: Option<(
         .unwrap();
 }
 
+async fn seed_provider_and_accounts(kernel: &Kernel) {
+    call_accounts(
+        kernel,
+        REGISTER_PROVIDER,
+        &RegisterProviderReq {
+            plugin_id: "test.vendor".to_owned(),
+            provider: AccountProvider {
+                id: PROVIDER.to_owned(),
+                name: "Vendor A".to_owned(),
+                icon: "sparkles".to_owned(),
+                service: "service.test_vendor".to_owned(),
+                runtime_id: None,
+                auth_kind: AuthKind::SignIn,
+                capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+            },
+        },
+    )
+    .await;
+    for id in ["acct-1", "acct-2"] {
+        call_accounts(
+            kernel,
+            UPSERT_ACCOUNT,
+            &UpsertAccountReq {
+                id: id.to_owned(),
+                provider_id: PROVIDER.to_owned(),
+                label: id.to_owned(),
+                identity: format!("{id}@example.test"),
+                state: AccountState::Active,
+                reason: None,
+            },
+        )
+        .await;
+    }
+}
+
 struct Fixture {
     kernel: Kernel,
     accounts: Arc<DynaAccountsPlugin>,
@@ -278,38 +313,7 @@ async fn fixture() -> Fixture {
     register(&kernel, Arc::clone(&accounts) as Arc<dyn PluginInstance>).await;
     register(&kernel, Arc::new(DynaProviderPoolPlugin::new())).await;
 
-    call_accounts(
-        &kernel,
-        REGISTER_PROVIDER,
-        &RegisterProviderReq {
-            plugin_id: "test.vendor".to_owned(),
-            provider: AccountProvider {
-                id: PROVIDER.to_owned(),
-                name: "Vendor A".to_owned(),
-                icon: "sparkles".to_owned(),
-                service: "service.test_vendor".to_owned(),
-                runtime_id: None,
-                auth_kind: AuthKind::SignIn,
-                capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
-            },
-        },
-    )
-    .await;
-    for id in ["acct-1", "acct-2"] {
-        call_accounts(
-            &kernel,
-            UPSERT_ACCOUNT,
-            &UpsertAccountReq {
-                id: id.to_owned(),
-                provider_id: PROVIDER.to_owned(),
-                label: id.to_owned(),
-                identity: format!("{id}@example.test"),
-                state: AccountState::Active,
-                reason: None,
-            },
-        )
-        .await;
-    }
+    seed_provider_and_accounts(&kernel).await;
     Fixture {
         kernel,
         accounts,
