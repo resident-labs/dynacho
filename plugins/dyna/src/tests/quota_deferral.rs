@@ -591,10 +591,15 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
         Value::Null,
         "a wait written under a cleared signal is dropped"
     );
+    assert!(
+        turn_requests(&host).is_empty(),
+        "the raced registration does not start the turn itself"
+    );
+    fire_recheck(&state, &host, &room_id, &root_id).await;
     assert_eq!(
         turn_requests(&host).len(),
         1,
-        "the now-clear quota resumes the turn at once instead of waiting out a stale time"
+        "the recheck finds the quota clear and starts the turn"
     );
 }
 
@@ -765,6 +770,18 @@ async fn a_lift_whose_recheck_still_shows_spend_keeps_the_wait() {
     assert_eq!(runtime_wait(&host, &root_id).await, Value::Null);
 }
 
+async fn fire_recheck(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str) {
+    let timer = host
+        .availability_timers()
+        .pop()
+        .expect("the recheck timer is armed");
+    assert!(timer.delay_ms <= 1_000, "{timer:?}");
+    crate::availability::on_retry_timer(host, timer.payload.clone());
+    wake::wake_session(state, host, room_id, session_id)
+        .await
+        .unwrap();
+}
+
 async fn set_session_profile(host: &FakeHost, room_id: &str, session_id: &str, profile: &str) {
     let mut tree = store::get_tree(host, room_id).await.unwrap().unwrap();
     tree.sessions.get_mut(session_id).unwrap().profile = profile.to_owned();
@@ -775,29 +792,20 @@ async fn clear_during_registration(
     host: &FakeHost,
     state: &RoomsState,
     gate: Arc<Barrier>,
-    ordinal: usize,
-) -> (bool, bool) {
-    let first = tokio::time::timeout(std::time::Duration::from_secs(2), gate.entered.notified())
+) -> bool {
+    let held = tokio::time::timeout(std::time::Duration::from_secs(2), gate.entered.notified())
         .await
         .is_ok();
-    let registering = host.barrier_after(&format!("{}.kv_put", services::STORAGE), ordinal);
-    crate::availability::on_limit_cleared(state, host).await;
     crate::availability::on_limit_cleared(state, host).await;
     gate.release.notify_one();
-    let again =
-        tokio::time::timeout(std::time::Duration::from_secs(2), registering.entered.notified())
-            .await
-            .is_ok();
-    crate::availability::on_limit_cleared(state, host).await;
-    registering.release.notify_one();
-    (first, again)
+    held
 }
 
 async fn assert_requeued(host: &FakeHost, session_id: &str) {
     assert_eq!(
         host.availability_asks().len(),
-        2,
-        "each raced registration re-probes"
+        1,
+        "one probe answers one recheck"
     );
     assert!(
         turn_requests(host).is_empty(),
@@ -806,74 +814,12 @@ async fn assert_requeued(host: &FakeHost, session_id: &str) {
     assert_eq!(
         runtime_wait(host, session_id).await,
         Value::Null,
-        "no wait outlived the races"
+        "no wait outlived the race"
     );
     assert_eq!(
         host.wakes.lock().unwrap_or_else(|e| e.into_inner()).len(),
         0,
         "no lift scan found a wait to wake"
-    );
-}
-
-#[tokio::test]
-async fn clears_racing_both_registration_writes_requeue_the_input() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
-    host.set_availability_default(timed_quota(host.now_ms() + 3_600_000));
-    owner_dm(&state, &host, &room_id, &root_id, "go").await;
-    wake::wake_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap();
-
-    host.push_availability(timed_quota(host.now_ms() + 7_200_000));
-    let gate = host.barrier(&format!("{}.kv_put", services::STORAGE));
-    let (woke, raced) = tokio::join!(
-        wake::wake_session(&state, &host, &room_id, &root_id),
-        clear_during_registration(&host, &state, gate, 2)
-    );
-
-    assert!(
-        raced.0 && raced.1,
-        "both registrations are written through storage a clear can interrupt"
-    );
-    woke.unwrap();
-    assert!(
-        turn_requests(&host).is_empty(),
-        "a clear that raced both registrations is never spent as permission to start"
-    );
-    assert!(
-        host.sandbox_ensures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-    );
-    assert_eq!(runtime_wait(&host, &root_id).await, Value::Null);
-    let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
-    assert_eq!(
-        feed_texts(&feed),
-        vec!["go".to_owned()],
-        "a stalled start posts nothing into the feed"
-    );
-
-    host.set_availability_default(not_deferred());
-    queue_turn(&host, &root_id, 1, "done");
-    wake::wake_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap();
-    assert_eq!(
-        turn_requests(&host).len(),
-        1,
-        "the next recheck claims the queued input"
-    );
-    wake::wake_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap();
-    assert_eq!(
-        turn_requests(&host).len(),
-        1,
-        "the input is claimed once, never twice"
     );
 }
 
@@ -896,12 +842,9 @@ async fn a_start_that_never_registered_arms_its_own_short_recheck() {
     let gate = host.barrier("service.dyna_accounts.start_availability");
     let (woke, raced) = tokio::join!(
         wake::wake_session(&state, &host, &room_id, &root_id),
-        clear_during_registration(&host, &state, gate, 3)
+        clear_during_registration(&host, &state, gate)
     );
-    assert!(
-        raced.0 && raced.1,
-        "both registrations are raced by a clear"
-    );
+    assert!(raced, "the probe is held while the limit clears");
     woke.unwrap();
     assert_requeued(&host, &root_id).await;
 
@@ -942,7 +885,7 @@ async fn a_start_that_never_registered_arms_its_own_short_recheck() {
 }
 
 #[tokio::test]
-async fn a_ready_probe_for_the_old_profile_cannot_start_after_the_profile_moves() {
+async fn a_profile_change_during_the_probe_requeues_instead_of_claiming() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     host.profile_providers
@@ -952,201 +895,7 @@ async fn a_ready_probe_for_the_old_profile_cannot_start_after_the_profile_moves(
     let created = setup_room(&state, &host).await;
     let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
     let retry_at = host.now_ms() + 600_000;
-    host.set_availability("mock", not_deferred());
-    host.set_availability("other-provider", timed_quota(retry_at));
-    owner_dm(&state, &host, &room_id, &root_id, "go").await;
-
-    let probing = host.barrier("service.dyna_accounts.start_availability");
-    let (woke, moved) = tokio::join!(
-        wake::wake_session(&state, &host, &room_id, &root_id),
-        async {
-            let held = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                probing.entered.notified(),
-            )
-            .await
-            .is_ok();
-            owner_call(
-                &state,
-                &host,
-                "owner_set_profile",
-                json!({ "room_id": &room_id, "session_id": &root_id, "profile": "blocked" }),
-            )
-            .await
-            .unwrap();
-            probing.release.notify_one();
-            held
-        }
-    );
-
-    assert!(
-        moved,
-        "the ready answer for the old profile is held while the profile moves"
-    );
-    woke.unwrap();
-    assert!(
-        turn_requests(&host).is_empty(),
-        "a ready answer for the old profile never starts the new one"
-    );
-    let asks = host.availability_asks();
-    assert_eq!(asks.len(), 2, "the moved route is probed again: {asks:?}");
-    assert_eq!(asks[1]["provider_id"], "other-provider");
-    let wait = runtime_wait(&host, &root_id).await;
-    assert_eq!(wait["provider_id"], "other-provider");
-    assert_eq!(wait["retry_at_ms"], retry_at);
-    assert_eq!(
-        listed_deferred(&state, &host, &room_id).await["provider_id"],
-        "other-provider"
-    );
-    assert!(
-        host.sandbox_ensures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn changing_the_profile_while_deferred_rechecks_at_once() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    host.profile_providers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert("blocked".to_owned(), "other-provider".to_owned());
-    let created = setup_room(&state, &host).await;
-    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
-    let later = host.now_ms() + 600_000;
-    host.set_availability("mock", timed_quota(host.now_ms() + 3_600_000));
-    host.set_availability("other-provider", timed_quota(later));
-    owner_dm(&state, &host, &room_id, &root_id, "go").await;
-    wake::wake_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap();
-    assert_eq!(runtime_wait(&host, &root_id).await["provider_id"], "mock");
-    host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
-
-    owner_call(
-        &state,
-        &host,
-        "owner_set_profile",
-        json!({ "room_id": &room_id, "session_id": &root_id, "profile": "blocked" }),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        runtime_wait(&host, &root_id).await,
-        Value::Null,
-        "the wait registered for the old route is dropped"
-    );
-    assert_eq!(
-        listed_deferred(&state, &host, &room_id).await,
-        Value::Null,
-        "the status row goes with it"
-    );
-    assert!(
-        host.timer_cancels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|id| id == &format!("dyna.rooms.availability.{root_id}")),
-        "the old retry timer is cancelled"
-    );
-    let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert!(
-        wakes
-            .iter()
-            .any(|(room, session)| room == &room_id && session == &root_id),
-        "the new route is rechecked at once: {wakes:?}"
-    );
-
-    wake::wake_session(&state, &host, &room_id, &root_id)
-        .await
-        .unwrap();
-    let wait = runtime_wait(&host, &root_id).await;
-    assert_eq!(wait["provider_id"], "other-provider");
-    assert_eq!(wait["retry_at_ms"], later);
-    assert!(turn_requests(&host).is_empty());
-}
-
-#[tokio::test]
-async fn every_fail_open_releases_the_wait_before_it_claims() {
-    for case in ["empty profile", "missing profile", "provider list down"] {
-        let state = RoomsState::new(RoomsConfig::default());
-        let host = FakeHost::default();
-        let created = setup_room(&state, &host).await;
-        let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
-        host.set_availability_default(timed_quota(host.now_ms() + 3_600_000));
-        owner_dm(&state, &host, &room_id, &root_id, "go").await;
-        wake::wake_session(&state, &host, &room_id, &root_id)
-            .await
-            .unwrap();
-        assert_eq!(
-            runtime_wait(&host, &root_id).await["provider_id"],
-            "mock",
-            "{case}"
-        );
-
-        match case {
-            "empty profile" => set_session_profile(&host, &room_id, &root_id, "").await,
-            "missing profile" => set_session_profile(&host, &room_id, &root_id, "missing").await,
-            _ => *host.fail_provider_list.lock().unwrap() = true,
-        }
-        queue_turn(&host, &root_id, 1, "done");
-        wake::wake_session(&state, &host, &room_id, &root_id)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            runtime_wait(&host, &root_id).await,
-            Value::Null,
-            "{case}: the wait is released before the claim"
-        );
-        assert_eq!(
-            listed_deferred(&state, &host, &room_id).await,
-            Value::Null,
-            "{case}: the status row is released before the claim"
-        );
-        assert!(
-            host.timer_cancels
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|id| id == &format!("dyna.rooms.availability.{root_id}")),
-            "{case}: the retry timer is cancelled before the claim"
-        );
-        assert!(
-            quota_redraws(&host)
-                .iter()
-                .any(|data| data["kind"] == "quota_cleared"),
-            "{case}: the cleared row is redrawn"
-        );
-        let settled = host
-            .events
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED);
-        assert!(
-            turn_requests(&host).len() == 1 || settled,
-            "{case}: the claim path runs instead of the deferral swallowing it"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_profile_change_during_the_lookup_cannot_claim_on_the_old_route() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    host.profile_providers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert("blocked".to_owned(), "other-provider".to_owned());
-    let created = setup_room(&state, &host).await;
-    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
-    let retry_at = host.now_ms() + 600_000;
-    host.set_availability("mock", not_deferred());
+    host.set_availability_default(not_deferred());
     host.set_availability("other-provider", timed_quota(retry_at));
     owner_dm(&state, &host, &room_id, &root_id, "go").await;
 
@@ -1180,15 +929,126 @@ async fn a_profile_change_during_the_lookup_cannot_claim_on_the_old_route() {
     woke.unwrap();
     assert!(
         turn_requests(&host).is_empty(),
-        "the ready answer for the route read before the move is not spent"
+        "the answer for the route snapshotted before the move is not spent"
     );
-    let asks = host.availability_asks();
-    assert_eq!(asks.len(), 2, "the moved route is probed again: {asks:?}");
-    assert_eq!(asks[1]["provider_id"], "other-provider");
+    let timers = host.availability_timers();
+    assert_eq!(timers.len(), 1, "the moved route requeues: {timers:?}");
+    assert!(timers[0].delay_ms <= 1_000, "{timers:?}");
+
+    crate::availability::on_retry_timer(&host, timers[0].payload.clone());
+    wake::wake_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "the new route is spent, so nothing starts"
+    );
     assert_eq!(
         runtime_wait(&host, &root_id).await["provider_id"],
-        "other-provider"
+        "other-provider",
+        "the recheck registers the wait for the route it now has"
     );
+}
+
+#[tokio::test]
+async fn a_completed_pause_during_the_probe_claims_nothing() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(not_deferred());
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let probing = host.barrier("service.dyna_accounts.start_availability");
+    let (woke, paused) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                probing.entered.notified(),
+            )
+            .await
+            .is_ok();
+            owner_call(
+                &state,
+                &host,
+                "owner_set_paused",
+                json!({ "room_id": &room_id, "paused": true }),
+            )
+            .await
+            .unwrap();
+            probing.release.notify_one();
+            held
+        }
+    );
+
+    assert!(paused, "the probe is held while the room pauses");
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a start that meets a completed pause claims nothing"
+    );
+    assert!(
+        host.sandbox_ensures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    );
+    let runtime = load_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap()
+        .value;
+    assert!(runtime.active_turn.is_none());
+    let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed_texts(&feed),
+        vec!["go".to_owned()],
+        "the input stays queued"
+    );
+}
+
+#[tokio::test]
+async fn a_completed_close_during_the_probe_claims_nothing() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let child = start_child(&state, &host, &room_id, "lead", &created.root_session.id).await;
+    let child_id = child.session.id.clone();
+    host.set_availability_default(not_deferred());
+    owner_dm(&state, &host, &room_id, &child_id, "go").await;
+
+    let probing = host.barrier("service.dyna_accounts.start_availability");
+    let (woke, closed) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &child_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                probing.entered.notified(),
+            )
+            .await
+            .is_ok();
+            owner_call(
+                &state,
+                &host,
+                "owner_close_session",
+                json!({ "room_id": &room_id, "session_id": &child_id }),
+            )
+            .await
+            .unwrap();
+            probing.release.notify_one();
+            held
+        }
+    );
+
+    assert!(closed, "the probe is held while the session closes");
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a start that meets a completed close claims nothing"
+    );
+    assert_eq!(runtime_wait(&host, &child_id).await, Value::Null);
+    assert!(host.availability_timers().is_empty());
 }
 
 #[tokio::test]

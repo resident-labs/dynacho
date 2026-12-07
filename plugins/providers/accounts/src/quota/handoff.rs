@@ -49,8 +49,8 @@ impl QuotaRouter {
             return Ok(Some(decision));
         }
         let requested = req.requested_account_id.as_deref();
-        if let Some(pin) = requested.filter(|pin| tried.contains(*pin)) {
-            return Ok(Some(self.excluded_pin_decision(req, pin, now_ms)));
+        if requested.is_some_and(|pin| tried.contains(pin)) {
+            return Ok(Some(excluded_pin_decision()));
         }
         let pin = session_id
             .map(|sid| self.get_soft_pin(sid, &req.provider_id))
@@ -70,22 +70,6 @@ impl QuotaRouter {
             now_ms,
         };
         Ok(Some(self.handoff_status_decision(branch, status)?))
-    }
-
-    fn excluded_pin_decision(
-        &self,
-        req: &AcquireAccountReq,
-        account_id: &str,
-        now_ms: i64,
-    ) -> AcquireDecision {
-        let recheck = account_recheck(self, &req.provider_id, &req.model, account_id, now_ms);
-        AcquireDecision::new(AcquireAccountRes::Unavailable {
-            code: "account_pin_unavailable".to_owned(),
-            message: "The pinned account is not available: this start excludes it. Check Settings > Accounts."
-                .to_owned(),
-            retry_after_ms: None,
-        })
-        .recheck(recheck)
     }
 
     fn handoff_status_decision(
@@ -199,4 +183,13 @@ impl QuotaRouter {
         }
         Ok(())
     }
+}
+
+fn excluded_pin_decision() -> AcquireDecision {
+    AcquireDecision::new(AcquireAccountRes::Unavailable {
+        code: "account_pin_unavailable".to_owned(),
+        message: "The pinned account is not available: this start excludes it. Check Settings > Accounts."
+            .to_owned(),
+        retry_after_ms: None,
+    })
 }

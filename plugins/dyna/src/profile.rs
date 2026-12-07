@@ -201,7 +201,6 @@ async fn write_profile<H: Host + ?Sized>(
         None
     };
     put_tree(host, room_id, &tree).await?;
-    state.bump_profile_signal();
     Ok(updated)
 }
 

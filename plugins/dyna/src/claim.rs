@@ -232,58 +232,106 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
         schedule_batch_wake(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
-    let profile_name = sess.profile.clone();
     drop(rt);
-    let start =
-        crate::availability::defer_start(state, host, room_id, session_id, &profile_name).await?;
-    let crate::availability::Startability::Ready { route, model } = start else {
+    start_claimed(state, host, (room_id, session_id), &turn_id).await
+}
+
+async fn start_claimed<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    turn_id: &str,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let start = crate::availability::defer_start(state, host, room_id, session_id).await?;
+    let crate::availability::Startability::Ready { profile, model } = start else {
         return Ok(None);
     };
-    let rt = load_session(state, host, room_id, session_id).await?;
-    if !still_startable(host, room_id, session_id, meta.paused, &rt).await? {
-        return Ok(None);
-    }
-    let Some(room) = hold_route(state, room_id, route).await else {
+    let claimed = match claim_ready(state, host, (room_id, session_id), &profile).await {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            return settle_failed_claim(state, host, (room_id, session_id, turn_id), error).await;
+        }
+    };
+    let Some(claimed) = claimed else {
         return Ok(None);
     };
+    let Claimed {
+        room,
+        rt,
+        tree,
+        step_budget,
+    } = claimed;
     let request = FreshClaim {
-        ids: (room_id, session_id, &turn_id),
+        ids: (room_id, session_id, turn_id),
         step_budget,
         model,
     };
     let action = claim_fresh_turn(host, &tree, request, rt).await;
     drop(room);
-    action.map(|action| action.map(ClaimedWake::Run))
+    Ok(action?.map(ClaimedWake::Run))
 }
 
-async fn hold_route(
+async fn settle_failed_claim<H: Host + ?Sized>(
     state: &RoomsState,
-    room_id: &str,
-    route: u64,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-    let held = state.gate(&room_key(room_id)).hold_owned().await;
-    (state.profile_signal() == route).then_some(held)
+    host: &H,
+    (room_id, session_id, turn_id): (&str, &str, &str),
+    error: HostError,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let mut pending = PendingSettlement::failed(error.message);
+    pending.input_recorded = false;
+    pending.deferred_pre_dispatch = true;
+    turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending).await?;
+    Ok(None)
 }
 
-async fn still_startable<H: Host + ?Sized>(
+struct Claimed {
+    room: tokio::sync::OwnedMutexGuard<()>,
+    rt: Session,
+    tree: RoomTree,
+    step_budget: Option<u32>,
+}
+
+async fn claim_ready<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
-    room_id: &str,
-    session_id: &str,
-    room_paused: bool,
-    rt: &Session,
-) -> Result<bool, HostError> {
-    if room_paused
-        || rt.value.paused
-        || rt.value.active_turn.is_some()
-        || !has_pending_wake(&rt.value)
-    {
-        return Ok(false);
+    (room_id, session_id): (&str, &str),
+    profile: &str,
+) -> Result<Option<Claimed>, HostError> {
+    let room = state.gate(&room_key(room_id)).hold_owned().await;
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(None);
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return Ok(None);
+    };
+    if meta.paused || sess.state == SessionState::Closed || sess.has_handler() {
+        return Ok(None);
+    }
+    if sess.profile.trim() != profile {
+        drop(room);
+        crate::availability::requeue(host, room_id, session_id).await;
+        return Ok(None);
+    }
+    let step_budget = sess.step_budget.filter(|&n| n > 0);
+    let rt = load_session(state, host, room_id, session_id).await?;
+    if rt.value.paused || rt.value.active_turn.is_some() || !has_pending_wake(&rt.value) {
+        return Ok(None);
     }
     if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
+        drop(rt);
+        drop(room);
         schedule_batch_wake(host, room_id, session_id, deadline).await;
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(true)
+    Ok(Some(Claimed {
+        room,
+        rt,
+        tree,
+        step_budget,
+    }))
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(

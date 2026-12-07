@@ -1216,7 +1216,7 @@ fn continuing_fixtures() -> Vec<Fixture> {
 fn exclusion_fixtures() -> Vec<Fixture> {
     vec![
         Fixture {
-            name: "excluded exact pin is not dispatched",
+            name: "excluded exact pin is not dispatched or deferred",
             handoff: true,
             limits: &[("a1", 600)],
             requested: Some("a1"),
@@ -1225,7 +1225,6 @@ fn exclusion_fixtures() -> Vec<Fixture> {
                 code: "account_pin_unavailable",
                 retry_ms: None,
             },
-            start: ExpectStart::TimedOf("a1"),
             ..Fixture::default()
         },
         Fixture {

@@ -285,15 +285,30 @@ async fn a_clear_between_the_probe_and_the_registration_leaves_no_stale_wait() {
         .unwrap();
     accounts.release_held();
 
-    let resumed = wait_until(|| !llm.recorded().is_empty()).await;
-    assert!(resumed, "a clear during the probe still starts the turn");
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(llm.recorded().len(), 1, "the turn starts once");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        llm.recorded().is_empty(),
+        "the raced registration does not start the turn itself"
+    );
     assert_eq!(
         stored_wait(&kernel, &root_id).await.unwrap(),
         Value::Null,
         "no stale wait outlives the clear"
     );
+
+    let recheck = kernel.emit(
+        "dyna.rooms.availability",
+        Payload::json(&json!({ "room_id": room_id, "session_id": root_id })).unwrap(),
+    );
+    recheck.await.unwrap();
+
+    let resumed = wait_until(|| !llm.recorded().is_empty()).await;
+    assert!(
+        resumed,
+        "the recheck finds the quota clear and starts the turn"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(llm.recorded().len(), 1, "the turn starts once");
     assert!(accounts.calls().len() >= 2, "the race is rechecked");
 }
 
