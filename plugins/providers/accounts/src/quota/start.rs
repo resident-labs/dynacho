@@ -38,6 +38,7 @@ impl QuotaRouter {
         &self,
         req: &StartAvailabilityRequest,
         handoff: bool,
+        provider_name: &str,
         now_ms: i64,
     ) -> Result<StartAvailability, QuotaError> {
         let acquire = AcquireAccountReq {
@@ -57,14 +58,14 @@ impl QuotaRouter {
             {
                 return Ok(StartAvailability::Usable);
             }
-            return self.wait(&acquire, RecoveryRoutes::Exact(pin.to_owned()), now_ms);
+            return self.wait(&acquire, RecoveryRoutes::Exact(pin.to_owned()), (provider_name, now_ms));
         }
         let decision = self.acquire_decision(&acquire, handoff, now_ms)?;
         match decision.response {
             AcquireAccountRes::Use { .. } | AcquireAccountRes::Switch { .. } => {
                 Ok(StartAvailability::Usable)
             }
-            _ => self.wait(&acquire, decision.recovery, now_ms),
+            _ => self.wait(&acquire, decision.recovery, (provider_name, now_ms)),
         }
     }
 
@@ -174,7 +175,7 @@ impl QuotaRouter {
         &self,
         req: &AcquireAccountReq,
         routes: RecoveryRoutes,
-        now_ms: i64,
+        (provider_name, now_ms): (&str, i64),
     ) -> Result<StartAvailability, QuotaError> {
         let require_rank = !matches!(routes, RecoveryRoutes::Pool);
         let (floor, pin_session) = match routes {
@@ -184,7 +185,7 @@ impl QuotaRouter {
             _ => (now_ms, None),
         };
         let accounts: Vec<_> = match routes {
-            RecoveryRoutes::None => return Ok(StartAvailability::Wait { retry_at_ms: None }),
+            RecoveryRoutes::None => return Ok(StartAvailability::Wait { provider_name: provider_name.to_owned(), retry_at_ms: None }),
             RecoveryRoutes::Exact(pin) => self.store.get_account(&pin)?.into_iter().collect(),
             _ => self
                 .store
@@ -221,6 +222,7 @@ impl QuotaRouter {
             }
         }
         Ok(StartAvailability::Wait {
+            provider_name: provider_name.to_owned(),
             retry_at_ms: earliest,
         })
     }

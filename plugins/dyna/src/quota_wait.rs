@@ -107,11 +107,12 @@ pub(crate) async fn probe<H: Host + ?Sized>(
         return Admission::Ready(Ok(Box::new(model)));
     }
     if let Ok(request) = crate::handoff_prepare::read_selection(host, session_id, &model).await
-        && let Ok(StartAvailability::Wait { retry_at_ms }) =
+        && let Ok(StartAvailability::Wait { provider_name, retry_at_ms }) =
             call_json(host, ACCOUNTS_SERVICE, START_AVAILABILITY, &request).await
     {
         return Admission::Wait(SessionDeferred {
             provider_id: request.provider_id,
+            provider_name,
             retry_at_ms,
         });
     }

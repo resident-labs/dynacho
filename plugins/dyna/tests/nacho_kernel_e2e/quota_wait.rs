@@ -175,6 +175,7 @@ impl PluginInstance for SwitchingAccounts {
                         StartAvailability::Usable
                     } else {
                         StartAvailability::Wait {
+                            provider_name: quota_provider().name,
                             retry_at_ms: (self
                                 .unknown_reset_session
                                 .get_or_init(|| req.session_id.clone())
@@ -268,6 +269,7 @@ async fn settings_try_again_releases_queued_input_on_next_minute_tick_without_ne
     owner_dm(&kernel, &ids).await?;
     let deferred = wait_for_deferral(&kernel, &ids).await?;
     assert_eq!(deferred.provider_id, mock_model_config().provider);
+    assert_eq!(deferred.provider_name, quota_provider().name);
     assert!(deferred.retry_at_ms.is_some());
     let summary: ListSessionsRes = call_json(
         &kernel,

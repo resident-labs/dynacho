@@ -181,8 +181,10 @@ impl DynaAccountsPlugin {
 
     fn handle_start_availability(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: StartAvailabilityRequest = input.parse_json()?;
-        let handoff = self.supports_quota_handoff(&req.provider_id)?;
-        let availability = self.quota.start_availability(&req, handoff, now_unix_ms())
+        let provider = self.registry.get(&req.provider_id)?;
+        let handoff = provider.as_ref().is_some_and(|p| p.supports_quota_handoff());
+        let name = provider.as_ref().map_or(req.provider_id.as_str(), |p| p.name.as_str());
+        let availability = self.quota.start_availability(&req, handoff, name, now_unix_ms())
             .map_err(quota_to_kernel_err)?;
         Payload::json(&availability)
     }

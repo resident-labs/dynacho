@@ -28,7 +28,7 @@ pub(super) fn managed_host() -> FakeHost {
 }
 
 pub(super) fn wait(host: &FakeHost, retry_at_ms: Option<i64>) {
-    *host.availability.lock().unwrap() = Some(Ok(StartAvailability::Wait { retry_at_ms }));
+    *host.availability.lock().unwrap() = Some(Ok(StartAvailability::Wait { provider_name: "API".into(), retry_at_ms }));
 }
 
 pub(super) async fn stored_wait(host: &FakeHost, room: &str, sid: &str) -> Option<SessionDeferred> {

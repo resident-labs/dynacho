@@ -361,6 +361,8 @@ pub struct ListRoomsRes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDeferred {
     pub provider_id: String,
+    #[serde(default)]
+    pub provider_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at_ms: Option<i64>,
 }

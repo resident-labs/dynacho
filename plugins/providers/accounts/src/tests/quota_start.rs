@@ -221,6 +221,7 @@ async fn run_row(row: Row) {
         StartAvailability::Usable
     } else {
         StartAvailability::Wait {
+        provider_name: "CLI".into(),
             retry_at_ms: after.map(|s| (now + s) * 1000),
         }
     };
@@ -558,7 +559,7 @@ async fn check_boundary(
     let mut before = state(host, plugin, now_ms / 1000);
     let answer = plugin
         .quota()
-        .start_availability(&req, route.handoff, now_ms)
+        .start_availability(&req, route.handoff, "CLI", now_ms)
         .unwrap();
     assert_eq!(answer, expected.0, "probe at +{offset}ms");
     assert_eq!(
@@ -599,13 +600,14 @@ async fn cooling_owner_must_also_clear_its_model_refusal() {
         .record_cooldown("a", None, Duration::from_secs(60), START_MS)
         .unwrap();
     let wait = StartAvailability::Wait {
+        provider_name: "CLI".into(),
         retry_at_ms: Some(START_MS + 900_000),
     };
     for (offset, expected) in [
-        (0, (wait, Cool)),
-        (59_999, (wait, Cool)),
-        (60_000, (wait, SPENT)),
-        (899_999, (wait, SPENT)),
+        (0, (wait.clone(), Cool)),
+        (59_999, (wait.clone(), Cool)),
+        (60_000, (wait.clone(), SPENT)),
+        (899_999, (wait.clone(), SPENT)),
         (900_000, (StartAvailability::Usable, Use("a"))),
     ] {
         check_boundary(&host, &plugin, OWNER, offset, expected).await;
@@ -626,11 +628,12 @@ async fn legacy_soft_pin_can_switch_before_owner_cooldown_ends() {
         .record_cooldown("b", None, Duration::from_secs(60), START_MS)
         .unwrap();
     let wait = StartAvailability::Wait {
+        provider_name: "CLI".into(),
         retry_at_ms: Some(START_MS + 60_000),
     };
     for (offset, expected) in [
-        (0, (wait, Cool)),
-        (59_999, (wait, Cool)),
+        (0, (wait.clone(), Cool)),
+        (59_999, (wait.clone(), Cool)),
         (60_000, (StartAvailability::Usable, Switch("a"))),
     ] {
         check_boundary(&host, &plugin, route, offset, expected).await;
@@ -647,11 +650,12 @@ async fn ordinary_alternate_waits_for_owner_cooldown_but_not_its_refusal() {
         .record_cooldown("a", None, Duration::from_secs(60), START_MS)
         .unwrap();
     let wait = StartAvailability::Wait {
+        provider_name: "CLI".into(),
         retry_at_ms: Some(START_MS + 60_000),
     };
     for (offset, expected) in [
-        (0, (wait, Cool)),
-        (59_999, (wait, Cool)),
+        (0, (wait.clone(), Cool)),
+        (59_999, (wait.clone(), Cool)),
         (60_000, (StartAvailability::Usable, Switch("a"))),
     ] {
         check_boundary(&host, &plugin, OWNER, offset, expected).await;
@@ -689,12 +693,13 @@ async fn legacy_pin_waits_for_its_preference_gate_as_well_as_its_cooldown() {
         )
         .unwrap();
     let wait = StartAvailability::Wait {
+        provider_name: "CLI".into(),
         retry_at_ms: Some(START_MS + 90_000),
     };
     for (offset, expected) in [
-        (0, (wait, Cool)),
-        (60_000, (wait, Cool)),
-        (89_999, (wait, Cool)),
+        (0, (wait.clone(), Cool)),
+        (60_000, (wait.clone(), Cool)),
+        (89_999, (wait.clone(), Cool)),
         (90_000, (StartAvailability::Usable, Switch("a"))),
     ] {
         check_boundary(&host, &plugin, route, offset, expected).await;

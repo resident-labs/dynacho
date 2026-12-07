@@ -413,11 +413,15 @@ pub struct StartAvailabilityRequest {
     pub excluded_account_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StartAvailability {
     Usable,
-    Wait { retry_at_ms: Option<i64> },
+    Wait {
+        #[serde(default)]
+        provider_name: String,
+        retry_at_ms: Option<i64>,
+    },
 }
 
 fn default_true() -> bool {
