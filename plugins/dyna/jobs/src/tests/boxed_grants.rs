@@ -891,6 +891,10 @@ impl crate::host::Host for MalformedKvListHost {
         self.0.boxed_runs()
     }
 
+    fn pending_ensures(&self) -> &crate::sandbox::PendingEnsures {
+        self.0.pending_ensures()
+    }
+
     fn subcall_sink(&self) -> &crate::boxed_tools::SubcallSink {
         self.0.subcall_sink()
     }
