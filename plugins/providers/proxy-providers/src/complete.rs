@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dyna_accounts_contracts::{COOLDOWN_SECS_MARKER, is_active_for_provider};
+use dyna_accounts_contracts::{AUTH_RETRY_COOLDOWN_CODE, is_active_for_provider};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
@@ -11,8 +11,6 @@ use crate::refresh::{RefreshError, RefreshMode};
 use crate::store::{AccountRecord, AccountState, Vendor};
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 use crate::{DynaModelPoolPlugin, store_to_kernel_err, vendor_to_kernel_err};
-
-const AUTH_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
 
 enum CompleteFailure {
     Vendor(VendorError),
@@ -130,13 +128,9 @@ impl DynaModelPoolPlugin {
 fn classify_complete_failure(adapter: &dyn VendorAdapter, failure: CompleteFailure) -> KernelError {
     match failure {
         CompleteFailure::Vendor(err) => classify_complete_error(adapter, err),
-        CompleteFailure::Cooldown(err) => KernelError::plugin(
-            ProviderErrorKind::RateLimited.code(),
-            format!(
-                "{err}{COOLDOWN_SECS_MARKER}{})",
-                AUTH_RETRY_COOLDOWN.as_secs()
-            ),
-        ),
+        CompleteFailure::Cooldown(err) => {
+            KernelError::plugin(AUTH_RETRY_COOLDOWN_CODE, err.to_string())
+        }
     }
 }
 

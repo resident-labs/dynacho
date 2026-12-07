@@ -1,6 +1,6 @@
 use dyna_accounts_contracts::{
-    ACQUIRE_ACCOUNT, AccountOutcome, AcquireAccountReq, AcquireAccountRes, COOLDOWN_SECS_MARKER,
-    LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq,
+    ACQUIRE_ACCOUNT, AUTH_RETRY_COOLDOWN_CODE, AUTH_RETRY_COOLDOWN_MS, AccountOutcome,
+    AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
@@ -189,19 +189,17 @@ fn classify_done_error(error_code: Option<&str>, message: &str) -> Option<Accoun
             allow_switch: false,
         });
     }
+    if code == AUTH_RETRY_COOLDOWN_CODE {
+        return Some(AccountOutcome::Cooldown {
+            duration_ms: AUTH_RETRY_COOLDOWN_MS,
+            model_scoped: false,
+        });
+    }
     match ProviderErrorKind::from_error_code(code) {
-        Some(ProviderErrorKind::RateLimited) => {
-            if let Some(secs) = parse_trailing_secs(message, COOLDOWN_SECS_MARKER) {
-                return Some(AccountOutcome::Cooldown {
-                    duration_ms: secs.saturating_mul(1000),
-                    model_scoped: false,
-                });
-            }
-            Some(AccountOutcome::QuotaRefusal {
-                retry_after_secs: parse_trailing_secs(message, " (retry_after_secs="),
-                model_scoped: false,
-            })
-        }
+        Some(ProviderErrorKind::RateLimited) => Some(AccountOutcome::QuotaRefusal {
+            retry_after_secs: parse_retry_after_secs(message),
+            model_scoped: false,
+        }),
         Some(ProviderErrorKind::AuthExpired) => Some(AccountOutcome::Quarantine {
             permanent: false,
             reason: message.to_owned(),
@@ -211,8 +209,8 @@ fn classify_done_error(error_code: Option<&str>, message: &str) -> Option<Accoun
     }
 }
 
-fn parse_trailing_secs(message: &str, marker: &str) -> Option<u64> {
-    let (_, retry) = message.rsplit_once(marker)?;
+fn parse_retry_after_secs(message: &str) -> Option<u64> {
+    let (_, retry) = message.rsplit_once(" (retry_after_secs=")?;
     let digits = retry.strip_suffix(')')?;
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;

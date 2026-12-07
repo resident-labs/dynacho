@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, DeleteAccountCredentialsReq, LIST_MODELS,
-    ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes,
-    SignInPendingRes,
+    ACCOUNT_DELETE_CREDENTIALS, AUTH_RETRY_COOLDOWN_CODE, AccountState, AuthKind,
+    DeleteAccountCredentialsReq, LIST_MODELS, ListModelsRes, SIGNIN_CANCEL, SIGNIN_FINISH,
+    SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::ProviderErrorKind;
@@ -138,8 +138,7 @@ async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_ac
         },
     ] {
         let (err, state, seen) = complete_after_unauthorized(Ok(()), retry_error).await;
-        let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-        assert!(message.ends_with("(cooldown_secs=15)"), "{message}");
+        assert_plugin_code(err, AUTH_RETRY_COOLDOWN_CODE);
         assert_eq!(state, AccountState::Active);
         assert_eq!(seen, ["access-x1-v1", "access-refreshed"]);
     }
@@ -185,8 +184,7 @@ async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
     ] {
         let (err, state, seen) =
             complete_after_unauthorized(Err(refresh_err), unauthorized()).await;
-        let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-        assert!(message.ends_with("(cooldown_secs=15)"), "{message}");
+        assert_plugin_code(err, AUTH_RETRY_COOLDOWN_CODE);
         assert_eq!(state, AccountState::Active);
         assert_eq!(seen, ["access-x1-v1"]);
     }

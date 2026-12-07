@@ -7,7 +7,8 @@ pub use account_id::{ReservedAccountId, validate_account_write_id};
 use serde::{Deserialize, Serialize};
 
 pub const ACCOUNTS_SERVICE: &str = "service.dyna_accounts";
-pub const COOLDOWN_SECS_MARKER: &str = " (cooldown_secs=";
+pub const AUTH_RETRY_COOLDOWN_CODE: &str = "account_auth_retry_cooldown";
+pub const AUTH_RETRY_COOLDOWN_MS: u64 = 15_000;
 pub const TOPIC_ACCOUNT_SWITCH: &str = "dyna.accounts.switch";
 
 pub const REGISTER_PROVIDER: &str = "register_provider";

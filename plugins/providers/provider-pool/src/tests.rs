@@ -3,7 +3,7 @@ mod pinned;
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{
-    ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountOutcome, AccountState, AccountSummary,
+    ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountState, AccountSummary,
     AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS,
     ListAccountProvidersRes, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ROUTING_SNAPSHOT,
     ReportOutcomeReq, ReportOutcomeRes, RoutingSnapshotRes,
@@ -267,8 +267,8 @@ async fn agent_done_reports_auth_retry_cooldown_without_quota_refusal() {
         &kernel,
         "s1",
         1,
-        "upstream http 401 (authentication_error): expired (cooldown_secs=15)",
-        ProviderErrorKind::RateLimited.code(),
+        "upstream http 401 (authentication_error): expired (retry_after_secs=900)",
+        AUTH_RETRY_COOLDOWN_CODE,
     )
     .await;
     let reports = state.lock().unwrap().report_calls.clone();
