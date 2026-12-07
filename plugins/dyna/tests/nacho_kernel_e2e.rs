@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "nacho_kernel_e2e/timer_saturation.rs"]
+mod timer_saturation;
 #[path = "nacho_kernel_e2e/quota_wait.rs"]
 mod quota_wait;
 #[path = "nacho_kernel_e2e/registry_authority.rs"]

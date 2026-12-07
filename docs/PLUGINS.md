@@ -37,7 +37,7 @@ Incus `sandbox_invoke_tool` checks readiness before file operations even when th
 
 ### Rooms timer budget
 
-Rooms reserves one of its 64 `service.timer` slots for the minute housekeeping tick, even while that one-shot is firing. Up to 63 sessions can have individual input-batch timers. Additional sessions keep their pending deliveries; the minute reconciliation revisits them without another post.
+Rooms reserves one of its 64 `service.timer` slots for the minute housekeeping tick, even while that one-shot is firing. Up to 63 sessions can have individual input-batch timers. Additional sessions keep their pending deliveries; the minute reconciliation revisits them without another post. Under pressure, if the timer provider dropped a batch without publishing its event, Rooms confirms cancellation of one overdue timer and wakes its session before reusing the slot.
 
 ### `dyna.subscriptions` GitHub delivery semantics
 

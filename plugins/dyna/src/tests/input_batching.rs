@@ -523,7 +523,6 @@ async fn settle_uses_feed_watermark_not_session_log_seq_for_batch_cutoff() {
     assert_eq!(timers(&host).len(), 1);
 }
 
-
 #[tokio::test]
 async fn only_current_batch_expiry_releases_a_timer_slot() {
     let state = RoomsState::new(RoomsConfig::default());
