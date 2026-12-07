@@ -202,7 +202,7 @@ async fn commit_switch<H: Host + ?Sized>(
     if rt.value.continuation.as_ref() == Some(&reason) {
         return Ok(None);
     }
-    let Some(active) = rt
+    let Some(mut active) = rt
         .value
         .active_turn
         .take()
@@ -213,7 +213,7 @@ async fn commit_switch<H: Host + ?Sized>(
     let settle_in = build_switch_settle_input(host, &tree, &rt.value, Some(&active), req).await?;
     let retry_input = req.cause == TurnCause::InputUnsent
         && matches!(reason, Continuation::AccountChange { .. })
-        && requeue_unsent(&mut rt.value, req, active.settlement);
+        && requeue_unsent(&mut rt.value, req, active.settlement.take());
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     crate::wake::requeue_external_steers(host, &mut rt.value, &active, &req.session_id).await?;
     rt.value.replies_owed = out.next_owed.clone();
