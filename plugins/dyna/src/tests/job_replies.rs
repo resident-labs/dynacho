@@ -92,6 +92,7 @@ async fn claim_result(
             tree: &tree,
             turn_id: turn,
             steered: false,
+            take_queued: true,
         },
     )
     .await

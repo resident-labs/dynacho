@@ -50,7 +50,7 @@ async fn deliver<H: Host + ?Sized>(
     if !room_paused
         && !rt.value.paused
         && let Some(active) = rt.value.active_turn.clone()
-        && allow_steer(host, payload, &active).await?
+        && let Some(take_queued) = steer_take_queued(host, payload, &active).await?
     {
         let claim = Claim {
             room_id,
@@ -58,6 +58,7 @@ async fn deliver<H: Host + ?Sized>(
             tree: &tree,
             turn_id: &active.turn_id,
             steered: true,
+            take_queued,
         };
         let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
         (posts, jobs) = (claimed.posts, claimed.jobs);
@@ -79,18 +80,21 @@ async fn deliver<H: Host + ?Sized>(
     Ok(append)
 }
 
-async fn allow_steer<H: Host + ?Sized>(
+async fn steer_take_queued<H: Host + ?Sized>(
     host: &H,
     payload: &PreModelPayload,
     active: &crate::models::ActiveTurn,
-) -> Result<bool, HostError> {
-    let Some(admitted) = crate::handoff_state::read(host, &payload.session_id)
-        .await?
-        .filter(|turn| turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some())
-    else {
-        return Ok(true);
+) -> Result<Option<bool>, HostError> {
+    let Some(admitted) = crate::handoff_state::read(host, &payload.session_id).await? else {
+        return Ok(Some(true));
     };
-    Ok(payload.step > 0 && admitted.loop_turn_id == payload.turn_id)
+    if admitted.room_turn_id != active.turn_id || admitted.loop_turn_id != payload.turn_id {
+        return Ok(None);
+    }
+    if admitted.binding.runtime.is_some() {
+        return Ok((payload.step > 0).then_some(false));
+    }
+    Ok(Some(true))
 }
 
 fn steer_message(item: crate::models::SteerItem) -> PreModelMessage {

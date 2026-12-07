@@ -50,6 +50,7 @@ pub(crate) struct Claim<'a> {
     pub tree: &'a RoomTree,
     pub turn_id: &'a str,
     pub steered: bool,
+    pub take_queued: bool,
 }
 
 pub(crate) struct ClaimedInputs {
@@ -63,7 +64,11 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
 ) -> Result<ClaimedInputs, HostError> {
-    let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
+    let mut items: Vec<SteerItem> = if claim.take_queued {
+        std::mem::take(&mut rt.queued_steers)
+    } else {
+        Vec::new()
+    };
     let mut posts = Vec::new();
     let mut jobs = Vec::new();
     let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
@@ -344,6 +349,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         tree,
         turn_id: &turn_id,
         steered: false,
+        take_queued: true,
     };
     let direct_steers = rt.value.queued_steers.clone();
     let ClaimedInputs { items, posts, jobs } =

@@ -133,7 +133,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         return Ok(ok_result("Stopped.".to_owned()));
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut mid_turn = state.mcp_registry.begin_turn(
+    let mid_turn = state.mcp_registry.begin_turn(
         session_id,
         turn.turn_id,
         &ctx.managed.cancel_requested,
@@ -168,9 +168,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             Err(err)
         }
     };
-    if let Some(guard) = mid_turn.as_mut() {
-        guard.close();
-    }
+    drop(mid_turn);
     finish_external_prompt(state, host, vendor, ctx, (session_id, projection, res)).await
 }
 

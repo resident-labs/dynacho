@@ -288,7 +288,9 @@ async fn commit_settle<H: Host + ?Sized>(
     if req.cause == TurnCause::InputUnsent {
         requeue_session_input(&mut rt.value, req);
     }
-    requeue_external_steers(host, &mut rt.value, &active, req).await?;
+    if req.outcome != TurnOutcome::Completed {
+        requeue_external_steers(host, &mut rt.value, &active, &req.session_id).await?;
+    }
     rt.value.replies_owed = out.next_owed.clone();
     let now = host.now_ms();
     rt.value.last_activity_ms = now;
@@ -339,20 +341,18 @@ fn requeue_session_input(rt: &mut SessionRuntime, req: &SettleRequest) {
     }
 }
 
-async fn requeue_external_steers<H: Host + ?Sized>(
+pub(crate) async fn requeue_external_steers<H: Host + ?Sized>(
     host: &H,
     rt: &mut SessionRuntime,
     active: &ActiveTurn,
-    req: &SettleRequest,
+    session_id: &str,
 ) -> Result<(), HostError> {
-    if req.outcome == TurnOutcome::Completed
-        || !crate::handoff_state::externally_driven(host, &req.session_id, Some(active)).await?
-    {
+    if !crate::handoff_state::externally_driven(host, session_id, Some(active)).await? {
         return Ok(());
     }
     for d in rt.open_deliveries.iter_mut().filter(|d| {
-        d.to.session_id() == Some(req.session_id.as_str())
-            && d.turn.as_deref() == Some(req.turn_id.as_str())
+        d.to.session_id() == Some(session_id)
+            && d.turn.as_deref() == Some(active.turn_id.as_str())
             && d.steered
             && matches!(d.state, DeliveryState::Taken | DeliveryState::Read)
     }) {
@@ -674,6 +674,7 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
     posts: (Vec<PostEvent>, Vec<String>),
 ) -> Result<(bool, bool), HostError> {
     let (turn_posts, ended_posts) = posts;
+    requeue_external_steers(host, &mut rt.value, orphan.active, orphan.session_id).await?;
     let mut turn_inputs = Vec::new();
     for d in &mut rt.value.open_deliveries {
         if d.state == DeliveryState::Taken

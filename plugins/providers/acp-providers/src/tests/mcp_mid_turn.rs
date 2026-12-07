@@ -212,7 +212,7 @@ async fn mcp_tool_call_skips_mid_turn_drain_after_cancel_or_turn_end() {
     let url = format!("http://{}/mcp/s_cancel/sandbox", server.addr);
 
     let cancel = Arc::new(AtomicBool::new(true));
-    let mut guard = registry.begin_turn("s_cancel", 10, &cancel).unwrap();
+    let guard = registry.begin_turn("s_cancel", 10, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nsurvives cancel");
 
     let cancelled_text = call_read(&url, 1, "c.rs").await;
@@ -220,7 +220,7 @@ async fn mcp_tool_call_skips_mid_turn_drain_after_cancel_or_turn_end() {
     assert_eq!(host.pending.lock().unwrap().len(), 1);
     assert!(host.pre_model_steps.lock().unwrap().is_empty());
 
-    guard.close();
+    drop(guard);
     cancel.store(false, Ordering::SeqCst);
     let after_end = call_read(&url, 2, "d.rs").await;
     assert!(!after_end.contains("survives cancel"));
@@ -236,10 +236,10 @@ async fn stale_tool_call_from_turn_a_cannot_drain_turn_b_message() {
     let url = format!("http://{}/mcp/s_ab/sandbox", server.addr);
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut guard_a = registry.begin_turn("s_ab", 1, &cancel).unwrap();
+    let guard_a = registry.begin_turn("s_ab", 1, &cancel).unwrap();
     let (stale_text, turn_b_text) = tokio::join!(call_read(&url, 1, "hold.rs"), async {
         host.entered.notified().await;
-        guard_a.close();
+        drop(guard_a);
         let _guard_b = registry.begin_turn("s_ab", 2, &cancel).unwrap();
         host.push_message("[Dyna] From the owner.\n\nfor turn B");
         host.release.notify_one();
