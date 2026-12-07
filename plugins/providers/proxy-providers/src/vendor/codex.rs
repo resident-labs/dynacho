@@ -38,6 +38,7 @@ pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
 const CODEX_AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ERROR_MESSAGE_LEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,7 +487,9 @@ impl CodexAdapter {
             ("code_verifier", req.pkce_verifier.expose()),
         ]);
         let http_req = self.token_post_request(form.into_bytes());
-        let resp = self.transport.execute(http_req).await?;
+        let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, self.transport.execute(http_req))
+            .await
+            .map_err(|_| VendorError::Network("codex sign-in code exchange timed out".to_owned()))??;
         let secrets = [req.code.expose(), req.pkce_verifier.expose()];
         if resp.status != 200 {
             return Err(classify_oauth_exchange_error(

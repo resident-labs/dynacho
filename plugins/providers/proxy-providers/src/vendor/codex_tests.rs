@@ -393,6 +393,45 @@ async fn oauth_start_and_exchange_extract_jwt_claims() {
     assert!(!reqs[0].allow_redirects);
 }
 
+#[derive(Default)]
+struct StalledExchangeTransport(std::sync::atomic::AtomicUsize);
+
+impl CodexTransport for StalledExchangeTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Post);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn exchange_oauth_times_out_without_resending_the_code() {
+    let transport = Arc::new(StalledExchangeTransport::default());
+    let adapter = CodexAdapter::new(transport.clone());
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(16),
+        adapter.exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("test-auth-code"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("test-verifier"),
+            state: "state-1".to_owned(),
+        }),
+    )
+    .await
+    .expect("exchange should return before the outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(15));
+    assert_eq!(
+        err,
+        VendorError::Network("codex sign-in code exchange timed out".to_owned())
+    );
+    assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn refresh_preserves_metadata_when_id_token_omitted() {
     let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
