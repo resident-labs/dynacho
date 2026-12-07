@@ -49,12 +49,13 @@ pub(crate) async fn validate_start_session<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     req: &StartSessionReq,
-) -> Result<(), HostError> {
+) -> Result<SessionId, HostError> {
     crate::profile::check_start_profile(host, req).await?;
     let _ = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let tree = load_tree(host, &req.room_id).await?;
-    let _ = resolve_parent(&tree, caller, req.parent.as_deref())?;
-    ensure_unique_name(&tree, &req.name)
+    let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
+    ensure_unique_name(&tree, &req.name)?;
+    Ok(parent_id)
 }
 
 pub(crate) async fn start_session<H: Host + ?Sized>(

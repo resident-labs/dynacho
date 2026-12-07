@@ -790,6 +790,119 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
     assert!(logs[0].contains("room:bad"));
 }
 
+#[test]
+fn legacy_running_record_in_bucket_decodes_as_failed_alongside_pending() {
+    let host = FakeHost::default();
+    let bucket_json = json!({
+        "next_num": 2,
+        "ops": [
+            {
+                "id": "op_legacy_running",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "running",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            },
+            {
+                "id": "op_healthy_pending",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "pending",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            }
+        ]
+    });
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), bucket_json);
+
+    let list: OpListRes = decode(
+        call(&host, "op_list", json!({ "room_id": "r1", "all": true })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list.operations.len(), 2);
+    let legacy = list
+        .operations
+        .iter()
+        .find(|o| o.id == "op_legacy_running")
+        .unwrap();
+    let healthy = list
+        .operations
+        .iter()
+        .find(|o| o.id == "op_healthy_pending")
+        .unwrap();
+    assert_eq!(legacy.state, OpState::Failed);
+    assert_eq!(serde_json::to_value(legacy.state).unwrap(), json!("failed"));
+    assert_eq!(healthy.state, OpState::Pending);
+}
+
+#[test]
+fn legacy_approved_empty_tool_name_normalizes_to_failed_on_read_and_boxed_status() {
+    let host = FakeHost::default();
+    let bucket_json = json!({
+        "next_num": 1,
+        "ops": [
+            {
+                "id": "op_legacy_approved",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "approved",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            }
+        ]
+    });
+    {
+        let mut kv = host.kv.lock().unwrap();
+        kv.insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), bucket_json);
+        kv.insert(
+            (NS_OP_INDEX.to_owned(), op_index_key("op_legacy_approved")),
+            json!({ "room_id": "r1" }),
+        );
+    }
+
+    let got: OpGetRes = decode(
+        call(&host, "op_get", json!({ "id": "op_legacy_approved" })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(got.operation.state, OpState::Failed);
+
+    let boxed = block_on(crate::boxed_request::status(
+        &host,
+        dyna_session_contracts::BoxedRequestStatus {
+            session_id: "worker".to_owned(),
+            id: "op_legacy_approved".to_owned(),
+            outcome: None,
+        },
+    ))
+    .unwrap();
+    assert!(matches!(
+        boxed.outcome,
+        Some(dyna_session_contracts::RequestOutcome::Failed { .. })
+    ));
+}
+
 mod authority;
 mod climb;
 mod decide_grant;

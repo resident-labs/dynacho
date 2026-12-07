@@ -1041,6 +1041,121 @@ async fn e2e_ops_session_move_close_and_set_profile_pass_halt() {
     }
 }
 
+async fn request_and_approve_session_op(
+    kernel: &Kernel,
+    caller_id: &str,
+    args: Value,
+) -> Result<String, KernelError> {
+    let halted = invoke_via_tools(kernel, caller_id, "session", args).await?;
+    if !halted.ok || !halted.summary.starts_with("requested (") {
+        return Err(KernelError::plugin("unexpected_result", halted.summary));
+    }
+    let parsed: Value = serde_json::from_str(&halted.output)
+        .map_err(|err| KernelError::plugin("bad_json", err.to_string()))?;
+    let op_id = parsed["op_id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing op_id"))?
+        .to_owned();
+    let decided: OpDecideRes = owner_ops_call(
+        kernel,
+        "op_decide",
+        json!({ "id": &op_id, "decision": "allow" }),
+    )
+    .await?;
+    if decided.operation.state != OpState::Approved {
+        return Err(KernelError::plugin("bad_state", "expected approved"));
+    }
+    Ok(op_id)
+}
+
+#[tokio::test]
+async fn e2e_ops_session_close_subtree_growth_invalidates_approval() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let child_id = start_session_id(&kernel, &room_id, "child", &lead_id, "").await.unwrap();
+
+    let close_args = json!({ "action": "close", "session": "child" });
+    let first_op = request_and_approve_session_op(&kernel, &lead_id, close_args.clone())
+        .await
+        .unwrap();
+
+    let _grandchild = start_session_id(&kernel, &room_id, "grandchild", &child_id, "").await.unwrap();
+
+    let retried = invoke_via_tools(&kernel, &lead_id, "session", close_args)
+        .await
+        .unwrap();
+    assert!(retried.ok && retried.summary.starts_with("requested ("), "{retried:?}");
+    let second_op = serde_json::from_str::<Value>(&retried.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(second_op, first_op);
+
+    let sessions: Value = call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    let child_row = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"]["id"] == child_id)
+        .unwrap();
+    assert_eq!(child_row["session"]["state"], "open");
+}
+
+async fn replace_named_session(
+    kernel: &Kernel,
+    room_id: &str,
+    old_id: &str,
+    name: &str,
+    parent_id: &str,
+) -> Result<String, KernelError> {
+    let _: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": old_id }),
+    )
+    .await?;
+    start_session_id(kernel, room_id, name, parent_id, "").await
+}
+
+#[tokio::test]
+async fn e2e_ops_session_name_drift_invalidates_start_move_and_set_profile() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let mut target_id = start_session_id(&kernel, &room_id, "target", &lead_id, "").await.unwrap();
+    let _mover_id = start_session_id(&kernel, &room_id, "mover", &lead_id, "").await.unwrap();
+
+    for args in [
+        json!({ "action": "start", "name": "spawned", "parent": "target", "profile": "mock" }),
+        json!({ "action": "move", "session": "mover", "new_parent": "target" }),
+        json!({ "action": "set_profile", "session": "target", "profile": "mock" }),
+    ] {
+        let first_op = request_and_approve_session_op(&kernel, &lead_id, args.clone())
+            .await
+            .unwrap();
+        target_id = replace_named_session(&kernel, &room_id, &target_id, "target", &lead_id)
+            .await
+            .unwrap();
+        let retried = invoke_via_tools(&kernel, &lead_id, "session", args)
+            .await
+            .unwrap();
+        assert!(retried.ok && retried.summary.starts_with("requested ("), "{retried:?}");
+        let second_op = serde_json::from_str::<Value>(&retried.output).unwrap()["op_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(second_op, first_op);
+    }
+}
+
 #[tokio::test]
 async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
     let llm = Arc::new(MockLlmPlugin::default());

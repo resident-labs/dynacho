@@ -40,6 +40,7 @@ pub enum OpState {
     Pending,
     Approved,
     Done,
+    #[serde(alias = "running")]
     Failed,
     Denied,
     Withdrawn,

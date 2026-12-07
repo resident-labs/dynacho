@@ -102,11 +102,12 @@ async fn classify_session_start<H: Host + ?Sized>(
     args: SessionToolArgs,
 ) -> Result<Option<GateSpec>, HostError> {
     let req = tools::start_req(room_id, args)?;
-    ops_sessions::validate_start_session(host, caller, &req).await?;
+    let parent_id = ops_sessions::validate_start_session(host, caller, &req).await?;
     let meta = ops::load_meta(host, room_id).await?;
     if !meta.approval_required {
         return Ok(None);
     }
+    let snapshot = json!({ "parent": parent_id }).to_string();
     Ok(Some(GateSpec {
         kind: "session.start",
         summary: format!("session.start '{}' in {room_id}", req.name),
@@ -119,7 +120,7 @@ async fn classify_session_start<H: Host + ?Sized>(
             "parent": req.parent,
             "goal": req.goal,
         }),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }))
 }
 
@@ -143,6 +144,14 @@ async fn classify_session_close<H: Host + ?Sized>(
     if !meta.approval_required && !has_active_work {
         return Ok(None);
     }
+    let mut sorted_order = order.clone();
+    sorted_order.sort();
+    let snapshot = json!({
+        "target": target_id,
+        "order": sorted_order,
+        "has_active_work": has_active_work,
+    })
+    .to_string();
     Ok(Some(GateSpec {
         kind: "session.close",
         summary: format!("session.close '{target_id}' in {room_id}"),
@@ -154,7 +163,7 @@ async fn classify_session_close<H: Host + ?Sized>(
             "order": order,
             "has_active_work": has_active_work,
         }),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }))
 }
 
@@ -180,6 +189,7 @@ async fn classify_session_move<H: Host + ?Sized>(
     if !meta.approval_required {
         return Ok(None);
     }
+    let snapshot = json!({ "target": target_id, "new_parent": parent_id }).to_string();
     Ok(Some(GateSpec {
         kind: "session.move",
         summary: format!("session.move '{target_id}' to '{parent_id}' in {room_id}"),
@@ -190,7 +200,7 @@ async fn classify_session_move<H: Host + ?Sized>(
             "session_id": target_id,
             "new_parent": parent_id,
         }),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }))
 }
 
@@ -212,6 +222,7 @@ async fn classify_session_set_profile<H: Host + ?Sized>(
         profile: name,
     };
     let (target_id, profile_name) = profile::validate_set_profile(host, caller, &req).await?;
+    let snapshot = json!({ "target": target_id, "profile": profile_name }).to_string();
     Ok(Some(GateSpec {
         kind: profile::SET_PROFILE_KIND,
         summary: format!("session.set_profile '{target_id}' -> '{profile_name}' in {room_id}"),
@@ -222,7 +233,7 @@ async fn classify_session_set_profile<H: Host + ?Sized>(
             "session_id": target_id,
             "profile": profile_name,
         }),
-        snapshot: None,
+        snapshot: Some(snapshot),
     }))
 }
 
