@@ -255,6 +255,33 @@ async fn agent_done_reports_rate_limited_without_changing_next_turn_admission() 
     assert!(store.acquire_calls[1].continuing);
 }
 
+#[tokio::test]
+async fn agent_done_reports_auth_retry_cooldown_without_quota_refusal() {
+    let state = Arc::new(Mutex::new(FakeAccountsState {
+        accounts: vec![account("acct-1", "vendor-a"), account("acct-2", "vendor-a")],
+        ..Default::default()
+    }));
+    let kernel = setup(Arc::clone(&state)).await;
+    emit_pre_turn(&kernel, "s1", 1, "vendor-a").await;
+    emit_done_error(
+        &kernel,
+        "s1",
+        1,
+        "upstream http 401 (authentication_error): expired (cooldown_secs=15)",
+        ProviderErrorKind::RateLimited.code(),
+    )
+    .await;
+    let reports = state.lock().unwrap().report_calls.clone();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].outcome,
+        AccountOutcome::Cooldown {
+            duration_ms: 15_000,
+            model_scoped: false,
+        }
+    );
+}
+
 async fn emit_pre_turn(kernel: &Kernel, session_id: &str, turn_id: u64, provider: &str) {
     let _ = kernel
         .emit(

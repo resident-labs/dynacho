@@ -754,8 +754,7 @@ fn classify_codex_refresh_error(
     let message = sanitize_error_message(&raw_msg, &secrets);
     let transient = status == 429 || (500..=599).contains(&status);
     let is_permanent = !transient
-        && (status == 400
-            || status == 401
+        && (status == 401
             || matches!(
                 code.as_str(),
                 "refresh_token_reused"

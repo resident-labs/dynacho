@@ -542,6 +542,29 @@ async fn refresh_token_endpoint_status_decides_quarantine_over_auth_looking_body
 }
 
 #[tokio::test]
+async fn refresh_invalid_request_400_stays_signed_in_while_invalid_grant_400_signs_out() {
+    for (body, permanent) in [
+        (&br#"{"error":"invalid_grant"}"#[..], true),
+        (&br#"{"error":"invalid_request","error_description":"Missing required parameter"}"#[..], false),
+        (&br#"{"error":"invalid_request","error_description":"invalid_grant"}"#[..], false),
+    ] {
+        let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        })]);
+        let adapter = CodexAdapter::new(transport);
+        let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+        let err = adapter.refresh(&account).await.unwrap_err();
+        assert_eq!(matches!(err, VendorError::InvalidGrant { .. }), permanent, "{err:?}");
+        assert_eq!(
+            matches!(classify_codex_vendor_error(&err), ErrorClassification::Quarantine { .. }),
+            permanent
+        );
+    }
+}
+
+#[tokio::test]
 async fn refresh_structured_code_quarantines_other_statuses_only_when_exact() {
     for (body, permanent) in [
         (&br#"{"error":"invalid_grant"}"#[..], true),

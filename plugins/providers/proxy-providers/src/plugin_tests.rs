@@ -139,7 +139,7 @@ async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_ac
     ] {
         let (err, state, seen) = complete_after_unauthorized(Ok(()), retry_error).await;
         let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-        assert!(message.ends_with("(retry_after_secs=15)"), "{message}");
+        assert!(message.ends_with("(cooldown_secs=15)"), "{message}");
         assert_eq!(state, AccountState::Active);
         assert_eq!(seen, ["access-x1-v1", "access-refreshed"]);
     }
@@ -175,12 +175,18 @@ async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
             message: "slow down".to_owned(),
             retry_after_secs: Some(5),
         },
+        VendorError::HttpStatus {
+            status: 400,
+            code: "invalid_request".to_owned(),
+            message: "bad request".to_owned(),
+            retry_after_secs: None,
+        },
         VendorError::Network("connection reset".to_owned()),
     ] {
         let (err, state, seen) =
             complete_after_unauthorized(Err(refresh_err), unauthorized()).await;
         let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-        assert!(message.ends_with("(retry_after_secs=15)"), "{message}");
+        assert!(message.ends_with("(cooldown_secs=15)"), "{message}");
         assert_eq!(state, AccountState::Active);
         assert_eq!(seen, ["access-x1-v1"]);
     }

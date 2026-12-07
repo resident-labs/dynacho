@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dyna_accounts_contracts::is_active_for_provider;
+use dyna_accounts_contracts::{COOLDOWN_SECS_MARKER, is_active_for_provider};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
@@ -132,7 +132,10 @@ fn classify_complete_failure(adapter: &dyn VendorAdapter, failure: CompleteFailu
         CompleteFailure::Vendor(err) => classify_complete_error(adapter, err),
         CompleteFailure::Cooldown(err) => KernelError::plugin(
             ProviderErrorKind::RateLimited.code(),
-            format_rate_limit_message(&err, Some(AUTH_RETRY_COOLDOWN)),
+            format!(
+                "{err}{COOLDOWN_SECS_MARKER}{})",
+                AUTH_RETRY_COOLDOWN.as_secs()
+            ),
         ),
     }
 }
