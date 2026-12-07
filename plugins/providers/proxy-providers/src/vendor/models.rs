@@ -23,9 +23,9 @@ const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
 #[derive(Deserialize)]
 struct CodexModelsEnvelope {
     #[serde(default)]
-    models: Vec<CodexModelEntry>,
+    models: Vec<serde_json::Value>,
     #[serde(default)]
-    data: Vec<CodexModelEntry>,
+    data: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +114,8 @@ pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> 
     };
     Ok(items
         .into_iter()
+        .filter(serde_json::Value::is_object)
+        .filter_map(|row| serde_json::from_value::<CodexModelEntry>(row).ok())
         .filter_map(|entry| {
             if matches!(
                 entry

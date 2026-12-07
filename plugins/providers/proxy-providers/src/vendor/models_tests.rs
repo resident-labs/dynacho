@@ -263,6 +263,54 @@ async fn handle_list_models_falls_back_when_only_hidden() {
 }
 
 #[tokio::test]
+async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malformed() {
+    let codex_http = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({ "models": [
+                null,
+                { "slug": "good-1", "display_name": "Good 1" },
+                ["positional", null, "Positional", null],
+                { "id": 9 },
+                { "slug": "hidden", "visibility": "hide" },
+                { "id": "good-2" }
+            ] }),
+        ),
+        codex_resp(
+            200,
+            json!({ "models": [null], "data": [{ "id": "from-data" }] }),
+        ),
+        codex_resp(200, json!({ "data": [{ "slug": 1 }] })),
+    ]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(codex_http.clone()))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        vec![
+            ModelOption {
+                id: "good-1".to_owned(),
+                label: Some("Good 1".to_owned()),
+            },
+            ModelOption {
+                id: "good-2".to_owned(),
+                label: None,
+            },
+        ]
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            invoke_list_models(&plugin, "openai").await.models,
+            codex_static_models()
+        );
+    }
+    assert_eq!(codex_http.requests().len(), 3);
+}
+
+#[tokio::test]
 async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let codex_http = FakeCodexTransport::new(vec![
         codex_resp(
