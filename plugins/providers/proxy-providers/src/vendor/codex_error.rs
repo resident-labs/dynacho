@@ -7,6 +7,8 @@ use dyna_accounts_contracts::{
 use crate::vendor::codex::CODEX_STREAM_TRUNCATED_CODE;
 use crate::vendor::{ErrorClassification, VendorError};
 
+const QUOTA_MAX_RETRY_AFTER_SECS: u64 = 7 * 24 * 60 * 60;
+
 pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
     match err {
         VendorError::InvalidGrant { permanent, message } => ErrorClassification::Quarantine {
@@ -54,7 +56,8 @@ fn classify_codex_http_status(
         || lower == "insufficient_balance"
     {
         return ErrorClassification::QuotaRefusal {
-            retry_after: retry_after_secs.map(Duration::from_secs),
+            retry_after: retry_after_secs
+                .map(|secs| Duration::from_secs(secs.min(QUOTA_MAX_RETRY_AFTER_SECS))),
             model_scoped: false,
         };
     }
