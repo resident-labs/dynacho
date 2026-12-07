@@ -5,6 +5,7 @@ use nacho_contracts::llm::{CompleteRes, TokenUsage, ToolCall};
 use serde_json::{Value, json};
 
 use crate::line_buffer::LineBuffer;
+use crate::stop_watch::StopWatch;
 use crate::store::AccountRecord;
 use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
@@ -18,10 +19,19 @@ pub(crate) async fn read_response(
     account: &AccountRecord,
     now_secs: i64,
     draft: &mut StreamDraft,
+    stop: &mut StopWatch<'_>,
 ) -> Result<CompleteRes, VendorError> {
     let mut stream = CodexSseStream::new(account, now_secs);
     let mut resp = resp;
-    while let Some(chunk) = resp.body.next().await.transpose()? {
+    loop {
+        let Some(next) = stop.wait(resp.body.next(), draft).await else {
+            drop(resp);
+            draft.finish().await;
+            return Ok(stopped_response(draft));
+        };
+        let Some(chunk) = next.transpose()? else {
+            break;
+        };
         let delta = stream.push_chunk(&chunk)?;
         draft.push(&delta);
         draft.tick().await;
@@ -33,6 +43,15 @@ pub(crate) async fn read_response(
     let res = stream.finish()?;
     draft.finish().await;
     Ok(res)
+}
+
+pub(super) fn stopped_response(draft: &StreamDraft) -> CompleteRes {
+    CompleteRes {
+        content: draft.text().to_owned(),
+        tool_calls: Vec::new(),
+        finish_reason: "stop".to_owned(),
+        usage: None,
+    }
 }
 
 pub(crate) struct CodexSseStream<'a> {

@@ -6,6 +6,7 @@ mod line_buffer;
 pub mod oauth;
 pub mod refresh;
 mod signin;
+mod stop_watch;
 pub mod store;
 pub mod stream_draft;
 mod usage_sync;
