@@ -231,6 +231,43 @@ async fn http_failures_report_only_status_and_do_not_publish_deltas_or_retry_aft
 }
 
 #[tokio::test]
+async fn http_failures_classify_without_polling_the_body() {
+    let host = TestHost::new().await;
+    for (status, kind) in [
+        (
+            429,
+            ErrorClassification::QuotaRefusal {
+                retry_after: None,
+                model_scoped: false,
+            },
+        ),
+        (503, ErrorClassification::Transient),
+    ] {
+        let fake = FakeHttp::streamed(HttpStreamResponse {
+            status,
+            headers: Vec::new(),
+            body: Box::pin(stream::poll_fn(|_| panic!("non-2xx body was polled"))),
+        });
+        let adapter = OpenCodeGoAdapter::new(fake, ROOT).with_context(host.capture_context());
+        let err = adapter
+            .complete(&account(), complete_req("opencode-go", "glm-5.3", "sid"))
+            .await
+            .unwrap_err();
+        assert_eq!(adapter.classify_error(&err), kind);
+        assert_eq!(
+            err,
+            VendorError::HttpStatus {
+                status,
+                code: format!("http_{status}"),
+                message: format!("OpenCode Go returned HTTP {status}"),
+                retry_after_secs: None,
+            }
+        );
+    }
+    assert!(stream_puts(&host.log).is_empty());
+}
+
+#[tokio::test]
 async fn a_transport_failure_with_a_sensitive_url_is_redacted() {
     let fake = FakeHttp::buffered(Err(HttpClientError::Transport(format!("{ROOT}?key={KEY}"))));
     let adapter = OpenCodeGoAdapter::new(fake, ROOT);
