@@ -1,9 +1,9 @@
 use std::sync::Mutex;
 
-use dyna_room::types::Principal;
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
+use nacho_kernel::{InterceptOutcome, Payload};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta, RoomsState};
@@ -12,40 +12,25 @@ use crate::github_tools::{
 };
 use crate::host::{Host, HostError, HostFuture, decode};
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
-use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_GITHUB_CREATED};
-use crate::ops::ExecuteApprovedReq;
+use crate::manifest::{SERVICE, TOPIC_GITHUB_CREATED};
 use crate::push_store::{BranchPushState, NS_PUSH_BRANCH, push_branch_key};
 use crate::store;
 
 use super::FakeHost;
 
-#[derive(Clone, Copy)]
-enum ApprovalMode {
-    Pending,
-    AutoApprove,
-}
-
 struct GithubToolTestHost {
     inner: FakeHost,
-    mode: Mutex<ApprovalMode>,
     github_calls: Mutex<Vec<(String, Value)>>,
-    approval_payloads: Mutex<Vec<Value>>,
     fail_created_emit: Mutex<bool>,
 }
 
 impl GithubToolTestHost {
-    fn new(mode: ApprovalMode) -> Self {
+    fn new() -> Self {
         Self {
             inner: FakeHost::default(),
-            mode: Mutex::new(mode),
             github_calls: Mutex::new(Vec::new()),
-            approval_payloads: Mutex::new(Vec::new()),
             fail_created_emit: Mutex::new(false),
         }
-    }
-
-    fn set_mode(&self, mode: ApprovalMode) {
-        *self.mode.lock().unwrap() = mode;
     }
 
     fn github_calls(&self) -> Vec<(String, Value)> {
@@ -126,44 +111,7 @@ impl Host for GithubToolTestHost {
         topic: &'a str,
         data: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        Box::pin(async move {
-            if topic != TOPIC_APPROVAL_CHECK {
-                return self.inner.emit_intercept(topic, data).await;
-            }
-            self.approval_payloads.lock().unwrap().push(data.clone());
-            let mode = *self.mode.lock().unwrap();
-            match mode {
-                ApprovalMode::Pending => Ok(json!({
-                    "operation": { "id": "op_gh_1", "state": "pending" }
-                })),
-                ApprovalMode::AutoApprove => {
-                    let req = ExecuteApprovedReq {
-                        op_id: "op_gh_auto".to_owned(),
-                        kind: data["kind"].as_str().unwrap_or_default().to_owned(),
-                        room_id: data["room_id"].as_str().unwrap_or_default().to_owned(),
-                        actor: decode(data["actor"].clone())?,
-                        args: data["args"].clone(),
-                        requested_by: data["plugin_id"].as_str().unwrap_or_default().to_owned(),
-                    };
-                    match crate::github_tools::execute_approved(self, req).await {
-                        Ok(output) => Ok(json!({
-                            "operation": {
-                                "id": "op_gh_auto",
-                                "state": "done",
-                                "result": { "ok": true, "output": output }
-                            }
-                        })),
-                        Err(err) => Ok(json!({
-                            "operation": {
-                                "id": "op_gh_auto",
-                                "state": "failed",
-                                "result": { "ok": false, "cause": err.code, "summary": err.message }
-                            }
-                        })),
-                    }
-                }
-            }
-        })
+        self.inner.emit_intercept(topic, data)
     }
 
     fn now_ms(&self) -> i64 {
@@ -279,8 +227,25 @@ async fn invoke_gh(
     decode(raw).unwrap()
 }
 
+async fn classify_tool(
+    state: &RoomsState,
+    host: &GithubToolTestHost,
+    ids: (&str, &str),
+    tool_name: &str,
+    arguments: Value,
+) -> InterceptOutcome {
+    let payload = Payload::json(&json!({
+        "room_id": ids.0,
+        "session_id": ids.1,
+        "tool_name": tool_name,
+        "arguments": arguments,
+    }))
+    .unwrap();
+    crate::ops_policy::classify(state, host, payload).await.unwrap()
+}
+
 #[test]
-fn filter_tool_defs_keeps_only_ten_allowed_tools_with_gating_notes() {
+fn filter_tool_defs_keeps_only_ten_allowed_tools_with_plain_descriptions() {
     let names = [
         "github_whoami",
         "github_create_repo",
@@ -318,19 +283,28 @@ fn filter_tool_defs_keeps_only_ten_allowed_tools_with_gating_notes() {
     ] {
         assert!(!kept.contains(&blocked), "{blocked} should be excluded");
     }
-    let create_pr = filtered.iter().find(|d| d.name == "github_create_pr").unwrap();
-    assert!(create_pr.description.contains("requires approval via op"));
+    for def in &filtered {
+        assert!(!def.description.contains("via op"), "{}", def.description);
+    }
     let merge_pr = filtered.iter().find(|d| d.name == "github_merge_pr").unwrap();
-    assert!(merge_pr.description.contains("root-only via op"));
-    let read_pr = filtered.iter().find(|d| d.name == "github_read_pr").unwrap();
-    assert!(read_pr.description.contains("no approval required"));
+    assert!(merge_pr.description.contains("root-only"));
 }
 
 #[tokio::test]
 async fn reads_are_free_for_room_repos_and_refused_outside_room() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::Pending);
-    let (_room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+    let host = GithubToolTestHost::new();
+    let (room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+
+    let read_classify = classify_tool(
+        &state,
+        &host,
+        (&room_id, &worker_id),
+        "github_list_prs",
+        json!({ "owner": "org", "repo": "repo" }),
+    )
+    .await;
+    assert!(matches!(read_classify, InterceptOutcome::Pass(_)));
 
     let ok = invoke_gh(
         &state,
@@ -359,7 +333,7 @@ async fn reads_are_free_for_room_repos_and_refused_outside_room() {
 #[tokio::test]
 async fn create_pr_enforces_durable_binding_and_topic_ownership() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::Pending);
+    let host = GithubToolTestHost::new();
     let (_room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
 
     let unbound = invoke_gh(
@@ -391,26 +365,13 @@ async fn create_pr_enforces_durable_binding_and_topic_ownership() {
 }
 
 #[tokio::test]
-async fn create_pr_gates_on_op_tolerates_watch_emit_error_and_rechecks_repo() {
+async fn create_pr_executes_directly_tolerates_watch_emit_error_and_rechecks_repo() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::Pending);
+    let host = GithubToolTestHost::new();
     let (room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
     bind_checkout(&host, &worker_id, "org/repo", "worker").await;
     record_topic_push(&host, &worker_id, "org/repo", "worker-topic").await;
 
-    let pending = invoke_gh(
-        &state,
-        &host,
-        &worker_id,
-        "github_create_pr",
-        json!({ "owner": "org", "repo": "repo", "title": "Fix bug", "head": "worker-topic" }),
-    )
-    .await;
-    assert!(pending.ok, "{pending:?}");
-    let body: Value = serde_json::from_str(&pending.output).unwrap();
-    assert_eq!((body["status"].as_str(), body["op_id"].as_str()), (Some("pending_approval"), Some("op_gh_1")));
-
-    host.set_mode(ApprovalMode::AutoApprove);
     *host.fail_created_emit.lock().unwrap() = true;
     let done = invoke_gh(
         &state,
@@ -422,30 +383,44 @@ async fn create_pr_gates_on_op_tolerates_watch_emit_error_and_rechecks_repo() {
     .await;
     assert!(done.ok && done.summary == "Opened PR #42", "{done:?}");
 
-    room_call(&state, &host, "unregister_repo", json!({ "room_id": room_id, "repo": "org/repo" }))
-        .await
-        .unwrap();
-    let revoked = crate::github_tools::execute_approved(
+    room_call(
+        &state,
         &host,
-        ExecuteApprovedReq {
-            op_id: "op_revoked".to_owned(),
-            kind: OP_CREATE_PR.to_owned(),
-            room_id,
-            actor: Principal::session(&worker_id),
-            args: json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": "worker-topic" }),
-            requested_by: ID.to_owned(),
-        },
+        "unregister_repo",
+        json!({ "room_id": room_id, "repo": "org/repo" }),
     )
     .await
-    .unwrap_err();
-    assert_eq!(revoked.code, "repo_not_authorized");
+    .unwrap();
+    let revoked = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": "worker-topic" }),
+    )
+    .await;
+    assert!(!revoked.ok && revoked.summary.contains("repo_not_authorized"));
 }
 
 #[tokio::test]
-async fn merge_pr_is_root_only_at_submission_and_execution() {
+async fn merge_pr_is_root_only_in_classify_and_execution() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
+    let host = GithubToolTestHost::new();
     let (room_id, root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+
+    let InterceptOutcome::Halt(refused_payload) = classify_tool(
+        &state,
+        &host,
+        (&room_id, &worker_id),
+        "github_merge_pr",
+        json!({ "owner": "org", "repo": "repo", "number": 42 }),
+    )
+    .await
+    else {
+        panic!("expected non-root github_merge_pr to halt with refuse");
+    };
+    let refused: Value = refused_payload.parse_json().unwrap();
+    assert_eq!(refused["decision"]["refuse"]["code"], "forbidden");
 
     let non_root = invoke_gh(
         &state,
@@ -457,20 +432,19 @@ async fn merge_pr_is_root_only_at_submission_and_execution() {
     .await;
     assert!(!non_root.ok && non_root.output.contains("only the room's root"));
 
-    let exec_non_root = crate::github_tools::execute_approved(
+    let InterceptOutcome::Halt(root_gate_payload) = classify_tool(
+        &state,
         &host,
-        ExecuteApprovedReq {
-            op_id: "op_merge_worker".to_owned(),
-            kind: OP_MERGE_PR.to_owned(),
-            room_id,
-            actor: Principal::session(&worker_id),
-            args: json!({ "owner": "org", "repo": "repo", "number": 42 }),
-            requested_by: ID.to_owned(),
-        },
+        (&room_id, &root_id),
+        "github_merge_pr",
+        json!({ "owner": "org", "repo": "repo", "number": 42, "method": "squash" }),
     )
     .await
-    .unwrap_err();
-    assert_eq!(exec_non_root.code, "forbidden");
+    else {
+        panic!("expected root github_merge_pr to halt with gate");
+    };
+    let root_gate: Value = root_gate_payload.parse_json().unwrap();
+    assert_eq!(root_gate["decision"]["gate"]["kind"], OP_MERGE_PR);
 
     let root_merge = invoke_gh(
         &state,
@@ -485,25 +459,10 @@ async fn merge_pr_is_root_only_at_submission_and_execution() {
 }
 
 #[tokio::test]
-async fn execute_approved_rejects_bad_caller_and_unknown_kind_and_emits_issue_created() {
+async fn create_issue_emits_created_event_and_comment_validates_number() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
-    let (room_id, root_id, _worker_id) = setup_room_with_worker(&state, &host).await;
-
-    let bad_caller = crate::github_tools::execute_approved(
-        &host,
-        ExecuteApprovedReq {
-            op_id: "op_bad".to_owned(),
-            kind: OP_COMMENT_ISSUE.to_owned(),
-            room_id: room_id.clone(),
-            actor: Principal::session(&root_id),
-            args: json!({ "owner": "org", "repo": "repo", "number": 7, "body": "hi" }),
-            requested_by: "other.plugin".to_owned(),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(bad_caller.code, "forbidden");
+    let host = GithubToolTestHost::new();
+    let (_room_id, root_id, _worker_id) = setup_room_with_worker(&state, &host).await;
 
     let issue_ok = invoke_gh(
         &state,
@@ -526,74 +485,77 @@ async fn execute_approved_rejects_bad_caller_and_unknown_kind_and_emits_issue_cr
     assert_eq!(created_events.len(), 1);
     assert_eq!(created_events[0].1["kind"], "issue");
 
-    let unknown_kind = crate::github_tools::execute_approved(
+    let zero = invoke_gh(
+        &state,
         &host,
-        ExecuteApprovedReq {
-            op_id: "op_unk".to_owned(),
-            kind: "github.put_file".to_owned(),
-            room_id,
-            actor: Principal::session(&root_id),
-            args: json!({}),
-            requested_by: ID.to_owned(),
-        },
+        &root_id,
+        "github_comment_issue",
+        json!({ "owner": "org", "repo": "repo", "number": 0, "body": "hi" }),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(unknown_kind.code, "unknown_op_kind");
-    let _ = OP_CREATE_ISSUE;
+    .await;
+    assert!(!zero.ok && zero.summary.contains("invalid_argument"));
+
+    let comment_ok = invoke_gh(
+        &state,
+        &host,
+        &root_id,
+        "github_comment_issue",
+        json!({ "owner": "org", "repo": "repo", "number": 7, "body": "hi" }),
+    )
+    .await;
+    assert!(comment_ok.ok && comment_ok.summary == "Posted GitHub comment");
 }
 
 #[tokio::test]
-async fn approval_cards_include_full_multiline_bodies_and_long_comments() {
+async fn classify_cards_include_full_multiline_bodies_and_long_comments() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::Pending);
-    let (_room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+    let host = GithubToolTestHost::new();
+    let (room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
     bind_checkout(&host, &worker_id, "org/repo", "worker").await;
 
     let pr_body = "Line 1: summary\n\nLine 2: details\nLine 3: tested";
-    let pr_res = invoke_gh(
-        &state,
-        &host,
-        &worker_id,
-        "github_create_pr",
-        json!({ "owner": "org", "repo": "repo", "title": "PR", "head": "worker", "body": pr_body }),
-    )
-    .await;
-    assert!(pr_res.ok);
-
     let issue_body = "Problem:\nfirst line\nsecond line";
-    let issue_res = invoke_gh(
-        &state,
-        &host,
-        &worker_id,
-        "github_create_issue",
-        json!({ "owner": "org", "repo": "repo", "title": "Issue", "body": issue_body }),
-    )
-    .await;
-    assert!(issue_res.ok);
-
     let long_comment = format!("{} TAIL_AFTER_160_CHARS", "a".repeat(200));
-    let comment_res = invoke_gh(
-        &state,
-        &host,
-        &worker_id,
-        "github_comment_issue",
-        json!({ "owner": "org", "repo": "repo", "number": 7, "body": long_comment }),
-    )
-    .await;
-    assert!(comment_res.ok);
 
-    let payloads = host.approval_payloads.lock().unwrap().clone();
-    assert_eq!(payloads.len(), 3);
-    assert_eq!(payloads[0]["card"]["details"]["body"], pr_body);
-    assert_eq!(payloads[1]["card"]["details"]["body"], issue_body);
-    assert_eq!(payloads[2]["card"]["details"]["body"], long_comment);
+    let cases = [
+        (
+            "github_create_pr",
+            OP_CREATE_PR,
+            json!({ "owner": "org", "repo": "repo", "title": "PR", "head": "worker", "body": pr_body }),
+            pr_body,
+        ),
+        (
+            "github_create_issue",
+            OP_CREATE_ISSUE,
+            json!({ "owner": "org", "repo": "repo", "title": "Issue", "body": issue_body }),
+            issue_body,
+        ),
+        (
+            "github_comment_issue",
+            OP_COMMENT_ISSUE,
+            json!({ "owner": "org", "repo": "repo", "number": 7, "body": long_comment }),
+            long_comment.as_str(),
+        ),
+    ];
+
+    for (tool, expected_kind, args, expected_body) in cases {
+        let InterceptOutcome::Halt(raw) =
+            classify_tool(&state, &host, (&room_id, &worker_id), tool, args).await
+        else {
+            panic!("expected gate for {tool}");
+        };
+        let val: Value = raw.parse_json().unwrap();
+        let gate = &val["decision"]["gate"];
+        assert_eq!(gate["kind"], expected_kind);
+        assert_eq!(gate["card"]["details"]["body"], expected_body);
+        assert!(gate.get("snapshot").is_none());
+    }
 }
 
 #[tokio::test]
 async fn root_can_open_pr_from_closed_child_branch_and_is_refused_for_unknown_branch() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
+    let host = GithubToolTestHost::new();
     let (room_id, root_id, _worker_id) = setup_room_with_worker(&state, &host).await;
 
     let child = room_call(
@@ -651,7 +613,7 @@ async fn root_can_open_pr_from_closed_child_branch_and_is_refused_for_unknown_br
 #[tokio::test]
 async fn non_root_cannot_open_pr_from_sibling_branch() {
     let state = RoomsState::new(Default::default());
-    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
+    let host = GithubToolTestHost::new();
     let (room_id, root_id, worker_id) = setup_room_with_worker(&state, &host).await;
 
     let sibling = room_call(

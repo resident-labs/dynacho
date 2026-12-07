@@ -134,7 +134,6 @@ async fn run_push_tool<H: Host + ?Sized>(
         Ok(res) => {
             let summary = match res.get("status").and_then(Value::as_str) {
                 Some("nothing_to_push") => "nothing to push",
-                Some("pending_approval") => "push pending approval",
                 _ => "push completed",
             };
             Ok(ok_tool(summary, res.to_string()))

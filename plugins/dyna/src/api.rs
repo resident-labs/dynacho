@@ -433,12 +433,6 @@ async fn dispatch_execute_approved<H: Host + ?Sized>(
     if req.kind == profile::SET_PROFILE_KIND {
         return profile::execute_approved(state, host, req).await;
     }
-    if req.kind == crate::push::PUSH_OP_KIND {
-        return crate::push::execute_approved(state, host, req).await;
-    }
-    if crate::github_tools::is_github_op_kind(&req.kind) {
-        return crate::github_tools::execute_approved(host, req).await;
-    }
     ops::execute_approved(state, host, req).await
 }
 
