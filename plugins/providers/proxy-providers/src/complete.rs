@@ -78,10 +78,17 @@ impl DynaModelPoolPlugin {
         let now = now_unix_secs();
         let active =
             if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
-                self.refresh
+                match self
+                    .refresh
                     .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
                     .await
-                    .unwrap_or_else(|_| account.clone())
+                {
+                    Ok(refreshed) => refreshed,
+                    Err(RefreshError::Quarantined { state, reason, .. }) => {
+                        return Err(refresh_refusal_failure(state, reason));
+                    }
+                    Err(_) => account.clone(),
+                }
             } else {
                 account.clone()
             };
@@ -102,10 +109,7 @@ impl DynaModelPoolPlugin {
                     .await
                     .map_err(|refresh_err| match refresh_err {
                         RefreshError::Quarantined { state, reason, .. } => {
-                            CompleteFailure::Vendor(VendorError::InvalidGrant {
-                                permanent: state == AccountState::SignInExpired,
-                                message: reason,
-                            })
+                            refresh_refusal_failure(state, reason)
                         }
                         _ => CompleteFailure::Cooldown(err),
                     })?;
@@ -125,6 +129,13 @@ impl DynaModelPoolPlugin {
             Err(err) => Err(CompleteFailure::Vendor(err)),
         }
     }
+}
+
+fn refresh_refusal_failure(state: AccountState, reason: String) -> CompleteFailure {
+    CompleteFailure::Vendor(VendorError::InvalidGrant {
+        permanent: state == AccountState::SignInExpired,
+        message: reason,
+    })
 }
 
 fn classify_complete_failure(adapter: &dyn VendorAdapter, failure: CompleteFailure) -> KernelError {

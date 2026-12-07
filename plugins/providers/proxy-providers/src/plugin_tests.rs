@@ -240,6 +240,127 @@ async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
     }
 }
 
+struct NearExpiryAdapter {
+    refresh_result: Result<(), VendorError>,
+    complete_calls: std::sync::Mutex<Vec<String>>,
+    refresh_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl VendorAdapter for NearExpiryAdapter {
+    fn vendor_id(&self) -> Vendor {
+        Vendor::Codex
+    }
+
+    fn complete<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+        _req: CompleteReq,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        self.complete_calls
+            .lock()
+            .unwrap()
+            .push(account.grant.access_token.expose().to_owned());
+        Box::pin(async { Err(VendorError::Network("stop".to_owned())) })
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        _account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
+        self.refresh_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = self.refresh_result.clone();
+        Box::pin(async move {
+            result.map(|()| RefreshOutcome {
+                grant: TokenGrant {
+                    access_token: SecretString::new("access-refreshed"),
+                    refresh_token: SecretString::new("refresh-refreshed"),
+                    expires_at: 9_000_000_000,
+                },
+                vendor_meta_json: None,
+            })
+        })
+    }
+
+    fn start_oauth<'a>(
+        &'a self,
+        _req: StartOAuthReq,
+    ) -> BoxFuture<'a, Result<StartOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("start_oauth")) })
+    }
+
+    fn exchange_oauth<'a>(
+        &'a self,
+        _req: ExchangeOAuthReq,
+    ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>> {
+        Box::pin(async { Err(VendorError::NotImplemented("exchange_oauth")) })
+    }
+}
+
+async fn complete_near_expiry(
+    refresh_result: Result<(), VendorError>,
+    expires_in_secs: i64,
+) -> (KernelError, AccountState, Vec<String>, usize) {
+    let host = TestHost::new().await;
+    let adapter = Arc::new(NearExpiryAdapter {
+        refresh_result,
+        complete_calls: std::sync::Mutex::new(Vec::new()),
+        refresh_calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let plugin = host
+        .plugin(vec![Arc::clone(&adapter) as Arc<dyn VendorAdapter>])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let grant = TokenGrant {
+        access_token: SecretString::new("access-x1-v1"),
+        refresh_token: SecretString::new("refresh-x1-v1"),
+        expires_at: crate::now_unix_secs() + expires_in_secs,
+    };
+    plugin.store().save_grant("x1", grant).await.unwrap();
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x1".to_owned());
+    let err = plugin
+        .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+        .await
+        .unwrap_err();
+    let state = host.accounts.get("x1").unwrap().state;
+    let seen = adapter.complete_calls.lock().unwrap().clone();
+    let refreshes = adapter
+        .refresh_calls
+        .load(std::sync::atomic::Ordering::SeqCst);
+    (err, state, seen, refreshes)
+}
+
+#[tokio::test]
+async fn near_expiry_refused_refresh_stops_before_completion() {
+    for expires_in_secs in [-60, 5] {
+        let (err, state, seen, refreshes) = complete_near_expiry(
+            Err(VendorError::InvalidGrant {
+                permanent: true,
+                message: "refresh token revoked".to_owned(),
+            }),
+            expires_in_secs,
+        )
+        .await;
+        assert_plugin_code(err, ProviderErrorKind::AuthExpired.code());
+        assert_eq!(state, AccountState::SignInExpired);
+        assert!(seen.is_empty());
+        assert_eq!(refreshes, 1);
+    }
+}
+
+#[tokio::test]
+async fn near_expiry_transient_refresh_failure_still_uses_unexpired_token() {
+    let (_, state, seen, refreshes) = complete_near_expiry(
+        Err(VendorError::Network("connection reset".to_owned())),
+        5,
+    )
+    .await;
+    assert_eq!(state, AccountState::Active);
+    assert_eq!(seen, ["access-x1-v1"]);
+    assert_eq!(refreshes, 1);
+}
+
 struct MockAdapter {
     vendor: Vendor,
     fail_with: Option<VendorError>,
