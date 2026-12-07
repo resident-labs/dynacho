@@ -85,12 +85,36 @@ pub(crate) async fn release<H: Host + ?Sized>(
     kind: &str,
     id: &str,
 ) -> Result<(), HostError> {
+    let _ = request_release(host, session_id, kind, id).await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ReleaseAck {
+    #[serde(rename = "released")]
+    _released: bool,
+}
+
+pub(crate) async fn release_job_confirmed<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    id: &str,
+) -> Result<(), HostError> {
+    let _: ReleaseAck = decode(request_release(host, session_id, KIND_JOB, id).await?)?;
+    Ok(())
+}
+
+async fn request_release<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    kind: &str,
+    id: &str,
+) -> Result<serde_json::Value, HostError> {
     let req = json!({
         "method": "release",
         "params": { "session_id": session_id, "kind": kind, "id": id }
     });
-    host.emit_intercept(TOPIC_REQUEST, req).await?;
-    Ok(())
+    host.emit_intercept(TOPIC_REQUEST, req).await
 }
 
 pub(crate) async fn discard_job_holds<H: Host + ?Sized>(

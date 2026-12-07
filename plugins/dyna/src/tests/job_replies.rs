@@ -654,3 +654,35 @@ async fn a_failed_job_hold_release_is_retried_without_another_turn() {
     assert_eq!(turns(&host), 1, "housekeeping dispatches no second turn");
     assert_eq!(boxes(&host), boxes_before, "housekeeping prepares no box");
 }
+
+#[tokio::test]
+async fn housekeeping_keeps_the_retry_when_responsibilities_does_not_answer() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    host.release_passthrough.store(true, Relaxed);
+    wake::wake_session(&state, &host, &room, &sid)
+        .await
+        .unwrap();
+    let boxes_before = boxes(&host);
+    wake::on_tick(&state, &host).await;
+    let pending = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(pending.pending_job_releases, ["a"]);
+    assert_eq!(crate::resp::list_holds(&host, &sid).await.unwrap().len(), 1);
+
+    host.release_passthrough.store(false, Relaxed);
+    wake::on_tick(&state, &host).await;
+    assert_no_holds(&host, &sid).await;
+    let recovered = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert!(recovered.pending_job_releases.is_empty());
+    assert_eq!(turns(&host), 1);
+    assert_eq!(boxes(&host), boxes_before);
+}

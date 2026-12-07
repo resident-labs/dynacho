@@ -127,6 +127,7 @@ struct FakeHost {
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
     fail_release: Mutex<Option<String>>,
+    release_passthrough: std::sync::atomic::AtomicBool,
     barriers: Mutex<BTreeMap<String, (usize, Arc<Barrier>)>>,
     barrier_hits: Mutex<BTreeMap<String, usize>>,
     fail_next_session_list: Mutex<bool>,
@@ -1163,6 +1164,7 @@ impl FakeHost {
                     Ok(Value::Null)
                 }
                 "transfer" => self.transfer_holds(&params),
+                "release" if self.release_passthrough.load(std::sync::atomic::Ordering::Relaxed) => Ok(data),
                 "release" => self.release_hold(&params),
                 "list" => self.list_resp_holds(&params),
                 _ => Ok(data),

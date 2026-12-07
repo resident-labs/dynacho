@@ -71,7 +71,7 @@ async fn release_pending_jobs<H: Host + ?Sized>(
     }
     let mut left = Vec::new();
     for job in pending {
-        if resp::release(host, session_id, resp::KIND_JOB, &job)
+        if resp::release_job_confirmed(host, session_id, &job)
             .await
             .is_err()
         {
