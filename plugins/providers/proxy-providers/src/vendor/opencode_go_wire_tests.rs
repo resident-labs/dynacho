@@ -1,5 +1,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::stream;
 use serde_json::Value;
@@ -192,7 +193,7 @@ async fn gemini_rejects_path_delimiters_before_any_http_request() {
 }
 
 #[tokio::test]
-async fn http_failures_report_only_status_and_do_not_publish_deltas_or_retry_after() {
+async fn http_failures_preserve_retry_hints_only_on_429() {
     let quota = ErrorClassification::QuotaRefusal {
         retry_after: None,
         model_scoped: false,
@@ -200,15 +201,21 @@ async fn http_failures_report_only_status_and_do_not_publish_deltas_or_retry_aft
     let host = TestHost::new().await;
     for (status, kind) in [
         (401, ErrorClassification::Unauthorized),
-        (402, quota.clone()),
-        (429, quota),
+        (402, quota),
+        (
+            429,
+            ErrorClassification::QuotaRefusal {
+                retry_after: Some(Duration::from_secs(99)),
+                model_scoped: false,
+            },
+        ),
         (503, ErrorClassification::Transient),
         (404, ErrorClassification::Fatal),
     ] {
         let body = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{KEY}\"}}}}]}}\n");
         let fake = FakeHttp::streamed(HttpStreamResponse {
             status,
-            headers: vec![("retry-after".to_owned(), "999".to_owned())],
+            headers: vec![("retry-after".to_owned(), "99".to_owned())],
             body: Box::pin(stream::iter([Ok(body.into_bytes())])),
         });
         let adapter = OpenCodeGoAdapter::new(fake, ROOT).with_context(host.capture_context());
@@ -223,7 +230,7 @@ async fn http_failures_report_only_status_and_do_not_publish_deltas_or_retry_aft
                 status,
                 code: format!("http_{status}"),
                 message: format!("OpenCode Go returned HTTP {status}"),
-                retry_after_secs: None,
+                retry_after_secs: (status == 429).then_some(99),
             }
         );
     }
@@ -265,6 +272,53 @@ async fn http_failures_classify_without_polling_the_body() {
         );
     }
     assert!(stream_puts(&host.log).is_empty());
+}
+
+#[tokio::test]
+async fn completion_429_preserves_numeric_retry_hints() {
+    for streamed in [true, false] {
+        for (hint, expected) in [
+            (("Retry-After", "7"), Some(7)),
+            (("retry-after-ms", "1500"), Some(2)),
+            (("retry-after", "18446744073709551615"), Some(600)),
+            (("retry-after", KEY), None),
+        ] {
+            let headers = vec![(hint.0.to_owned(), hint.1.to_owned())];
+            let fake = if streamed {
+                FakeHttp::streamed(HttpStreamResponse {
+                    status: 429,
+                    headers,
+                    body: Box::pin(stream::poll_fn(|_| panic!("non-2xx body was polled"))),
+                })
+            } else {
+                let mut reply = response(429, KEY.as_bytes());
+                reply.headers = headers;
+                FakeHttp::buffered(Ok(reply))
+            };
+            let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+            let mut req = complete_req("opencode-go", "glm-5.3", "sid");
+            if !streamed {
+                req.stream_session_id = None;
+            }
+            let err = adapter.complete(&account(), req).await.unwrap_err();
+            assert_eq!(
+                err,
+                VendorError::HttpStatus {
+                    status: 429,
+                    code: "http_429".to_owned(),
+                    message: "OpenCode Go returned HTTP 429".to_owned(),
+                    retry_after_secs: expected,
+                }
+            );
+            assert_eq!(
+                adapter.classify_error(&err),
+                ErrorClassification::QuotaRefusal {
+                    retry_after: expected.map(Duration::from_secs),
+                    model_scoped: false,
+                }
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -19,6 +19,9 @@ use crate::stop_watch::StopWatch;
 use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 
+const RATE_LIMITED_WITH_HINT: &str = "pool_http_429";
+const MAX_RETRY_AFTER_SECS: u64 = 600;
+
 pub(super) struct CodecTransport {
     http: Arc<dyn HttpTransport>,
     ctx: ContextCell,
@@ -184,6 +187,14 @@ fn post(url: &str, headers: &BTreeMap<String, String>, body: Option<&str>) -> Ht
 }
 
 fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
+    if resp.status == 429
+        && let Some(secs) = resp.retry_after_secs()
+    {
+        return Err(Fault::new(
+            RATE_LIMITED_WITH_HINT,
+            secs.min(MAX_RETRY_AFTER_SECS).to_string(),
+        ));
+    }
     let body = if (200..300).contains(&resp.status) {
         String::from_utf8(resp.body).map_err(|_| invalid_utf8())?
     } else {
@@ -209,12 +220,20 @@ fn transport_fault(err: HttpClientError) -> Fault {
 
 pub(super) fn codec_to_vendor_err(fault: Fault) -> VendorError {
     let code = fault.code;
-    if let Some(status) = code.strip_prefix("http_").and_then(|raw| raw.parse().ok()) {
+    let (status, retry_after_secs) = if code == RATE_LIMITED_WITH_HINT {
+        (Some(429), fault.message.parse().ok())
+    } else {
+        (
+            code.strip_prefix("http_").and_then(|raw| raw.parse().ok()),
+            None,
+        )
+    };
+    if let Some(status) = status {
         return VendorError::HttpStatus {
             status,
             code: format!("http_{status}"),
             message: format!("OpenCode Go returned HTTP {status}"),
-            retry_after_secs: None,
+            retry_after_secs,
         };
     }
     let message = match code.as_str() {
