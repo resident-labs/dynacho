@@ -126,6 +126,7 @@ struct FakeHost {
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
+    fail_release: Mutex<Option<String>>,
     barriers: Mutex<BTreeMap<String, (usize, Arc<Barrier>)>>,
     barrier_hits: Mutex<BTreeMap<String, usize>>,
     fail_next_session_list: Mutex<bool>,
@@ -625,6 +626,15 @@ impl FakeHost {
         let sid = input["session_id"].as_str().unwrap_or_default();
         let kind = input["kind"].as_str().unwrap_or_default();
         let id = input["id"].as_str().unwrap_or_default();
+        let mut failing = self.fail_release.lock().unwrap_or_else(|e| e.into_inner());
+        if failing.as_deref() == Some(id) {
+            *failing = None;
+            return Err(HostError::new(
+                "release_failed",
+                "injected hold release failure",
+            ));
+        }
+        drop(failing);
         self.clear_resp_hold(sid, kind, id);
         Ok(json!({ "released": true }))
     }

@@ -91,6 +91,8 @@ pub(crate) struct SessionRuntime {
     pub pre_model_cache: Option<PreModelDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability_wait: Option<crate::availability::AvailabilityWait>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_job_releases: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
