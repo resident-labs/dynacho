@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountProvider, AccountState,
-    AuthKind, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME, RegisterProviderReq,
-    ROUTING_SNAPSHOT, ReportOutcomeReq, RoutingAccountView, RoutingSnapshotReq, RoutingSnapshotRes,
-    TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
+    AuthKind, ProviderCapability, REGISTER_PROVIDER, REPORT_OUTCOME, ROUTING_SNAPSHOT,
+    RegisterProviderReq, ReportOutcomeReq, RoutingAccountView, RoutingSnapshotReq,
+    RoutingSnapshotRes, TOPIC_ACCOUNT_SWITCH, UPSERT_ACCOUNT, UpsertAccountReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
@@ -77,7 +77,9 @@ impl PluginInstance for KvStorage {
                     let req: KvListReq = input.parse_json()?;
                     let listed = entries
                         .iter()
-                        .filter(|((ns, key), _)| *ns == req.namespace && key.starts_with(&req.prefix))
+                        .filter(|((ns, key), _)| {
+                            *ns == req.namespace && key.starts_with(&req.prefix)
+                        })
                         .map(|((_, key), value)| KvEntry {
                             key: key.clone(),
                             value: value.clone(),
@@ -164,7 +166,10 @@ impl PluginInstance for SwitchRecorder {
 }
 
 async fn register(kernel: &Kernel, plugin: Arc<dyn PluginInstance>) {
-    kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
+    kernel
+        .register_plugin(plugin, Payload::empty())
+        .await
+        .unwrap();
 }
 
 async fn call_accounts(kernel: &Kernel, method: &str, body: &impl serde::Serialize) {
@@ -242,8 +247,13 @@ async fn finish(kernel: &Kernel, turn_id: u64, account_id: &str, error: Option<(
         .unwrap();
 }
 
-#[tokio::test]
-async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_continuing_session() {
+struct Fixture {
+    kernel: Kernel,
+    accounts: Arc<DynaAccountsPlugin>,
+    switches: Arc<Mutex<Vec<Value>>>,
+}
+
+async fn fixture() -> Fixture {
     let kernel = Kernel::new();
     register(&kernel, Arc::new(KvStorage::default())).await;
     register(
@@ -300,21 +310,20 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
         )
         .await;
     }
+    Fixture {
+        kernel,
+        accounts,
+        switches,
+    }
+}
 
-    let first = admit(&kernel, 1).await;
-    let account = first.model_config.account_id.clone().expect("account chosen");
-    finish(&kernel, 1, &account, None).await;
-
-    let second = admit(&kernel, 2).await;
-    assert_eq!(second.model_config.account_id.as_deref(), Some(account.as_str()));
-    let other = if account == "acct-1" { "acct-2" } else { "acct-1" };
-
+async fn seed_account_wide_hour_limit(kernel: &Kernel, account_id: &str) {
     call_accounts(
-        &kernel,
+        kernel,
         REPORT_OUTCOME,
         &ReportOutcomeReq {
             provider_id: PROVIDER.to_owned(),
-            account_id: account.clone(),
+            account_id: account_id.to_owned(),
             model: MODEL.to_owned(),
             session_id: None,
             loop_turn_id: None,
@@ -326,21 +335,53 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
         },
     )
     .await;
-    let limit = accounts.store().get_limit(&account).unwrap().expect("hour limit stored");
+}
+
+#[tokio::test]
+async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_continuing_session() {
+    let Fixture {
+        kernel,
+        accounts,
+        switches,
+    } = fixture().await;
+
+    let first = admit(&kernel, 1).await;
+    let account = first
+        .model_config
+        .account_id
+        .clone()
+        .expect("account chosen");
+    finish(&kernel, 1, &account, None).await;
+
+    let second = admit(&kernel, 2).await;
+    assert_eq!(
+        second.model_config.account_id.as_deref(),
+        Some(account.as_str())
+    );
+    let other = if account == "acct-1" {
+        "acct-2"
+    } else {
+        "acct-1"
+    };
+
+    seed_account_wide_hour_limit(&kernel, &account).await;
+    let limit = accounts
+        .store()
+        .get_limit(&account)
+        .unwrap()
+        .expect("hour limit stored");
     assert_eq!(limit.model, None);
     let before = snapshot(&kernel).await;
     assert_eq!(view(&before, &account).state, "spent");
     assert_eq!(view(&before, &account).deadline, Some(limit.until));
     switches.lock().unwrap().clear();
 
+    let error = "upstream http 401 (authentication_error): expired";
     finish(
         &kernel,
         2,
         &account,
-        Some((
-            AUTH_RETRY_COOLDOWN_CODE,
-            "upstream http 401 (authentication_error): expired",
-        )),
+        Some((AUTH_RETRY_COOLDOWN_CODE, error)),
     )
     .await;
 
