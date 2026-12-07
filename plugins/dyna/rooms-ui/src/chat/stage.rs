@@ -388,27 +388,37 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
 
 async fn quota_status<H: Host + ?Sized>(host: &H, wait: &SessionDeferred) -> UiNode {
     let reset = match wait.retry_at_ms {
-        Some(at) => format!("resets {}", crate::ui::clock(host).await.stamp(at)),
-        None => "reset unknown".to_owned(),
+        Some(at) => format!("Resets {}", crate::ui::clock(host).await.stamp(at)),
+        None => "Reset time unknown".to_owned(),
     };
-    let label = nodes::text(
-        format!("Waiting for {} quota · {reset}", wait.provider_name),
-        TextSize::Xs,
-        UiTone::Muted,
+    let lines = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::text(
+                format!("Waiting for {} quota", wait.provider_name),
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+            nodes::text(reset, TextSize::Xs, UiTone::Muted),
+        ],
     );
     let accounts = nodes::Action::new("quota-open-accounts", UI_SERVICE, "ui.set_settings_tab")
         .label("Open Accounts")
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Secondary)
         .payload(json!({ "tab": "accounts" }))
         .build();
     let text = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             align: Some(Align::Start),
-            gap: Some(4),
+            gap: Some(8),
             ..NodeStyle::default()
         },
-        vec![label, accounts],
+        vec![lines, accounts],
     );
     nodes::plain_activity_row("clock", text, None, None)
 }

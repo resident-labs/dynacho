@@ -41,12 +41,12 @@ async fn quota_status_shows_the_known_reset_or_explains_that_none_is_known() {
     assert!(clock_row_text_cell(&page(&host).await.root).is_none());
 
     for (retry_at_ms, expected_reset) in [
-        (Some(host.now_ms() + 3_600_000), "resets 11:13 PM"),
+        (Some(host.now_ms() + 3_600_000), "Resets 11:13 PM"),
         (
             Some(host.now_ms() + 2 * 86_400_000),
-            "resets Nov 16, 10:13 PM",
+            "Resets Nov 16, 10:13 PM",
         ),
-        (None, "reset unknown"),
+        (None, "Reset time unknown"),
     ] {
         host.rooms_kv_put(
             &format!("dyna_rooms_work_{room_id}"),
@@ -79,12 +79,15 @@ fn assert_quota_row(root: &UiNode, expected_reset: &str) {
         panic!("expected a single text column beside the clock: {text:?}");
     };
     assert_eq!(style.axis, Axis::Vertical);
-    assert_eq!(style.gap, Some(4));
+    assert_eq!(style.gap, Some(8));
     let [
-        UiNode::RichText { value: heading, .. },
+        UiNode::Box {
+            style: lines_style,
+            children: lines,
+        },
         UiNode::ActionButton {
             label: Some(label),
-            variant: ButtonVariant::Ghost,
+            variant: ButtonVariant::Secondary,
             service,
             plugin_id,
             action_id,
@@ -94,12 +97,19 @@ fn assert_quota_row(root: &UiNode, expected_reset: &str) {
         },
     ] = children.as_slice()
     else {
-        panic!("expected the wait heading above the accounts button");
+        panic!("expected the wait lines above the accounts button");
     };
-    assert_eq!(
-        heading,
-        &format!("Waiting for Mock Provider quota · {expected_reset}")
-    );
+    assert_eq!(lines_style.axis, Axis::Vertical);
+    assert_eq!(lines_style.gap, Some(2));
+    let [
+        UiNode::RichText { value: heading, .. },
+        UiNode::RichText { value: reset, .. },
+    ] = lines.as_slice()
+    else {
+        panic!("expected heading and reset lines: {lines:?}");
+    };
+    assert_eq!(heading, "Waiting for Mock Provider quota");
+    assert_eq!(reset, expected_reset);
     assert_eq!(label, "Open Accounts");
     assert_eq!(service, crate::ui::UI_SERVICE);
     assert_eq!(plugin_id, ID);
