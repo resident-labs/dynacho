@@ -181,3 +181,49 @@ async fn admitted_batch_wakes_before_the_minute_sweep() -> Result<(), KernelErro
     assert!(calls[0].messages.iter().any(|m| m.content.contains(NOTICE)));
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_registrations_are_reclaimed_after_timer_provider_restart()
+-> Result<(), KernelError> {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let kernel = mount_timer_kernel(llm.clone()).await?;
+    let gate = Arc::new(TickGate::default());
+    let _ = kernel
+        .register_plugin(gate.clone(), Payload::empty())
+        .await?;
+    let ended_ms = now_ms() + 180_000;
+    let mut sessions = Vec::new();
+    for _ in 0..63 {
+        sessions.push(post_batch(&kernel, ended_ms, NOTICE).await?);
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_budget_full(&kernel).await;
+
+    kernel.disable("nacho.host.timer-local").await?;
+    for session in sessions {
+        set_last_turn_end(&kernel, &session, 1).await?;
+    }
+    tokio::time::sleep(Duration::from_secs(241)).await;
+    kernel.enable("nacho.host.timer-local").await?;
+    assert!(llm.recorded().is_empty());
+
+    llm.push("Processed the expired registration", vec![]);
+    let fresh = post_batch(&kernel, now_ms() - 30_000, OVERFLOW).await?;
+    let calls = wait_for_llm_calls(&llm, 1).await?;
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].messages.iter().any(|m| m.content.contains(NOTICE)));
+
+    llm.push("Processed the newly admitted batch", vec![]);
+    set_last_turn_end(&kernel, &fresh, 1).await?;
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let calls = wait_for_llm_calls(&llm, 2).await?;
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1]
+            .messages
+            .iter()
+            .any(|m| m.content.contains(OVERFLOW))
+    );
+    assert!(!gate.seen.load(Ordering::Relaxed));
+    Ok(())
+}
