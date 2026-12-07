@@ -91,7 +91,7 @@ A boxed script can await the receipt from an ordinary gated tool call with `tool
 
 ### `tools.pre_invoke` and `dyna.ops.classify`
 
-`dyna.ops` intercepts `tools.pre_invoke` for active room sessions and emits `dyna.ops.classify` so policy interceptors (such as `dyna.machine-tools` for `hostexec`) can leave a call alone, refuse it before dispatch, or return a gate spec without the tool itself depending on `service.dyna_ops`. Gated calls without standing authority halt with a `requested` receipt until approved; approving with `grant: false` mints a one-shot `Approved` grant consumed on the matching retry (while approving with `grant: true` mints only the standing grant and marks the op `Done`), and the tool runs directly and returns its output to the caller. Disabling `dyna.ops` while leaving `dyna.machine-tools` mounted is unsupported.
+`dyna.ops` intercepts `tools.pre_invoke` for active room sessions and emits `dyna.ops.classify` so policy interceptors (such as `dyna.machine-tools` for `hostexec`) can leave a call alone, refuse it before dispatch, or return a gate spec without the tool itself depending on `service.dyna_ops`. Gated calls without standing authority halt with a `requested` receipt until approved; approving marks the op `Approved` (and with `grant: true` also persists the standing grant before updating the op), which is consumed to `Done` on the matching retry or withdrawn if a covering standing grant is revoked, and the tool runs directly and returns its output to the caller. Disabling `dyna.ops` while leaving `dyna.machine-tools` mounted is unsupported.
 
 ### `service.dyna_profiles` `stage_api_turn`
 

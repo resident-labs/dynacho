@@ -3,11 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use dyna_room::types::Principal;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{RoomTreeSnapshot, resolve_action_actor};
+use crate::domain::{RoomTreeSnapshot, is_one_shot_tool_grant, resolve_action_actor};
 use crate::host::{Gate, Host, HostError};
 use crate::integrations::load_room_tree;
-use crate::models::{ChainEntry, GrantEntry, OpClass, Operation, QuestionRecord};
-use crate::store::{get_authority, list_authority, put_authority};
+use crate::models::{ChainEntry, GrantEntry, OpClass, OpState, Operation, QuestionRecord};
+use crate::store::{
+    get_authority, get_op_bucket, list_authority, put_authority, put_op_bucket,
+};
 
 pub(crate) trait Request {
     fn room_id(&self) -> &str;
@@ -308,16 +310,14 @@ fn check_may_grant(view: &RoomView, actor: &Principal, req: &GrantReq) -> Result
     }
 }
 
-pub(crate) async fn handle_grant<H: Host + ?Sized>(
+pub(crate) async fn grant_locked<H: Host + ?Sized>(
     host: &H,
-    gate: &Gate,
-    req: GrantReq,
-) -> Result<GrantRes, HostError> {
-    check_kinds(&req)?;
-    let actor = resolve_action_actor(req.actor_session.as_deref());
-    let view = load_room_view(host, &req.room_id).await?;
-    check_may_grant(&view, &actor, &req)?;
-    let _hold = gate.hold().await;
+    view: &RoomView,
+    actor: &Principal,
+    req: &GrantReq,
+) -> Result<(), HostError> {
+    check_kinds(req)?;
+    check_may_grant(view, actor, req)?;
     let mut record = get_authority(host, &req.room_id, &req.session).await?;
     for kind in &req.kinds {
         let entry = GrantEntry {
@@ -328,7 +328,19 @@ pub(crate) async fn handle_grant<H: Host + ?Sized>(
             record.entries.push(entry);
         }
     }
-    put_authority(host, &req.room_id, &req.session, &record).await?;
+    put_authority(host, &req.room_id, &req.session, &record).await
+}
+
+pub(crate) async fn handle_grant<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: GrantReq,
+) -> Result<GrantRes, HostError> {
+    check_kinds(&req)?;
+    let actor = resolve_action_actor(req.actor_session.as_deref());
+    let view = load_room_view(host, &req.room_id).await?;
+    let _hold = gate.hold().await;
+    grant_locked(host, &view, &actor, &req).await?;
     Ok(GrantRes {
         session: req.session,
         kinds: req.kinds,
@@ -372,11 +384,16 @@ pub(crate) async fn handle_revoke<H: Host + ?Sized>(
     if matching == 0 {
         return Err(HostError::new("not_found", "no such grant"));
     }
-    let before = record.entries.len();
-    record
-        .entries
-        .retain(|entry| !(req.kinds.contains(&entry.pattern) && may_revoke(&view, &actor, entry)));
-    let removed = before - record.entries.len();
+    let mut removed_patterns = Vec::new();
+    record.entries.retain(|entry| {
+        if req.kinds.contains(&entry.pattern) && may_revoke(&view, &actor, entry) {
+            removed_patterns.push(entry.pattern.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let removed = removed_patterns.len();
     if removed == 0 {
         return Err(HostError::new(
             "forbidden",
@@ -384,10 +401,37 @@ pub(crate) async fn handle_revoke<H: Host + ?Sized>(
         ));
     }
     put_authority(host, &req.room_id, &req.session, &record).await?;
+    withdraw_covered_one_shots(host, &req.room_id, &req.session, &removed_patterns).await?;
     Ok(RevokeRes {
         session: req.session,
         removed,
     })
+}
+
+async fn withdraw_covered_one_shots<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session: &str,
+    removed_patterns: &[String],
+) -> Result<(), HostError> {
+    let mut bucket = get_op_bucket(host, room_id).await?;
+    let now = host.now_ms();
+    let mut changed = false;
+    for op in &mut bucket.ops {
+        if op.state == OpState::Approved
+            && is_one_shot_tool_grant(op)
+            && op.actor.session_id() == Some(session)
+            && removed_patterns.iter().any(|pattern| covers(pattern, &op.kind))
+        {
+            op.state = OpState::Withdrawn;
+            op.updated_at_ms = now;
+            changed = true;
+        }
+    }
+    if changed {
+        put_op_bucket(host, room_id, &bucket).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn handle_authority<H: Host + ?Sized>(

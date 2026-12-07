@@ -138,7 +138,7 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     let head = format!("Operation {} ({})", op.id, op.kind);
     let chain = chain_suffix(snap, op);
     let text = match op.state {
-        OpState::Approved | OpState::Done if is_one_shot_tool_grant(op) => format!(
+        OpState::Approved if is_one_shot_tool_grant(op) => format!(
             "{head} approved by {who}; call {} again with the same arguments.{chain}",
             op.tool_name
         ),
@@ -182,7 +182,7 @@ async fn maybe_grant<H: Host + ?Sized>(
     decided: &Operation,
     view: &RoomView,
 ) -> Result<(), HostError> {
-    if !grants_standing_authority(req, decided, view) {
+    if is_one_shot_tool_grant(decided) || !grants_standing_authority(req, decided, view) {
         return Ok(());
     }
     let Some(requester) = decided.actor.session_id() else {
@@ -337,13 +337,7 @@ async fn decide_op<H: Host + ?Sized>(
             reason: req.reason.clone(),
         }),
         (Decision::Allow, _) => {
-            op.state = if is_one_shot_tool_grant(op) && grants_standing_authority(req, op, view) {
-                OpState::Done
-            } else {
-                OpState::Approved
-            };
-            op.decided_by = Some(actor.clone());
-            op.decision_reason = req.reason.clone();
+            apply_allow(host, op, (req, actor, view)).await?;
         }
         _ => {
             op.state = OpState::Denied;
@@ -354,4 +348,27 @@ async fn decide_op<H: Host + ?Sized>(
     let snapshot = op.clone();
     put_op_bucket(host, room_id, &bucket).await?;
     Ok(snapshot)
+}
+
+async fn apply_allow<H: Host + ?Sized>(
+    host: &H,
+    op: &mut Operation,
+    call: (&OpDecideReq, &Principal, &RoomView),
+) -> Result<(), HostError> {
+    let (req, actor, view) = call;
+    if is_one_shot_tool_grant(op) && grants_standing_authority(req, op, view)
+        && let Some(requester) = op.actor.session_id()
+    {
+        let grant_req = GrantReq {
+            room_id: op.room_id.clone(),
+            actor_session: req.actor_session.clone(),
+            session: requester.to_owned(),
+            kinds: vec![op.kind.clone()],
+        };
+        authority::grant_locked(host, view, actor, &grant_req).await?;
+    }
+    op.state = OpState::Approved;
+    op.decided_by = Some(actor.clone());
+    op.decision_reason = req.reason.clone();
+    Ok(())
 }
