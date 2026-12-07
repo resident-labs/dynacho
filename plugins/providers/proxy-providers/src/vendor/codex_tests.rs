@@ -513,6 +513,53 @@ async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
     ));
 }
 
+#[tokio::test]
+async fn refresh_token_endpoint_status_decides_quarantine_over_auth_looking_body() {
+    let bodies: [&[u8]; 2] = [
+        br#"{"error":"invalid_grant","error_description":"refresh_token_reused"}"#,
+        br#"{"error":{"code":"token_revoked","message":"invalid_grant: authentication_error"}}"#,
+    ];
+    for (status, permanent) in [(400, true), (401, true), (429, false), (503, false)] {
+        for body in bodies {
+            let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+                status,
+                headers: Vec::new(),
+                body: body.to_vec(),
+            })]);
+            let adapter = CodexAdapter::new(transport);
+            let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+            let err = adapter.refresh(&account).await.unwrap_err();
+            let class = classify_codex_vendor_error(&err);
+            if permanent {
+                assert!(matches!(err, VendorError::InvalidGrant { permanent: true, .. }));
+                assert!(matches!(class, ErrorClassification::Quarantine { permanent: true, .. }));
+            } else {
+                assert!(matches!(err, VendorError::HttpStatus { .. }), "{status}: {err:?}");
+                assert!(!matches!(class, ErrorClassification::Quarantine { .. }), "{status}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn refresh_structured_code_quarantines_other_statuses_only_when_exact() {
+    for (body, permanent) in [
+        (&br#"{"error":"invalid_grant"}"#[..], true),
+        (&br#"{"error":{"code":"refresh_token_expired","message":"x"}}"#[..], true),
+        (&br#"{"error":"server_error","error_description":"invalid_grant mentioned"}"#[..], false),
+    ] {
+        let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+            status: 403,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        })]);
+        let adapter = CodexAdapter::new(transport);
+        let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+        let err = adapter.refresh(&account).await.unwrap_err();
+        assert_eq!(matches!(err, VendorError::InvalidGrant { .. }), permanent, "{err:?}");
+    }
+}
+
 #[test]
 fn jwt_parser_defaults_plan_type_when_missing() {
     let token = make_jwt(&json!({

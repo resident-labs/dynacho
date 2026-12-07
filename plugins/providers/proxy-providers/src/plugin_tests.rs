@@ -22,6 +22,18 @@ mod account_vendor;
 
 struct RefreshingAdapter {
     refresh_result: Result<(), VendorError>,
+    retry_error: VendorError,
+    seen_access_tokens: std::sync::Mutex<Vec<String>>,
+}
+
+impl RefreshingAdapter {
+    fn new(refresh_result: Result<(), VendorError>, retry_error: VendorError) -> Self {
+        Self {
+            refresh_result,
+            retry_error,
+            seen_access_tokens: std::sync::Mutex::new(Vec::new()),
+        }
+    }
 }
 
 fn unauthorized() -> VendorError {
@@ -40,10 +52,17 @@ impl VendorAdapter for RefreshingAdapter {
 
     fn complete<'a>(
         &'a self,
-        _account: &'a AccountRecord,
+        account: &'a AccountRecord,
         _req: CompleteReq,
     ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
-        Box::pin(async { Err(unauthorized()) })
+        let mut seen = self.seen_access_tokens.lock().unwrap();
+        seen.push(account.grant.access_token.expose().to_owned());
+        let err = if seen.len() == 1 {
+            unauthorized()
+        } else {
+            self.retry_error.clone()
+        };
+        Box::pin(async move { Err(err) })
     }
 
     fn refresh<'a>(
@@ -80,10 +99,12 @@ impl VendorAdapter for RefreshingAdapter {
 
 async fn complete_after_unauthorized(
     refresh_result: Result<(), VendorError>,
-) -> (KernelError, AccountState) {
+    retry_error: VendorError,
+) -> (KernelError, AccountState, Vec<String>) {
     let host = TestHost::new().await;
+    let adapter = Arc::new(RefreshingAdapter::new(refresh_result, retry_error));
     let plugin = host
-        .plugin(vec![Arc::new(RefreshingAdapter { refresh_result })])
+        .plugin(vec![Arc::clone(&adapter) as Arc<dyn VendorAdapter>])
         .await;
     seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
     let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
@@ -93,7 +114,8 @@ async fn complete_after_unauthorized(
         .await
         .unwrap_err();
     let state = host.accounts.get("x1").unwrap().state;
-    (err, state)
+    let seen = adapter.seen_access_tokens.lock().unwrap().clone();
+    (err, state, seen)
 }
 
 fn assert_plugin_code(err: KernelError, expected: &str) -> String {
@@ -107,22 +129,35 @@ fn assert_plugin_code(err: KernelError, expected: &str) -> String {
 }
 
 #[tokio::test]
-async fn refresh_ok_but_retry_unauthorized_cools_down_and_keeps_account_active() {
-    let (err, state) = complete_after_unauthorized(Ok(())).await;
-    let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-    assert!(message.contains("retry_after_secs="));
-    assert_eq!(state, AccountState::Active);
+async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_account_active() {
+    for retry_error in [
+        unauthorized(),
+        VendorError::InvalidGrant {
+            permanent: true,
+            message: "revoked".to_owned(),
+        },
+    ] {
+        let (err, state, seen) = complete_after_unauthorized(Ok(()), retry_error).await;
+        let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
+        assert!(message.ends_with("(retry_after_secs=15)"), "{message}");
+        assert_eq!(state, AccountState::Active);
+        assert_eq!(seen, ["access-x1-v1", "access-refreshed"]);
+    }
 }
 
 #[tokio::test]
 async fn refresh_invalid_grant_signs_account_out() {
-    let (err, state) = complete_after_unauthorized(Err(VendorError::InvalidGrant {
-        permanent: true,
-        message: "refresh token revoked".to_owned(),
-    }))
+    let (err, state, seen) = complete_after_unauthorized(
+        Err(VendorError::InvalidGrant {
+            permanent: true,
+            message: "refresh token revoked".to_owned(),
+        }),
+        unauthorized(),
+    )
     .await;
     assert_plugin_code(err, ProviderErrorKind::AuthExpired.code());
     assert_eq!(state, AccountState::SignInExpired);
+    assert_eq!(seen, ["access-x1-v1"]);
 }
 
 #[tokio::test]
@@ -142,10 +177,12 @@ async fn refresh_transient_failure_cools_down_and_keeps_account_active() {
         },
         VendorError::Network("connection reset".to_owned()),
     ] {
-        let (err, state) = complete_after_unauthorized(Err(refresh_err)).await;
+        let (err, state, seen) =
+            complete_after_unauthorized(Err(refresh_err), unauthorized()).await;
         let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
-        assert!(message.contains("retry_after_secs="));
+        assert!(message.ends_with("(retry_after_secs=15)"), "{message}");
         assert_eq!(state, AccountState::Active);
+        assert_eq!(seen, ["access-x1-v1"]);
     }
 }
 

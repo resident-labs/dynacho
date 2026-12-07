@@ -114,6 +114,7 @@ impl DynaModelPoolPlugin {
                         if matches!(
                             adapter.classify_error(&retry_err),
                             ErrorClassification::Unauthorized
+                                | ErrorClassification::Quarantine { .. }
                         ) =>
                     {
                         Err(CompleteFailure::Cooldown(retry_err))
