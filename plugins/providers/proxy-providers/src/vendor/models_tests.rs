@@ -311,6 +311,32 @@ async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malforme
 }
 
 #[tokio::test]
+async fn handle_list_models_keeps_the_first_visible_row_per_id() {
+    let transport = FakeCodexTransport::new(vec![codex_resp(
+        200,
+        json!({ "models": [
+            { "slug": "repeated", "visibility": "hide" },
+            { "slug": " repeated ", "display_name": "First label" },
+            { "slug": "other" },
+            { "id": "repeated", "display_name": "Later label" },
+            { "id": "Repeated" }
+        ] }),
+    )]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    let models = invoke_list_models(&plugin, "openai").await.models;
+    assert_eq!(
+        models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+        ["repeated", "other", "Repeated"]
+    );
+    assert_eq!(models[0].label.as_deref(), Some("First label"));
+}
+
+#[tokio::test]
 async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let codex_http = FakeCodexTransport::new(vec![
         codex_resp(
