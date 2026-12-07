@@ -323,7 +323,6 @@ async fn release_closed_sandboxes<H: Host + ?Sized>(
     closed: &[SessionId],
 ) {
     let mut failed_bindings = crate::hydrate::on_sessions_closed(state, host, closed).await;
-    crate::push::cleanup_session_slots(state, host, closed).await;
     let mut failed = Vec::new();
     for id in closed {
         if clear_bound_sandbox(host, id).await.is_err() {

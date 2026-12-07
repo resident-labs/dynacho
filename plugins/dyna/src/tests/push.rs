@@ -11,7 +11,9 @@ use nacho_contracts::compute::{
 };
 use nacho_contracts::github::{GithubAuthMode, GithubStatusRes};
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
-use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
+};
 use nacho_tools_core::ToolsCoreNativePlugin;
 
 use super::*;
@@ -26,9 +28,7 @@ use crate::hydrate::{
     ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
     NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, push_binding_key,
 };
-use crate::ops::ExecuteApprovedReq;
 use crate::push::PUSH_OP_KIND;
-use crate::push_store::NS_PUSH_SLOT;
 use crate::room_settings::{RegisterRepoReq, UnregisterRepoReq, register_repo, unregister_repo};
 
 pub(super) const SHA_PARENT_1: &str = "1111111111111111111111111111111111111111";
@@ -128,20 +128,10 @@ impl ComputeExportTransfer for FakePushTransfer {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ApprovalMode {
-    Missing,
-    AutoApprove,
-    Pending,
-    Denied,
-}
-
 pub(super) struct PushTestHost {
     pub(super) inner: FakeHost,
     pin: Mutex<Option<ComputePin>>,
     compute_state: Mutex<ComputeState>,
-    approval_mode: Mutex<ApprovalMode>,
-    pub(super) approval_payloads: Mutex<Vec<Value>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
     github_replies: Mutex<VecDeque<Result<Value, HostError>>>,
     pub(super) read_branch_calls: Mutex<Vec<Value>>,
@@ -149,11 +139,10 @@ pub(super) struct PushTestHost {
     timeline: Mutex<Vec<String>>,
     fs_local_calls: AtomicUsize,
     projects_calls: AtomicUsize,
-    state: Arc<RoomsState>,
 }
 
 impl PushTestHost {
-    pub(super) fn new(state: Arc<RoomsState>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             inner: FakeHost::default(),
             pin: Mutex::new(Some(ComputePin {
@@ -164,8 +153,6 @@ impl PushTestHost {
                 generation: Some("gen-1".to_owned()),
             })),
             compute_state: Mutex::new(ComputeState::Awake),
-            approval_mode: Mutex::new(ApprovalMode::AutoApprove),
-            approval_payloads: Mutex::new(Vec::new()),
             github_calls: Mutex::new(Vec::new()),
             github_replies: Mutex::new(VecDeque::new()),
             read_branch_calls: Mutex::new(Vec::new()),
@@ -173,7 +160,6 @@ impl PushTestHost {
             timeline: Mutex::new(Vec::new()),
             fs_local_calls: AtomicUsize::new(0),
             projects_calls: AtomicUsize::new(0),
-            state,
         }
     }
 
@@ -207,10 +193,6 @@ impl PushTestHost {
             .lock()
             .unwrap()
             .push_back(Err(HostError::new(code, msg)));
-    }
-
-    pub(super) fn set_pending_approval(&self) {
-        *self.approval_mode.lock().unwrap() = ApprovalMode::Pending;
     }
 
     fn handle_compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -300,52 +282,7 @@ impl Host for PushTestHost {
         topic: &'a str,
         data: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        Box::pin(async move {
-            if topic != TOPIC_APPROVAL_CHECK {
-                return self.inner.emit_intercept(topic, data).await;
-            }
-            self.approval_payloads.lock().unwrap().push(data.clone());
-            let mode = *self.approval_mode.lock().unwrap();
-            match mode {
-                ApprovalMode::Missing => Ok(data),
-                ApprovalMode::Pending => Ok(json!({
-                    "operation": { "id": "op_push_1", "state": "pending" }
-                })),
-                ApprovalMode::Denied => Ok(json!({
-                    "operation": {
-                        "id": "op_push_1",
-                        "state": "denied",
-                        "decision_reason": "owner denied"
-                    }
-                })),
-                ApprovalMode::AutoApprove => {
-                    let req = ExecuteApprovedReq {
-                        op_id: "op_push_auto".to_owned(),
-                        kind: data["kind"].as_str().unwrap_or_default().to_owned(),
-                        room_id: data["room_id"].as_str().unwrap_or_default().to_owned(),
-                        actor: decode(data["actor"].clone())?,
-                        args: data["args"].clone(),
-                        requested_by: data["plugin_id"].as_str().unwrap_or_default().to_owned(),
-                    };
-                    match crate::push::execute_approved(&self.state, self, req).await {
-                        Ok(output) => Ok(json!({
-                            "operation": {
-                                "id": "op_push_auto",
-                                "state": "done",
-                                "result": { "ok": true, "output": output }
-                            }
-                        })),
-                        Err(err) => Ok(json!({
-                            "operation": {
-                                "id": "op_push_auto",
-                                "state": "failed",
-                                "result": { "ok": false, "cause": err.code, "summary": err.message }
-                            }
-                        })),
-                    }
-                }
-            }
-        })
+        self.inner.emit_intercept(topic, data)
     }
 }
 
@@ -355,7 +292,7 @@ pub(super) fn state_and_host() -> (Arc<RoomsState>, Arc<FakePushTransfer>, PushT
         RoomsState::new(RoomsConfig::default())
             .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)),
     );
-    let host = PushTestHost::new(Arc::clone(&state));
+    let host = PushTestHost::new();
     (state, transfer, host)
 }
 
@@ -471,9 +408,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
         file_entry("link.txt", "120000", b"target.txt"),
         ExportedChangeEntry::Delete { path: "old/dead.txt".to_owned() },
     ];
-    for _ in 0..2 {
-        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: first push"], entries1.clone()));
-    }
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: first push"], entries1.clone()));
     host.queue_read_branch_ok(json!({
         "exists": false,
         "branch": "feat-1",
@@ -490,12 +425,10 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     assert_eq!(body1["commit_sha"], SHA_PARENT_2);
     assert!(body1.get("gc_pin_warning").is_none());
     assert_first_commit_payload(&host.github_calls.lock().unwrap()[0], &bin_bytes);
-    assert_eq!(transfer.timeline.lock().unwrap().as_slice(), &["export", "export", "mark_published"]);
+    assert_eq!(transfer.timeline.lock().unwrap().as_slice(), &["export", "mark_published"]);
     assert_eq!(host.timeline.lock().unwrap().as_slice(), &["commit_files"]);
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(SHA_TREE_1, SHA_TREE_2, Some(SHA_HEAD_2), &[], vec![file_entry("README.md", "100644", b"updated\n")]));
-    }
+    transfer.queue_export(make_export(SHA_TREE_1, SHA_TREE_2, Some(SHA_HEAD_2), &[], vec![file_entry("README.md", "100644", b"updated\n")]));
     transfer.queue_mark_err("sandbox_busy", "worker restarting");
     host.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_2);
 
@@ -504,7 +437,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     let body2: Value = serde_json::from_str(&res2.output).unwrap();
     assert_eq!(body2["commit_sha"], SHA_PARENT_3);
     assert!(body2["gc_pin_warning"].as_str().unwrap().contains("sandbox_busy"));
-    let export2 = transfer.export_calls.lock().unwrap()[2].clone();
+    let export2 = transfer.export_calls.lock().unwrap()[1].clone();
     assert_eq!(export2.base_tree_sha, SHA_TREE_1);
     assert_eq!(export2.base_commit_sha.as_deref(), Some(SHA_HEAD_1));
     assert_eq!(export2.repo_subpath.as_deref(), Some("acme/demo"));
@@ -514,10 +447,15 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 }
 
 #[tokio::test]
-async fn deferred_approval_fails_with_stale_changes_when_workspace_mutates() {
+async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     let (state, transfer, host) = state_and_host();
-    *host.approval_mode.lock().unwrap() = ApprovalMode::Pending;
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    let req = json!({
+        "room_id": room_id,
+        "session_id": sid,
+        "tool_name": dyna_room::tools::PUSH_TOOL,
+        "arguments": { "repo": "acme/demo", "branch": "main" },
+    });
 
     transfer.queue_export(make_export(
         SHA_TREE_0,
@@ -526,92 +464,34 @@ async fn deferred_approval_fails_with_stale_changes_when_workspace_mutates() {
         &["fix: approved tree"],
         vec![file_entry("src/lib.rs", "100644", b"approved-version")],
     ));
-    let pending_res = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    assert!(pending_res.ok, "{} {}", pending_res.summary, pending_res.output);
-    let body: Value = serde_json::from_str(&pending_res.output).unwrap();
-    assert_eq!(body["status"], "pending_approval");
-    assert_eq!(body["op_id"], "op_push_1");
-    assert!(host.github_calls.lock().unwrap().is_empty());
-
-    let submitted = host.approval_payloads.lock().unwrap()[0].clone();
-    assert_eq!(submitted["kind"], PUSH_OP_KIND);
-    assert_eq!(submitted["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
-
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_2,
-        Some(SHA_HEAD_2),
-        &["mutated"],
-        vec![file_entry("src/lib.rs", "100644", b"mutated-live-bytes")],
-    ));
-    let exec_req = ExecuteApprovedReq {
-        op_id: "op_push_1".to_owned(),
-        kind: PUSH_OP_KIND.to_owned(),
-        room_id,
-        actor: Principal::session(&sid),
-        args: submitted["args"].clone(),
-        requested_by: crate::manifest::ID.to_owned(),
-    };
-    let stale_err = crate::push::execute_approved(&state, &host, exec_req)
-        .await
-        .unwrap_err();
-    assert_eq!(stale_err.code, "stale_changes");
-    assert!(host.github_calls.lock().unwrap().is_empty());
-    assert!(transfer.mark_calls.lock().unwrap().is_empty());
-    let slot_count = host
-        .inner
-        .kv
-        .lock()
-        .unwrap()
-        .keys()
-        .filter(|(ns, _)| ns == NS_PUSH_SLOT)
-        .count();
-    assert_eq!(slot_count, 0);
-}
-
-#[tokio::test]
-async fn denied_or_missing_ops_gate_never_commits_and_cleans_slot() {
-    for mode in [ApprovalMode::Denied, ApprovalMode::Missing] {
-        let (state, transfer, host) = state_and_host();
-        *host.approval_mode.lock().unwrap() = mode;
-        let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            None,
-            &[],
-            vec![file_entry("a.txt", "100644", b"hello")],
-        ));
-        let res = invoke_push(
-            &state,
-            &host,
-            &room_id,
-            &sid,
-            json!({ "repo": "acme/demo", "branch": "main" }),
-        )
-        .await;
-        assert!(!res.ok);
-        assert!(host.github_calls.lock().unwrap().is_empty());
-        assert!(transfer.mark_calls.lock().unwrap().is_empty());
-        let slot_count = host
-            .inner
-            .kv
-            .lock()
+    let InterceptOutcome::Halt(raw) =
+        crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
+            .await
             .unwrap()
-            .keys()
-            .filter(|(ns, _)| ns == NS_PUSH_SLOT)
-            .count();
-        let expected_slots = usize::from(matches!(mode, ApprovalMode::Missing));
-        assert_eq!(slot_count, expected_slots);
-    }
+    else {
+        panic!("expected gate for non-empty push");
+    };
+    let val: Value = raw.parse_json().unwrap();
+    let gate = &val["decision"]["gate"];
+    assert_eq!(gate["kind"], PUSH_OP_KIND);
+    assert_eq!(gate["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
+    assert!(gate["card"]["body"].as_str().unwrap().contains("Approval covers the workspace as of the retry."));
+    let snapshot: Value = serde_json::from_str(gate["snapshot"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        snapshot,
+        json!({
+            "repo": "acme/demo", "branch": "main", "create_branch": false,
+            "parent_sha": SHA_PARENT_1, "base_tree_sha": SHA_TREE_0,
+            "snapshot_tree_sha": SHA_TREE_1, "message": "fix: approved tree",
+        })
+    );
+    assert!(host.github_calls.lock().unwrap().is_empty());
+
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], vec![]));
+    let pass = crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(pass, InterceptOutcome::Pass(_)));
 }
 
 #[tokio::test]
@@ -672,7 +552,6 @@ async fn fail_closed_on_unauthorized_unbound_changed_workspace_and_empty_delta()
     assert!(empty.ok);
     let empty_body: Value = serde_json::from_str(&empty.output).unwrap();
     assert_eq!(empty_body["status"], "nothing_to_push");
-    assert!(host.approval_payloads.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
     assert!(transfer.mark_calls.lock().unwrap().is_empty());
 }
@@ -682,15 +561,13 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            None,
-            &[],
-            vec![file_entry("a.txt", "100644", b"x")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        None,
+        &[],
+        vec![file_entry("a.txt", "100644", b"x")],
+    ));
     host.queue_commit_err("pre_publish_failed", "tree_mismatch: tree did not match");
     let mismatch = invoke_push(
         &state,
@@ -708,15 +585,13 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
     );
     assert!(transfer.mark_calls.lock().unwrap().is_empty());
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            None,
-            &[],
-            vec![file_entry("a.txt", "100644", b"x")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        None,
+        &[],
+        vec![file_entry("a.txt", "100644", b"x")],
+    ));
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_2, SHA_PARENT_1);
     let bad_receipt = invoke_push(
         &state,
@@ -731,27 +606,10 @@ async fn fail_closed_on_tree_mismatch_and_bad_receipt() {
 }
 
 #[tokio::test]
-async fn fail_closed_when_repo_revoked_before_execute_approved() {
-    let (state, transfer, host) = state_and_host();
-    *host.approval_mode.lock().unwrap() = ApprovalMode::Pending;
+async fn fail_closed_when_repo_revoked_before_push() {
+    let (state, _transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        None,
-        &[],
-        vec![file_entry("a.txt", "100644", b"x")],
-    ));
-    let _ = invoke_push(
-        &state,
-        &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
-    )
-    .await;
-    let submitted = host.approval_payloads.lock().unwrap().last().unwrap().clone();
     unregister_repo(
         &state,
         &host,
@@ -762,21 +620,34 @@ async fn fail_closed_when_repo_revoked_before_execute_approved() {
     )
     .await
     .unwrap();
-    let revoked_err = crate::push::execute_approved(
+    let InterceptOutcome::Halt(refused_raw) = crate::ops_policy::classify(
         &state,
         &host,
-        ExecuteApprovedReq {
-            op_id: "op_revoked".to_owned(),
-            kind: PUSH_OP_KIND.to_owned(),
-            room_id,
-            actor: Principal::session(&sid),
-            args: submitted["args"].clone(),
-            requested_by: crate::manifest::ID.to_owned(),
-        },
+        Payload::json(&json!({
+            "room_id": room_id,
+            "session_id": sid,
+            "tool_name": dyna_room::tools::PUSH_TOOL,
+            "arguments": { "repo": "acme/demo", "branch": "main" },
+        }))
+        .unwrap(),
     )
     .await
-    .unwrap_err();
-    assert_eq!(revoked_err.code, "repo_not_authorized");
+    .unwrap()
+    else {
+        panic!("expected refuse after repo unregister");
+    };
+    let refused: Value = refused_raw.parse_json().unwrap();
+    assert_eq!(refused["decision"]["refuse"]["code"], "repo_not_authorized");
+
+    let revoked = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "main" }),
+    )
+    .await;
+    assert!(!revoked.ok && revoked.summary.contains("repo_not_authorized"));
     let binding_rows: Vec<_> = host
         .inner
         .kv
@@ -844,6 +715,7 @@ pub(super) struct KernelStubServices {
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
+    pub(super) read_branch_replies: Mutex<VecDeque<Value>>,
 }
 
 impl Default for KernelStubServices {
@@ -854,6 +726,7 @@ impl Default for KernelStubServices {
             logs: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             github_calls: Mutex::new(Vec::new()),
+            read_branch_replies: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -1005,22 +878,27 @@ impl KernelStubServices {
                 identity: Some("test-bot".to_owned()),
             })
             .unwrap(),
-            "read_branch" => match val.get("branch").and_then(Value::as_str) {
-                None | Some("main") => json!({
-                    "exists": true,
-                    "branch": "main",
-                    "commit_sha": SHA_PARENT_1,
-                    "tree_sha": SHA_TREE_0,
-                    "parents": [],
-                }),
-                Some(branch) => json!({
-                    "exists": false,
-                    "branch": branch,
-                    "commit_sha": Value::Null,
-                    "tree_sha": Value::Null,
-                    "parents": [],
-                }),
-            },
+            "read_branch" => {
+                if let Some(reply) = self.read_branch_replies.lock().unwrap().pop_front() {
+                    return reply;
+                }
+                match val.get("branch").and_then(Value::as_str) {
+                    None | Some("main") => json!({
+                        "exists": true,
+                        "branch": "main",
+                        "commit_sha": SHA_PARENT_1,
+                        "tree_sha": SHA_TREE_0,
+                        "parents": [],
+                    }),
+                    Some(branch) => json!({
+                        "exists": false,
+                        "branch": branch,
+                        "commit_sha": Value::Null,
+                        "tree_sha": Value::Null,
+                        "parents": [],
+                    }),
+                }
+            }
             "commit_files" => {
                 self.github_calls.lock().unwrap().push(val.clone());
                 json!({
@@ -1029,6 +907,25 @@ impl KernelStubServices {
                     "parent_sha": val["parent_sha"],
                 })
             }
+            "create_pr" | "create_issue" | "comment_issue" | "merge_pr" => {
+                self.handle_github_write(method, val)
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn handle_github_write(&self, method: &str, val: Value) -> Value {
+        self.github_calls.lock().unwrap().push(val.clone());
+        match method {
+            "create_pr" => json!({
+                "number": 42,
+                "title": val["title"],
+                "head": val["head"],
+                "base": val.get("base").and_then(Value::as_str).unwrap_or("main"),
+            }),
+            "create_issue" => json!({ "number": 7, "title": val["title"] }),
+            "comment_issue" => json!({ "id": 99 }),
+            "merge_pr" => json!({ "merged": true, "sha": SHA_PARENT_2 }),
             _ => Value::Null,
         }
     }
@@ -1231,24 +1128,30 @@ fn summarize_paths_separates_changed_and_deleted_literally() {
 #[tokio::test]
 async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body() {
     let (state, transfer, host) = state_and_host();
-    *host.approval_mode.lock().unwrap() = ApprovalMode::Pending;
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
     let entries: Vec<ExportedChangeEntry> = (0..21)
         .map(|i| file_entry(&format!("src/f{i:02}.rs"), "100644", b"x"))
         .collect();
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], entries));
 
-    let res = invoke_push(
+    let InterceptOutcome::Halt(raw) = crate::ops_policy::classify(
         &state,
         &host,
-        &room_id,
-        &sid,
-        json!({ "repo": "acme/demo", "branch": "main" }),
+        Payload::json(&json!({
+            "room_id": room_id,
+            "session_id": sid,
+            "tool_name": dyna_room::tools::PUSH_TOOL,
+            "arguments": { "repo": "acme/demo", "branch": "main" },
+        }))
+        .unwrap(),
     )
-    .await;
-    assert!(res.ok, "{} {}", res.summary, res.output);
-    let payloads = host.approval_payloads.lock().unwrap();
-    let card = &payloads[0]["card"];
+    .await
+    .unwrap()
+    else {
+        panic!("expected gate for push");
+    };
+    let val: Value = raw.parse_json().unwrap();
+    let card = &val["decision"]["gate"]["card"];
     let paths = card["details"]["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 20);
     assert!(paths.iter().all(|p| !p.as_str().unwrap().contains("more")));
@@ -1259,7 +1162,7 @@ async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body
 async fn push_refuses_pre_publish_tip_404_and_retry_succeeds() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "feat-race").await;
-    for _ in 0..4 {
+    for _ in 0..2 {
         transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,
@@ -1292,7 +1195,6 @@ async fn push_refuses_pre_publish_tip_404_and_retry_succeeds() {
             .unwrap()
             .is_none()
     );
-    assert!(crate::push::list_slots(&host, "").await.unwrap().is_empty());
 
     host.queue_read_branch_ok(json!({
         "exists": false, "branch": "feat-race",
@@ -1313,15 +1215,13 @@ async fn push_refuses_pre_publish_tip_404_and_retry_succeeds() {
 async fn push_generic_write_error_stays_published_unreconciled() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            None,
-            &[],
-            vec![file_entry("a.txt", "100644", b"x")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        None,
+        &[],
+        vec![file_entry("a.txt", "100644", b"x")],
+    ));
     host.queue_commit_err(
         "github_http_error",
         "GitHub API https://api.github.com/repos/acme/demo/git/refs/heads/main returned 500: Internal Server Error",
@@ -1406,15 +1306,13 @@ async fn root_session_pushes_topic_branch_and_rejects_outside_branches() {
         );
     }
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            Some(SHA_HEAD_1),
-            &["feat: topic probe"],
-            vec![file_entry("probe.txt", "100644", b"ok")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: topic probe"],
+        vec![file_entry("probe.txt", "100644", b"ok")],
+    ));
     host.queue_read_branch_ok(json!({
         "exists": false, "branch": "root-dogfood-probe-50",
         "commit_sha": Value::Null, "tree_sha": Value::Null, "parents": [],
@@ -1453,15 +1351,13 @@ async fn two_topic_branches_pushed_in_turn_from_one_checkout() {
         (SHA_TREE_0, SHA_TREE_2, SHA_HEAD_2, "b.txt", b"b".as_slice()),
         (SHA_TREE_1, SHA_TREE_2, SHA_HEAD_2, "a.txt", b"a2".as_slice()),
     ] {
-        for _ in 0..2 {
-            transfer.queue_export(make_export(
-                base_t,
-                snap_t,
-                Some(head),
-                &["feat: topic"],
-                vec![file_entry(path, "100644", bytes)],
-            ));
-        }
+        transfer.queue_export(make_export(
+            base_t,
+            snap_t,
+            Some(head),
+            &["feat: topic"],
+            vec![file_entry(path, "100644", bytes)],
+        ));
     }
     host.queue_read_branch_ok(json!({
         "exists": false, "branch": "root-topic-a",

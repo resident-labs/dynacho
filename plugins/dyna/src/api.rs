@@ -13,7 +13,6 @@ use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::interrupt;
-use crate::link::LinkEnvelope;
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::RoomsConfig;
 use crate::ops::{
@@ -151,7 +150,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
         "invoke_tool" => dispatch_tool(state, host, input).await,
-        "link_tool" | "link_tool_defs" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_repos" | "list_sessions" | "get_session_room"
@@ -346,13 +344,6 @@ async fn dispatch_tool<H: Host + ?Sized>(
     encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
 }
 
-#[derive(Deserialize)]
-struct LinkToolPayload {
-    tool_name: String,
-    #[serde(default)]
-    arguments: Value,
-}
-
 async fn dispatch_session_lifecycle<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -372,29 +363,6 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
         "set_session_paused" => {
             encode(&ops::set_session_paused(state, host, decode(input)?).await?)
         }
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
-    }
-}
-
-async fn dispatch_link<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    method: &str,
-    input: Value,
-) -> Result<Value, HostError> {
-    let env: LinkEnvelope = decode(input)?;
-    verify_open_session(host, &env.room_id, &env.session_id).await?;
-    match method {
-        "link_tool" => {
-            let req: LinkToolPayload = decode(env.payload)?;
-            let target = ToolTarget {
-                room_id: &env.room_id,
-                session_id: &env.session_id,
-                tool_name: &req.tool_name,
-            };
-            encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
-        }
-        "link_tool_defs" => encode(&tools::tool_defs()),
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }
@@ -432,12 +400,6 @@ async fn dispatch_execute_approved<H: Host + ?Sized>(
     let req: ExecuteApprovedReq = decode(input)?;
     if req.kind == profile::SET_PROFILE_KIND {
         return profile::execute_approved(state, host, req).await;
-    }
-    if req.kind == crate::push::PUSH_OP_KIND {
-        return crate::push::execute_approved(state, host, req).await;
-    }
-    if crate::github_tools::is_github_op_kind(&req.kind) {
-        return crate::github_tools::execute_approved(host, req).await;
     }
     ops::execute_approved(state, host, req).await
 }

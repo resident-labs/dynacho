@@ -1,20 +1,20 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dyna_ops::{DynaOpsNativePlugin, OpListRes};
+use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{Kernel, Payload, PluginInstance};
 use nacho_tools_core::ToolsCoreNativePlugin;
 
 use super::push::{
-    FakeKernelHydrate, FakePushTransfer, KernelStubServices, SHA_HEAD_1, SHA_HEAD_2, SHA_PARENT_1,
-    SHA_PARENT_2, SHA_TREE_0, SHA_TREE_1, SHA_TREE_2, emit_compute_ready, file_entry, invoke_push,
-    make_export, setup_bound_room, state_and_host,
+    FakeKernelHydrate, FakePushTransfer, KernelStubServices, SHA_HEAD_0, SHA_HEAD_1, SHA_HEAD_2,
+    SHA_PARENT_1, SHA_PARENT_2, SHA_TREE_0, SHA_TREE_1, SHA_TREE_2, emit_compute_ready, file_entry,
+    invoke_push, make_export, setup_bound_room, state_and_host,
 };
 use super::*;
 use crate::attachments::ComputeExportTransfer;
 use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
-use crate::push::{NS_PUSH_INFLIGHT, PushSlot, push_slot_key, release_slot_if_owner};
-use crate::push_store::{NS_PUSH_SLOT, SLOT_RESERVE_LEASE_MS};
+use crate::push::NS_PUSH_INFLIGHT;
 
 pub(super) fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
     kv.lock().unwrap().keys().filter(|(n, _)| n == ns).count()
@@ -25,21 +25,18 @@ async fn push_tool_fails_closed_while_inflight_and_startup_reconciles_without_co
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            Some(SHA_HEAD_1),
-            &["feat: ambiguous"],
-            vec![file_entry("a.txt", "100644", b"data")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: ambiguous"],
+        vec![file_entry("a.txt", "100644", b"data")],
+    ));
     host.queue_commit_err("http_timeout", "connection reset after PATCH");
 
     let first = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!first.ok && first.summary.contains("published_unreconciled"));
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 1);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_SLOT), 0);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
 
     let blocked = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
@@ -73,13 +70,16 @@ async fn push_tool_fails_closed_while_inflight_and_startup_reconciles_without_co
         }
     );
     let key = push_binding_key(&sid, "acme/demo");
-    let binding: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
+    let binding: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         binding.state,
         CheckoutBindingState::Ready {
             github_parent_sha: SHA_PARENT_1.to_owned(),
             expected_base_tree_sha: SHA_TREE_0.to_owned(),
-            last_head_sha: Some(crate::tests::push::SHA_HEAD_0.to_owned()),
+            last_head_sha: Some(SHA_HEAD_0.to_owned()),
         }
     );
 }
@@ -89,15 +89,13 @@ async fn verified_receipt_survives_binding_save_failure_and_settles_on_host_star
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            Some(SHA_HEAD_1),
-            &["feat: receipt"],
-            vec![file_entry("a.txt", "100644", b"ok")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: receipt"],
+        vec![file_entry("a.txt", "100644", b"ok")],
+    ));
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
     *host.inner.fail_put.lock().unwrap() = Some(crate::push::NS_PUSH_BRANCH.to_owned());
 
@@ -122,26 +120,19 @@ async fn github_unconfigured_and_inflight_persist_failure_clean_up_without_block
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
-    }
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
     *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_INFLIGHT.to_owned());
     let persist_err = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!persist_err.ok && persist_err.summary.contains("put_failed"));
     assert!(host.github_calls.lock().unwrap().is_empty());
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
-    }
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a.txt", "100644", b"x")]));
     host.queue_commit_err("pre_publish_failed", "github_unconfigured: token missing");
     let unconf = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!unconf.ok && unconf.summary.contains("pre_publish_failed"));
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
-    assert_eq!(count_ns(&host.inner.kv, NS_PUSH_SLOT), 0);
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &[], vec![file_entry("a.txt", "100644", b"x")]));
-    }
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &[], vec![file_entry("a.txt", "100644", b"x")]));
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
     let ok = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(ok.ok, "{} {}", ok.summary, ok.output);
@@ -163,7 +154,9 @@ async fn hydrating_binding_fails_closed_with_checkout_not_ready() {
             planned_tree: SHA_TREE_0.to_owned(),
         },
     };
-    crate::store::put_kv(&host, NS_PUSH_BINDING, &key, &hydrating).await.unwrap();
+    crate::store::put_kv(&host, NS_PUSH_BINDING, &key, &hydrating)
+        .await
+        .unwrap();
     let not_ready = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!not_ready.ok && not_ready.summary.contains("checkout_not_ready"));
     assert!(transfer.export_calls.lock().unwrap().is_empty());
@@ -174,7 +167,30 @@ struct ChildOpsHarness {
     stubs: Arc<KernelStubServices>,
     transfer: Arc<FakePushTransfer>,
     room_id: String,
+    root_id: String,
     child_id: String,
+}
+
+fn stock_github_defs() -> Vec<ToolDef> {
+    [
+        "github_whoami",
+        "github_get_file",
+        "github_list_prs",
+        "github_read_pr",
+        "github_list_issues",
+        "github_read_issue",
+        "github_create_pr",
+        "github_create_issue",
+        "github_comment_issue",
+        "github_merge_pr",
+    ]
+    .into_iter()
+    .map(|name| ToolDef {
+        name: name.to_owned(),
+        description: format!("Stock {name}."),
+        parameters: json!({"type": "object"}),
+    })
+    .collect()
 }
 
 async fn boot_child_ops_harness() -> ChildOpsHarness {
@@ -184,7 +200,8 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     let rooms = Arc::new(
         crate::DynaRoomsNativePlugin::new()
             .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)
-            .with_compute_hydrate(Arc::new(FakeKernelHydrate)),
+            .with_compute_hydrate(Arc::new(FakeKernelHydrate))
+            .with_github_tool_defs(stock_github_defs()),
     );
     for plugin in [
         Arc::clone(&stubs) as Arc<dyn PluginInstance>,
@@ -194,17 +211,18 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     ] {
         kernel.register_plugin(plugin, Payload::empty()).await.unwrap();
     }
-    let (room_id, child_id) = setup_child_session(&kernel).await;
+    let (room_id, root_id, child_id) = setup_room_and_child(&kernel).await;
     ChildOpsHarness {
         kernel,
         stubs,
         transfer,
         room_id,
+        root_id,
         child_id,
     }
 }
 
-async fn setup_child_session(kernel: &Kernel) -> (String, String) {
+async fn setup_room_and_child(kernel: &Kernel) -> (String, String, String) {
     let created: CreateRoomRes = kernel
         .call_service(
             SERVICE,
@@ -223,6 +241,7 @@ async fn setup_child_session(kernel: &Kernel) -> (String, String) {
         )
         .await
         .unwrap();
+    emit_compute_ready(kernel, &created.root_session.id).await;
     let child: StartSessionRes = kernel
         .call_service(
             SERVICE,
@@ -242,29 +261,23 @@ async fn setup_child_session(kernel: &Kernel) -> (String, String) {
         .parse_json()
         .unwrap();
     emit_compute_ready(kernel, &child.session.id).await;
-    (created.room.id, child.session.id)
+    (created.room.id, created.root_session.id, child.session.id)
 }
 
-async fn invoke_kernel_push_with(
+async fn invoke_tool_on(
     h: &ChildOpsHarness,
-    repo: &str,
-    message: Option<&str>,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
 ) -> InvokeToolRes {
-    let mut args = json!({
-        "repo": repo,
-        "branch": "worker",
-    });
-    if let Some(msg) = message {
-        args["message"] = json!(msg);
-    }
     h.kernel
         .call_service(
             services::TOOLS,
             "invoke",
             Payload::json(&InvokeToolReq {
-                session_id: h.child_id.clone(),
-                tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
-                arguments: args,
+                session_id: session_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                arguments,
                 parent_call_id: None,
             })
             .unwrap(),
@@ -275,14 +288,37 @@ async fn invoke_kernel_push_with(
         .unwrap()
 }
 
-async fn invoke_kernel_push(h: &ChildOpsHarness) -> Value {
-    let res = invoke_kernel_push_with(h, "acme/demo", None).await;
-    assert!(res.ok, "{} {}", res.summary, res.output);
-    serde_json::from_str(&res.output).unwrap()
+async fn list_ops(h: &ChildOpsHarness) -> OpListRes {
+    h.kernel
+        .call_service(
+            dyna_ops::SERVICE,
+            "op_list",
+            Payload::json(&json!({ "room_id": h.room_id, "all": true })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+async fn allow_op_as_root(h: &ChildOpsHarness, op_id: &str) {
+    h.kernel
+        .call_service(
+            dyna_ops::SERVICE,
+            "op_decide",
+            Payload::json(&json!({
+                "id": op_id,
+                "decision": "allow",
+                "actor_session": h.root_id
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
-async fn real_ops_pending_slot_blocks_mixed_case_and_distinct_pushes_until_approved() {
+async fn real_ops_child_push_requested_approved_retry_succeeds() {
     let h = boot_child_ops_harness().await;
     for _ in 0..4 {
         h.transfer.queue_export(make_export(
@@ -293,206 +329,233 @@ async fn real_ops_pending_slot_blocks_mixed_case_and_distinct_pushes_until_appro
             vec![file_entry("src/app.rs", "100644", b"approved-child-bytes")],
         ));
     }
-    let first = invoke_kernel_push(&h).await;
-    assert_eq!(first["status"], "pending_approval");
-    let op_id = first["op_id"].as_str().unwrap().to_owned();
+    let args = json!({ "repo": "acme/demo", "branch": "worker" });
+    let first = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    assert!(first.ok, "{} {}", first.summary, first.output);
+    let body: Value = serde_json::from_str(&first.output).unwrap();
+    assert_eq!(body["status"], "requested");
+    let op_id = body["op_id"].as_str().unwrap().to_owned();
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
 
-    let mixed_case = invoke_kernel_push_with(&h, "Acme/Demo", None).await;
-    assert!(!mixed_case.ok && mixed_case.summary.contains("push_pending"));
-    assert!(mixed_case.output.contains(&op_id));
+    let dup = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    let dup_body: Value = serde_json::from_str(&dup.output).unwrap();
+    assert_eq!(dup_body["op_id"], op_id);
+    assert_eq!(list_ops(&h).await.operations.len(), 1);
 
-    let distinct = invoke_kernel_push_with(&h, "acme/demo", Some("different message")).await;
-    assert!(!distinct.ok && distinct.summary.contains("push_pending"));
-    assert!(distinct.output.contains(&op_id));
+    allow_op_as_root(&h, &op_id).await;
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
 
-    let listed: OpListRes = h
-        .kernel
-        .call_service(
-            dyna_ops::SERVICE,
-            "op_list",
-            Payload::json(&json!({ "room_id": h.room_id, "all": true })).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(listed.operations.len(), 1);
-    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 1);
-
-    h.kernel
-        .call_service(
-            dyna_ops::SERVICE,
-            "op_decide",
-            Payload::json(&json!({ "id": op_id, "decision": "allow" })).unwrap(),
-        )
-        .await
-        .unwrap();
+    let retried = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args).await;
+    assert!(retried.ok, "{} {}", retried.summary, retried.output);
+    let pushed: Value = serde_json::from_str(&retried.output).unwrap();
+    assert_eq!(pushed["status"], "pushed");
+    assert_eq!(pushed["commit_sha"], SHA_PARENT_2);
     assert_eq!(h.stubs.github_calls.lock().unwrap().len(), 1);
     assert_eq!(
         h.stubs.github_calls.lock().unwrap()[0]["files"][0]["content"],
         STANDARD.encode(b"approved-child-bytes")
     );
-    assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 0);
     assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_INFLIGHT), 0);
 }
 
 #[tokio::test]
-async fn real_ops_deny_withdraw_and_session_close_release_slot() {
-    for action in ["deny", "withdraw", "close_session"] {
-        let h = boot_child_ops_harness().await;
-        h.transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            None,
-            &[],
-            vec![file_entry("a.txt", "100644", b"pending-bytes")],
-        ));
-        let pending = invoke_kernel_push(&h).await;
-        let op_id = pending["op_id"].as_str().unwrap().to_owned();
-        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 1);
-
-        match action {
-            "deny" => {
-                h.kernel
-                    .call_service(
-                        dyna_ops::SERVICE,
-                        "op_decide",
-                        Payload::json(&json!({ "id": op_id, "decision": "deny" })).unwrap(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            "withdraw" => {
-                h.kernel
-                    .call_service(
-                        dyna_ops::SERVICE,
-                        "op_withdraw",
-                        Payload::json(&json!({ "id": op_id, "actor_session": h.child_id })).unwrap(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            _ => {
-                h.kernel
-                    .call_service(
-                        SERVICE,
-                        "owner_close_session",
-                        Payload::json(&json!({ "room_id": h.room_id, "session_id": h.child_id }))
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-            }
-        }
-        assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_SLOT), 0, "action={action}");
-        assert!(h.stubs.github_calls.lock().unwrap().is_empty(), "action={action}");
-    }
-}
-
-fn load_slot(h: &ChildOpsHarness, slot_key: &str) -> PushSlot {
-    serde_json::from_value(
-        h.stubs
-            .kv
-            .lock()
-            .unwrap()
-            .get(&(NS_PUSH_SLOT.to_owned(), slot_key.to_owned()))
-            .unwrap()
-            .clone(),
-    )
-    .unwrap()
-}
-
-fn save_slot(h: &ChildOpsHarness, slot_key: &str, slot: &PushSlot) {
-    h.stubs.kv.lock().unwrap().insert(
-        (NS_PUSH_SLOT.to_owned(), slot_key.to_owned()),
-        serde_json::to_value(slot).unwrap(),
-    );
-}
-
-#[tokio::test]
-async fn real_ops_terminal_op_clears_slot_and_owner_check_protects_newer_nonce() {
+async fn real_ops_child_push_workspace_edit_after_approval_opens_new_request() {
     let h = boot_child_ops_harness().await;
     h.transfer.queue_export(make_export(
         SHA_TREE_0,
         SHA_TREE_1,
         Some(SHA_HEAD_1),
-        &["feat: first"],
+        &["feat: v1"],
         vec![file_entry("a.txt", "100644", b"v1")],
     ));
-    let op_id = invoke_kernel_push(&h).await["op_id"].as_str().unwrap().to_owned();
-    let slot_key = push_slot_key(&h.child_id, "acme/demo", "worker");
-    let slot = load_slot(&h, &slot_key);
-    let orig_nonce = slot.nonce.clone();
+    let args = json!({ "repo": "acme/demo", "branch": "worker" });
+    let first = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    let first_op = serde_json::from_str::<Value>(&first.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    allow_op_as_root(&h, &first_op).await;
 
     h.transfer.queue_export(make_export(
         SHA_TREE_0,
         SHA_TREE_2,
         Some(SHA_HEAD_2),
-        &["mutated"],
+        &["feat: v2"],
         vec![file_entry("a.txt", "100644", b"v2")],
     ));
-    h.kernel
-        .call_service(
-            dyna_ops::SERVICE,
-            "op_decide",
-            Payload::json(&json!({ "id": op_id, "decision": "allow" })).unwrap(),
-        )
-        .await
-        .unwrap();
-
-    save_slot(&h, &slot_key, &PushSlot { op_id: Some(op_id.clone()), ..slot });
-    h.transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_2,
-        Some(SHA_HEAD_2),
-        &["feat: after failed"],
-        vec![file_entry("a.txt", "100644", b"v2")],
-    ));
-    let next = invoke_kernel_push(&h).await;
-    assert_ne!(next["op_id"], op_id);
-
-    let live_slot = load_slot(&h, &slot_key);
-    assert_ne!(live_slot.nonce, orig_nonce);
-    let fake = FakeHost::default();
-    fake.kv.lock().unwrap().insert(
-        (NS_PUSH_SLOT.to_owned(), slot_key.clone()),
-        serde_json::to_value(&live_slot).unwrap(),
-    );
-    release_slot_if_owner(&fake, &slot_key, &orig_nonce).await;
-    assert_eq!(count_ns(&fake.kv, NS_PUSH_SLOT), 1);
+    let after_edit = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args).await;
+    assert!(after_edit.ok, "{} {}", after_edit.summary, after_edit.output);
+    let second_body: Value = serde_json::from_str(&after_edit.output).unwrap();
+    assert_eq!(second_body["status"], "requested");
+    assert_ne!(second_body["op_id"], first_op);
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
+    assert_eq!(list_ops(&h).await.operations.len(), 2);
 }
 
 #[tokio::test]
-async fn real_ops_index_write_failure_retains_slot_and_lease_takes_over() {
+async fn real_ops_child_push_changed_subject_or_create_branch_opens_new_request() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..3 {
+    let args = json!({ "repo": "acme/demo", "branch": "worker" });
+
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: original subject"],
+        vec![file_entry("a.txt", "100644", b"same")],
+    ));
+    let first = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    let op1 = serde_json::from_str::<Value>(&first.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    allow_op_as_root(&h, &op1).await;
+
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: amended subject"],
+        vec![file_entry("a.txt", "100644", b"same")],
+    ));
+    let amended = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    let amended_body: Value = serde_json::from_str(&amended.output).unwrap();
+    assert_eq!(amended_body["status"], "requested");
+    let op2 = amended_body["op_id"].as_str().unwrap().to_owned();
+    assert_ne!(op2, op1);
+    allow_op_as_root(&h, &op2).await;
+
+    h.stubs.read_branch_replies.lock().unwrap().push_back(json!({
+        "exists": true,
+        "branch": "worker",
+        "commit_sha": SHA_PARENT_1,
+        "tree_sha": SHA_TREE_0,
+        "parents": [],
+    }));
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: amended subject"],
+        vec![file_entry("a.txt", "100644", b"same")],
+    ));
+    let flipped = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args).await;
+    let flipped_body: Value = serde_json::from_str(&flipped.output).unwrap();
+    assert_eq!(flipped_body["status"], "requested");
+    assert_ne!(flipped_body["op_id"], op2);
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
+    assert_eq!(list_ops(&h).await.operations.len(), 3);
+}
+
+#[tokio::test]
+async fn real_ops_child_push_empty_delta_passes_with_no_op() {
+    let h = boot_child_ops_harness().await;
+    for _ in 0..2 {
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_0,
+            Some(SHA_HEAD_0),
+            &[],
+            Vec::new(),
+        ));
+    }
+    let res = invoke_tool_on(
+        &h,
+        &h.child_id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "worker" }),
+    )
+    .await;
+    assert!(res.ok, "{} {}", res.summary, res.output);
+    let body: Value = serde_json::from_str(&res.output).unwrap();
+    assert_eq!(body["status"], "nothing_to_push");
+    assert!(list_ops(&h).await.operations.is_empty());
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn real_ops_root_runs_push_and_github_writes_directly_with_no_op() {
+    let h = boot_child_ops_harness().await;
+    for _ in 0..2 {
         h.transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,
             Some(SHA_HEAD_1),
-            &["feat: index fault"],
-            vec![file_entry("a.txt", "100644", b"v1")],
+            &["feat: root"],
+            vec![file_entry("r.txt", "100644", b"root")],
         ));
     }
-    *h.stubs.fail_put_ns.lock().unwrap() = Some("dyna_ops_index".to_owned());
-    let failed = invoke_kernel_push_with(&h, "acme/demo", None).await;
-    assert!(!failed.ok && failed.summary.contains("approval_unavailable"));
-    assert_eq!(count_ns(&h.stubs.kv, "dyna_ops_room"), 1);
-    assert_eq!(count_ns(&h.stubs.kv, "dyna_ops_index"), 0);
-    let slot_key = push_slot_key(&h.child_id, "acme/demo", "worker");
-    let mut slot = load_slot(&h, &slot_key);
-    assert!(slot.op_id.is_none());
-    let first_nonce = slot.nonce.clone();
+    let push_res = invoke_tool_on(
+        &h,
+        &h.root_id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "root" }),
+    )
+    .await;
+    assert!(push_res.ok && push_res.output.contains("\"pushed\""), "{push_res:?}");
 
-    let blocked = invoke_kernel_push_with(&h, "acme/demo", None).await;
-    assert!(!blocked.ok && blocked.summary.contains("push_pending"));
+    let pr_res = invoke_tool_on(
+        &h,
+        &h.root_id,
+        "github_create_pr",
+        json!({ "owner": "acme", "repo": "demo", "title": "Root PR", "head": "root" }),
+    )
+    .await;
+    assert!(pr_res.ok && pr_res.summary == "Opened PR #42", "{pr_res:?}");
 
-    *h.stubs.fail_put_ns.lock().unwrap() = None;
-    slot.reserved_at_ms -= SLOT_RESERVE_LEASE_MS;
-    save_slot(&h, &slot_key, &slot);
-    let takeover = invoke_kernel_push(&h).await;
-    assert_eq!(takeover["status"], "pending_approval");
-    let new_slot = load_slot(&h, &slot_key);
-    assert_ne!(new_slot.nonce, first_nonce);
-    assert_eq!(new_slot.op_id.as_deref(), takeover["op_id"].as_str());
+    let comment_res = invoke_tool_on(
+        &h,
+        &h.root_id,
+        "github_comment_issue",
+        json!({ "owner": "acme", "repo": "demo", "number": 42, "body": "lgtm" }),
+    )
+    .await;
+    assert!(comment_res.ok && comment_res.summary == "Posted GitHub comment", "{comment_res:?}");
+
+    let merge_res = invoke_tool_on(
+        &h,
+        &h.root_id,
+        "github_merge_pr",
+        json!({ "owner": "acme", "repo": "demo", "number": 42 }),
+    )
+    .await;
+    assert!(merge_res.ok && merge_res.summary == "Merged pull request", "{merge_res:?}");
+    assert!(list_ops(&h).await.operations.is_empty());
+}
+
+#[tokio::test]
+async fn real_ops_child_github_writes_requested_approved_retry_and_merge_refused() {
+    let h = boot_child_ops_harness().await;
+
+    let pr_args = json!({ "owner": "acme", "repo": "demo", "title": "Child PR", "head": "worker" });
+    let pr_req = invoke_tool_on(&h, &h.child_id, "github_create_pr", pr_args.clone()).await;
+    assert!(pr_req.ok, "{pr_req:?}");
+    let pr_body: Value = serde_json::from_str(&pr_req.output).unwrap();
+    assert_eq!(pr_body["status"], "requested");
+    let pr_op = pr_body["op_id"].as_str().unwrap().to_owned();
+    allow_op_as_root(&h, &pr_op).await;
+    let pr_done = invoke_tool_on(&h, &h.child_id, "github_create_pr", pr_args).await;
+    assert!(pr_done.ok && pr_done.summary == "Opened PR #42", "{pr_done:?}");
+
+    let comment_args = json!({ "owner": "acme", "repo": "demo", "number": 42, "body": "done" });
+    let c_req = invoke_tool_on(&h, &h.child_id, "github_comment_issue", comment_args.clone()).await;
+    assert!(c_req.ok, "{c_req:?}");
+    let c_op = serde_json::from_str::<Value>(&c_req.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    allow_op_as_root(&h, &c_op).await;
+    let c_done = invoke_tool_on(&h, &h.child_id, "github_comment_issue", comment_args).await;
+    assert!(c_done.ok && c_done.summary == "Posted GitHub comment", "{c_done:?}");
+
+    let ops_before_merge = list_ops(&h).await.operations.len();
+    let merge_refused = invoke_tool_on(
+        &h,
+        &h.child_id,
+        "github_merge_pr",
+        json!({ "owner": "acme", "repo": "demo", "number": 42 }),
+    )
+    .await;
+    assert!(!merge_refused.ok && merge_refused.summary.contains("forbidden"), "{merge_refused:?}");
+    assert_eq!(list_ops(&h).await.operations.len(), ops_before_merge);
 }

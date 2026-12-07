@@ -31,6 +31,7 @@ mod manifest;
 mod models;
 mod native;
 mod ops;
+mod ops_policy;
 mod ops_sessions;
 mod pending;
 mod pre_model;

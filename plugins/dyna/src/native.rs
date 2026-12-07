@@ -20,7 +20,7 @@ use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OPS_CLASSIFY, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK,
     TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
@@ -169,10 +169,10 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
             let _ = ctx.intercept(TOPIC_COMPUTE_READY, 0)?;
+            let _ = ctx.intercept(TOPIC_OPS_CLASSIFY, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
-            let _ = ctx.subscribe(TOPIC_OP_DECIDED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
             let state = Arc::new(
@@ -251,7 +251,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
                     | TOPIC_SESSION_CLOSED
-                    | TOPIC_OP_DECIDED
                     | TOPIC_ACCOUNT_SWITCH
                     | topics::UI_UPDATED
             );
@@ -279,11 +278,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
                         state.timers.on_batch(&host, value).await;
-                    }
-                }
-                TOPIC_OP_DECIDED => {
-                    if let Ok(value) = data.parse_json() {
-                        crate::push::on_op_decided(&state, &host, value).await;
                     }
                 }
                 topics::UI_UPDATED => {
@@ -351,6 +345,9 @@ async fn dispatch_mounted_intercept(
             .await
             .map_err(kernel_error)?;
         return Ok(InterceptOutcome::Pass(data));
+    }
+    if topic == TOPIC_OPS_CLASSIFY {
+        return crate::ops_policy::classify(state, host, data).await;
     }
     if topic == topics::AGENT_PRE_TURN {
         let mut payload: PreTurnPayload = data.parse_json()?;
