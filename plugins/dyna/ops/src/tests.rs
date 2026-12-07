@@ -33,6 +33,7 @@ struct FakeHost {
     releases: Mutex<Vec<Value>>,
     notices: Mutex<Vec<Value>>,
     job_waits: Mutex<Vec<(Value, usize, bool)>>,
+    job_wait_error: Mutex<Option<HostError>>,
     activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     classifier: Mutex<Option<ClassifyFn>>,
@@ -50,6 +51,7 @@ impl Default for FakeHost {
             releases: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
             job_waits: Mutex::new(Vec::new()),
+            job_wait_error: Mutex::new(None),
             activity: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             classifier: Mutex::new(None),
@@ -257,7 +259,17 @@ impl Host for FakeHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push((data.clone(), notices_len, already_stored));
-            return Box::pin(async move { Ok(data) });
+            let err = self
+                .job_wait_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            return Box::pin(async move {
+                match err {
+                    Some(err) => Err(err),
+                    None => Ok(data),
+                }
+            });
         }
         let guard = self.classifier.lock().unwrap_or_else(|e| e.into_inner());
         let res = match guard.as_ref() {

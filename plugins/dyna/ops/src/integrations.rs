@@ -134,7 +134,7 @@ pub(crate) async fn emit_job_wait<H: Host + ?Sized>(
     session_id: &str,
     id: &str,
     label: &str,
-) {
+) -> Result<(), HostError> {
     let event = JobWait {
         session_id: session_id.to_owned(),
         id: id.to_owned(),
@@ -142,8 +142,10 @@ pub(crate) async fn emit_job_wait<H: Host + ?Sized>(
         transition: JobWaitTransition::Background,
         waiting: false,
     };
-    if let Ok(payload) = encode(&event) {
-        let _ = host.emit_intercept(TOPIC_JOB_WAIT, payload).await;
+    match host.emit_intercept(TOPIC_JOB_WAIT, encode(&event)?).await {
+        Ok(_) => Ok(()),
+        Err(err) if is_service_not_found(&err) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 

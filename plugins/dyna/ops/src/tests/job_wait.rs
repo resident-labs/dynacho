@@ -247,7 +247,7 @@ fn reconcile_job_waits_reposts_denied_releases_self_withdraw_and_clears_orphans(
         json!({ "session_id": "worker", "kind": "job", "id": "op_orphan_99" }),
     ];
 
-    block_on(api::reconcile_job_waits(&host)).unwrap();
+    block_on(api::reconcile_job_waits(&host, &Gate::default())).unwrap();
 
     let notices = host.notices.lock().unwrap().clone();
     assert_eq!(notices.len(), 1);
@@ -264,4 +264,92 @@ fn reconcile_job_waits_reposts_denied_releases_self_withdraw_and_clears_orphans(
     assert!(releases.iter().any(|r| r["id"] == "op_orphan_99" && r["kind"] == "job"));
     assert!(!releases.iter().any(|r| r["id"] == pending_id));
     assert!(!releases.iter().any(|r| r["id"] == denied_id));
+}
+
+#[test]
+fn job_wait_error_fails_pre_invoke_without_persisting_op() {
+    let host = FakeHost::default();
+    set_push_classifier(&host, "push fail");
+    *host.job_wait_error.lock().unwrap() =
+        Some(HostError::new("storage_error", "resp hold write failed"));
+
+    let err = block_on(handle_pre_invoke(
+        &host,
+        &Gate::default(),
+        PreInvokePayload {
+            session_id: "worker".to_owned(),
+            tool_name: "push".to_owned(),
+            arguments: json!({ "branch": "broken" }),
+            result: None,
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(err.code, "storage_error");
+    let ops: OpListRes = decode(
+        call(&host, "op_list", json!({ "room_id": "r1", "all": true })).unwrap(),
+    )
+    .unwrap();
+    assert!(ops.operations.is_empty());
+
+    *host.job_wait_error.lock().unwrap() =
+        Some(HostError::new("service_not_found", "no rooms plugin"));
+    let op_id = request_push_op(&host, "allowed-without-rooms");
+    assert!(op_id.starts_with("op_"));
+}
+
+#[cfg(feature = "native")]
+#[tokio::test]
+async fn reconcile_job_waits_waits_on_gate_while_op_is_persisting() {
+    use std::sync::Arc;
+
+    let host = Arc::new(FakeHost::default());
+    let gate = Arc::new(Gate::default());
+    let op_id = "op_r1_1";
+    host.holds
+        .lock()
+        .unwrap()
+        .push(json!({ "session_id": "worker", "kind": "job", "id": op_id }));
+
+    let hold = gate.hold().await;
+    let host_bg = Arc::clone(&host);
+    let gate_bg = Arc::clone(&gate);
+    let task = tokio::spawn(async move {
+        api::reconcile_job_waits(host_bg.as_ref(), gate_bg.as_ref())
+            .await
+            .unwrap();
+    });
+    tokio::task::yield_now().await;
+    assert!(host.releases.lock().unwrap().is_empty());
+
+    let bucket = json!({
+        "next_num": 1,
+        "ops": [{
+            "id": op_id,
+            "room_id": "r1",
+            "kind": "github.push",
+            "class": "delegated",
+            "state": "pending",
+            "actor": { "kind": "session", "session": "worker" },
+            "requested_by": "dyna.ops",
+            "args": { "branch": "feat" },
+            "args_sha256": "abc",
+            "summary": "push feat",
+            "tool_name": "push",
+            "created_at_ms": 1000,
+            "updated_at_ms": 1000,
+            "expires_at_ms": 2000000
+        }]
+    });
+    {
+        let mut kv = host.kv.lock().unwrap();
+        kv.insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), bucket);
+        kv.insert(
+            (NS_OP_INDEX.to_owned(), op_index_key(op_id)),
+            json!({ "room_id": "r1" }),
+        );
+    }
+    drop(hold);
+    task.await.unwrap();
+    assert!(host.releases.lock().unwrap().is_empty());
+    assert!(host.notices.lock().unwrap().is_empty());
 }

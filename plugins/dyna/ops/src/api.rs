@@ -655,7 +655,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
     match topic {
         TOPIC_TICK => {
             let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
-            let _ = reconcile_job_waits(host).await;
+            let _ = reconcile_job_waits(host, gate).await;
             schedule_tick(host).await;
         }
         TOPIC_TRANSFERRED => {
@@ -823,30 +823,49 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     Ok(withdrawn)
 }
 
-pub(crate) async fn reconcile_job_waits<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+enum ReconcileWaitAction {
+    Keep,
+    Release,
+    Notify(Box<Operation>),
+}
+
+async fn classify_op_wait_locked<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    hold_id: &str,
+) -> Result<ReconcileWaitAction, HostError> {
+    let _hold = gate.hold().await;
+    let found = match get_op_index(host, hold_id).await? {
+        Some(idx) => get_op_bucket(host, &idx.room_id)
+            .await?
+            .ops
+            .into_iter()
+            .find(|o| o.id == hold_id),
+        None => None,
+    };
+    Ok(match found {
+        None => ReconcileWaitAction::Release,
+        Some(op) if op.state == OpState::Pending => ReconcileWaitAction::Keep,
+        Some(op) if op.state == OpState::Withdrawn && op.decided_by.as_ref() == Some(&op.actor) => {
+            ReconcileWaitAction::Release
+        }
+        Some(op) => ReconcileWaitAction::Notify(Box::new(op)),
+    })
+}
+
+pub(crate) async fn reconcile_job_waits<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+) -> Result<(), HostError> {
     for sid in list_active_session_ids(host).await? {
         for hold_id in list_job_hold_ids(host, &sid).await? {
             if !hold_id.starts_with("op_") {
                 continue;
             }
-            let found = match get_op_index(host, &hold_id).await? {
-                Some(idx) => get_op_bucket(host, &idx.room_id)
-                    .await?
-                    .ops
-                    .into_iter()
-                    .find(|o| o.id == hold_id),
-                None => None,
-            };
-            match found {
-                None => resp_release_job(host, &sid, &hold_id).await,
-                Some(op) if op.state == OpState::Pending => {}
-                Some(op)
-                    if op.state == OpState::Withdrawn
-                        && op.decided_by.as_ref() == Some(&op.actor) =>
-                {
-                    resp_release_job(host, &sid, &hold_id).await;
-                }
-                Some(op) => notify_op_outcome(host, &op).await,
+            match classify_op_wait_locked(host, gate, &hold_id).await? {
+                ReconcileWaitAction::Keep => {}
+                ReconcileWaitAction::Release => resp_release_job(host, &sid, &hold_id).await,
+                ReconcileWaitAction::Notify(op) => notify_op_outcome(host, &op).await,
             }
         }
     }

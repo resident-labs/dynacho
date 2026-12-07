@@ -121,7 +121,7 @@ async fn handle_gate<H: Host + ?Sized>(
         }
         GateOutcome::Pending { op, deduplicated } => {
             let decider = if deduplicated {
-                emit_job_wait(host, &payload.session_id, &op.id, op_wait_label(&op)).await;
+                emit_job_wait(host, &payload.session_id, &op.id, op_wait_label(&op)).await?;
                 view.derive_decider(&op)
             } else {
                 let decider = notify_new_request(host, &op)
@@ -227,7 +227,7 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
     let room_id = ctx.room_id;
     let created = build_pending_op(op_id, expires_at_ms, ctx);
     if let Some(session_id) = created.actor.session_id() {
-        emit_job_wait(host, session_id, &created.id, op_wait_label(&created)).await;
+        emit_job_wait(host, session_id, &created.id, op_wait_label(&created)).await?;
     }
     bucket.ops.push(created.clone());
     put_op_bucket(host, room_id, &bucket).await?;
