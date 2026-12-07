@@ -489,27 +489,5 @@ pub(crate) fn approval_unavailable_error() -> HostError {
 }
 
 pub(crate) fn is_pre_publish_error(code: &str) -> bool {
-    matches!(
-        code,
-        "tree_mismatch"
-            | "branch_head_mismatch"
-            | "missing_ref_sha"
-            | "invalid_argument"
-            | "invalid_branch"
-            | "invalid_parent_sha"
-            | "invalid_expected_tree_sha"
-            | "invalid_message"
-            | "empty_commit"
-            | "too_many_files"
-            | "invalid_path"
-            | "duplicate_path"
-            | "batch_too_large"
-            | "file_too_large"
-            | "invalid_base64"
-            | "missing_tree_sha"
-            | "missing_blob_sha"
-            | "missing_commit_sha"
-            | "github_unconfigured"
-            | "service_not_found"
-    )
+    matches!(code, "pre_publish_failed" | "tree_mismatch")
 }

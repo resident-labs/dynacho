@@ -262,12 +262,19 @@ impl Host for PushTestHost {
                         .ok_or_else(|| HostError::new("no_reply", "no queued github reply"))?
                 }
                 (services::GITHUB, "read_branch") => {
-                    self.read_branch_calls.lock().unwrap().push(input);
-                    self.read_branch_replies
-                        .lock()
-                        .unwrap()
-                        .pop_front()
-                        .ok_or_else(|| HostError::new("no_reply", "no queued read_branch reply"))?
+                    self.read_branch_calls.lock().unwrap().push(input.clone());
+                    if let Some(reply) = self.read_branch_replies.lock().unwrap().pop_front() {
+                        reply
+                    } else {
+                        let branch = input["branch"].as_str().unwrap_or("main");
+                        Ok(json!({
+                            "exists": true,
+                            "branch": branch,
+                            "commit_sha": SHA_PARENT_1,
+                            "tree_sha": SHA_TREE_0,
+                            "parents": [],
+                        }))
+                    }
                 }
                 _ => self.inner.call(service, method, input).await,
             }
@@ -461,9 +468,16 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
     for _ in 0..2 {
         transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: first push"], entries1.clone()));
     }
+    host.queue_read_branch_ok(json!({
+        "exists": false,
+        "branch": "feat-1",
+        "commit_sha": Value::Null,
+        "tree_sha": Value::Null,
+        "parents": [],
+    }));
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
 
-    let res1 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "feat-1", "create_branch": true })).await;
+    let res1 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "feat-1" })).await;
     assert!(res1.ok, "{} {}", res1.summary, res1.output);
     let body1: Value = serde_json::from_str(&res1.output).unwrap();
     assert_eq!(body1["status"], "pushed");
@@ -1162,7 +1176,7 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
             Payload::json(&InvokeToolReq {
                 session_id: root_id.clone(),
                 tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
-                arguments: json!({ "repo": "acme/demo", "branch": "root", "create_branch": true }),
+                arguments: json!({ "repo": "acme/demo", "branch": "root" }),
                 parent_call_id: None,
             })
             .unwrap(),
@@ -1222,7 +1236,56 @@ async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body
 }
 
 #[tokio::test]
-async fn push_refuses_stale_branch_head_mismatch_cleanly_without_poisoning_checkout() {
+async fn push_refuses_pre_publish_tip_404_and_retry_succeeds() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "feat-race").await;
+    for _ in 0..4 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: initial push"],
+            vec![file_entry("a.txt", "100644", b"x")],
+        ));
+    }
+    host.queue_read_branch_ok(json!({
+        "exists": true, "branch": "feat-race",
+        "commit_sha": SHA_PARENT_1, "tree_sha": SHA_TREE_0, "parents": [],
+    }));
+    host.queue_commit_err(
+        "pre_publish_failed",
+        "github_http_error: GitHub API https://api.github.com/repos/acme/demo/git/ref/heads/feat-race returned 404: Not Found",
+    );
+    let args = json!({ "repo": "acme/demo", "branch": "feat-race" });
+    let first = invoke_push(&state, &host, &room_id, &sid, args.clone()).await;
+    assert!(!first.ok && first.summary.contains("pre_publish_failed"));
+    assert!(!first.summary.contains("published_unreconciled"));
+    let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
+    assert!(
+        crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &binding_key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::push::list_slots(&host, "").await.unwrap().is_empty());
+
+    host.queue_read_branch_ok(json!({
+        "exists": false, "branch": "feat-race",
+        "commit_sha": Value::Null, "tree_sha": Value::Null, "parents": [],
+    }));
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let retry = invoke_push(&state, &host, &room_id, &sid, args).await;
+    assert!(retry.ok, "{} {}", retry.summary, retry.output);
+    let body: Value = serde_json::from_str(&retry.output).unwrap();
+    assert_eq!(body["status"], "pushed");
+    let github_calls = host.github_calls.lock().unwrap();
+    assert_eq!(github_calls.len(), 2);
+    assert_eq!(github_calls[0]["create_branch"], false);
+    assert_eq!(github_calls[1]["create_branch"], true);
+}
+
+#[tokio::test]
+async fn push_generic_write_error_stays_published_unreconciled() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
     for _ in 0..2 {
@@ -1235,8 +1298,8 @@ async fn push_refuses_stale_branch_head_mismatch_cleanly_without_poisoning_check
         ));
     }
     host.queue_commit_err(
-        "branch_head_mismatch",
-        "branch `main` is at 2222222222222222222222222222222222222222, expected 1111111111111111111111111111111111111111",
+        "github_http_error",
+        "GitHub API https://api.github.com/repos/acme/demo/git/refs/heads/main returned 500: Internal Server Error",
     );
     let res = invoke_push(
         &state,
@@ -1248,24 +1311,21 @@ async fn push_refuses_stale_branch_head_mismatch_cleanly_without_poisoning_check
     .await;
     assert!(!res.ok);
     assert!(
-        res.summary.contains("branch_head_mismatch"),
-        "expected branch_head_mismatch, got: {}",
+        res.summary.contains("published_unreconciled"),
+        "expected published_unreconciled, got: {}",
         res.summary
     );
-    assert!(!res.summary.contains("published_unreconciled"));
-    assert!(transfer.mark_calls.lock().unwrap().is_empty());
     let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
     assert!(
         crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &binding_key)
             .await
             .unwrap()
-            .is_none()
+            .is_some()
     );
-    assert!(crate::push::list_slots(&host, "").await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn push_refuses_invalid_git_branch_refs_before_compute_or_github() {
+async fn push_refuses_invalid_git_branch_refs_and_unknown_create_branch_field() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
     for bad in ["release/v1..2", "topic.lock", "feat/.hidden", "feat/a@{b}", "@"] {
@@ -1274,12 +1334,25 @@ async fn push_refuses_invalid_git_branch_refs_before_compute_or_github() {
             &host,
             &room_id,
             &sid,
-            json!({ "repo": "acme/demo", "branch": bad, "create_branch": true }),
+            json!({ "repo": "acme/demo", "branch": bad }),
         )
         .await;
         assert!(!res.ok, "branch `{bad}` should be refused");
         assert!(res.summary.contains("invalid_branch"), "got: {}", res.summary);
     }
+    let unknown_field = crate::tools::invoke_tool_for_session(
+        &state,
+        &host,
+        crate::tools::ToolTarget {
+            room_id: &room_id,
+            session_id: &sid,
+            tool_name: dyna_room::tools::PUSH_TOOL,
+        },
+        json!({ "repo": "acme/demo", "branch": "main", "create_branch": true }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown_field.code, "deserialize");
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
     assert!(crate::push_store::validate_branch("feat/a#b%c").is_ok());

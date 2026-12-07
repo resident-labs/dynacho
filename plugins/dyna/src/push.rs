@@ -49,8 +49,6 @@ pub(crate) struct PushToolReq {
     pub branch: String,
     #[serde(default)]
     pub message: Option<String>,
-    #[serde(default)]
-    pub create_branch: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,11 +183,14 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
         }));
     }
     validate_exported_entries(&exported.entries)?;
+    let (owner, repo_name) = split_repo(&ready.binding.repo)
+        .ok_or_else(|| HostError::new("invalid_argument", "repo must be owner/name"))?;
+    let target_tip = read_branch(host, owner, repo_name, Some(&req.branch)).await?;
     let mut slot = build_push_slot(room_id, session_id, &ready.binding.repo, &req.branch)?;
     let submission = PushSubmission {
         parent_sha: ready.github_parent_sha.clone(),
         tree_sha: exported.snapshot_tree_sha.clone(),
-        create_branch: req.create_branch,
+        create_branch: !target_tip.exists,
         commit_message: resolve_commit_message(req.message.as_deref(), &exported.commit_subjects),
     };
     {
