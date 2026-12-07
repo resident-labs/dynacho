@@ -1,3 +1,4 @@
+use dyna_room::types::Principal;
 use nacho_kernel::{InterceptOutcome, KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,10 +10,14 @@ use crate::github_tools::{
     verify_pr_head_ownership,
 };
 use crate::host::{Host, HostError, decode};
+use crate::ops::{self, CloseSessionReq, MoveSessionReq};
+use crate::ops_sessions;
+use crate::profile::{self, SetProfileReq};
 use crate::push::{
     PUSH_OP_KIND, PushToolReq, count_entries, prepare_push, require_room_repo,
     resolve_commit_message, summarize_paths, validate_exported_entries,
 };
+use crate::tools::{self, SessionToolArgs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ClassifyPayload {
@@ -62,8 +67,163 @@ pub(crate) async fn classify<H: Host + ?Sized>(
             Ok(None) => Ok(InterceptOutcome::Pass(data)),
             Err(err) => halt_refuse(payload, &err.code, err.message),
         },
+        "session" => match classify_session(host, &payload).await {
+            Ok(Some(spec)) => halt_gate(payload, spec),
+            Ok(None) => Ok(InterceptOutcome::Pass(data)),
+            Err(err) => halt_refuse(payload, &err.code, err.message),
+        },
         _ => Ok(InterceptOutcome::Pass(data)),
     }
+}
+
+async fn classify_session<H: Host + ?Sized>(
+    host: &H,
+    payload: &ClassifyPayload,
+) -> Result<Option<GateSpec>, HostError> {
+    let args: SessionToolArgs = decode(payload.arguments.clone())?;
+    let caller = Principal::session(&payload.session_id);
+    match args.action.as_str() {
+        "list" => Ok(None),
+        "start" => classify_session_start(host, &payload.room_id, &caller, args).await,
+        "close" => classify_session_close(host, &payload.room_id, &caller, args).await,
+        "move" => classify_session_move(host, &payload.room_id, &caller, args).await,
+        "set_profile" => classify_session_set_profile(host, &payload.room_id, &caller, args).await,
+        other => Err(HostError::new(
+            "invalid_args",
+            format!("unsupported session action '{other}'"),
+        )),
+    }
+}
+
+async fn classify_session_start<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    caller: &Principal,
+    args: SessionToolArgs,
+) -> Result<Option<GateSpec>, HostError> {
+    let req = tools::start_req(room_id, args)?;
+    ops_sessions::validate_start_session(host, caller, &req).await?;
+    let meta = ops::load_meta(host, room_id).await?;
+    if !meta.approval_required {
+        return Ok(None);
+    }
+    Ok(Some(GateSpec {
+        kind: "session.start",
+        summary: format!("session.start '{}' in {room_id}", req.name),
+        card_title: format!("Start session '{}'", req.name),
+        card_body: format!("Profile: {}", req.profile),
+        card_details: json!({
+            "room_id": room_id,
+            "name": req.name,
+            "profile": req.profile,
+            "parent": req.parent,
+            "goal": req.goal,
+        }),
+        snapshot: None,
+    }))
+}
+
+async fn classify_session_close<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    caller: &Principal,
+    args: SessionToolArgs,
+) -> Result<Option<GateSpec>, HostError> {
+    let session_id = args
+        .session
+        .ok_or_else(|| HostError::new("invalid_args", "session.close requires session"))?;
+    let req = CloseSessionReq {
+        room_id: room_id.to_owned(),
+        session_id,
+    };
+    let tree = ops::load_tree(host, room_id).await?;
+    let (target_id, order) = ops_sessions::close_plan(&tree, caller, &req)?;
+    let has_active_work = ops_sessions::any_active_work(host, &order).await?;
+    let meta = ops::load_meta(host, room_id).await?;
+    if !meta.approval_required && !has_active_work {
+        return Ok(None);
+    }
+    Ok(Some(GateSpec {
+        kind: "session.close",
+        summary: format!("session.close '{target_id}' in {room_id}"),
+        card_title: format!("Close session '{target_id}'"),
+        card_body: format!("Sessions to close: {}", order.len()),
+        card_details: json!({
+            "room_id": room_id,
+            "session_id": target_id,
+            "order": order,
+            "has_active_work": has_active_work,
+        }),
+        snapshot: None,
+    }))
+}
+
+async fn classify_session_move<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    caller: &Principal,
+    args: SessionToolArgs,
+) -> Result<Option<GateSpec>, HostError> {
+    let session_id = args
+        .session
+        .ok_or_else(|| HostError::new("invalid_args", "session.move requires session"))?;
+    let new_parent = args
+        .new_parent
+        .ok_or_else(|| HostError::new("invalid_args", "session.move requires new_parent"))?;
+    let req = MoveSessionReq {
+        room_id: room_id.to_owned(),
+        session_id,
+        new_parent,
+    };
+    let (target_id, parent_id) = ops_sessions::validate_move_session(host, caller, &req).await?;
+    let meta = ops::load_meta(host, room_id).await?;
+    if !meta.approval_required {
+        return Ok(None);
+    }
+    Ok(Some(GateSpec {
+        kind: "session.move",
+        summary: format!("session.move '{target_id}' to '{parent_id}' in {room_id}"),
+        card_title: format!("Move session '{target_id}'"),
+        card_body: format!("New parent: {parent_id}"),
+        card_details: json!({
+            "room_id": room_id,
+            "session_id": target_id,
+            "new_parent": parent_id,
+        }),
+        snapshot: None,
+    }))
+}
+
+async fn classify_session_set_profile<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    caller: &Principal,
+    args: SessionToolArgs,
+) -> Result<Option<GateSpec>, HostError> {
+    let session_id = args
+        .session
+        .ok_or_else(|| HostError::new("invalid_args", "session.set_profile requires session"))?;
+    let name = args
+        .profile
+        .ok_or_else(|| HostError::new("invalid_args", "session.set_profile requires profile"))?;
+    let req = SetProfileReq {
+        room_id: room_id.to_owned(),
+        session_id,
+        profile: name,
+    };
+    let (target_id, profile_name) = profile::validate_set_profile(host, caller, &req).await?;
+    Ok(Some(GateSpec {
+        kind: profile::SET_PROFILE_KIND,
+        summary: format!("session.set_profile '{target_id}' -> '{profile_name}' in {room_id}"),
+        card_title: format!("Set profile for '{target_id}'"),
+        card_body: format!("Profile: {profile_name}"),
+        card_details: json!({
+            "room_id": room_id,
+            "session_id": target_id,
+            "profile": profile_name,
+        }),
+        snapshot: None,
+    }))
 }
 
 async fn classify_create_pr<H: Host + ?Sized>(

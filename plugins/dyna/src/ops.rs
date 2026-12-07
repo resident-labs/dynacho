@@ -12,18 +12,14 @@ use dyna_room::types::{
     BoxState, BoxWant, Conversation, DeliveryState, Principal, SessionId, SessionState, Surface,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::fold::{Standing, load_session, standing};
-use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::ID;
+use crate::host::{Host, HostError};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
     post_entry,
-};
-use crate::ops_sessions::{
-    StartCaller, close_session_inner, move_session_inner, start_session_inner,
 };
 use crate::redraw;
 use crate::runtime_route;
@@ -124,55 +120,6 @@ async fn write_room<H: Host + ?Sized>(
     put_kv(host, NS_INDEX, &room_key(room_id), &room_id).await?;
     put_tree(host, room_id, &tree).await?;
     Ok(CreateRoomRes { room: meta, root_session: root })
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ExecuteApprovedReq {
-    #[allow(dead_code)]
-    pub op_id: String,
-    pub kind: String,
-    pub room_id: String,
-    pub actor: Principal,
-    pub args: Value,
-    pub requested_by: String,
-}
-
-pub(crate) async fn execute_approved<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: ExecuteApprovedReq,
-) -> Result<Value, HostError> {
-    if req.requested_by != ID {
-        return Err(HostError::new(
-            "forbidden",
-            format!("execute_approved requested_by '{}' is not '{ID}'", req.requested_by),
-        ));
-    }
-    match req.kind.as_str() {
-        "session.start" => {
-            let mut parsed: StartSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            let ctx = StartCaller {
-                principal: req.actor,
-                pre_approved: true,
-            };
-            encode(&start_session_inner(state, host, ctx, parsed).await?)
-        }
-        "session.close" => {
-            let mut parsed: CloseSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            encode(&close_session_inner(state, host, req.actor, parsed, true).await?)
-        }
-        "session.move" => {
-            let mut parsed: MoveSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            encode(&move_session_inner(state, host, req.actor, parsed, true).await?)
-        }
-        other => Err(HostError::new(
-            "unknown_kind",
-            format!("unsupported approved kind '{other}'"),
-        )),
-    }
 }
 
 pub(crate) struct HandlerDelivery {

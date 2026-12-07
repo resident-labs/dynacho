@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::host::HostError;
 use crate::models::{
-    CLIENT_ID_LIMIT, DEFAULT_EXPIRES_IN_MS, OpBucket, OpClass, OpResult, OpState, Operation,
+    CLIENT_ID_LIMIT, DEFAULT_EXPIRES_IN_MS, OpBucket, OpClass, OpState, Operation,
     QUESTION_ANSWERED_LIST_LIMIT, QUESTION_TEXT_LIMIT, QuestionRecord, QuestionState,
 };
 
@@ -118,7 +118,7 @@ pub(crate) fn compute_expires_at(now_ms: i64, expires_in_ms: Option<i64>) -> Res
 }
 
 pub(crate) fn is_one_shot_tool_grant(op: &Operation) -> bool {
-    !op.tool_name.is_empty() && op.execute_service.is_empty()
+    !op.tool_name.is_empty()
 }
 
 pub(crate) fn is_expired(op: &Operation, now_ms: i64) -> bool {
@@ -187,34 +187,6 @@ pub(crate) fn expire_pending_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Ve
         }
     }
     expired
-}
-
-pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Vec<Operation> {
-    let mut recovered = Vec::new();
-    for op in &mut bucket.ops {
-        let interrupted = match op.state {
-            OpState::Running => true,
-            OpState::Approved => !is_one_shot_tool_grant(op),
-            _ => false,
-        };
-        if interrupted {
-            op.state = OpState::Failed;
-            op.updated_at_ms = now_ms;
-            op.result = Some(OpResult {
-                ok: false,
-                summary: "operation interrupted before completion; remote state unknown".to_owned(),
-                cause: "unknown_interrupted".to_owned(),
-                output: serde_json::json!({
-                    "ok": false,
-                    "status": "unknown_interrupted",
-                    "exit_code": null,
-                    "truncated": false
-                }),
-            });
-            recovered.push(op.clone());
-        }
-    }
-    recovered
 }
 
 pub(crate) fn validate_client_id(raw: Option<&str>) -> Result<Option<String>, HostError> {

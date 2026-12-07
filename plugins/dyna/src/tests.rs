@@ -22,9 +22,7 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{
-    SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
-};
+use crate::manifest::{SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{ActiveTurn, FeedEntry, RoomsConfig, SteerSessionRes};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
@@ -53,7 +51,6 @@ mod runtime_route;
 mod seams;
 mod terminal_recovery;
 
-type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
 
 #[derive(Default)]
@@ -77,7 +74,6 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
-    ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     fail_activity: bool,
@@ -1041,12 +1037,7 @@ impl FakeHost {
     }
 
     fn intercept(&self, topic: &str, data: Value) -> Result<Value, HostError> {
-        if topic == TOPIC_APPROVAL_CHECK {
-            match &self.ops_submit {
-                Some(hook) => hook(data),
-                None => Ok(data),
-            }
-        } else if topic == dyna_session_contracts::TOPIC_PENDING_BACKGROUND_JOBS {
+        if topic == dyna_session_contracts::TOPIC_PENDING_BACKGROUND_JOBS {
             self.has_pending_background(&data)
         } else if topic == crate::resp::TOPIC_REQUEST {
             let method = data.get("method").and_then(Value::as_str).unwrap_or("");
@@ -1379,59 +1370,6 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
     assert_eq!(rt.replies_owed[0].target, Some(Principal::Owner));
     host.clear_resp_hold(&lead.session.id, "shell_job", "j1");
     assert!(crate::resp::list_holds(&host, &lead.session.id).await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn fail_closed_approval_without_dyna_ops_and_stamped_approval() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let actor = Principal::session(&lead.session.id);
-
-    let err = api::check_approval(&host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "approval_required");
-
-    let pending_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(json!({"operation": {"id": "op_9", "state": "pending"}}))
-        })),
-        ..FakeHost::default()
-    };
-    let pending = api::check_approval(&pending_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(pending.code, "approval_pending");
-
-    let approved_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(
-                json!({"operation": {"id": "op_10", "state": "done", "result": {"ok": true, "output": {"closed": ["s1"]}}}}),
-            )
-        })),
-        ..FakeHost::default()
-    };
-    let output = api::check_approval(&approved_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap();
-    assert_eq!(output, json!({"closed": ["s1"]}));
-
-    let failed_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(
-                json!({"operation": {"id": "op_11", "state": "failed", "result": {"ok": false, "summary": "no such session"}}}),
-            )
-        })),
-        ..FakeHost::default()
-    };
-    let failed = api::check_approval(&failed_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(failed.code, "approval_failed");
-    assert_eq!(failed.message, "no such session");
 }
 
 #[tokio::test]

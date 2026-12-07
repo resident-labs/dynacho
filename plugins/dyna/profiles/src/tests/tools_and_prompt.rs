@@ -1,9 +1,10 @@
 use nacho_contracts::agent::SystemPromptPayload;
+use nacho_kernel::{InterceptOutcome, Payload};
 use serde_json::{Value, json};
 
 use super::{FakeHost, call, create, profile, seed};
 use crate::host::{block_on, decode};
-use crate::manifest::{EDIT_KIND, ID, SERVICE, TOPIC_APPROVAL_CHECK};
+use crate::manifest::{EDIT_KIND, ID};
 use crate::prompt;
 
 fn invoke(host: &FakeHost, arguments: Value) -> Value {
@@ -15,37 +16,59 @@ fn invoke(host: &FakeHost, arguments: Value) -> Value {
     .unwrap()
 }
 
-#[test]
-fn the_tool_lists_profiles_without_asking_ops() {
-    let host = FakeHost::new();
-    seed(&host);
-    host.add_session("ses_root", "room_1", "opus");
-    let res = invoke(&host, json!({ "action": "list" }));
-    assert_eq!(res["ok"], true);
-    assert!(res["output"].as_str().unwrap().contains("claude-opus-4-5"));
-    assert!(host.emits_to(TOPIC_APPROVAL_CHECK).is_empty());
+fn classify(host: &FakeHost, arguments: Value) -> InterceptOutcome {
+    let payload = Payload::json(&json!({
+        "room_id": "room_1",
+        "session_id": "ses_worker",
+        "tool_name": "profile",
+        "arguments": arguments,
+    }))
+    .unwrap();
+    block_on(crate::ops_policy::classify(host, payload)).unwrap()
 }
 
 #[test]
-fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
+fn the_tool_lists_profiles_and_classify_passes_reads() {
     let host = FakeHost::new();
-    host.add_session("ses_root", "room_1", "opus");
+    seed(&host);
+    assert!(matches!(classify(&host, json!({ "action": "list" })), InterceptOutcome::Pass(_)));
+    assert!(matches!(
+        classify(&host, json!({ "action": "get", "name": "opus" })),
+        InterceptOutcome::Pass(_)
+    ));
+    let res = invoke(&host, json!({ "action": "list" }));
+    assert_eq!(res["ok"], true);
+    assert!(res["output"].as_str().unwrap().contains("claude-opus-4-5"));
+}
+
+#[test]
+fn classify_gates_profile_edits_and_refuses_invalid_inputs() {
+    let host = FakeHost::new();
+    let InterceptOutcome::Halt(raw) = classify(
+        &host,
+        json!({ "action": "create", "profile": profile("opus", "anthropic", "claude-opus-4-5") }),
+    ) else {
+        panic!("expected gate for profile create");
+    };
+    let val: Value = raw.parse_json().unwrap();
+    let gate = &val["decision"]["gate"];
+    assert_eq!(gate["kind"], EDIT_KIND);
+    assert_eq!(gate["class"], "delegated");
+    assert_eq!(gate["card"]["title"], "Create profile opus");
+
+    let InterceptOutcome::Halt(refused_raw) =
+        classify(&host, json!({ "action": "remove", "name": " " }))
+    else {
+        panic!("expected refuse for empty remove name");
+    };
+    let refused: Value = refused_raw.parse_json().unwrap();
+    assert_eq!(refused["decision"]["refuse"]["code"], "invalid_input");
+
     let res = invoke(
         &host,
         json!({ "action": "create", "profile": profile("opus", "anthropic", "claude-opus-4-5") }),
     );
     assert_eq!(res["ok"], true);
-    let submitted = host.emits_to(TOPIC_APPROVAL_CHECK).remove(0);
-    assert_eq!(submitted["kind"], EDIT_KIND);
-    assert_eq!(submitted["plugin_id"], ID);
-    assert_eq!(submitted["room_id"], "room_1");
-    assert_eq!(
-        submitted["actor"],
-        json!({ "kind": "session", "session": "ses_root" })
-    );
-    assert_eq!(submitted["class"], "delegated");
-    assert_eq!(submitted["execute_service"], SERVICE);
-    assert_eq!(submitted["args"]["action"], "create");
     assert_eq!(
         call(&host, "list", json!({})).unwrap()["profiles"]
             .as_array()
@@ -56,7 +79,6 @@ fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
 }
 
 fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
-    host.add_session("ses_root", "room_1", "sol");
     let res = invoke(host, json!({ "action": "update", "profile": profile }));
     assert_eq!(res["ok"], true, "{res}");
 
@@ -100,7 +122,6 @@ fn tool_get_and_whole_profile_update_preserve_codemode_only() {
     let mut sol = profile("sol", "openai", "gpt-5-codex");
     sol["codemode_only"] = json!(true);
     create(&host, sol);
-    host.add_session("ses_root", "room_1", "sol");
     let schema = crate::tools::tool_def().parameters;
     assert_eq!(
         schema["properties"]["profile"]["properties"]["codemode_only"]["type"],
@@ -127,89 +148,14 @@ fn tool_update_with_zero_budget_clears_the_existing_budget() {
 }
 
 #[test]
-fn a_pending_edit_tells_the_caller_it_waits() {
-    let host = FakeHost {
-        op_state: "pending",
-        ..FakeHost::new()
-    };
-    host.add_session("ses_worker", "room_1", "");
-    let res = call(
-        &host,
-        "invoke_tool",
-        json!({
-            "session_id": "ses_worker",
-            "tool_name": "profile",
-            "arguments": { "action": "remove", "name": "opus" }
-        }),
-    )
-    .unwrap();
-    assert_eq!(res["ok"], false);
-    assert!(
-        res["summary"]
-            .as_str()
-            .unwrap()
-            .contains("approval_pending")
-    );
-    assert!(res["output"].as_str().unwrap().contains("op_1"));
-}
-
-#[test]
-fn an_unhandled_edit_fails_closed_with_approval_required() {
-    let host = FakeHost {
-        op_state: "",
-        ..FakeHost::new()
-    };
-    host.add_session("ses_worker", "room_1", "");
-    let res = call(
-        &host,
-        "invoke_tool",
-        json!({
-            "session_id": "ses_worker",
-            "tool_name": "profile",
-            "arguments": { "action": "remove", "name": "opus" }
-        }),
-    )
-    .unwrap();
-    assert_eq!(res["ok"], false);
-    assert!(
-        res["summary"]
-            .as_str()
-            .unwrap()
-            .contains("approval_required")
-    );
-}
-
-#[test]
-fn an_approved_edit_is_applied_in_the_ops_room() {
+fn tool_remove_deletes_unused_profile_directly() {
     let host = FakeHost::new();
     seed(&host);
-    let req = json!({
-        "op_id": "op_1",
-        "kind": EDIT_KIND,
-        "room_id": "room_1",
-        "actor": { "kind": "session", "session": "ses_root" },
-        "args": { "action": "remove", "name": "sol" },
-        "requested_by": ID,
-    });
-    call(&host, "execute_approved", req).unwrap();
+    let res = invoke(&host, json!({ "action": "remove", "name": "sol" }));
+    assert_eq!(res["ok"], true, "{res}");
     let listed = call(&host, "list", json!({})).unwrap();
     assert_eq!(listed["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(listed["profiles"][0]["name"], "opus");
-}
-
-#[test]
-fn execute_approved_refuses_requests_it_did_not_make() {
-    let host = FakeHost::new();
-    let req = json!({
-        "op_id": "op_1",
-        "kind": EDIT_KIND,
-        "room_id": "room_1",
-        "actor": { "kind": "owner" },
-        "args": { "action": "remove", "name": "sol" },
-        "requested_by": "dyna.rooms",
-    });
-    let err = call(&host, "execute_approved", req).unwrap_err();
-    assert_eq!(err.code, "forbidden");
 }
 
 fn prompt_for(host: &FakeHost) -> SystemPromptPayload {
@@ -242,11 +188,4 @@ fn the_tool_refuses_a_call_without_a_session() {
     )
     .unwrap_err();
     assert_eq!(err.code, "invalid_input");
-}
-
-#[test]
-fn a_box_gets_the_profile_tool_through_the_link() {
-    let host = FakeHost::new();
-    let defs = call(&host, "link_tool_defs", Value::Null).unwrap();
-    assert_eq!(defs[0]["name"], "profile");
 }

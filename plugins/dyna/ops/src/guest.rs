@@ -7,8 +7,7 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::schedule_tick;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::pre_invoke;
 use crate::tools;
@@ -83,15 +82,12 @@ impl NachoPlugin for DynaOpsPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 50)?;
-        let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
-        let _ = ctx.intercept(TOPIC_APPROVAL_STATUS, 0)?;
         let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
-        let _ = block_on(api::recover_interrupted(&host, &Gate));
         block_on(tools::register_tools(&host));
         block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));
@@ -144,16 +140,6 @@ impl NachoPlugin for DynaOpsPlugin {
                     Some(halted) => return Ok(InterceptOutcome::Halt(Payload::json(&halted)?)),
                     None => return Ok(InterceptOutcome::Pass(data)),
                 }
-            }
-            TOPIC_APPROVAL_CHECK => {
-                let output = block_on(api::on_approval_check(&host, &Gate, request_json(&data)?))
-                    .map_err(plugin_error)?;
-                Payload::json(&output)?
-            }
-            TOPIC_APPROVAL_STATUS => {
-                let output = block_on(api::on_approval_status(&host, &Gate, request_json(&data)?))
-                    .map_err(plugin_error)?;
-                Payload::json(&output)?
             }
             TOPIC_BOXED_REQUEST_STATUS => {
                 let status = block_on(crate::boxed_request::status(&host, data.parse_json()?))

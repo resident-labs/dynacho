@@ -136,16 +136,8 @@ pub(crate) struct RemovedRes {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct LinkEnvelope {
-    pub session_id: String,
     pub room_id: String,
+    pub session_id: String,
     #[serde(default)]
     pub payload: Value,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct ExecuteApprovedReq {
-    pub kind: String,
-    #[serde(default)]
-    pub args: Value,
-    pub requested_by: String,
 }

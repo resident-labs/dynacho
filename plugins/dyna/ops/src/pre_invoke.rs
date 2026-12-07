@@ -246,7 +246,6 @@ fn build_pending_op(id: String, expires_at_ms: i64, ctx: GateContext<'_>) -> Ope
         args: ctx.payload.arguments.clone(),
         args_sha256: ctx.args_sha256,
         summary: ctx.spec.summary,
-        execute_service: String::new(),
         tool_name: ctx.payload.tool_name.clone(),
         snapshot: ctx.spec.snapshot,
         card: ctx.spec.card,

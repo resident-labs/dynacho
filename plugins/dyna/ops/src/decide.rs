@@ -5,16 +5,15 @@ use nacho_contracts::services;
 use nacho_contracts::session::AppendEventReq;
 use serde_json::{Value, json};
 
-use crate::api::run_approved_op;
 use crate::authority::{self, GrantReq, Request, RoomView, load_room_view};
 use crate::domain::{
     RoomTreeSnapshot, is_expired, is_one_shot_tool_grant, resolve_action_actor,
 };
 use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
-use crate::manifest::TOPIC_OP_DECIDED;
+use crate::manifest::{TOPIC_OP_DECIDED, TOPIC_OP_RAN};
 use crate::models::{
-    ApprovalMode, ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation,
+    ApprovalMode, ChainEntry, Decision, OpDecideReq, OpDecideRes, OpResult, OpState, Operation,
 };
 use crate::question_climb;
 use crate::store::{get_op_bucket, get_op_index, put_op_bucket};
@@ -235,30 +234,34 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     )
     .await;
     maybe_grant(host, gate, &req, &decided, &view).await?;
-    let operation = finish_op_decision(host, gate, (&req, &actor, &view), decided).await?;
+    let operation = finish_op_decision(host, (&req, &actor, &view), decided).await?;
     ui::emit_ui_updated(host, "op_decided").await;
     Ok(OpDecideRes { operation })
 }
 
 async fn finish_op_decision<H: Host + ?Sized>(
     host: &H,
-    gate: &Gate,
     call: (&OpDecideReq, &Principal, &RoomView),
     decided: Operation,
 ) -> Result<Operation, HostError> {
     let (req, actor, view) = call;
     match req.decision {
-        Decision::Allow if is_one_shot_tool_grant(&decided) => {
+        Decision::Allow => {
+            if decided.state == OpState::Done {
+                emit_event(
+                    host,
+                    TOPIC_OP_RAN,
+                    json!({
+                        "op_id": &decided.id,
+                        "room_id": &decided.room_id,
+                        "state": decided.state,
+                        "result": &decided.result
+                    }),
+                )
+                .await;
+            }
             notify_op_outcome(host, &decided).await;
             Ok(decided)
-        }
-        Decision::Allow => {
-            let (ran, committed) =
-                run_approved_op(host, gate, &decided.room_id, &req.id).await?;
-            if committed {
-                notify_op_outcome(host, &ran).await;
-            }
-            Ok(ran)
         }
         Decision::Deny => {
             notify_op_outcome(host, &decided).await;
@@ -373,8 +376,16 @@ async fn apply_allow<H: Host + ?Sized>(
         } else {
             op.approval_mode = Some(ApprovalMode::Once);
         }
+        op.state = OpState::Approved;
+    } else {
+        op.state = OpState::Done;
+        op.result = Some(OpResult {
+            ok: true,
+            summary: "approved".to_owned(),
+            cause: String::new(),
+            output: Value::Null,
+        });
     }
-    op.state = OpState::Approved;
     op.decided_by = Some(actor.clone());
     op.decision_reason = req.reason.clone();
     Ok(())

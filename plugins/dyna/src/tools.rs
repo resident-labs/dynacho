@@ -54,28 +54,28 @@ pub(crate) async fn unregister_tools<H: Host + ?Sized>(host: &H) {
 }
 
 #[derive(Deserialize)]
-struct SessionToolArgs {
-    action: String,
+pub(crate) struct SessionToolArgs {
+    pub action: String,
     #[serde(default)]
-    name: Option<String>,
+    pub name: Option<String>,
     #[serde(default)]
-    parent: Option<String>,
+    pub parent: Option<String>,
     #[serde(default)]
-    runtime: Option<String>,
+    pub runtime: Option<String>,
     #[serde(default)]
-    session: Option<String>,
+    pub session: Option<String>,
     #[serde(default)]
-    new_parent: Option<String>,
+    pub new_parent: Option<String>,
     #[serde(default)]
-    goal: Option<String>,
+    pub goal: Option<String>,
     #[serde(default)]
-    done_when: Option<String>,
+    pub done_when: Option<String>,
     #[serde(default)]
-    brief: Option<String>,
+    pub brief: Option<String>,
     #[serde(default)]
-    profile: Option<String>,
+    pub profile: Option<String>,
     #[serde(default)]
-    host: Option<String>,
+    pub host: Option<String>,
 }
 
 pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
@@ -193,15 +193,7 @@ async fn run_session_tool<H: Host + ?Sized>(
     let outcome = dispatch_session_action(state, host, room_id, caller, args).await;
     match outcome {
         Ok(value) => Ok(ok_tool(&format!("session.{action} ok"), value.to_string())),
-        Err(err) => {
-            let output = match err.request_id {
-                Some(id) => {
-                    json!({"id": id, "state": "pending", "message": err.message}).to_string()
-                }
-                None => err.message,
-            };
-            Ok(err_tool(&err.code, &output))
-        }
+        Err(err) => Ok(err_tool(&err.code, &err.message)),
     }
 }
 
@@ -228,7 +220,7 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 session_id,
                 profile: name,
             };
-            encode(&profile::set_profile(state, host, caller, req, false).await?)
+            encode(&profile::set_profile(state, host, caller, req).await?)
         }
         "close" => {
             let session_id = args
@@ -262,7 +254,7 @@ async fn dispatch_session_action<H: Host + ?Sized>(
     }
 }
 
-fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSessionReq, HostError> {
+pub(crate) fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSessionReq, HostError> {
     let name = args
         .name
         .ok_or_else(|| HostError::new("invalid_args", "session.start requires name"))?;

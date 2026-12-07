@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, ID, SERVICE, TOPIC_APPROVAL_CHECK};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, SERVICE};
 
 pub(super) const TEST_POOL_SERVICE: &str = "service.test_model_pool";
 
@@ -39,7 +39,6 @@ struct FakeHost {
     models: Mutex<BTreeMap<String, Vec<ModelOption>>>,
     catalog_window: Option<u32>,
     storage_failure: Option<&'static str>,
-    op_state: &'static str,
     codemode_tool: Option<&'static str>,
     codemode_admission_session: Option<&'static str>,
     tool_declarations_override: Mutex<Option<Value>>,
@@ -73,7 +72,6 @@ impl FakeHost {
             models: Mutex::new(BTreeMap::new()),
             catalog_window: Some(200_000),
             storage_failure: None,
-            op_state: "done",
             codemode_tool: None,
             codemode_admission_session: None,
             tool_declarations_override: Mutex::new(None),
@@ -229,37 +227,6 @@ impl FakeHost {
         encode(&node)
     }
 
-    async fn op_submit(&self, data: Value) -> Value {
-        let (state, result) = if self.op_state == "done" {
-            let execution = api::dispatch(
-                self,
-                "execute_approved",
-                json!({
-                    "op_id": "op_1",
-                    "room_id": data["room_id"],
-                    "actor": data["actor"],
-                    "kind": data["kind"],
-                    "args": data["args"],
-                    "requested_by": data["plugin_id"],
-                }),
-            )
-            .await;
-            match execution {
-                Ok(output) => (
-                    "done",
-                    json!({ "ok": true, "summary": "ok", "output": output }),
-                ),
-                Err(err) => (
-                    "failed",
-                    json!({ "ok": false, "summary": err.message, "cause": err.code }),
-                ),
-            }
-        } else {
-            (self.op_state, Value::Null)
-        };
-        json!({ "operation": { "id": "op_1", "state": state, "result": result } })
-    }
-
     fn list_account_providers(&self) -> Result<Value, HostError> {
         let Some(providers) = self.account_providers.lock().unwrap().clone() else {
             return Err(HostError::new(
@@ -338,10 +305,7 @@ impl Host for FakeHost {
                 }
                 return Ok(reply);
             }
-            if topic != TOPIC_APPROVAL_CHECK || self.op_state.is_empty() {
-                return Ok(data);
-            }
-            Ok(self.op_submit(data).await)
+            Ok(data)
         })
     }
 }
@@ -363,15 +327,8 @@ fn profile(name: &str, provider: &str, model: &str) -> Value {
 }
 
 fn edit(host: &FakeHost, args: Value) -> Result<Value, HostError> {
-    let req = json!({
-        "op_id": "op_test",
-        "kind": crate::manifest::EDIT_KIND,
-        "room_id": "room_1",
-        "actor": { "kind": "session", "session": "ses_root" },
-        "args": args,
-        "requested_by": ID,
-    });
-    call(host, "execute_approved", req)
+    let edit: crate::models::Edit = decode(args)?;
+    block_on(crate::edit::apply_edit(host, edit))
 }
 
 fn create(host: &FakeHost, value: Value) {

@@ -927,6 +927,7 @@ mod launcher_routes;
 mod machines_boundary;
 mod marketplace;
 mod office_preview;
+mod ops_profile_tool;
 mod optional_local_services;
 mod profile_resolution;
 mod wasm_sources;

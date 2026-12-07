@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
 mod api;
-mod approval;
 mod edit;
 mod host;
 mod manifest;
 mod models;
 mod native;
+mod ops_policy;
 mod prompt;
 mod rollout;
 mod route;
