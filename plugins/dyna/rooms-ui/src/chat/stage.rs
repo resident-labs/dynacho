@@ -1,4 +1,4 @@
-use dyna_room::api::SessionSummary;
+use dyna_room::api::{SessionDeferred, SessionSummary};
 use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
@@ -63,15 +63,24 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         bottom_left,
         suggest: Vec::new(),
     };
+    let status = match &input.selected.deferred {
+        Some(wait) if session.state != SessionState::Closed => Some(quota_status(host, wait).await),
+        _ => None,
+    };
     let extras = StreamExtras {
         running,
         draft: stream_draft.as_deref(),
         exec_draft: exec_draft.as_ref(),
         empty_placeholder: history.empty_log.then_some("No messages yet"),
         notice: history.refresh_notice,
+        status,
     };
     let main = vec![
-        stream(format!("{SCROLL_ID_PREFIX}{session_id}"), transcript, extras),
+        stream(
+            format!("{SCROLL_ID_PREFIX}{session_id}"),
+            transcript,
+            extras,
+        ),
         dock(composer, None),
     ];
     stage_body(main, input.panel)
@@ -249,6 +258,7 @@ struct StreamExtras<'a> {
     exec_draft: Option<&'a ExecStreamDraft>,
     empty_placeholder: Option<&'static str>,
     notice: Option<UiNode>,
+    status: Option<UiNode>,
 }
 
 fn stream(scroll_id: String, mut children: Vec<UiNode>, extras: StreamExtras<'_>) -> UiNode {
@@ -271,6 +281,9 @@ fn stream(scroll_id: String, mut children: Vec<UiNode>, extras: StreamExtras<'_>
         && let Some(empty) = extras.empty_placeholder
     {
         children.push(nodes::text(empty, TextSize::Sm, UiTone::Muted));
+    }
+    if let Some(status) = extras.status {
+        live_items.push(status);
     }
     if !live_items.is_empty() {
         append_live_items(&mut children, live_items);
@@ -370,6 +383,32 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
         "Thinking..."
     };
     crate::ui::busy_marker(Some(label))
+}
+
+async fn quota_status<H: Host + ?Sized>(host: &H, wait: &SessionDeferred) -> UiNode {
+    let reset = match wait.retry_at_ms {
+        Some(at) => format!("estimated reset {}", crate::ui::clock(host).await.stamp(at)),
+        None => "no reset known".to_owned(),
+    };
+    let label = nodes::text(
+        format!("Waiting for {} quota · {reset}", wait.provider_id),
+        TextSize::Xs,
+        UiTone::Muted,
+    );
+    let hint = nodes::text(
+        "Review the limit in Settings > Accounts.",
+        TextSize::Xs,
+        UiTone::Muted,
+    );
+    let text = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            ..NodeStyle::default()
+        },
+        vec![label, hint],
+    );
+    nodes::plain_activity_row("clock", text, None, None)
 }
 
 fn dock(composer: ComposerData, above: Option<UiNode>) -> UiNode {

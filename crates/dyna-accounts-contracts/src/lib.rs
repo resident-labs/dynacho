@@ -20,6 +20,7 @@ pub const SESSION_BINDING: &str = "session_binding";
 pub const CLEAR_SESSION_AFFINITY: &str = "clear_session_affinity";
 pub const SET_SOFT_PIN: &str = "set_soft_pin";
 pub const CLEAR_SOFT_PIN: &str = "clear_soft_pin";
+pub const START_AVAILABILITY: &str = "start_availability";
 pub const ROUTING_SNAPSHOT: &str = "routing_snapshot";
 pub const SET_ACCOUNT_STATE: &str = "set_account_state";
 pub const UPSERT_ACCOUNT: &str = "upsert_account";
@@ -393,6 +394,30 @@ pub enum AcquireAccountRes {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAvailabilityRequest {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_account_id: Option<String>,
+    #[serde(default)]
+    pub continuing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StartAvailability {
+    Usable,
+    Wait { retry_at_ms: Option<i64> },
 }
 
 fn default_true() -> bool {

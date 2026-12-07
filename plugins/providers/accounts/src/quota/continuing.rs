@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
 use dyna_accounts_contracts::{
@@ -10,9 +9,7 @@ use nacho_kernel::{Context, Payload};
 use serde_json::json;
 
 use super::rank::{QuotaHealth, RoutingPolicy, compute_rank};
-use super::{
-    QuotaError, QuotaRouter, QuotaState, RouteRequest, active_cooldown_remaining_ms, freshly_spent,
-};
+use super::{QuotaError, QuotaRouter, QuotaState, active_cooldown_remaining_ms, freshly_spent};
 use crate::PLUGIN_ID;
 use crate::store::{AccountRecord, AccountStore};
 
@@ -49,7 +46,7 @@ impl QuotaRouter {
             });
         }
         let now_secs = now_ms / 1000;
-        if let Some(recovery) = freshly_spent(&self.store, &state, &acc, model, now_secs) {
+        if let Some(recovery) = freshly_spent(&self.store, &state, &acc, model, now_secs)? {
             return Ok(ContinuingAccountStatus::Unusable(QuotaError::AllSpent {
                 retry_after: recovery_retry_after(recovery, now_secs),
             }));
@@ -82,9 +79,12 @@ impl QuotaRouter {
             now_ms,
             policy: RoutingPolicy::failover(),
         };
-        Ok(accounts
-            .iter()
-            .any(|acc| acc.id != exclude_id && is_eligible_candidate(&self.store, &state, acc, &check)))
+        for acc in accounts.iter().filter(|acc| acc.id != exclude_id) {
+            if is_eligible_candidate(&self.store, &state, acc, &check)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn is_soft_pin_eligible(
@@ -106,80 +106,7 @@ impl QuotaRouter {
             now_ms,
             policy: RoutingPolicy::gates(),
         };
-        Ok(is_eligible_candidate(&self.store, &state, &acc, &check))
-    }
-
-    pub async fn acquire_account(
-        &self,
-        ctx: Option<&Context>,
-        req: AcquireAccountReq,
-        now_ms: i64,
-        quota_handoff: bool,
-    ) -> Result<AcquireAccountRes, QuotaError> {
-        let session_id = req.session_id.as_deref().filter(|s| !s.is_empty());
-        if quota_handoff {
-            if let Some(res) = self.acquire_quota_handoff(&req, session_id, now_ms)? {
-                return Ok(res);
-            }
-        } else if req.continuing
-            && let Some(session_id) = session_id
-            && let Some(aff_id) = self
-                .store
-                .get_session_affinity(session_id, &req.provider_id)?
-        {
-            return self.acquire_continuing(ctx, &req, &aff_id, now_ms).await;
-        }
-        let tried: HashSet<String> = req.tried.into_iter().collect();
-        let route = RouteRequest {
-            provider_id: req.provider_id,
-            model: req.model,
-            session_id: req.session_id,
-        };
-        match self.select_account_ms(&route, &tried, now_ms) {
-            Ok(sel) => Ok(AcquireAccountRes::Use {
-                account_id: sel.account.id,
-            }),
-            Err(QuotaError::Cooldown { retry_after }) => Ok(AcquireAccountRes::Cooldown {
-                retry_after_ms: duration_to_u64_ms(retry_after),
-            }),
-            Err(err) => Ok(unavailable_from_error(err)),
-        }
-    }
-
-    async fn acquire_continuing(
-        &self,
-        ctx: Option<&Context>,
-        req: &AcquireAccountReq,
-        aff_id: &str,
-        now_ms: i64,
-    ) -> Result<AcquireAccountRes, QuotaError> {
-        let session_id = req.session_id.as_deref().unwrap_or_default();
-        if self.soft_pin_requests_switch(req, session_id, aff_id, now_ms)? {
-            self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
-                .await;
-            return Ok(AcquireAccountRes::Switch {
-                from_account_id: aff_id.to_owned(),
-            });
-        }
-        match self.continuing_account_status(&req.provider_id, &req.model, aff_id, now_ms)? {
-            ContinuingAccountStatus::Ready(acc) => {
-                Ok(AcquireAccountRes::Use { account_id: acc.id })
-            }
-            ContinuingAccountStatus::Cooldown { retry_after } => Ok(AcquireAccountRes::Cooldown {
-                retry_after_ms: duration_to_u64_ms(retry_after),
-            }),
-            ContinuingAccountStatus::Unusable(err) => {
-                if self.has_other_eligible_account(&req.provider_id, &req.model, aff_id, now_ms)? {
-                    self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
-                        .await;
-                    Ok(AcquireAccountRes::Switch {
-                        from_account_id: aff_id.to_owned(),
-                    })
-                } else {
-                    Ok(unavailable_from_error(err))
-                }
-            }
-        }
+        is_eligible_candidate(&self.store, &state, &acc, &check)
     }
 
     pub async fn report_outcome(
@@ -286,7 +213,7 @@ impl QuotaRouter {
         Ok(ReportOutcomeRes::Ok)
     }
 
-    fn soft_pin_requests_switch(
+    pub(super) fn soft_pin_requests_switch(
         &self,
         req: &AcquireAccountReq,
         session_id: &str,
@@ -302,7 +229,7 @@ impl QuotaRouter {
         self.is_soft_pin_eligible(&req.provider_id, &req.model, &pin_id, now_ms)
     }
 
-    async fn emit_switch(
+    pub(super) async fn emit_switch(
         &self,
         ctx: Option<&Context>,
         session_id: &str,
@@ -358,26 +285,36 @@ fn is_eligible_candidate(
     state: &QuotaState,
     acc: &AccountRecord,
     check: &EligibilityCheck<'_>,
-) -> bool {
+) -> Result<bool, QuotaError> {
     if acc.state != AccountState::Active {
-        return false;
+        return Ok(false);
     }
     if active_cooldown_remaining_ms(state, &acc.id, check.model, check.now_ms).is_some() {
-        return false;
+        return Ok(false);
     }
     let now_secs = check.now_ms / 1000;
-    if freshly_spent(store, state, acc, check.model, now_secs).is_some() {
-        return false;
+    if freshly_spent(store, state, acc, check.model, now_secs)?.is_some() {
+        return Ok(false);
     }
-    compute_rank(state.readings.get(&acc.id), check.model, now_secs, check.policy).health
-        == QuotaHealth::Clear
+    Ok(compute_rank(
+        state.readings.get(&acc.id),
+        check.model,
+        now_secs,
+        check.policy,
+    )
+    .health
+        == QuotaHealth::Clear)
 }
 
 pub(super) fn unavailable_from_error(err: QuotaError) -> AcquireAccountRes {
     let (code, retry_after_ms) = match &err {
         QuotaError::NoAccounts(_) => ("no_accounts", None),
-        QuotaError::AllSpent { retry_after } => ("quota_spent", retry_after.map(duration_to_u64_ms)),
-        QuotaError::Cooldown { retry_after } => ("cooldown", Some(duration_to_u64_ms(*retry_after))),
+        QuotaError::AllSpent { retry_after } => {
+            ("quota_spent", retry_after.map(duration_to_u64_ms))
+        }
+        QuotaError::Cooldown { retry_after } => {
+            ("cooldown", Some(duration_to_u64_ms(*retry_after)))
+        }
         QuotaError::Store(_) => ("store_error", None),
         QuotaError::LockPoisoned => ("lock_poisoned", None),
     };

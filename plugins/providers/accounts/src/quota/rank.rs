@@ -110,6 +110,7 @@ pub struct AccountRank {
     pub deadline: Option<i64>,
     pub left: f64,
     pub recovers_at: Option<i64>,
+    pub(super) undated_spend: bool,
 }
 
 struct WindowScan<'a> {
@@ -139,6 +140,7 @@ pub fn compute_rank(
         return default_rank();
     };
     if reading.balance == BalanceState::Empty {
+        rank.undated_spend = true;
         rank.health = QuotaHealth::Spent;
     }
     let unstarted_long = scan.long_state == LongWindowState::Unstarted;
@@ -160,6 +162,7 @@ fn default_rank() -> AccountRank {
         deadline: None,
         left: 0.0,
         recovers_at: None,
+        undated_spend: false,
     }
 }
 
@@ -226,6 +229,8 @@ fn apply_window_to_rank(
         rank.health = QuotaHealth::Spent;
         if let Some(reset_at) = window.reset_at {
             rank.recovers_at = Some(rank.recovers_at.map_or(reset_at, |r| r.max(reset_at)));
+        } else {
+            rank.undated_spend = true;
         }
     }
     if is_long {

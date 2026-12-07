@@ -71,7 +71,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     run_claimed_turn(state, host, (room_id, session_id), action).await
 }
 
-fn executor_key(session_id: &str) -> String {
+pub(crate) fn executor_key(session_id: &str) -> String {
     format!("wake_executor/{session_id}")
 }
 
@@ -497,11 +497,14 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
         let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
+        let waits = crate::quota_wait::recheck_room(state, host, &meta, &tree).await.unwrap_or_default();
         for sess in tree.sessions.values() {
-            if reconcile_session(state, host, &room_id, meta.paused, sess).await? {
+            let waiting = waits.contains_key(&sess.id);
+            if reconcile_session(state, host, (&room_id, meta.paused), sess, waiting).await? {
                 recovered_count += 1;
             }
         }
+        crate::job_release::retry_pending(state, host, &room_id).await;
     }
     Ok(recovered_count)
 }
@@ -519,9 +522,9 @@ async fn migrate_legacy_room_index<H: Host + ?Sized>(host: &H) -> Result<(), Hos
 async fn reconcile_session<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    room_id: &str,
-    room_paused: bool,
+    (room_id, room_paused): (&str, bool),
     sess: &SessionRecord,
+    waiting: bool,
 ) -> Result<bool, HostError> {
     if sess.state == SessionState::Closed {
         clear_closed_runtime(state, host, &sess.id).await?;
@@ -534,6 +537,7 @@ async fn reconcile_session<H: Host + ?Sized>(
         return Ok(false);
     };
     let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    let _ = crate::job_release::heal_index(host, room_id, &sess.id, &rt).await;
     if let Some(active) = rt.active_turn {
         if active.parked && active.settlement.is_none() {
             if !room_paused && !rt.paused {
@@ -543,7 +547,7 @@ async fn reconcile_session<H: Host + ?Sized>(
         }
         return reconcile_active(state, host, room_id, &sess.id, active).await;
     }
-    if !room_paused && !rt.paused && has_pending_wake(&rt) {
+    if !room_paused && !rt.paused && !waiting && has_pending_wake(&rt) {
         if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
@@ -826,14 +830,17 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
     host: &H,
 ) -> Result<(), HostError> {
     for room_id in get_room_ids(host).await? {
+        crate::job_release::retry_pending(state, host, &room_id).await;
         let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
         let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
+        let waits = crate::quota_wait::recheck_room(state, host, &meta, &tree).await.unwrap_or_default();
         for sess in tree.sessions.values() {
-            reconcile_session_wake(state, host, (&room_id, meta.paused), &tree, sess).await?;
+            let waiting = waits.contains_key(&sess.id);
+            reconcile_session_wake(state, host, (&room_id, meta.paused), &tree, (sess, waiting)).await?;
         }
     }
     Ok(())
@@ -844,7 +851,7 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     host: &H,
     (room_id, room_paused): (&str, bool),
     tree: &RoomTree,
-    sess: &SessionRecord,
+    (sess, waiting): (&SessionRecord, bool),
 ) -> Result<(), HostError> {
     if sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(());
@@ -854,6 +861,7 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     };
     let session = load_session(state, host, room_id, &sess.id).await?;
     let rt = &session.value;
+    let _ = crate::job_release::heal_index(host, room_id, &sess.id, rt).await;
     if let Some(active) = &rt.active_turn {
         if !active.parked || active.settlement.is_some() || (!room_paused && !rt.paused) {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
@@ -864,6 +872,9 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
         return Ok(());
     }
     if has_pending_wake(rt) {
+        if waiting {
+            return Ok(());
+        }
         if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {

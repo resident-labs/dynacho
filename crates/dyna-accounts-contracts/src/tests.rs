@@ -283,3 +283,16 @@ fn outcome_switch_and_reading_contracts_round_trip() {
         reading
     );
 }
+
+#[test]
+fn start_availability_distinguishes_undated_wait_from_usable() {
+    use crate::StartAvailability::{Usable, Wait};
+    for (result, wire) in [
+        (Usable, json!({"kind":"usable"})),
+        (Wait { retry_at_ms: None }, json!({"kind":"wait","retry_at_ms":null})),
+        (Wait { retry_at_ms: Some(1500) }, json!({"kind":"wait","retry_at_ms":1500})),
+    ] {
+        assert_eq!(serde_json::to_value(result).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<crate::StartAvailability>(wire).unwrap(), result);
+    }
+}

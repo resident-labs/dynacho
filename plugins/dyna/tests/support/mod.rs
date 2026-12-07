@@ -576,6 +576,14 @@ pub async fn mount_base_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
 ) -> Result<Kernel, KernelError> {
+    mount_base_kernel_with_profiles(llm, codemode, MockProfilesPlugin).await
+}
+
+pub async fn mount_base_kernel_with_profiles(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    profiles: impl PluginInstance + 'static,
+) -> Result<Kernel, KernelError> {
     let kernel = Kernel::new();
     let _ = kernel
         .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
@@ -598,7 +606,7 @@ pub async fn mount_base_kernel(
         .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
         .await?;
     let _ = kernel
-        .register_plugin(Arc::new(MockProfilesPlugin), Payload::empty())
+        .register_plugin(Arc::new(profiles), Payload::empty())
         .await?;
     Ok(kernel)
 }
