@@ -172,8 +172,9 @@ fn classify_complete_error(adapter: &dyn VendorAdapter, err: VendorError) -> Ker
 }
 
 fn format_rate_limit_message(err: &VendorError, retry_after: Option<Duration>) -> String {
+    let message = err.to_string().replace("retry_after_secs=", "retry_after_secs: ");
     match retry_after.map(|d| d.as_secs()).filter(|&s| s > 0) {
-        Some(secs) => format!("{err} (retry_after_secs={secs})"),
-        None => err.to_string(),
+        Some(secs) => format!("{message} (retry_after_secs={secs})"),
+        None => message,
     }
 }

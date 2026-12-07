@@ -179,6 +179,36 @@ async fn complete_maps_model_capacity_to_scoped_cooldown_code_and_quota_to_rate_
 }
 
 #[tokio::test]
+async fn complete_keeps_provider_rate_limit_details_separate_from_retry_metadata() {
+    for (hint, expected) in [(None, ""), (Some(30), " (retry_after_secs=30)")] {
+        let host = TestHost::new().await;
+        let plugin = host
+            .plugin(vec![Arc::new(MockAdapter::failing(
+                Vendor::Codex,
+                VendorError::HttpStatus {
+                    status: 429,
+                    code: "rate_limit".to_owned(),
+                    message: "quota hit (retry_after_secs=unknown)".to_owned(),
+                    retry_after_secs: hint,
+                },
+            ))])
+            .await;
+        seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+        let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+        req.config.account_id = Some("x1".to_owned());
+        let err = plugin
+            .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+            .await
+            .unwrap_err();
+        let message = assert_plugin_code(err, ProviderErrorKind::RateLimited.code());
+        assert_eq!(
+            message,
+            format!("upstream http 429 (rate_limit): quota hit (retry_after_secs: unknown){expected}")
+        );
+    }
+}
+
+#[tokio::test]
 async fn refresh_ok_but_retry_unauthorized_or_quarantine_cools_down_and_keeps_account_active() {
     for retry_error in [
         unauthorized(),

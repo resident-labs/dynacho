@@ -543,6 +543,37 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
     );
 }
 
+#[test]
+fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
+    let account = make_account("{}");
+    let now = 1_700_000_000;
+    for (header, body, expected) in [
+        (Some("18446744073709551615"), "rate limited", Some(604_800)),
+        (
+            None,
+            r#"{"error":{"type":"usage_limit_reached","resets_in_seconds":18446744073709551615}}"#,
+            Some(604_800),
+        ),
+        (
+            None,
+            r#"{"error":{"type":"usage_limit_reached","resets_at":1700363240}}"#,
+            Some(363_240),
+        ),
+        (Some("30"), "rate limited", Some(30)),
+        (None, "rate limited", None),
+    ] {
+        let headers = header.map(|value| ("Retry-After".to_owned(), value.to_owned()));
+        let err = classify_codex_http_error(429, headers.as_slice(), body.as_bytes(), &account, now);
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::QuotaRefusal {
+                retry_after: expected.map(Duration::from_secs),
+                model_scoped: false,
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
     let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
