@@ -235,7 +235,7 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
 }
 
 #[tokio::test]
-async fn read_response_feeds_the_draft_and_finishes_it() {
+async fn read_response_flushes_the_draft_without_reading_past_terminal() {
     let host = TestHost::new().await;
     let log = host.log.clone();
     let cell = host.capture_context();
@@ -243,17 +243,16 @@ async fn read_response_feeds_the_draft_and_finishes_it() {
     let emoji = TEXT_STREAM.find("🌍").unwrap();
     let bytes = TEXT_STREAM.as_bytes();
     let chunks = [&bytes[..emoji + 3], &bytes[emoji + 3..]];
-    let body: BodyStream<VendorError> = Box::pin(stream::iter(
-        chunks
-            .into_iter()
-            .map(|chunk| Ok::<Vec<u8>, VendorError>(chunk.to_vec())),
-    ));
+    let mut items = chunks.map(|chunk| Ok(chunk.to_vec())).to_vec();
+    items.push(Err(VendorError::Network("late reset".to_owned())));
+    let body: BodyStream<VendorError> = Box::pin(stream::iter(items));
     let resp = CodexHttpStreamResponse {
         status: 200,
         headers: Vec::new(),
         body,
     };
-    let mut draft = StreamDraft::new(&cell, Some("sess-read"));
+    let mut draft = StreamDraft::new(&cell, Some("sess-read"))
+        .with_interval(std::time::Duration::MAX);
     let res = read_response(resp, &account, 1_700_000_000, &mut draft)
         .await
         .unwrap();
