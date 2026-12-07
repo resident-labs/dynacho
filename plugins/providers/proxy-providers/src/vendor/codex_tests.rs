@@ -422,6 +422,53 @@ async fn refresh_preserves_metadata_when_id_token_omitted() {
     assert!(meta.get("refresh_token").is_none());
 }
 
+#[tokio::test]
+async fn refresh_preserves_existing_tokens_when_optional_tokens_are_null() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"{"access_token":"rotated-access","refresh_token":null,"id_token":null,"expires_in":7200}"#.to_vec(),
+    })]);
+    let adapter = CodexAdapter::new(transport);
+    let account = make_account(
+        r#"{"chatgpt_account_id":"acct_keep","email":"keep@example.com","id_token":"stored-id"}"#,
+    );
+    let before = crate::now_unix_secs();
+    let outcome = adapter.refresh(&account).await.unwrap();
+    let after = crate::now_unix_secs();
+    assert_eq!(outcome.grant.access_token.expose(), "rotated-access");
+    assert_eq!(
+        outcome.grant.refresh_token.expose(),
+        account.grant.refresh_token.expose()
+    );
+    assert!((before + 7200..=after + 7200).contains(&outcome.grant.expires_at));
+    let meta: Value = serde_json::from_str(outcome.vendor_meta_json.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["chatgpt_account_id"], "acct_keep");
+    assert_eq!(meta["email"], "keep@example.com");
+    assert_eq!(meta["id_token"], "stored-id");
+}
+
+#[test]
+fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
+    use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
+
+    for body in [
+        r#"{"access_token":null}"#,
+        r#"{"access_token":" "}"#,
+        r#"{"access_token":"a","refresh_token":7}"#,
+        r#"{"access_token":"a","id_token":7}"#,
+    ] {
+        assert!(parse_refresh_response(body.as_bytes(), &make_account("{}"), 0).is_err());
+    }
+    let id_token = make_jwt(&json!({ "email": "ok@example.com" }));
+    for body in [
+        json!({ "access_token": "a", "refresh_token": null, "id_token": id_token }),
+        json!({ "access_token": "a", "refresh_token": "r", "id_token": null }),
+    ] {
+        assert!(parse_exchange_response(&serde_json::to_vec(&body).unwrap(), 0).is_err());
+    }
+}
+
 #[test]
 fn metadata_only_merge_preserves_chatgpt_account_id_and_strips_tokens() {
     let existing = r#"{"account_id":"acct_disk","access_token":"leak","refresh_token":"leak2","note":"ok"}"#;
