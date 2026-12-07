@@ -414,26 +414,57 @@ async fn auth_retry_cooldown_keeps_existing_hour_limit_and_does_not_switch_conti
     assert!(switches.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwrite() {
-    const OTHER_MODEL: &str = "other-model";
-    const OTHER_SESSION: &str = "s2";
-    let capacity = "upstream http 429 (model_at_capacity): busy (retry_after_secs=30)";
+const OTHER_MODEL: &str = "other-model";
+const OTHER_SESSION: &str = "s2";
+const CAPACITY_ERROR: &str = "upstream http 429 (model_at_capacity): busy (retry_after_secs=30)";
+
+async fn assert_capacity_cooldown_keeps_hour_limit(fixture: &Fixture, account: &str) {
     let Fixture {
         kernel,
         accounts,
         switches,
-    } = fixture().await;
+    } = fixture;
+    seed_account_wide_hour_limit(kernel, account).await;
+    let limit = accounts
+        .store()
+        .get_limit(account)
+        .unwrap()
+        .expect("hour limit stored");
+    assert_eq!(limit.model, None);
+    switches.lock().unwrap().clear();
+    finish_as(
+        kernel,
+        OTHER_SESSION,
+        1,
+        account,
+        Some((MODEL_CAPACITY_COOLDOWN_CODE, CAPACITY_ERROR)),
+    )
+    .await;
 
-    let first = admit(&kernel, 1).await;
+    assert_eq!(accounts.store().get_limit(account).unwrap(), Some(limit));
+    let cooled = snapshot_model(kernel, OTHER_MODEL).await;
+    assert_eq!(view(&cooled, account).state, "cooldown");
+    assert!(switches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwrite() {
+    let fixture = fixture().await;
+    let Fixture {
+        kernel,
+        accounts,
+        switches,
+    } = &fixture;
+
+    let first = admit(kernel, 1).await;
     assert_eq!(first.abort_reason, None);
     let account = first
         .model_config
         .account_id
         .clone()
         .expect("account chosen");
-    finish(&kernel, 1, &account, None).await;
-    let second = admit(&kernel, 2).await;
+    finish(kernel, 1, &account, None).await;
+    let second = admit(kernel, 2).await;
     assert_eq!(second.abort_reason, None);
     assert_eq!(
         second.model_config.account_id.as_deref(),
@@ -444,7 +475,7 @@ async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwri
     } else {
         "acct-1"
     };
-    let limited = admit_as(&kernel, OTHER_SESSION, OTHER_MODEL, 1).await;
+    let limited = admit_as(kernel, OTHER_SESSION, OTHER_MODEL, 1).await;
     assert_eq!(limited.abort_reason, None);
     let limited_account = limited
         .model_config
@@ -453,43 +484,19 @@ async fn model_capacity_cooldown_is_model_scoped_without_switch_or_limit_overwri
         .expect("account chosen");
 
     finish(
-        &kernel,
+        kernel,
         2,
         &account,
-        Some((MODEL_CAPACITY_COOLDOWN_CODE, capacity)),
+        Some((MODEL_CAPACITY_COOLDOWN_CODE, CAPACITY_ERROR)),
     )
     .await;
 
     assert_eq!(accounts.store().get_limit(&account).unwrap(), None);
-    let scoped = snapshot(&kernel).await;
+    let scoped = snapshot(kernel).await;
     assert_eq!(view(&scoped, &account).state, "cooldown");
     assert_eq!(view(&scoped, alternate).state, "eligible");
-    let other = snapshot_model(&kernel, OTHER_MODEL).await;
+    let other = snapshot_model(kernel, OTHER_MODEL).await;
     assert_eq!(view(&other, &account).state, "eligible");
     assert!(switches.lock().unwrap().is_empty());
-
-    seed_account_wide_hour_limit(&kernel, &limited_account).await;
-    let limit = accounts
-        .store()
-        .get_limit(&limited_account)
-        .unwrap()
-        .expect("hour limit stored");
-    assert_eq!(limit.model, None);
-    switches.lock().unwrap().clear();
-    finish_as(
-        &kernel,
-        OTHER_SESSION,
-        1,
-        &limited_account,
-        Some((MODEL_CAPACITY_COOLDOWN_CODE, capacity)),
-    )
-    .await;
-
-    assert_eq!(
-        accounts.store().get_limit(&limited_account).unwrap(),
-        Some(limit)
-    );
-    let cooled = snapshot_model(&kernel, OTHER_MODEL).await;
-    assert_eq!(view(&cooled, &limited_account).state, "cooldown");
-    assert!(switches.lock().unwrap().is_empty());
+    assert_capacity_cooldown_keeps_hour_limit(&fixture, &limited_account).await;
 }
