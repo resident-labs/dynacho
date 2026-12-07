@@ -147,6 +147,32 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn verify_key_times_out_when_the_body_stalls() {
+    use std::time::Duration;
+
+    let transport = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(stream::pending()),
+    });
+    let adapter = OpenCodeGoAdapter::new(transport.clone(), ROOT);
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(6),
+        adapter.verify_key(&SecretString::new(KEY)),
+    )
+    .await
+    .expect("key verification should return before the outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(transport.request(false).method, HttpMethod::Get);
+    assert_eq!(
+        err,
+        VendorError::Network("OpenCode Go key check timed out".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn refresh_refuses_the_key_permanently_and_oauth_is_not_offered() {
     let adapter = OpenCodeGoAdapter::new(Arc::new(FakeHttp::default()), OPENCODE_GO_DEFAULT_ROOT);
