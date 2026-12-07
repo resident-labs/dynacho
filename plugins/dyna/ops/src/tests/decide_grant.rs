@@ -11,8 +11,7 @@ fn submit_host_exec(host: &FakeHost, requester: &str, cmd: &str) -> OpSubmitRes 
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": requester},
                 "class": "delegated",
-                "args": {"command": cmd},
-                "execute_service": "service.dyna_jobs"
+                "args": {"command": cmd}
             }),
         )
         .unwrap(),
@@ -55,8 +54,7 @@ fn allow_with_grant_from_root_grants_exact_kind_for_subsequent_submits() {
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
                 "class": "delegated",
-                "args": {"command": "uptime"},
-                "execute_service": "service.dyna_jobs"
+                "args": {"command": "uptime"}
             }),
         )
         .unwrap(),

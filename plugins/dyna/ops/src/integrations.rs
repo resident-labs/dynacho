@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use crate::domain::RoomTreeSnapshot;
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{ID, RESP_SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK};
-use crate::models::ExecuteApprovedReq;
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
     err.code == "service_not_found"
@@ -167,14 +166,6 @@ pub(crate) async fn resp_release_question<H: Host + ?Sized>(
         Err(err) if is_service_not_found(&err) => Ok(()),
         Err(err) => Err(err),
     }
-}
-
-pub(crate) async fn invoke_execute_approved<H: Host + ?Sized>(
-    host: &H,
-    execute_service: &str,
-    req: &ExecuteApprovedReq,
-) -> Result<Value, HostError> {
-    host.call(execute_service, "execute_approved", encode(req)?).await
 }
 
 pub(crate) async fn emit_event<H: Host + ?Sized>(host: &H, topic: &str, data: Value) {

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
-    AuthorityRecord, OpBucket, OpIndexEntry, Operation, QuestionIndexEntry, RoomQuestions,
+    AuthorityRecord, OpBucket, OpIndexEntry, OpState, Operation, QuestionIndexEntry, RoomQuestions,
 };
 
 pub(crate) const NS_ROOM_OPS: &str = "dyna_ops_room";
@@ -99,12 +99,23 @@ async fn list_kv<H: Host + ?Sized, T: DeserializeOwned>(
     Ok(rooms)
 }
 
+fn normalize_legacy_bucket(mut bucket: OpBucket) -> OpBucket {
+    for op in &mut bucket.ops {
+        if op.state == OpState::Approved && op.tool_name.is_empty() {
+            op.state = OpState::Failed;
+        }
+    }
+    bucket
+}
+
 pub(crate) async fn get_op_bucket<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<OpBucket, HostError> {
     let (ns, key) = bucket_location(room_id);
-    Ok(get_kv(host, ns, &key).await?.unwrap_or_default())
+    Ok(normalize_legacy_bucket(
+        get_kv(host, ns, &key).await?.unwrap_or_default(),
+    ))
 }
 
 pub(crate) async fn put_op_bucket<H: Host + ?Sized>(
@@ -119,7 +130,11 @@ pub(crate) async fn put_op_bucket<H: Host + ?Sized>(
 pub(crate) async fn list_op_buckets<H: Host + ?Sized>(
     host: &H,
 ) -> Result<Vec<(String, OpBucket)>, HostError> {
-    let mut buckets: Vec<(String, OpBucket)> = list_kv(host, NS_ROOM_OPS).await?;
+    let mut buckets: Vec<(String, OpBucket)> = list_kv::<_, OpBucket>(host, NS_ROOM_OPS)
+        .await?
+        .into_iter()
+        .map(|(room_id, bucket)| (room_id, normalize_legacy_bucket(bucket)))
+        .collect();
     buckets.push((String::new(), get_op_bucket(host, "").await?));
     Ok(buckets)
 }

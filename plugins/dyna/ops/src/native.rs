@@ -11,8 +11,7 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_tick, schedule_tick};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::pre_invoke;
 use crate::tools;
@@ -117,8 +116,6 @@ impl PluginInstance for DynaOpsNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 50)?;
-            let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
-            let _ = ctx.intercept(TOPIC_APPROVAL_STATUS, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
@@ -126,7 +123,6 @@ impl PluginInstance for DynaOpsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_indexes(&host).await;
-            let _ = api::recover_interrupted(&host, &self.gate).await;
             tools::register_tools(&host).await;
             ui::register_providers(&host).await;
             schedule_tick(&host).await;
@@ -202,18 +198,6 @@ impl PluginInstance for DynaOpsNativePlugin {
                         Some(halted) => return Ok(InterceptOutcome::Halt(Payload::json(&halted)?)),
                         None => return Ok(InterceptOutcome::Pass(data)),
                     }
-                }
-                TOPIC_APPROVAL_CHECK => {
-                    let output = api::on_approval_check(&host, &self.gate, request_json(&data)?)
-                        .await
-                        .map_err(kernel_error)?;
-                    Payload::json(&output)?
-                }
-                TOPIC_APPROVAL_STATUS => {
-                    let output = api::on_approval_status(&host, &self.gate, request_json(&data)?)
-                        .await
-                        .map_err(kernel_error)?;
-                    Payload::json(&output)?
                 }
                 TOPIC_BOXED_REQUEST_STATUS => {
                     let status = crate::boxed_request::status(&host, data.parse_json()?)

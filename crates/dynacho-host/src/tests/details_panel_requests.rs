@@ -70,8 +70,7 @@ async fn submit_owner_op(host: &DynachoHost, room_id: &str, session_id: &str, ti
             "room_id": room_id,
             "actor": { "kind": "session", "session": session_id },
             "summary": title,
-            "class": "owner",
-            "execute_service": "service.dyna_rooms"
+            "class": "owner"
         }),
     )
     .await;

@@ -46,11 +46,11 @@ pub(crate) async fn status<H: Host + ?Sized>(
                     }
                 }
             }
-            OpState::Pending | OpState::Approved | OpState::Running => RequestOutcome::Pending,
+            OpState::Pending => RequestOutcome::Pending,
             OpState::Done => RequestOutcome::Allowed {
                 result: encode(&op.result)?,
             },
-            OpState::Failed => RequestOutcome::Failed {
+            OpState::Approved | OpState::Failed => RequestOutcome::Failed {
                 result: encode(&op.result)?,
             },
             OpState::Denied => RequestOutcome::Denied {

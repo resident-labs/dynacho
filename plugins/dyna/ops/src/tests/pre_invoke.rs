@@ -246,28 +246,6 @@ fn closed_requester_and_expiry_clean_up_unconsumed_approved_grant() {
     assert_eq!(got2.operation.state, OpState::Expired);
 }
 
-#[test]
-fn restart_recovery_preserves_unconsumed_one_shot_grant() {
-    let host = FakeHost::default();
-    set_gate_classifier(&host, Some("peer-1"));
-    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
-
-    let halted = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
-    let op_id = serde_json::from_str::<Value>(&halted.result.unwrap().output).unwrap()["op_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(allow_as_root(&host, &op_id).state, OpState::Approved);
-
-    let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
-    assert!(!recovered.contains(&op_id));
-    let got: OpGetRes = decode(call(&host, "op_get", json!({ "id": op_id })).unwrap()).unwrap();
-    assert_eq!(got.operation.state, OpState::Approved);
-
-    let consumed = invoke_pre(&host, "worker", "hostexec", args);
-    assert!(consumed.is_none());
-}
-
 fn allow_with_grant_as_root(host: &FakeHost, op_id: &str) -> Operation {
     let res: OpDecideRes = decode(
         call(

@@ -13,7 +13,7 @@ use crate::host::decode;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     ID, PRE_TURN_RESOLVE_PRIORITY, PRE_TURN_RESTORE_PRIORITY, PROVIDES, REQUIRES, SERVICE,
-    SYSTEM_PROMPT_PRIORITY, TOPIC_PROFILES_LOOKUP, VERSION,
+    SYSTEM_PROMPT_PRIORITY, TOPIC_OPS_CLASSIFY, TOPIC_PROFILES_LOOKUP, VERSION,
 };
 use crate::prompt;
 use crate::route;
@@ -105,6 +105,7 @@ impl PluginInstance for DynaProfilesNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(TOPIC_PROFILES_LOOKUP, 0)?;
+            let _ = ctx.intercept(TOPIC_OPS_CLASSIFY, 0)?;
             let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESOLVE_PRIORITY)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESTORE_PRIORITY)?;
@@ -186,6 +187,12 @@ impl PluginInstance for DynaProfilesNativePlugin {
                 let value = request_json(&data)?;
                 let out = api::on_lookup(&host, value).await.map_err(kernel_error)?;
                 return Ok(InterceptOutcome::Halt(Payload::json(&out)?));
+            }
+            if topic == TOPIC_OPS_CLASSIFY {
+                let Ok(host) = self.host() else {
+                    return Ok(InterceptOutcome::Pass(data));
+                };
+                return crate::ops_policy::classify(&host, data).await;
             }
             let Ok(host) = self.host() else {
                 return Ok(InterceptOutcome::Pass(data));

@@ -39,8 +39,8 @@ pub struct ChainEntry {
 pub enum OpState {
     Pending,
     Approved,
-    Running,
     Done,
+    #[serde(alias = "running")]
     Failed,
     Denied,
     Withdrawn,
@@ -98,8 +98,6 @@ pub struct Operation {
     pub args_sha256: String,
     #[serde(default)]
     pub summary: String,
-    #[serde(default)]
-    pub execute_service: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,8 +202,6 @@ pub struct OpSubmitReq {
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
-    pub execute_service: String,
-    #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
     pub class: Option<OpClass>,
@@ -293,16 +289,6 @@ pub struct OpExpireReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpExpireRes {
     pub expired: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecuteApprovedReq {
-    pub op_id: String,
-    pub kind: String,
-    pub room_id: String,
-    pub actor: Principal,
-    pub args: Value,
-    pub requested_by: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

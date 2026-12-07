@@ -33,7 +33,7 @@ pub(crate) async fn update_without_codemode<H: Host + ?Sized>(
     encode(&update(host, profile, false).await?)
 }
 
-async fn validate_profile<H: Host + ?Sized>(
+pub(crate) async fn validate_profile<H: Host + ?Sized>(
     host: &H,
     profile: Profile,
 ) -> Result<Profile, HostError> {

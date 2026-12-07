@@ -60,8 +60,7 @@ fn submit_owner_op(host: &FakeHost, room_id: &str, summary: &str) -> OpSubmitRes
                 "room_id": room_id,
                 "actor": {"kind": "session", "session": "worker"},
                 "summary": summary,
-                "class": "owner",
-                "execute_service": "service.dyna_rooms"
+                "class": "owner"
             }),
         )
         .unwrap(),
@@ -151,7 +150,6 @@ fn inline_op_card_uses_code_node_preserving_whitespace() {
             "actor": {"kind": "session", "session": "worker"},
             "summary": "fallback summary",
             "class": "owner",
-            "execute_service": "service.machines",
             "card": {
                 "title": "Run command on ovh-rise5",
                 "body": "Inspect service status",
@@ -193,7 +191,6 @@ fn inline_op_card_renders_github_push_paths_and_deleted_as_code_blocks() {
             "actor": {"kind": "session", "session": "worker"},
             "summary": "Push to resident-labs/dynacho (main)",
             "class": "owner",
-            "execute_service": "service.dyna_rooms",
             "card": {
                 "title": "Push to resident-labs/dynacho (main)",
                 "body": "2 file(s), 1 deletion(s), tree abc1234",
@@ -239,7 +236,6 @@ fn inline_op_card_renders_scalar_detail_with_repeated_spaces_as_verbatim_code() 
             "actor": {"kind": "session", "session": "worker"},
             "summary": "Run command on ovh-rise5",
             "class": "owner",
-            "execute_service": "service.dyna_machine_tools",
             "card": {
                 "title": "Run command on ovh-rise5",
                 "body": "",
@@ -314,8 +310,7 @@ fn render_details_filters_to_owner_decided_ops() {
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
-                "class": "delegated",
-                "execute_service": "service.dyna_rooms"
+                "class": "delegated"
             }),
         )
         .unwrap(),
