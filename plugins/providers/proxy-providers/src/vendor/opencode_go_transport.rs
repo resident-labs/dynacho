@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use llm::fault::Fault;
@@ -9,11 +7,7 @@ use llm::transport::Transport;
 use nacho_contracts::http::{
     HttpRequest as CodecRequest, HttpResponse as CodecResponse, HttpStreamReq, SseDeltaExtractor,
 };
-use nacho_contracts::services;
-use nacho_contracts::storage::{KvGetReq, KvGetRes};
-use nacho_kernel::{Context, Payload};
 use serde_json::Value;
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 use crate::context_cell::ContextCell;
 use crate::http_client::{
@@ -21,11 +15,9 @@ use crate::http_client::{
     OrderedHeaders, RedirectMode,
 };
 use crate::line_buffer::LineBuffer;
+use crate::stop_watch::StopWatch;
 use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
-
-const CANCEL_NS: &str = "loop_cancel";
-const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 pub(super) struct CodecTransport {
     http: Arc<dyn HttpTransport>,
@@ -131,40 +123,6 @@ impl Transport for CodecTransport {
     }
 }
 
-struct StopWatch<'a> {
-    target: Option<(Context, &'a str)>,
-    timer: Interval,
-}
-
-impl<'a> StopWatch<'a> {
-    fn new(target: Option<(Context, &'a str)>) -> Self {
-        let mut timer = interval_at(
-            Instant::now() + CANCEL_CHECK_INTERVAL,
-            CANCEL_CHECK_INTERVAL,
-        );
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        Self { target, timer }
-    }
-
-    async fn wait<F: Future>(&mut self, io: F, draft: &mut StreamDraft) -> Option<F::Output> {
-        tokio::pin!(io);
-        loop {
-            tokio::select! {
-                biased;
-                _ = self.timer.tick(), if self.target.is_some() => {
-                    if let Some((ctx, session_id)) = &self.target
-                        && stop_requested(ctx, session_id).await
-                    {
-                        return None;
-                    }
-                    draft.tick().await;
-                }
-                ready = &mut io => return Some(ready),
-            }
-        }
-    }
-}
-
 fn extract_text(
     extractor: &SseDeltaExtractor,
     line: &[u8],
@@ -175,21 +133,6 @@ fn extract_text(
         draft.push(&delta);
     }
     Ok(())
-}
-
-async fn stop_requested(ctx: &Context, session_id: &str) -> bool {
-    let req = KvGetReq {
-        namespace: CANCEL_NS.to_owned(),
-        key: session_id.to_owned(),
-    };
-    let Ok(payload) = Payload::json(&req) else {
-        return false;
-    };
-    let Ok(out) = ctx.call_service(services::STORAGE, "kv_get", payload).await else {
-        return false;
-    };
-    out.parse_json::<KvGetRes>()
-        .is_ok_and(|res| res.value.is_some())
 }
 
 fn post(url: &str, headers: &BTreeMap<String, String>, body: Option<&str>) -> HttpRequest {

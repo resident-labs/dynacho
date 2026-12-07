@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::http_client::BodyStream;
 use dyna_accounts_contracts::ModelOption;
+use crate::stop_watch::StopWatch;
 use crate::store::{AccountRecord, SecretString, Vendor};
 use crate::{context_cell::ContextCell, now_unix_secs, stream_draft::StreamDraft};
 use crate::vendor::codex_oauth::{
@@ -310,7 +311,18 @@ impl CodexAdapter {
             raw_body: &raw_body,
         };
         let http_req = self.build_complete_http_request(account, &req, &prepared);
-        let resp = self.send_with_zstd_fallback(http_req, &raw_body).await?;
+        let session = req
+            .stream_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut draft = StreamDraft::new(&self.stream_ctx, session);
+        let mut stop = StopWatch::new(self.stream_ctx.get().zip(session));
+        let opening = self.send_with_zstd_fallback(http_req, &raw_body);
+        let Some(resp) = stop.wait(opening, &mut draft).await else {
+            return Ok(codex_stream::stopped_response(&draft));
+        };
+        let resp = resp?;
         if !(200..300).contains(&resp.status) {
             let resp = resp.collect().await?;
             return Err(classify_codex_http_error(
@@ -321,8 +333,7 @@ impl CodexAdapter {
                 now_unix_secs(),
             ));
         }
-        let mut draft = StreamDraft::new(&self.stream_ctx, req.stream_session_id.as_deref());
-        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft).await
+        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft, &mut stop).await
     }
 
     fn build_complete_http_request(
