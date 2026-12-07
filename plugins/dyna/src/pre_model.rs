@@ -50,9 +50,7 @@ async fn deliver<H: Host + ?Sized>(
     if !room_paused
         && !rt.value.paused
         && let Some(active) = rt.value.active_turn.clone()
-        && (payload.step > 0
-            || !crate::handoff_state::externally_driven(host, &payload.session_id, Some(&active))
-                .await?)
+        && allow_steer(host, payload, &active).await?
     {
         let claim = Claim {
             room_id,
@@ -62,15 +60,8 @@ async fn deliver<H: Host + ?Sized>(
             steered: true,
         };
         let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
-        posts = claimed.posts;
-        jobs = claimed.jobs;
-        append.extend(claimed.items.into_iter().map(|item| PreModelMessage {
-            content: item.prompt,
-            images: item.images,
-            attachments: item.attachments,
-            visible: true,
-            expire_on_compact: false,
-        }));
+        (posts, jobs) = (claimed.posts, claimed.jobs);
+        append.extend(claimed.items.into_iter().map(steer_message));
     }
     if !append.is_empty() {
         rt.value.pre_model_cache = Some(PreModelDelivery {
@@ -86,6 +77,26 @@ async fn deliver<H: Host + ?Sized>(
     drop(rt);
     crate::activity::steered(host, &payload.session_id, posts).await;
     Ok(append)
+}
+
+async fn allow_steer<H: Host + ?Sized>(
+    host: &H,
+    payload: &PreModelPayload,
+    active: &crate::models::ActiveTurn,
+) -> Result<bool, HostError> {
+    Ok(payload.step > 0
+        || !crate::handoff_state::externally_driven(host, &payload.session_id, Some(active))
+            .await?)
+}
+
+fn steer_message(item: crate::models::SteerItem) -> PreModelMessage {
+    PreModelMessage {
+        content: item.prompt,
+        images: item.images,
+        attachments: item.attachments,
+        visible: true,
+        expire_on_compact: false,
+    }
 }
 
 async fn diff_live_context<H: Host + ?Sized>(

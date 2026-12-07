@@ -170,6 +170,18 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         }
     };
     let now = host.now_secs();
+    finish_external_prompt(state, host, vendor, ctx, (session_id, now), projection, res).await
+}
+
+async fn finish_external_prompt<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    ctx: &TurnContext,
+    (session_id, now): (&str, i64),
+    projection: TurnProjection,
+    res: Result<Value, HostError>,
+) -> Result<ExternalTurnRes, HostError> {
     let completion_error = vendor.classify_completion(&projection.segment_text, now);
     if was_cancelled(ctx, &res) {
         if completion_error.is_none() {
