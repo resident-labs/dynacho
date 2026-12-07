@@ -239,10 +239,13 @@ impl RefreshManager {
                     state,
                     reason: Some(reason.clone()),
                 };
-                if let Ok(payload) = Payload::json(&req) {
-                    let _ = ctx
+                if let Ok(payload) = Payload::json(&req)
+                    && ctx
                         .call_service(ACCOUNTS_SERVICE, SET_ACCOUNT_STATE, payload)
-                        .await;
+                        .await
+                        .is_ok()
+                {
+                    crate::usage_sync::sync_account_by_id(&ctx, &self.store, &account.id).await;
                 }
             }
             self.reset_backoff(&account.id)?;
