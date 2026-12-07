@@ -198,7 +198,7 @@ async fn handle_link_question<H: Host + ?Sized>(
     }
 }
 
-fn make_op_id(room_id: &str, num: u64) -> String {
+pub(crate) fn make_op_id(room_id: &str, num: u64) -> String {
     if room_id.is_empty() {
         format!("op__{num}")
     } else {
@@ -279,6 +279,8 @@ fn build_new_operation(
         args_sha256: prep.args_sha256.clone(),
         summary: req.summary.clone(),
         execute_service: req.execute_service.trim().to_owned(),
+        tool_name: String::new(),
+        snapshot: None,
         card: req.card.clone(),
         decider: None,
         decided_by: if prep.immediate {

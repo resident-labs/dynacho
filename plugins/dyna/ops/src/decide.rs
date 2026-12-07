@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use crate::api::run_approved_op;
 use crate::authority::{self, GrantReq, Request, RoomView, load_room_view};
-use crate::domain::{RoomTreeSnapshot, is_expired, resolve_action_actor};
+use crate::domain::{
+    RoomTreeSnapshot, is_expired, is_one_shot_tool_grant, resolve_action_actor,
+};
 use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
 use crate::manifest::TOPIC_OP_DECIDED;
@@ -136,6 +138,10 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     let head = format!("Operation {} ({})", op.id, op.kind);
     let chain = chain_suffix(snap, op);
     let text = match op.state {
+        OpState::Approved if is_one_shot_tool_grant(op) => format!(
+            "{head} approved by {who}; call {} again with the same arguments.{chain}",
+            op.tool_name
+        ),
         OpState::Done => format!("{head} allowed by {who} and completed.{chain}"),
         OpState::Failed => {
             let reason = op
@@ -220,17 +226,34 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     )
     .await;
     maybe_grant(host, gate, &req, &decided, &view).await?;
-    let operation = match req.decision {
+    let operation = finish_op_decision(host, gate, (&req, &actor, &view), decided).await?;
+    ui::emit_ui_updated(host, "op_decided").await;
+    Ok(OpDecideRes { operation })
+}
+
+async fn finish_op_decision<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    call: (&OpDecideReq, &Principal, &RoomView),
+    decided: Operation,
+) -> Result<Operation, HostError> {
+    let (req, actor, view) = call;
+    match req.decision {
+        Decision::Allow if is_one_shot_tool_grant(&decided) => {
+            notify_op_outcome(host, &decided).await;
+            Ok(decided)
+        }
         Decision::Allow => {
-            let (ran, committed) = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
+            let (ran, committed) =
+                run_approved_op(host, gate, &decided.room_id, &req.id).await?;
             if committed {
                 notify_op_outcome(host, &ran).await;
             }
-            ran
+            Ok(ran)
         }
         Decision::Deny => {
             notify_op_outcome(host, &decided).await;
-            decided
+            Ok(decided)
         }
         Decision::Forward => {
             let next = view.derive_decider(&decided);
@@ -245,13 +268,12 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
                     kind: "activity".to_owned(),
                     payload: json!({"text": format!("{name} forwarded your request")}),
                 };
-                let _ = call_json::<_, _, Value>(host, services::SESSION, "append_event", &event).await;
+                let _ = call_json::<_, _, Value>(host, services::SESSION, "append_event", &event)
+                    .await;
             }
-            decided
+            Ok(decided)
         }
-    };
-    ui::emit_ui_updated(host, "op_decided").await;
-    Ok(OpDecideRes { operation })
+    }
 }
 
 pub(crate) fn check_forward(

@@ -93,6 +93,10 @@ pub struct Operation {
     pub summary: String,
     #[serde(default)]
     pub execute_service: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<OpCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,4 +380,41 @@ pub(crate) struct SessionClosedEvent {
     pub room_id: String,
     #[serde(default)]
     pub closed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyRefuse {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyGateSpec {
+    pub kind: String,
+    #[serde(default)]
+    pub class: OpClass,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<OpCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifyDecision {
+    Refuse(ClassifyRefuse),
+    Gate(ClassifyGateSpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyPayload {
+    pub room_id: String,
+    pub session_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub decision: Option<ClassifyDecision>,
 }

@@ -23,6 +23,7 @@ use crate::models::{
 use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
 
 type ExecFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
+type ClassifyFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
@@ -34,6 +35,7 @@ struct FakeHost {
     activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
+    classifier: Mutex<Option<ClassifyFn>>,
     logs: Mutex<Vec<String>>,
 }
 
@@ -49,6 +51,7 @@ impl Default for FakeHost {
             activity: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
+            classifier: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
         }
     }
@@ -70,6 +73,10 @@ impl FakeHost {
 
     fn set_executor(&self, f: ExecFn) {
         *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn set_classifier(&self, f: ClassifyFn) {
+        *self.classifier.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     fn entry_to_node(entry: &Value) -> SessionTreeNode {
@@ -221,6 +228,19 @@ impl Host for FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let guard = self.classifier.lock().unwrap_or_else(|e| e.into_inner());
+        let res = match guard.as_ref() {
+            Some(f) => f(topic, data),
+            None => Ok(data),
+        };
+        Box::pin(async move { res })
     }
 
     fn log(&self, _level: &str, message: &str) {
@@ -1005,6 +1025,7 @@ mod authority;
 mod climb;
 mod decide_grant;
 mod decider;
+mod pre_invoke;
 mod question_climb;
 mod tools;
 mod ui;

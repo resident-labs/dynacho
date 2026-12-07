@@ -7,6 +7,7 @@ pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 
 pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
 pub const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
+pub const TOPIC_OPS_CLASSIFY: &str = "dyna.ops.classify";
 pub const TOPIC_TRANSFERRED: &str = "responsibilities.transferred";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
 pub const TOPIC_TICK: &str = "dyna.ops.tick";

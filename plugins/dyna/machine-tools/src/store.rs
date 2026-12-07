@@ -1,4 +1,4 @@
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{KvDeleteReq, KvListReq, KvListRes, KvPutReq};
 use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::json;
 
@@ -53,22 +53,6 @@ pub(crate) async fn set_eligibility(
             .await?;
     }
     Ok(())
-}
-
-pub(crate) async fn is_eligible(
-    ctx: &Context,
-    room_id: &str,
-    enrollment_id: &str,
-) -> Result<bool, KernelError> {
-    let req = KvGetReq {
-        namespace: STORAGE_NAMESPACE.to_owned(),
-        key: elig_key(room_id, enrollment_id),
-    };
-    let res: KvGetRes = ctx
-        .call_service(STORAGE_SERVICE, "kv_get", Payload::json(&req)?)
-        .await?
-        .parse_json()?;
-    Ok(res.value.and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
 pub(crate) async fn list_eligible(

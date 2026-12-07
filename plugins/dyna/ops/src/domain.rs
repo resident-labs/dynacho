@@ -117,8 +117,14 @@ pub(crate) fn compute_expires_at(now_ms: i64, expires_in_ms: Option<i64>) -> Res
     Ok(now_ms.saturating_add(ttl))
 }
 
+pub(crate) fn is_one_shot_tool_grant(op: &Operation) -> bool {
+    !op.tool_name.is_empty() && op.execute_service.is_empty()
+}
+
 pub(crate) fn is_expired(op: &Operation, now_ms: i64) -> bool {
-    op.state == OpState::Pending && op.expires_at_ms > 0 && op.expires_at_ms <= now_ms
+    let expirable = op.state == OpState::Pending
+        || (op.state == OpState::Approved && is_one_shot_tool_grant(op));
+    expirable && op.expires_at_ms > 0 && op.expires_at_ms <= now_ms
 }
 
 pub(crate) fn should_run_immediately(actor: &Principal, class: OpClass) -> bool {
@@ -186,7 +192,12 @@ pub(crate) fn expire_pending_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Ve
 pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Vec<Operation> {
     let mut recovered = Vec::new();
     for op in &mut bucket.ops {
-        if matches!(op.state, OpState::Approved | OpState::Running) {
+        let interrupted = match op.state {
+            OpState::Running => true,
+            OpState::Approved => !is_one_shot_tool_grant(op),
+            _ => false,
+        };
+        if interrupted {
             op.state = OpState::Failed;
             op.updated_at_ms = now_ms;
             op.result = Some(OpResult {
@@ -268,7 +279,9 @@ pub(crate) fn sort_questions_for_list(questions: &[QuestionRecord]) -> Vec<Quest
 }
 
 pub(crate) fn op_targets_closed_session(op: &Operation, closed: &BTreeSet<String>) -> bool {
-    if op.state != OpState::Pending {
+    let active = op.state == OpState::Pending
+        || (op.state == OpState::Approved && is_one_shot_tool_grant(op));
+    if !active {
         return false;
     }
     if let Some(sid) = op.actor.session_id()
