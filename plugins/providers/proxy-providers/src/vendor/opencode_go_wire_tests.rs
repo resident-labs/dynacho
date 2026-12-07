@@ -205,7 +205,7 @@ async fn http_failures_preserve_retry_hints_only_on_429() {
         (
             429,
             ErrorClassification::QuotaRefusal {
-                retry_after: Some(Duration::from_secs(999)),
+                retry_after: Some(Duration::from_secs(99)),
                 model_scoped: false,
             },
         ),
@@ -215,7 +215,7 @@ async fn http_failures_preserve_retry_hints_only_on_429() {
         let body = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{KEY}\"}}}}]}}\n");
         let fake = FakeHttp::streamed(HttpStreamResponse {
             status,
-            headers: vec![("retry-after".to_owned(), "999".to_owned())],
+            headers: vec![("retry-after".to_owned(), "99".to_owned())],
             body: Box::pin(stream::iter([Ok(body.into_bytes())])),
         });
         let adapter = OpenCodeGoAdapter::new(fake, ROOT).with_context(host.capture_context());
@@ -230,7 +230,7 @@ async fn http_failures_preserve_retry_hints_only_on_429() {
                 status,
                 code: format!("http_{status}"),
                 message: format!("OpenCode Go returned HTTP {status}"),
-                retry_after_secs: (status == 429).then_some(999),
+                retry_after_secs: (status == 429).then_some(99),
             }
         );
     }
@@ -280,6 +280,7 @@ async fn completion_429_preserves_numeric_retry_hints() {
         for (hint, expected) in [
             (("Retry-After", "7"), Some(7)),
             (("retry-after-ms", "1500"), Some(2)),
+            (("retry-after", "18446744073709551615"), Some(600)),
             (("retry-after", KEY), None),
         ] {
             let headers = vec![(hint.0.to_owned(), hint.1.to_owned())];

@@ -20,6 +20,7 @@ use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 
 const RATE_LIMITED_WITH_HINT: &str = "pool_http_429";
+const MAX_RETRY_AFTER_SECS: u64 = 600;
 
 pub(super) struct CodecTransport {
     http: Arc<dyn HttpTransport>,
@@ -189,7 +190,10 @@ fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
     if resp.status == 429
         && let Some(secs) = resp.retry_after_secs()
     {
-        return Err(Fault::new(RATE_LIMITED_WITH_HINT, secs.to_string()));
+        return Err(Fault::new(
+            RATE_LIMITED_WITH_HINT,
+            secs.min(MAX_RETRY_AFTER_SECS).to_string(),
+        ));
     }
     let body = if (200..300).contains(&resp.status) {
         String::from_utf8(resp.body).map_err(|_| invalid_utf8())?
