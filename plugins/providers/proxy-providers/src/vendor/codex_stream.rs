@@ -25,7 +25,11 @@ pub(crate) async fn read_response(
         let delta = stream.push_chunk(&chunk)?;
         draft.push(&delta);
         draft.tick().await;
+        if stream.acc.result.is_some() {
+            break;
+        }
     }
+    drop(resp);
     let res = stream.finish()?;
     draft.finish().await;
     Ok(res)
