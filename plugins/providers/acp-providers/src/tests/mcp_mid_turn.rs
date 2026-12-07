@@ -155,8 +155,24 @@ async fn initialize_negotiates_protocol_version_and_gates_mcp_drain() {
     assert_eq!(host.pending.lock().unwrap().len(), 1);
 }
 
+async fn call_read(url: &str, id: u64, path: &str) -> String {
+    let (status, reply) = post_mcp(
+        url,
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": path } }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
-async fn mcp_tool_call_drains_mid_turn_once_and_skips_after_cancel_or_turn_end() {
+async fn mcp_tool_call_drains_mid_turn_once_without_polluting_telemetry() {
     let host = Arc::new(DrainingHost::new());
     let registry = Arc::new(McpRegistry::default());
     registry.insert("s_v1".to_owned(), make_auth());
@@ -164,18 +180,10 @@ async fn mcp_tool_call_drains_mid_turn_once_and_skips_after_cancel_or_turn_end()
     let url = format!("http://{}/mcp/s_v1/sandbox", server.addr);
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let guard = registry.begin_turn("s_v1", 9, true, &cancel).unwrap();
+    let _guard = registry.begin_turn("s_v1", 9, true, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nfirst mid-turn");
 
-    let (_, first) = post_mcp(
-        &url,
-        json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": "a.rs" } }
-        }),
-    )
-    .await;
-    let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
+    let first_text = call_read(&url, 1, "a.rs").await;
     assert!(first_text.contains("[New Dyna messages received while this tool ran]"));
     assert!(first_text.contains("first mid-turn"));
     let telemetry = registry
@@ -191,48 +199,31 @@ async fn mcp_tool_call_drains_mid_turn_once_and_skips_after_cancel_or_turn_end()
         .unwrap();
     assert!(!telemetry.output.unwrap().contains("first mid-turn"));
 
-    let (_, second) = post_mcp(
-        &url,
-        json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": "b.rs" } }
-        }),
-    )
-    .await;
-    let second_text = second["result"]["content"][0]["text"].as_str().unwrap();
+    let second_text = call_read(&url, 2, "b.rs").await;
     assert!(!second_text.contains("first mid-turn"));
     assert_eq!(*host.pre_model_steps.lock().unwrap(), vec![(9, 1), (9, 2)]);
+}
 
-    cancel.store(true, Ordering::SeqCst);
+#[tokio::test]
+async fn mcp_tool_call_skips_mid_turn_drain_after_cancel_or_turn_end() {
+    let host = Arc::new(DrainingHost::new());
+    let registry = Arc::new(McpRegistry::default());
+    registry.insert("s_cancel".to_owned(), make_auth());
+    let server = spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
+    let url = format!("http://{}/mcp/s_cancel/sandbox", server.addr);
+
+    let cancel = Arc::new(AtomicBool::new(true));
+    let guard = registry.begin_turn("s_cancel", 10, true, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nsurvives cancel");
-    let (_, third) = post_mcp(
-        &url,
-        json!({
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": "c.rs" } }
-        }),
-    )
-    .await;
-    assert!(!third["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("survives cancel"));
+
+    let cancelled_text = call_read(&url, 1, "c.rs").await;
+    assert!(!cancelled_text.contains("survives cancel"));
     assert_eq!(host.pending.lock().unwrap().len(), 1);
-    assert_eq!(*host.pre_model_steps.lock().unwrap(), vec![(9, 1), (9, 2)]);
+    assert!(host.pre_model_steps.lock().unwrap().is_empty());
 
     cancel.store(false, Ordering::SeqCst);
     drop(guard);
-    let (_, fourth) = post_mcp(
-        &url,
-        json!({
-            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "read_file", "arguments": { "path": "d.rs" } }
-        }),
-    )
-    .await;
-    assert!(!fourth["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("survives cancel"));
+    let after_end = call_read(&url, 2, "d.rs").await;
+    assert!(!after_end.contains("survives cancel"));
     assert_eq!(host.pending.lock().unwrap().len(), 1);
 }
