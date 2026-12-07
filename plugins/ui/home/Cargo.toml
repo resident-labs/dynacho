@@ -17,10 +17,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "ee56ce9834f8654a336c52008630003237b6544f" }
 nacho-kernel = { workspace = true }
-nacho-ui-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f", features = ["native"] }
-nacho-ui-shell = { git = "https://github.com/resident-labs/nacho.git", rev = "cd90eab384c6acfec073228d4fba209bbbc6b30f", features = ["native"] }
+nacho-ui-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "ee56ce9834f8654a336c52008630003237b6544f", features = ["native"] }
+nacho-ui-shell = { git = "https://github.com/resident-labs/nacho.git", rev = "ee56ce9834f8654a336c52008630003237b6544f", features = ["native"] }
 tokio = { workspace = true }
 
 [features]
