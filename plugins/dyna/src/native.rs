@@ -306,7 +306,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     on_quota_event(&state, &host, topic, &data).await;
                 }
                 TOPIC_PROFILES_CHANGED => {
-                    crate::availability::on_profile_changed(&host).await;
+                    crate::availability::on_profile_changed(&state, &host).await;
                 }
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {

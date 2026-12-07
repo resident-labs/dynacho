@@ -40,6 +40,7 @@ pub(crate) enum Startability {
     Ready {
         profile: String,
         model: Option<Box<TurnModel>>,
+        signal: u64,
     },
     Deferred,
 }
@@ -62,17 +63,18 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<Startability, HostError> {
+    let signal = state.availability_signal();
     let Some(profile) = snapshot_profile(state, host, room_id, session_id).await? else {
-        return ready(state, host, room_id, session_id, (String::new(), None)).await;
+        let none = (signal, String::new(), None);
+        return ready(state, host, room_id, session_id, none).await;
     };
     let Some(probed) = probed(host, session_id, &profile).await? else {
-        return ready(state, host, room_id, session_id, (profile, None)).await;
+        return ready(state, host, room_id, session_id, (signal, profile, None)).await;
     };
-    let signal = state.availability_signal();
     let reply = probe(host, &probed.selection, session_id).await;
     let Ok(Some(retry_at_ms)) = reply else {
         let model = Some(Box::new(probed.model));
-        return ready(state, host, room_id, session_id, (profile, model)).await;
+        return ready(state, host, room_id, session_id, (signal, profile, model)).await;
     };
     let wait = Wait {
         provider_id: &probed.selection.provider_id,
@@ -111,10 +113,18 @@ async fn ready<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
-    (profile, model): (String, Option<Box<TurnModel>>),
+    (signal, profile, model): (u64, String, Option<Box<TurnModel>>),
 ) -> Result<Startability, HostError> {
+    if state.availability_signal() != signal {
+        requeue(host, room_id, session_id).await;
+        return Ok(Startability::Deferred);
+    }
     release(state, host, room_id, session_id).await?;
-    Ok(Startability::Ready { profile, model })
+    Ok(Startability::Ready {
+        profile,
+        model,
+        signal,
+    })
 }
 
 async fn probed<H: Host + ?Sized>(
@@ -308,7 +318,8 @@ pub(crate) async fn on_limit_cleared<H: Host + ?Sized>(state: &RoomsState, host:
     wake_waiting(host).await;
 }
 
-pub(crate) async fn on_profile_changed<H: Host + ?Sized>(host: &H) {
+pub(crate) async fn on_profile_changed<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    state.bump_availability_signal();
     wake_waiting(host).await;
 }
 

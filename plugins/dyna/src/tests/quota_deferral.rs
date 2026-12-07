@@ -1157,7 +1157,7 @@ async fn a_profile_definition_change_wakes_a_deferred_session() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert("test".to_owned(), "other-provider".to_owned());
-    crate::availability::on_profile_changed(&host).await;
+    crate::availability::on_profile_changed(&state, &host).await;
 
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(
@@ -1178,6 +1178,120 @@ async fn a_profile_definition_change_wakes_a_deferred_session() {
         runtime_wait(&host, &root_id).await["provider_id"],
         "other-provider",
         "the recheck registers the wait for the route the profile now uses"
+    );
+    assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], later);
+}
+
+#[tokio::test]
+async fn a_profile_edit_during_the_first_probe_keeps_no_obsolete_wait() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability("mock", timed_quota(host.now_ms() + 3_600_000));
+    host.set_availability("other-provider", not_deferred());
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let probing = host.barrier("service.dyna_accounts.start_availability");
+    let (woke, edited) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                probing.entered.notified(),
+            )
+            .await
+            .is_ok();
+            host.profile_providers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("test".to_owned(), "other-provider".to_owned());
+            crate::availability::on_profile_changed(&state, &host).await;
+            probing.release.notify_one();
+            held
+        }
+    );
+
+    assert!(
+        edited,
+        "the first probe is held while the profile is edited"
+    );
+    woke.unwrap();
+    assert!(
+        runtime_wait(&host, &root_id).await.is_null(),
+        "the reply for the edited definition registers no wait"
+    );
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a start stale against its profile edit dispatches nothing"
+    );
+    fire_recheck(&state, &host, &room_id, &root_id).await;
+    assert_eq!(
+        turn_requests(&host).len(),
+        1,
+        "the recheck starts on the edited definition"
+    );
+    let asks = host.availability_asks();
+    assert_eq!(
+        asks.last().map(|ask| ask["provider_id"].clone()),
+        Some(json!("other-provider")),
+        "the recheck probes the edited route: {asks:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_edit_during_the_first_probe_does_not_dispatch_the_old_route() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    let later = host.now_ms() + 1_200_000;
+    host.set_availability("mock", not_deferred());
+    host.set_availability("other-provider", timed_quota(later));
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let probing = host.barrier("service.dyna_accounts.start_availability");
+    let (woke, edited) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                probing.entered.notified(),
+            )
+            .await
+            .is_ok();
+            host.profile_providers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("test".to_owned(), "other-provider".to_owned());
+            crate::availability::on_profile_changed(&state, &host).await;
+            probing.release.notify_one();
+            held
+        }
+    );
+
+    assert!(
+        edited,
+        "the first probe is held while the profile is edited"
+    );
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "the ready reply for the edited definition starts nothing"
+    );
+    assert!(
+        runtime_wait(&host, &root_id).await.is_null(),
+        "no wait is stored for the route the start was probed on"
+    );
+    fire_recheck(&state, &host, &room_id, &root_id).await;
+    assert!(
+        turn_requests(&host).is_empty(),
+        "the edited route is spent, so nothing starts"
+    );
+    assert_eq!(
+        runtime_wait(&host, &root_id).await["provider_id"],
+        "other-provider",
+        "the recheck registers the wait for the edited route"
     );
     assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], later);
 }

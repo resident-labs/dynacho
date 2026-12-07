@@ -243,10 +243,15 @@ async fn start_claimed<H: Host + ?Sized>(
     turn_id: &str,
 ) -> Result<Option<ClaimedWake>, HostError> {
     let start = crate::availability::defer_start(state, host, room_id, session_id).await?;
-    let crate::availability::Startability::Ready { profile, model } = start else {
+    let crate::availability::Startability::Ready {
+        profile,
+        model,
+        signal,
+    } = start
+    else {
         return Ok(None);
     };
-    let claimed = match claim_ready(state, host, (room_id, session_id), &profile).await {
+    let claimed = match claim_ready(state, host, (room_id, session_id), &profile, signal).await {
         Ok(claimed) => claimed,
         Err(error) => {
             return settle_failed_claim(state, host, (room_id, session_id, turn_id), error).await;
@@ -296,6 +301,7 @@ async fn claim_ready<H: Host + ?Sized>(
     host: &H,
     (room_id, session_id): (&str, &str),
     profile: &str,
+    signal: u64,
 ) -> Result<Option<Claimed>, HostError> {
     let room = state.gate(&room_key(room_id)).hold_owned().await;
     let Some(meta) = get_meta(host, room_id).await? else {
@@ -310,7 +316,7 @@ async fn claim_ready<H: Host + ?Sized>(
     if meta.paused || sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(None);
     }
-    if sess.profile.trim() != profile {
+    if sess.profile.trim() != profile || state.availability_signal() != signal {
         drop(room);
         crate::availability::requeue(host, room_id, session_id).await;
         return Ok(None);
