@@ -65,6 +65,13 @@ impl SessionClient {
         }
     }
 
+    pub fn negotiated_protocol_version(&self) -> u64 {
+        match self {
+            Self::Acp(c) => c.negotiated_protocol_version(),
+            Self::Claude(_) => 1,
+        }
+    }
+
     pub async fn session_set_model(&self, session_id: &str, model: &str) -> Result<Value, HostError> {
         match self {
             Self::Acp(c) => {

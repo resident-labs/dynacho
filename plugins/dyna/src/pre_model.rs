@@ -36,22 +36,23 @@ async fn deliver<H: Host + ?Sized>(
     {
         return Ok(last.append.clone());
     }
-    let before = serde_json::to_value(&rt.value).ok();
-    let mut append = Vec::new();
-    let mut posts = Vec::new();
-    let mut jobs = Vec::new();
-    let offset = state.config.owner_utc_offset_minutes;
-    if let Some(msg) =
-        diff_live_context(host, &tree, &payload.session_id, &mut rt.value, offset).await?
+    let admitted = crate::handoff_state::read(host, &payload.session_id).await?;
+    if let (Some(active), Some(turn)) = (&rt.value.active_turn, &admitted)
+        && (turn.room_turn_id != active.turn_id || turn.loop_turn_id != payload.turn_id)
     {
+        return Ok(Vec::new());
+    }
+    let before = serde_json::to_value(&rt.value).ok();
+    let (mut append, mut posts, mut jobs) = (Vec::new(), Vec::new(), Vec::new());
+    let offset = state.config.owner_utc_offset_minutes;
+    if let Some(msg) = diff_live_context(host, &tree, &payload.session_id, &mut rt.value, offset).await? {
         append.push(msg);
     }
     let room_paused = get_meta(host, room_id).await?.is_some_and(|m| m.paused);
     if !room_paused
         && !rt.value.paused
         && let Some(active) = rt.value.active_turn.clone()
-        && !crate::handoff_state::externally_driven(host, &payload.session_id, Some(&active))
-            .await?
+        && let Some(take_queued) = steer_take_queued(admitted.as_ref(), payload, &active)
     {
         let claim = Claim {
             room_id,
@@ -59,17 +60,11 @@ async fn deliver<H: Host + ?Sized>(
             tree: &tree,
             turn_id: &active.turn_id,
             steered: true,
+            take_queued,
         };
         let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
-        posts = claimed.posts;
-        jobs = claimed.jobs;
-        append.extend(claimed.items.into_iter().map(|item| PreModelMessage {
-            content: item.prompt,
-            images: item.images,
-            attachments: item.attachments,
-            visible: true,
-            expire_on_compact: false,
-        }));
+        (posts, jobs) = (claimed.posts, claimed.jobs);
+        append.extend(claimed.items.into_iter().map(steer_message));
     }
     if !append.is_empty() {
         rt.value.pre_model_cache = Some(PreModelDelivery {
@@ -85,6 +80,33 @@ async fn deliver<H: Host + ?Sized>(
     drop(rt);
     crate::activity::steered(host, &payload.session_id, posts).await;
     Ok(append)
+}
+
+fn steer_take_queued(
+    admitted: Option<&crate::handoff_state::AdmittedTurn>,
+    payload: &PreModelPayload,
+    active: &crate::models::ActiveTurn,
+) -> Option<bool> {
+    let Some(admitted) = admitted else {
+        return Some(true);
+    };
+    if admitted.room_turn_id != active.turn_id || admitted.loop_turn_id != payload.turn_id {
+        return None;
+    }
+    if admitted.binding.runtime.is_some() {
+        return (payload.step > 0).then_some(false);
+    }
+    Some(true)
+}
+
+fn steer_message(item: crate::models::SteerItem) -> PreModelMessage {
+    PreModelMessage {
+        content: item.prompt,
+        images: item.images,
+        attachments: item.attachments,
+        visible: true,
+        expire_on_compact: false,
+    }
 }
 
 async fn diff_live_context<H: Host + ?Sized>(

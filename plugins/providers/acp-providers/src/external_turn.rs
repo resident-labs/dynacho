@@ -133,6 +133,11 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         return Ok(ok_result("Stopped.".to_owned()));
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let mid_turn = state.mcp_registry.begin_turn(
+        session_id,
+        turn.turn_id,
+        &ctx.managed.cancel_requested,
+    );
     let mut projection = TurnProjection::with_mcp(
         state.mcp_registry.reset_session_telemetry(session_id),
         Arc::clone(vendor),
@@ -163,6 +168,17 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             Err(err)
         }
     };
+    drop(mid_turn);
+    finish_external_prompt(state, host, vendor, ctx, (session_id, projection, res)).await
+}
+
+async fn finish_external_prompt<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    ctx: &TurnContext,
+    (session_id, projection, res): (&str, TurnProjection, Result<Value, HostError>),
+) -> Result<ExternalTurnRes, HostError> {
     let now = host.now_secs();
     let completion_error = vendor.classify_completion(&projection.segment_text, now);
     if was_cancelled(ctx, &res) {
