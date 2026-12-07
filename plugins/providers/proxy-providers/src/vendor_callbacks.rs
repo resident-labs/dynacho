@@ -9,7 +9,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::json;
 
 use crate::oauth::{SignInStatusRes, StartSignInRes, generate_opaque_id};
-use crate::refresh::RefreshMode;
+use crate::refresh::{RefreshError, RefreshMode};
 use crate::signin::{PendingSignIn as OAuthPendingSignIn, vendor_icon, vendor_name};
 use crate::store::{AccountRecord, Vendor};
 use crate::{
@@ -280,10 +280,15 @@ impl DynaModelPoolPlugin {
         let now = now_unix_secs();
         let active =
             if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
-                self.refresh
+                match self
+                    .refresh
                     .refresh_account(&account.id, adapter.as_ref(), RefreshMode::OnDemand, now)
                     .await
-                    .unwrap_or(account)
+                {
+                    Ok(refreshed) => refreshed,
+                    Err(RefreshError::Quarantined { .. }) => return Ok(adapter.static_models()),
+                    Err(_) => account,
+                }
             } else {
                 account
             };
