@@ -589,3 +589,111 @@ async fn approval_cards_include_full_multiline_bodies_and_long_comments() {
     assert_eq!(payloads[1]["card"]["details"]["body"], issue_body);
     assert_eq!(payloads[2]["card"]["details"]["body"], long_comment);
 }
+
+#[tokio::test]
+async fn root_can_open_pr_from_closed_child_branch_and_is_refused_for_unknown_branch() {
+    let state = RoomsState::new(Default::default());
+    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
+    let (room_id, root_id, _worker_id) = setup_room_with_worker(&state, &host).await;
+
+    let child = room_call(
+        &state,
+        &host,
+        "start_session",
+        json!({ "room_id": room_id, "name": "quota-lead", "parent": root_id, "profile": "default" }),
+    )
+    .await
+    .unwrap();
+    let child_id = child["session"]["id"].as_str().unwrap().to_owned();
+    bind_checkout(&host, &child_id, "org/repo", "quota-lead").await;
+    record_topic_push(&host, &child_id, "org/repo", "quota-lead-fix").await;
+
+    room_call(
+        &state,
+        &host,
+        "close_session",
+        json!({ "room_id": room_id, "session_id": child_id }),
+    )
+    .await
+    .unwrap();
+
+    for head in [
+        "quota-lead",
+        "quota-lead-fix",
+        "root-quota-lead",
+        &format!("dyna/{child_id}-topic"),
+    ] {
+        let res = invoke_gh(
+            &state,
+            &host,
+            &root_id,
+            "github_create_pr",
+            json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": head }),
+        )
+        .await;
+        assert!(res.ok && res.summary == "Opened PR #42", "{head}: {res:?}");
+    }
+
+    let unknown = invoke_gh(
+        &state,
+        &host,
+        &root_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": "unrelated-branch" }),
+    )
+    .await;
+    assert!(
+        !unknown.ok && unknown.output.contains("does not match any session branch"),
+        "{unknown:?}"
+    );
+}
+
+#[tokio::test]
+async fn non_root_cannot_open_pr_from_sibling_branch() {
+    let state = RoomsState::new(Default::default());
+    let host = GithubToolTestHost::new(ApprovalMode::AutoApprove);
+    let (room_id, root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+
+    let sibling = room_call(
+        &state,
+        &host,
+        "start_session",
+        json!({ "room_id": room_id, "name": "sibling", "parent": root_id, "profile": "default" }),
+    )
+    .await
+    .unwrap();
+    let sibling_id = sibling["session"]["id"].as_str().unwrap().to_owned();
+    bind_checkout(&host, &worker_id, "org/repo", "worker").await;
+    bind_checkout(&host, &sibling_id, "org/repo", "sibling").await;
+    record_topic_push(&host, &sibling_id, "org/repo", "sibling-fix").await;
+
+    for head in ["sibling", "sibling-fix"] {
+        let denied = invoke_gh(
+            &state,
+            &host,
+            &worker_id,
+            "github_create_pr",
+            json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": head }),
+        )
+        .await;
+        assert!(!denied.ok && denied.output.contains("not allowed"), "{head}: {denied:?}");
+    }
+
+    room_call(
+        &state,
+        &host,
+        "close_session",
+        json!({ "room_id": room_id, "session_id": sibling_id }),
+    )
+    .await
+    .unwrap();
+    let denied_closed = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": "sibling" }),
+    )
+    .await;
+    assert!(!denied_closed.ok && denied_closed.output.contains("not allowed"), "{denied_closed:?}");
+}

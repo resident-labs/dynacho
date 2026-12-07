@@ -23,7 +23,7 @@ Then open the PR with `github_create_pr` (passing `owner`, `repo`, `title`, `hea
 }
 ```
 
-- `head` must be your session's bound `<session>` branch or a `<session>-<topic>` branch that this session pushed.
+- For non-root sessions, `head` must be your session's bound `<session>` branch or a `<session>-<topic>` branch that this session pushed. The room's open root may open a PR from `<session>` or `<session>-<topic>` (or `dyna/<session-id>`) for any session in the room tree, open or closed.
 - **Where approvals show:** GitHub reads (`github_list_prs`, `github_read_pr`, `github_list_issues`, `github_read_issue`, `github_get_file`, `github_whoami`) run without asking. Writes (`github_create_pr`, `github_create_issue`, `github_comment_issue`) go through `op`: the room's root runs its own without asking, while other sessions receive a pending `op_id` receipt (`await tools.waitForRequest(op_id)` in `code_exec`) that climbs to the first open ancestor with authority (typically the room's root) to answer via `op decide allow|deny|forward`. Only a request that root forwards reaches the owner under **Details > Requests**.
 - **Wakes:** When `github_create_pr` or `github_create_issue` succeeds, `dyna.subscriptions` automatically creates a session-scoped watch for that PR or issue and wakes you when it is updated (title, draft, head, head SHA, or labels), merged, or closed.
 

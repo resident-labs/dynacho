@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
-use crate::hydrate::{CheckoutBinding, NS_PUSH_BINDING, push_binding_key};
+use crate::hydrate::{CheckoutBinding, NS_PUSH_BINDING, is_valid_git_branch, push_binding_key};
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::ops;
 use crate::push::require_room_repo;
@@ -39,7 +39,7 @@ const ALLOWED_TOOLS: [(&str, &str); 10] = [
     ("github_read_issue", "Room-scoped read; no approval required."),
     (
         "github_create_pr",
-        "Room-scoped write for your <session> or pushed <session>-<topic> branch; requires approval via op (root runs without asking).",
+        "Room-scoped write for your <session> or pushed <session>-<topic> branch (root may also open from any room session's branch); requires approval via op (root runs without asking).",
     ),
     (
         "github_create_issue",
@@ -216,7 +216,7 @@ async fn submit_create_pr<H: Host + ?Sized>(
 ) -> Result<InvokeToolRes, HostError> {
     let full = canonical_repo(&args.owner, &args.repo)?;
     require_room_repo(host, room_id, &full).await?;
-    verify_pr_head_ownership(host, session_id, &full, &args.head).await?;
+    verify_pr_head_ownership(host, room_id, session_id, &full, &args.head).await?;
     let base = args.base.as_deref().unwrap_or("main");
     let sub = WriteSubmission {
         kind: OP_CREATE_PR,
@@ -402,11 +402,47 @@ pub(crate) fn canonical_repo(owner: &str, repo: &str) -> Result<String, HostErro
 
 pub(crate) async fn verify_pr_head_ownership<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     session_id: &str,
     full_repo: &str,
     head: &str,
 ) -> Result<(), HostError> {
     validate_branch(head)?;
+    let meta = ops::load_meta(host, room_id).await?;
+    if meta.root_session_id == session_id {
+        let Some(room_tree) = store::get_stored_tree(host, room_id).await? else {
+            return Err(HostError::new("unauthorized", "room not found"));
+        };
+        let is_open = room_tree
+            .sessions
+            .get(session_id)
+            .is_some_and(|sess| sess.state != SessionState::Closed);
+        if is_open {
+            let matches_room_session = room_tree.sessions.values().any(|sess| {
+                let name = sess.name.trim();
+                (is_valid_git_branch(name) && is_allowed_push_branch(name, head))
+                    || is_allowed_push_branch(&format!("dyna/{}", sess.id), head)
+            });
+            if matches_room_session {
+                return Ok(());
+            }
+            return Err(HostError::new(
+                "branch_not_allowed",
+                format!(
+                    "PR head '{head}' does not match any session branch in this room (expected <session> or <session>-<topic>)"
+                ),
+            ));
+        }
+    }
+    verify_own_pr_head(host, session_id, full_repo, head).await
+}
+
+async fn verify_own_pr_head<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    full_repo: &str,
+    head: &str,
+) -> Result<(), HostError> {
     let key = push_binding_key(session_id, full_repo);
     let Some(binding) = store::get_kv::<_, CheckoutBinding>(host, NS_PUSH_BINDING, &key).await?
     else {
