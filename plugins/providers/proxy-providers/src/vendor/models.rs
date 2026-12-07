@@ -7,7 +7,7 @@ use crate::vendor::codex::{
     CodexConfig, CodexHttpMethod, CodexHttpRequest, CodexTransport, resolve_chatgpt_account_id,
 };
 
-const CODEX_MODELS_CLIENT_VERSION: &str = "0.104.0";
+const CODEX_MODELS_CLIENT_VERSION: &str = "0.174.0";
 
 const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
     ("gpt-5.3-codex", "GPT-5.3 Codex"),
