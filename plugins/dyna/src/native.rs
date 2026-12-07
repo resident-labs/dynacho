@@ -194,7 +194,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             let _ = wake::reconcile_startup(&state, &*host).await;
-            wake::schedule_tick(&*host).await;
+            state.timers.schedule_tick(&*host).await;
             Ok(())
         })
     }
@@ -211,9 +211,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
+                host.state.timers.stop(&host).await;
                 tools::unregister_tools(&host).await;
                 commands::unregister(&host).await;
-                wake::cancel_tick(&host).await;
             }
             Ok(())
         })
@@ -278,7 +278,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
-                        wake::on_batch_wake(&host, value);
+                        state.timers.on_batch(&host, value).await;
                     }
                 }
                 TOPIC_OP_DECIDED => {

@@ -7,18 +7,13 @@ use dyna_room::types::{
     SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
 use nacho_contracts::agent::{LoopPhase, ResumeReq, TurnRes};
-use nacho_contracts::services;
-use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::claim::{ClaimCheck, ClaimedWake, claim_turn, gate_claim};
 use crate::fold::{load_session, standing};
-use crate::host::{Host, HostError, call_void};
-use crate::manifest::{
-    ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
-    TOPIC_SESSION_TURN_SETTLED,
-};
+use crate::host::{Host, HostError};
+use crate::manifest::{TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
 };
@@ -549,7 +544,7 @@ async fn reconcile_session<H: Host + ?Sized>(
     }
     if !room_paused && !rt.paused && !waiting && has_pending_wake(&rt) {
         if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
-            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+            state.timers.schedule_batch(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
         }
@@ -759,35 +754,6 @@ async fn append_restart_notice<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn schedule_batch_wake<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    deadline_ms: i64,
-) {
-    let delay_ms = u64::try_from((deadline_ms - host.now_ms()).max(1)).unwrap_or(1);
-    let req = ScheduleTimerReq {
-        timer_id: Some(format!("dyna.rooms.batch.{session_id}")),
-        delay_ms,
-        topic: TOPIC_ROOMS_BATCH.to_owned(),
-        payload: json!({ "room_id": room_id, "session_id": session_id }),
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "schedule", &req).await;
-}
-
-pub(crate) fn on_batch_wake<H: Host + ?Sized>(host: &H, payload: Value) {
-    let Some(room_id) = payload.get("room_id").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(session_id) = payload.get("session_id").and_then(Value::as_str) else {
-        return;
-    };
-    if !room_id.is_empty() && !session_id.is_empty() {
-        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
-    }
-}
-
 pub(crate) fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
     if !rt.queued_steers.is_empty() {
         return None;
@@ -800,29 +766,11 @@ pub(crate) fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option
     )
 }
 
-pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {
-    let req = ScheduleTimerReq {
-        timer_id: Some(TICK_TIMER_ID.to_owned()),
-        delay_ms: TICK_INTERVAL_MS,
-        topic: TOPIC_ROOMS_TICK.to_owned(),
-        payload: json!({}),
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "schedule", &req).await;
-}
-
-pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
-    let req = CancelOwnerTimersReq {
-        owner_plugin_id: ID.to_owned(),
-    };
-    let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
-}
-
 pub(crate) async fn on_tick<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let _ = crate::job_wait::drain_all_completions(state, host).await;
     let _ = crate::push::reconcile_retained_intents(state, host).await;
     let _ = reconcile_pending_wakes(state, host).await;
-    schedule_tick(host).await;
+    state.timers.schedule_tick(host).await;
 }
 
 async fn reconcile_pending_wakes<H: Host + ?Sized>(
@@ -876,7 +824,7 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
             return Ok(());
         }
         if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
-            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+            state.timers.schedule_batch(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
         }

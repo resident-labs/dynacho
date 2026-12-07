@@ -349,7 +349,7 @@ async fn await_startup_probes(
     ))
 }
 
-async fn verify_next_tick_drains_completion(kernel: &Kernel) -> Result<(), KernelError> {
+pub(super) async fn verify_next_tick_drains_completion(kernel: &Kernel) -> Result<(), KernelError> {
     let (room_id, session_id) = create_room_ids(kernel).await?;
     let _: Value = call_json(
         kernel,
@@ -389,7 +389,7 @@ async fn verify_next_tick_drains_completion(kernel: &Kernel) -> Result<(), Kerne
     Ok(())
 }
 
-async fn mount(
+pub(super) async fn mount(
     kernel: &Kernel,
     instance: impl PluginInstance + 'static,
 ) -> Result<(), KernelError> {
@@ -475,7 +475,7 @@ async fn verify_rooms_timer_budget(kernel: &Kernel) -> Result<(), KernelError> {
     Ok(())
 }
 
-async fn assert_budget_full(kernel: &Kernel) {
+pub(super) async fn assert_budget_full(kernel: &Kernel) {
     assert!(matches!(
         schedule_pressure_timer(kernel, PRESSURE_TIMERS).await,
         Err(KernelError::Plugin { code, .. }) if code == "timer_limit"

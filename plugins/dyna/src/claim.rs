@@ -14,7 +14,7 @@ use crate::store::{self, generate_id, get_meta, get_tree_for_room};
 use crate::turn_handoff::WakeAction;
 use crate::turn_settlement::{self, PendingSettlement};
 use crate::waiting::has_pending_wake;
-use crate::wake::{pending_batch_deadline, schedule_batch_wake};
+use crate::wake::pending_batch_deadline;
 
 pub(crate) async fn turn_still_claimed<H: Host + ?Sized>(
     state: &RoomsState,
@@ -237,7 +237,7 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
     drop(rt);
     drop(room);
     if let Some(deadline) = deadline {
-        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        state.timers.schedule_batch(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
     let admission = crate::quota_wait::probe(host, session_id, profile).await;
@@ -277,7 +277,7 @@ async fn commit_admission<H: Host + ?Sized>(
     if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
         drop(rt);
         drop(room);
-        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        state.timers.schedule_batch(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
     let previous = quota_wait::get(host, room_id, session_id).await?;
