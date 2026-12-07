@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use dyna_room::types::Principal;
+use dyna_session_contracts::{JobCompletion, JobCompletionStatus};
 use nacho_contracts::services;
 use nacho_contracts::session::AppendEventReq;
 use serde_json::{Value, json};
@@ -10,7 +11,7 @@ use crate::domain::{
     RoomTreeSnapshot, is_expired, is_one_shot_tool_grant, resolve_action_actor,
 };
 use crate::host::{Gate, Host, HostError, call_json};
-use crate::integrations::{emit_event, load_room_tree, post_notice};
+use crate::integrations::{emit_event, load_room_tree, post_job_completion_notice, post_notice};
 use crate::manifest::{TOPIC_OP_DECIDED, TOPIC_OP_RAN};
 use crate::models::{
     ApprovalMode, ChainEntry, Decision, OpDecideReq, OpDecideRes, OpResult, OpState, Operation,
@@ -163,7 +164,20 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
         OpState::Expired => format!("{head} expired before anyone decided.{chain}"),
         _ => return,
     };
-    post_notice(host, &op.room_id, Some(target), &text).await;
+    if is_one_shot_tool_grant(op) {
+        let status = match op.state {
+            OpState::Approved | OpState::Done => JobCompletionStatus::Finished,
+            OpState::Denied | OpState::Expired | OpState::Withdrawn | OpState::Failed => {
+                JobCompletionStatus::Cancelled
+            }
+            _ => return,
+        };
+        let job = JobCompletion { id: op.id.clone(), status };
+        let key = format!("op_outcome:{}:{:?}", op.id, op.state);
+        post_job_completion_notice(host, &op.room_id, target, &text, (job, key)).await;
+    } else {
+        post_notice(host, &op.room_id, Some(target), &text).await;
+    }
 }
 
 fn grants_standing_authority(req: &OpDecideReq, op: &Operation, view: &RoomView) -> bool {

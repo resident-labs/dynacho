@@ -10,7 +10,7 @@ use crate::domain::{
     canonical_json_sha256, compute_expires_at, is_expired, is_one_shot_tool_grant,
 };
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
-use crate::integrations::{emit_event, is_service_not_found};
+use crate::integrations::{emit_event, emit_job_wait, is_service_not_found};
 use crate::manifest::{ID, TOPIC_OP_RAN, TOPIC_OPS_CLASSIFY};
 use crate::models::{
     ApprovalMode, ClassifyDecision, ClassifyGateSpec, ClassifyPayload, OpState, Operation,
@@ -121,6 +121,7 @@ async fn handle_gate<H: Host + ?Sized>(
         }
         GateOutcome::Pending { op, deduplicated } => {
             let decider = if deduplicated {
+                emit_job_wait(host, &payload.session_id, &op.id, op_wait_label(&op)).await?;
                 view.derive_decider(&op)
             } else {
                 let decider = notify_new_request(host, &op)
@@ -225,6 +226,9 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
     let expires_at_ms = compute_expires_at(ctx.now_ms, None)?;
     let room_id = ctx.room_id;
     let created = build_pending_op(op_id, expires_at_ms, ctx);
+    if let Some(session_id) = created.actor.session_id() {
+        emit_job_wait(host, session_id, &created.id, op_wait_label(&created)).await?;
+    }
     bucket.ops.push(created.clone());
     put_op_bucket(host, room_id, &bucket).await?;
     put_op_index(host, &created.id, room_id).await?;
@@ -232,6 +236,14 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
         op: created,
         deduplicated: false,
     })
+}
+
+fn op_wait_label(op: &Operation) -> &str {
+    if op.summary.is_empty() {
+        op.kind.as_str()
+    } else {
+        op.summary.as_str()
+    }
 }
 
 fn build_pending_op(id: String, expires_at_ms: i64, ctx: GateContext<'_>) -> Operation {

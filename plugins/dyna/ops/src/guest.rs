@@ -88,6 +88,7 @@ impl NachoPlugin for DynaOpsPlugin {
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
+        let _ = block_on(api::reconcile_job_waits(&host, &Gate));
         block_on(tools::register_tools(&host));
         block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));

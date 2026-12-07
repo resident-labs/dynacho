@@ -9,12 +9,16 @@ use crate::decide::{
 };
 use crate::domain::{
     DedupKey, can_view_room, can_withdraw, canonical_json_sha256, compute_expires_at,
-    expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
+    expire_pending_in_bucket, find_live_pending_dedup, is_expired, is_one_shot_tool_grant,
+    op_targets_closed_session,
     request_scope, resolve_action_actor, resolve_submit_actor, should_run_immediately,
     sort_questions_for_list, validate_client_id, validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
-use crate::integrations::{emit_event, resp_release_question, schedule_tick};
+use crate::integrations::{
+    emit_event, list_active_session_ids, list_job_hold_ids, resp_release_job,
+    resp_release_question, schedule_tick,
+};
 use crate::manifest::{
     SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
     TOPIC_TICK, TOPIC_TRANSFERRED,
@@ -397,6 +401,10 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     .await;
     if actor != snapshot.actor {
         notify_op_outcome(host, &snapshot).await;
+    } else if is_one_shot_tool_grant(&snapshot)
+        && let Some(requester) = snapshot.actor.session_id()
+    {
+        resp_release_job(host, requester, &snapshot.id).await;
     }
     ui::emit_ui_updated(host, "op_withdrawn").await;
     Ok(OpWithdrawRes {
@@ -647,6 +655,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
     match topic {
         TOPIC_TICK => {
             let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
+            let _ = reconcile_job_waits(host, gate).await;
             schedule_tick(host).await;
         }
         TOPIC_TRANSFERRED => {
@@ -744,18 +753,21 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
-    for op_id in withdrawn_ops {
+    for op in withdrawn_ops {
         emit_event(
             host,
             TOPIC_OP_DECIDED,
             json!({
-                "op_id": op_id,
+                "op_id": &op.id,
                 "room_id": &event.room_id,
                 "state": OpState::Withdrawn,
                 "reason": "session_closed"
             }),
         )
         .await;
+        if op.actor.session_id().is_some_and(|sid| !closed.contains(sid)) {
+            notify_op_outcome(host, &op).await;
+        }
     }
     notify_decider_changes(host, &event.room_id, &closed).await;
     if had_changes {
@@ -792,7 +804,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
-) -> Result<Vec<String>, HostError> {
+) -> Result<Vec<Operation>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, room_id).await?;
     let now = host.now_ms();
@@ -802,11 +814,60 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
             op.state = OpState::Withdrawn;
             op.updated_at_ms = now;
             op.decision_reason = "session_closed".to_owned();
-            withdrawn.push(op.id.clone());
+            withdrawn.push(op.clone());
         }
     }
     if !withdrawn.is_empty() {
         put_op_bucket(host, room_id, &bucket).await?;
     }
     Ok(withdrawn)
+}
+
+enum ReconcileWaitAction {
+    Keep,
+    Release,
+    Notify(Box<Operation>),
+}
+
+async fn classify_op_wait_locked<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    hold_id: &str,
+) -> Result<ReconcileWaitAction, HostError> {
+    let _hold = gate.hold().await;
+    let found = match get_op_index(host, hold_id).await? {
+        Some(idx) => get_op_bucket(host, &idx.room_id)
+            .await?
+            .ops
+            .into_iter()
+            .find(|o| o.id == hold_id),
+        None => None,
+    };
+    Ok(match found {
+        None => ReconcileWaitAction::Release,
+        Some(op) if op.state == OpState::Pending => ReconcileWaitAction::Keep,
+        Some(op) if op.state == OpState::Withdrawn && op.decided_by.as_ref() == Some(&op.actor) => {
+            ReconcileWaitAction::Release
+        }
+        Some(op) => ReconcileWaitAction::Notify(Box::new(op)),
+    })
+}
+
+pub(crate) async fn reconcile_job_waits<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+) -> Result<(), HostError> {
+    for sid in list_active_session_ids(host).await? {
+        for hold_id in list_job_hold_ids(host, &sid).await? {
+            if !hold_id.starts_with("op_") {
+                continue;
+            }
+            match classify_op_wait_locked(host, gate, &hold_id).await? {
+                ReconcileWaitAction::Keep => {}
+                ReconcileWaitAction::Release => resp_release_job(host, &sid, &hold_id).await,
+                ReconcileWaitAction::Notify(op) => notify_op_outcome(host, &op).await,
+            }
+        }
+    }
+    Ok(())
 }

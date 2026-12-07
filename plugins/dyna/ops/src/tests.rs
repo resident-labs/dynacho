@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use dyna_room::types::Principal;
 use dyna_session_contracts::{
     DeliverRes, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_INBOX,
-    SESSION_TREE, SessionTreeNode,
+    SESSION_TREE, SessionTreeNode, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -30,7 +30,10 @@ struct FakeHost {
     now: AtomicI64,
     sessions: Mutex<Vec<Value>>,
     holds: Mutex<Vec<Value>>,
+    releases: Mutex<Vec<Value>>,
     notices: Mutex<Vec<Value>>,
+    job_waits: Mutex<Vec<(Value, usize, bool)>>,
+    job_wait_error: Mutex<Option<HostError>>,
     activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     classifier: Mutex<Option<ClassifyFn>>,
@@ -45,7 +48,10 @@ impl Default for FakeHost {
             now: AtomicI64::new(1_000_000),
             sessions: Mutex::new(default_tree_sessions()),
             holds: Mutex::new(Vec::new()),
+            releases: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
+            job_waits: Mutex::new(Vec::new()),
+            job_wait_error: Mutex::new(None),
             activity: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             classifier: Mutex::new(None),
@@ -142,7 +148,23 @@ impl FakeHost {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
                 Ok(json!({}))
             }
+            (RESP_SERVICE, "list") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let holds: Vec<Value> = self
+                    .holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|h| h["session_id"].as_str() == Some(sid))
+                    .cloned()
+                    .collect();
+                Ok(json!({ "holds": holds }))
+            }
             (RESP_SERVICE, "release") => {
+                self.releases
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(input.clone());
                 let id = input["id"].as_str().unwrap_or_default().to_owned();
                 self.holds
                     .lock()
@@ -221,6 +243,34 @@ impl Host for FakeHost {
         topic: &'a str,
         data: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if topic == TOPIC_JOB_WAIT {
+            let notices_len = self
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
+            let op_id = data["id"].as_str().unwrap_or_default();
+            let already_stored = self
+                .kv
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&(NS_OP_INDEX.to_owned(), op_index_key(op_id)));
+            self.job_waits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((data.clone(), notices_len, already_stored));
+            let err = self
+                .job_wait_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            return Box::pin(async move {
+                match err {
+                    Some(err) => Err(err),
+                    None => Ok(data),
+                }
+            });
+        }
         let guard = self.classifier.lock().unwrap_or_else(|e| e.into_inner());
         let res = match guard.as_ref() {
             Some(f) => f(topic, data),
@@ -907,6 +957,7 @@ mod authority;
 mod climb;
 mod decide_grant;
 mod decider;
+mod job_wait;
 mod pre_invoke;
 mod question_climb;
 mod tools;
