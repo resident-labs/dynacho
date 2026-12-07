@@ -20,11 +20,11 @@ async fn only_job(host: &MockHost) -> String {
     jobs[0].id.clone()
 }
 
-async fn handed_off_at_the_deadline(
+async fn handed_off_at_the_deadline_paused(
     state: &JobsState,
     host: &Arc<MockHost>,
     arguments: Value,
-) -> String {
+) -> (String, Arc<crate::tests::mock_host::Pause>) {
     host.set_sandbox("box-a");
     let pause = host.pause_next("ensure");
     let run = tool((state, host), "s1", "run_command", arguments);
@@ -38,6 +38,16 @@ async fn handed_off_at_the_deadline(
     assert_eq!(host.row(&id)["state"], "launching");
     assert!(host.row(&id)["dir"].is_null());
     assert!(host.started().is_empty());
+    (id, pause)
+}
+
+async fn handed_off_at_the_deadline(
+    state: &JobsState,
+    host: &Arc<MockHost>,
+    arguments: Value,
+) -> String {
+    let (id, pause) = handed_off_at_the_deadline_paused(state, host, arguments).await;
+    pause.resume.notify_one();
     id
 }
 
@@ -120,6 +130,7 @@ async fn a_message_during_sandbox_readiness_still_runs_the_command() {
     assert!(host.started().is_empty());
     let id = only_job(&host).await;
     assert_eq!(host.row(&id)["state"], "launching");
+    pause.resume.notify_one();
     assert_runs_to_completion(&host, &id).await;
 }
 
@@ -244,14 +255,13 @@ async fn the_timeout_applies_while_launching() {
 #[tokio::test(start_paused = true)]
 async fn the_timeout_applies_while_resumed_readiness_is_pending() {
     let (state, host) = rig();
-    let id = handed_off_at_the_deadline(
+    let (id, _pause) = handed_off_at_the_deadline_paused(
         &state,
         &host,
         json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
     )
     .await;
     host.advance(5_000);
-    let _pause = host.pause_next("ensure");
     let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
     assert!(resumed.is_ok());
     poll(&host, &id).await;
@@ -265,17 +275,15 @@ async fn the_timeout_applies_while_resumed_readiness_is_pending() {
 async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
     use crate::host::Host;
     let (state, host) = rig();
-    let id = handed_off_at_the_deadline(
+    let (id, pause) = handed_off_at_the_deadline_paused(
         &state,
         &host,
         json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
     )
     .await;
     host.advance(5_000);
-    let pause = host.pause_next("ensure");
     let resumed = poll(&host, &id);
     let hold = async {
-        pause.entered.notified().await;
         let guard = host.gate().hold().await;
         pause.resume.notify_one();
         for _ in 0..10 {
@@ -351,5 +359,136 @@ async fn a_restart_marks_an_unsubmitted_launch_not_submitted() {
             .as_str()
             .unwrap()
             .contains("not submitted")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_workspace_paused_across_message_handoff_never_launches_on_fresh_do() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.queue_compute_ensure_error(Some(crate::host::HostError::new(
+        "workspace_lost_unexpectedly",
+        "container stopped without a committed workspace snapshot",
+    )));
+    let pause = host.pause_ensure_response();
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo must-not-run" }),
+    );
+    let message = async {
+        pause.entered.notified().await;
+        assert_eq!(host.compute_ensure_calls(), 1);
+        host.set_interrupt("Your parent root");
+    };
+    let (result, ()) = tokio::join!(run, message);
+    assert!(result.output.contains("launching in the background"));
+    let id = only_job(&host).await;
+
+    pause.resume.notify_one();
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+
+    assert_eq!(host.compute_ensure_calls(), 1);
+    assert_eq!(host.compute_clear_calls(), 0);
+    assert!(host.started().is_empty());
+    assert_eq!(host.row(&id)["state"], "failed");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("compute workspace was lost"));
+    assert!(text.contains("Uncommitted work in compute is gone"));
+
+    host.advance(1_000);
+    host.finish_on_start(0, "fresh-retry-ok\n");
+    let retry = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo retry-ok" }),
+    )
+    .await;
+    assert!(retry.ok);
+    assert!(retry.output.contains("fresh-retry-ok"));
+    assert_eq!(host.compute_ensure_calls(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_session_aborts_pending_ensure() {
+    let (state, host) = rig();
+    let (_id, pause) = handed_off_at_the_deadline_paused(
+        &state,
+        &host,
+        json!({ "command": "sleep 90" }),
+    )
+    .await;
+    on_event(host.as_ref(), TOPIC_SESSION_CLOSED, json!({ "closed": ["s1"] })).await;
+    pause.resume.notify_one();
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(host.compute_ensure_calls(), 0);
+    assert!(host.compute_ready_events().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_while_claim_launch_waits_for_gate_preserves_healthy_ensure() {
+    use crate::host::Host;
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_ensure_response();
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let interrupt = async {
+        pause.entered.notified().await;
+        let guard = host.gate().hold().await;
+        pause.resume.notify_one();
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        host.set_interrupt("Your parent root");
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        drop(guard);
+    };
+    let (result, ()) = tokio::join!(run, interrupt);
+    assert!(result.output.contains("launching in the background"));
+    let id = only_job(&host).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+    assert_runs_to_completion(&host, &id).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resumed_launch_without_pending_ensure_fails_closed() {
+    use crate::host::Host;
+    let (state, host) = rig();
+    let (id, pause) = handed_off_at_the_deadline_paused(
+        &state,
+        &host,
+        json!({ "command": "echo unknown-admission" }),
+    )
+    .await;
+    host.pending_ensures().remove(&id);
+    pause.resume.notify_one();
+    tokio::task::yield_now().await;
+
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+
+    assert_eq!(host.compute_ensure_calls(), 0);
+    assert!(host.started().is_empty());
+    assert_eq!(host.row(&id)["state"], "failed");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("interrupted before confirmation")
     );
 }

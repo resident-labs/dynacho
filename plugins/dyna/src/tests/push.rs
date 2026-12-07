@@ -177,6 +177,12 @@ impl PushTestHost {
         }
     }
 
+    pub(super) fn set_pin_generation(&self, generation: &str) {
+        if let Some(pin) = self.pin.lock().unwrap().as_mut() {
+            pin.generation = Some(generation.to_owned());
+        }
+    }
+
     pub(super) fn queue_commit_ok(&self, commit_sha: &str, tree_sha: &str, parent_sha: &str) {
         self.github_replies.lock().unwrap().push_back(Ok(json!({
             "commit_sha": commit_sha,

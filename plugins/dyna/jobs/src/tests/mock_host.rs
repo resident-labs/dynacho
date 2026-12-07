@@ -24,6 +24,7 @@ use crate::boxed_tools::{
 };
 use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::{SERVICE, TOPIC_BOXED_TOOL_EXCLUSIONS};
+use crate::sandbox::PendingEnsures;
 use crate::state::JobsState;
 
 enum SandboxLaunchFault {
@@ -154,6 +155,15 @@ impl BoxedStreamTransport for SharedMockTransport {
     }
 }
 
+#[derive(Default)]
+struct ComputeSpy {
+    ready_events: Vec<Value>,
+    ready_error: Option<HostError>,
+    ensure_errors: VecDeque<Option<HostError>>,
+    ensure_calls: usize,
+    clear_calls: usize,
+}
+
 struct MockState {
     kv: BTreeMap<(String, String), Value>,
     now_ms: i64,
@@ -195,8 +205,7 @@ struct MockState {
     sandbox: Option<String>,
     sandbox_tier: ComputeTier,
     sandbox_workspace_id: Option<String>,
-    compute_ready_events: Vec<Value>,
-    compute_ready_error: Option<HostError>,
+    compute: ComputeSpy,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
     sandbox_exec_args: Vec<Value>,
@@ -213,6 +222,7 @@ pub(crate) struct MockHostInner {
     state: Mutex<MockState>,
     gate: Gate,
     boxed_runs: BoxedRuns,
+    pending_ensures: PendingEnsures,
     subcall_sink: SubcallSink,
     paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
 }
@@ -289,8 +299,7 @@ impl MockHost {
                 sandbox: Some("box-a".to_owned()),
                 sandbox_tier: ComputeTier::Container,
                 sandbox_workspace_id: Some("ws-1".to_owned()),
-                compute_ready_events: Vec::new(),
-                compute_ready_error: None,
+                compute: ComputeSpy::default(),
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
                 sandbox_exec_args: Vec::new(),
@@ -300,6 +309,7 @@ impl MockHost {
             }),
             gate: Gate::default(),
             boxed_runs: BoxedRuns::default(),
+            pending_ensures: PendingEnsures::default(),
             subcall_sink: SubcallSink::default(),
             paused_command: Mutex::new(None),
         }),
@@ -317,11 +327,23 @@ impl MockHost {
     }
 
     pub(crate) fn fail_compute_ready(&self, code: &str, message: &str) {
-        self.state.lock().unwrap().compute_ready_error = Some(HostError::new(code, message));
+        self.state.lock().unwrap().compute.ready_error = Some(HostError::new(code, message));
     }
 
     pub(crate) fn compute_ready_events(&self) -> Vec<Value> {
-        self.state.lock().unwrap().compute_ready_events.clone()
+        self.state.lock().unwrap().compute.ready_events.clone()
+    }
+
+    pub(crate) fn queue_compute_ensure_error(&self, err: Option<HostError>) {
+        self.state.lock().unwrap().compute.ensure_errors.push_back(err);
+    }
+
+    pub(crate) fn compute_ensure_calls(&self) -> usize {
+        self.state.lock().unwrap().compute.ensure_calls
+    }
+
+    pub(crate) fn compute_clear_calls(&self) -> usize {
+        self.state.lock().unwrap().compute.clear_calls
     }
 
     pub(crate) fn set_isolate_only(&self, id: &str) {
@@ -379,6 +401,10 @@ impl MockHost {
 
     pub(crate) fn pause_inline_collect(&self) -> Arc<Pause> {
         self.pause_command("inline-tail.XXXXXX", true)
+    }
+
+    pub(crate) fn pause_ensure_response(&self) -> Arc<Pause> {
+        self.pause_command("ensure", true)
     }
 
     fn pause_command(&self, contains: &'static str, after_sandbox_dispatch: bool) -> Arc<Pause> {
@@ -877,7 +903,7 @@ impl MockHost {
     }
 
     fn compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
         let session_id = input["session_id"].as_str().unwrap_or("").to_owned();
         match method {
             "capabilities" => {
@@ -896,6 +922,10 @@ impl MockHost {
                 })
             }
             "ensure" => {
+                s.compute.ensure_calls += 1;
+                if let Some(Some(err)) = s.compute.ensure_errors.pop_front() {
+                    return Err(err);
+                }
                 let Some(id) = s
                     .sandbox
                     .as_deref()
@@ -923,6 +953,10 @@ impl MockHost {
                     ],
                     detail: None,
                 })
+            }
+            "clear" => {
+                s.compute.clear_calls += 1;
+                Ok(Value::Null)
             }
             _ => Err(HostError::new(
                 "unknown_method",
@@ -1053,8 +1087,11 @@ impl Host for MockHost {
             };
             if let Some(pause) = pause {
                 if pause.after_sandbox_dispatch {
-                    assert_eq!(method, "invoke_tool");
-                    let response = self.sandbox_exec(service, input);
+                    let response = match (service, method) {
+                        (services::COMPUTE, "ensure") => self.compute(method, input),
+                        (_, "invoke_tool") => self.sandbox_exec(service, input),
+                        _ => panic!("unexpected after_sandbox_dispatch on {service}.{method}"),
+                    };
                     pause.entered.notify_one();
                     pause.resume.notified().await;
                     return response;
@@ -1102,8 +1139,8 @@ impl Host for MockHost {
             })
         } else if topic == dyna_session_contracts::TOPIC_COMPUTE_READY {
             let mut s = self.state.lock().unwrap();
-            s.compute_ready_events.push(payload.clone());
-            if let Some(err) = s.compute_ready_error.clone() {
+            s.compute.ready_events.push(payload.clone());
+            if let Some(err) = s.compute.ready_error.clone() {
                 Err(err)
             } else {
                 Ok(payload)
@@ -1154,6 +1191,10 @@ impl Host for MockHost {
 
     fn boxed_runs(&self) -> &BoxedRuns {
         &self.boxed_runs
+    }
+
+    fn pending_ensures(&self) -> &PendingEnsures {
+        &self.pending_ensures
     }
 
     fn subcall_sink(&self) -> &SubcallSink {

@@ -606,6 +606,8 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
             Ok(true)
         }
         ComputeCheckoutProbeState::Absent => {
+            crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
+            crate::push::clear_branch_states(host, &format!("{key}:")).await?;
             binding.workspace_id = env.ready.workspace_id.clone();
             write_binding_if_open(
                 env.state,
