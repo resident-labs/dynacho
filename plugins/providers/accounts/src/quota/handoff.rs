@@ -3,9 +3,8 @@ use dyna_accounts_contracts::{
 };
 use nacho_kernel::Context;
 
-use super::continuing::{
-    ContinuingAccountStatus, duration_to_u64_ms, publish_switch, unavailable_from_error,
-};
+use super::continuing::publish_switch;
+use super::start::{Decision, OwnerRoute, RecoveryRoutes, pin_unavailable};
 use super::{QuotaError, QuotaRouter};
 
 impl QuotaRouter {
@@ -14,7 +13,7 @@ impl QuotaRouter {
         req: &AcquireAccountReq,
         session_id: Option<&str>,
         now_ms: i64,
-    ) -> Result<Option<AcquireAccountRes>, QuotaError> {
+    ) -> Result<Option<Decision>, QuotaError> {
         let affinity = session_id
             .map(|sid| self.store.get_session_affinity(sid, &req.provider_id))
             .transpose()?
@@ -25,52 +24,32 @@ impl QuotaRouter {
         {
             return Ok(Some(paused));
         }
+        let requested = req.requested_account_id.as_deref();
+        if requested.is_some_and(|pin| req.tried.iter().any(|id| id == pin)) {
+            return Ok(Some(pin_unavailable(
+                "this start excludes it",
+                RecoveryRoutes::None,
+            )));
+        }
         let pin = session_id
             .map(|sid| self.get_soft_pin(sid, &req.provider_id))
             .transpose()?
-            .flatten();
-        let exact = pin.as_deref().or(req.requested_account_id.as_deref());
-        let Some(account) = exact.or(owner.filter(|_| req.continuing)) else {
+            .flatten()
+            .filter(|pin| !req.tried.contains(pin));
+        let exact = pin.as_deref().or(requested);
+        let Some(account) = exact.or(owner.filter(|_| req.continuing && req.tried.is_empty()))
+        else {
             return Ok(None);
         };
-        let status =
-            self.continuing_account_status(&req.provider_id, &req.model, account, now_ms)?;
-        Ok(Some(match status {
-            ContinuingAccountStatus::Ready(acc) => AcquireAccountRes::Use { account_id: acc.id },
-            ContinuingAccountStatus::Cooldown { retry_after } => AcquireAccountRes::Cooldown {
-                retry_after_ms: duration_to_u64_ms(retry_after),
-            },
-            ContinuingAccountStatus::Unusable(QuotaError::AllSpent { .. })
-                if exact.is_none()
-                    && self.has_other_eligible_account(
-                        &req.provider_id,
-                        &req.model,
-                        account,
-                        now_ms,
-                    )? =>
-            {
-                AcquireAccountRes::Switch {
-                    from_account_id: account.to_owned(),
-                }
-            }
-            ContinuingAccountStatus::Unusable(error) if exact.is_some() => {
-                AcquireAccountRes::Unavailable {
-                    code: "account_pin_unavailable".to_owned(),
-                    message: format!(
-                        "The pinned account is not available: {error}. Check Settings > Accounts."
-                    ),
-                    retry_after_ms: None,
-                }
-            }
-            ContinuingAccountStatus::Unusable(error) => unavailable_from_error(error),
-        }))
+        let route = if exact.is_some() {
+            OwnerRoute::Pin
+        } else {
+            OwnerRoute::Handoff
+        };
+        self.owner_decision(req, account, route, now_ms).map(Some)
     }
 
-    fn paused_owner(
-        &self,
-        owner: &str,
-        provider_id: &str,
-    ) -> Result<Option<AcquireAccountRes>, QuotaError> {
+    fn paused_owner(&self, owner: &str, provider_id: &str) -> Result<Option<Decision>, QuotaError> {
         if let Some(account) = self.store.get_account(owner)?
             && account.provider_id == provider_id
             && matches!(
@@ -78,14 +57,17 @@ impl QuotaRouter {
                 AccountState::Quarantined | AccountState::SignInExpired
             )
         {
-            return Ok(Some(AcquireAccountRes::Unavailable {
-                code: "account_paused".to_owned(),
-                message: format!(
-                    "The session's account is paused: {}. Check Settings > Accounts.",
-                    account.reason.as_deref().unwrap_or("account unavailable")
-                ),
-                retry_after_ms: None,
-            }));
+            return Ok(Some(Decision::new(
+                AcquireAccountRes::Unavailable {
+                    code: "account_paused".to_owned(),
+                    message: format!(
+                        "The session's account is paused: {}. Check Settings > Accounts.",
+                        account.reason.as_deref().unwrap_or("account unavailable")
+                    ),
+                    retry_after_ms: None,
+                },
+                RecoveryRoutes::None,
+            )));
         }
         Ok(None)
     }

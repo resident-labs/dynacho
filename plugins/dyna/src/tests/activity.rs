@@ -125,9 +125,9 @@ async fn activity_append_failure_does_not_interrupt_the_turn() {
 }
 
 #[tokio::test]
-async fn parked_resume_does_not_log_a_wake() {
+async fn parked_resume_bypasses_start_availability_and_does_not_log_a_wake() {
     let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
+    let host = quota_deferral::managed_host();
     let created = setup_room(&state, &host).await;
     let (room, sid) = (&created.room.id, &created.root_session.id);
     set_active_turn(&state, &host, room, sid, "parked").await;
@@ -135,6 +135,7 @@ async fn parked_resume_does_not_log_a_wake() {
     rt.value.active_turn.as_mut().unwrap().parked = true;
     rt.save(&host).await.unwrap();
     drop(rt);
+    quota_deferral::wait(&host, None);
     host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
         session_id: sid.clone(),
         turn_id: 1,
@@ -146,6 +147,8 @@ async fn parked_resume_does_not_log_a_wake() {
     }));
     wake::wake_session(&state, &host, room, sid).await.unwrap();
     assert_eq!(host.resume_reqs.lock().unwrap().len(), 1);
+    assert!(host.availability_requests.lock().unwrap().is_empty());
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
     assert!(activities(&host).is_empty());
 }
 

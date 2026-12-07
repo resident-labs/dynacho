@@ -1318,6 +1318,7 @@ name = "dyna-rooms"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dyna-accounts",
  "dyna-accounts-contracts",
  "dyna-goals",
  "dyna-handoff",
@@ -1331,9 +1332,12 @@ dependencies = [
  "nacho-compute-registry",
  "nacho-contracts",
  "nacho-durable-loop",
+ "nacho-host-local",
  "nacho-kernel",
  "nacho-runtime-registry",
  "nacho-tools-core",
+ "nacho-ui-registry",
+ "nacho-ui-shell",
  "serde",
  "serde_json",
  "session-log",

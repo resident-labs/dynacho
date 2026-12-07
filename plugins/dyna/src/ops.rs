@@ -601,12 +601,14 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
 ) -> Result<ListSessionsRes, HostError> {
     let room_tree = load_tree(host, room_id).await?;
     let tree = room_tree.tree();
+    let mut waits = crate::quota_wait::list(host, room_id).await?;
     let mut sessions = Vec::with_capacity(room_tree.sessions.len());
     for session in room_tree.sessions.values() {
         let busy = standing(host, &session.id).await?.busy;
         sessions.push(SessionSummary {
             depth: tree.depth(&session.id),
             busy,
+            deferred: waits.remove(&session.id),
             session: session.clone(),
         });
     }

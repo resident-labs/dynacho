@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use dyna_accounts_contracts::{START_AVAILABILITY, StartAvailability, StartAvailabilityRequest};
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use dyna_session_contracts::{
     ApiProfileBinding, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
@@ -47,6 +48,7 @@ mod profiles;
 mod push;
 mod push_lifecycle;
 mod push_recovery;
+mod quota_deferral;
 mod runtime_route;
 mod seams;
 mod terminal_recovery;
@@ -58,11 +60,13 @@ type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + S
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_put: Mutex<Option<String>>,
+    failing_puts: Mutex<BTreeMap<String, usize>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     fail_next_log_append: Mutex<bool>,
     log_read_calls: Mutex<usize>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
+    unanswered_release: Mutex<Option<String>>,
     pending_background_jobs: Mutex<BTreeMap<String, Value>>,
     pending_background_calls: Mutex<Vec<String>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
@@ -107,6 +111,9 @@ struct FakeHost {
     native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
+    availability: Mutex<Option<Result<StartAvailability, HostError>>>,
+    availability_requests: Mutex<Vec<StartAvailabilityRequest>>,
+    fail_queue_list: Mutex<Option<(String, String)>>,
     clear_failure: Mutex<Option<String>>,
     clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
@@ -203,6 +210,9 @@ impl FakeHost {
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        if service == dyna_accounts_contracts::ACCOUNTS_SERVICE {
+            self.mark(format!("accounts:{method}"));
+        }
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
@@ -266,6 +276,15 @@ impl FakeHost {
         match (service, method) {
             (services::SESSION, "get_checkpoint") => {
                 Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
+            }
+            (dyna_accounts_contracts::ACCOUNTS_SERVICE, START_AVAILABILITY) => {
+                self.availability_requests.lock().unwrap().push(decode(input)?);
+                let reply = self.availability.lock().unwrap();
+                match reply.as_ref() {
+                    Some(Err(error)) => Err(error.clone()),
+                    Some(Ok(availability)) => encode(availability),
+                    None => encode(&StartAvailability::Usable),
+                }
             }
             (
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
@@ -488,6 +507,9 @@ impl FakeHost {
         let sid = input["session_id"].as_str().unwrap_or_default();
         let kind = input["kind"].as_str().unwrap_or_default();
         let id = input["id"].as_str().unwrap_or_default();
+        if self.unanswered_release.lock().unwrap().as_deref() == Some(id) {
+            return Ok(input.clone());
+        }
         self.clear_resp_hold(sid, kind, id);
         Ok(json!({ "released": true }))
     }
@@ -776,6 +798,7 @@ impl FakeHost {
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
+        self.mark(format!("kv_get:{}/{}", req.namespace, req.key));
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         let value = guard.get(&(req.namespace, req.key)).cloned();
         encode(&KvGetRes { value })
@@ -783,6 +806,12 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
+        if let Some(left) = self.failing_puts.lock().unwrap().get_mut(&req.key)
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(HostError::new("put_failed", "injected kv_put failure"));
+        }
         let mut failing = self.fail_put.lock().unwrap_or_else(|e| e.into_inner());
         if failing.as_deref() == Some(req.namespace.as_str()) {
             *failing = None;
@@ -797,6 +826,12 @@ impl FakeHost {
 
     fn kv_list(&self, input: Value) -> Result<Value, HostError> {
         let req: KvListReq = decode(input)?;
+        self.mark(format!("kv_list:{}/{}", req.namespace, req.prefix));
+        if self.fail_queue_list.lock().unwrap().as_ref().is_some_and(|(ns, prefix)| {
+            ns == &req.namespace && prefix == &req.prefix
+        }) {
+            return Err(HostError::new("unavailable", "work listing failed"));
+        }
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         let entries = guard
             .iter()
@@ -934,6 +969,11 @@ impl Host for FakeHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             self.wait_at_barrier(&format!("{service}.{method}")).await;
+            if service == services::STORAGE && method == "kv_put" {
+                let ns = input["namespace"].as_str().unwrap_or_default();
+                let key = input["key"].as_str().unwrap_or_default();
+                self.wait_at_barrier(&format!("kv_put:{ns}:{key}")).await;
+            }
             self.handle(service, method, input)
         })
     }
@@ -958,6 +998,12 @@ impl Host for FakeHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             self.wait_at_barrier(&format!("topic:{topic}")).await;
+            if topic == crate::resp::TOPIC_REQUEST && data["method"] == "release" {
+                let params = &data["params"];
+                let sid = params["session_id"].as_str().unwrap_or_default();
+                let id = params["id"].as_str().unwrap_or_default();
+                self.wait_at_barrier(&format!("release:{sid}:{id}")).await;
+            }
             self.intercept(topic, data)
         })
     }

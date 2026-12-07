@@ -5,7 +5,7 @@ use dyna_room::render::render_session_started;
 use dyna_room::route::{DroppedNotice, Endpoint, drop_undelivered};
 use dyna_room::tree::Tree;
 use dyna_room::types::{
-    BoxState, BoxWant, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel,
+    BoxState, BoxWant, Conversation, PostCreated, Principal, ReplyChannel,
     ReplyKind, SessionId, SessionState, Surface,
 };
 use nacho_contracts::services;
@@ -509,6 +509,9 @@ async fn persist_closed_sessions<H: Host + ?Sized>(
     tree: &RoomTree,
     runtimes: &[(SessionId, Session)],
 ) -> Result<(), HostError> {
+    for (id, _) in runtimes {
+        crate::quota_wait::clear(host, room_id, id).await?;
+    }
     put_tree(host, room_id, tree).await?;
     for (id, rt) in runtimes {
         rt.save(host).await?;
@@ -677,8 +680,14 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
         return Err(HostError::new("session_closed", "cannot steer closed session"));
     }
     let mut runtime = load_session(state, host, &req.room_id, &target_id).await?;
+    let waiting = !runtime.value.paused && runtime.value.active_turn.is_none()
+        && crate::quota_wait::get(host, &req.room_id, &target_id).await?.is_some();
     runtime.value.queued_steers.push(SteerItem::plain(req.text));
     runtime.save(host).await?;
+    drop(runtime);
+    if waiting {
+        host.spawn_wake(req.room_id, target_id.clone());
+    }
     Ok(SteerSessionRes {
         session_id: target_id,
         queued: true,
@@ -723,9 +732,7 @@ fn should_resume_on_unpause(rt: &SessionRuntime) -> bool {
     if let Some(active) = &rt.active_turn {
         return active.parked;
     }
-    rt.open_deliveries
-        .iter()
-        .any(|d| d.state == DeliveryState::Pending && d.wake)
+    crate::waiting::has_pending_wake(rt)
 }
 
 fn ensure_unique_name(room_tree: &RoomTree, name: &str) -> Result<(), HostError> {

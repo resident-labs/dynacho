@@ -16,6 +16,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) async fn save<H: Host + ?Sized>(&self, host: &H) -> Result<(), HostError> {
         put_kv(host, NS_SESS, &sess_key(&self.id), &self.value).await
     }

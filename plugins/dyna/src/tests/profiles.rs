@@ -62,11 +62,14 @@ async fn session_profile(state: &RoomsState, host: &FakeHost, session_id: &str) 
 }
 
 #[tokio::test]
-async fn a_turn_runs_on_the_sessions_own_profile() {
+async fn a_model_config_only_profile_runs_without_calling_accounts() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = room_with_root_profile(&state, &host, "opus").await;
+    quota_deferral::wait(&host, None);
+    host.timeline.lock().unwrap().clear();
     run_one_turn(&state, &host, &created.room.id, &created.root_session.id).await;
+    assert!(!host.marks().iter().any(|call| call.starts_with("accounts:")));
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved[0]["name"], "opus");
     let reqs = host.turn_reqs.lock().unwrap();
@@ -358,7 +361,18 @@ async fn owner_set_profile_updates_turn_model() {
     .unwrap();
     assert_eq!(res["session_id"], json!(lead.session.id));
     assert_eq!(res["profile"], "haiku");
-    let _ = crate::profile::turn_model(&host, &lead.session.id).await.unwrap();
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id, "text": "go"}),
+    )
+    .await
+    .unwrap();
+    host.turn_results.lock().unwrap().push_back(Ok(completed(&lead.session.id)));
+    wake::wake_session(&state, &host, &created.room.id, &lead.session.id)
+        .await
+        .unwrap();
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved.last().unwrap()["name"], "haiku");
 }

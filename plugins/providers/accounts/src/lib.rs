@@ -13,7 +13,7 @@ use dyna_accounts_contracts::{
     self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountSetPreferredReq, AcquireAccountReq,
     ClearSessionAffinityReq, ClearSoftPinReq, ImportAccountsReq, ListAccountProvidersRes,
     ListAccountsReq, ListAccountsRes, ListModelsReq, PublishReadingReq, RegisterProviderReq,
-    ReportOutcomeReq, RoutingSnapshotReq, RoutingSnapshotRes, SetAccountStateReq, SetSoftPinReq,
+    ReportOutcomeReq, RoutingSnapshotReq, RoutingSnapshotRes, SetAccountStateReq, SetSoftPinReq, StartAvailabilityRequest,
     UnregisterPluginReq, UpsertAccountReq,
 };
 use nacho_contracts::{services, topics};
@@ -112,6 +112,7 @@ impl DynaAccountsPlugin {
     ) -> Option<Result<Payload, KernelError>> {
         match method {
             contracts::ACQUIRE_ACCOUNT => Some(self.handle_acquire_account(input.clone()).await),
+            contracts::START_AVAILABILITY => Some(self.handle_start_availability(input.clone())),
             contracts::REPORT_OUTCOME => Some(self.handle_report_outcome(input.clone()).await),
             contracts::PUBLISH_READING => Some(self.handle_publish_reading(input.clone()).await),
             contracts::CLEAR_SESSION_AFFINITY => {
@@ -176,6 +177,16 @@ impl DynaAccountsPlugin {
             .await
             .map_err(quota_to_kernel_err)?;
         Payload::json(&res)
+    }
+
+    fn handle_start_availability(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: StartAvailabilityRequest = input.parse_json()?;
+        let provider = self.registry.get(&req.provider_id)?;
+        let handoff = provider.as_ref().is_some_and(|p| p.supports_quota_handoff());
+        let name = provider.as_ref().map_or(req.provider_id.as_str(), |p| p.name.as_str());
+        let availability = self.quota.start_availability(&req, handoff, name, now_unix_ms())
+            .map_err(quota_to_kernel_err)?;
+        Payload::json(&availability)
     }
 
     async fn handle_report_outcome(&self, input: Payload) -> Result<Payload, KernelError> {
