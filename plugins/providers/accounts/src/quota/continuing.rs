@@ -9,9 +9,15 @@ use nacho_contracts::topics;
 use nacho_kernel::{Context, Payload};
 use serde_json::json;
 
+use super::handoff::Handoff;
 use super::rank::{QuotaHealth, RoutingPolicy, compute_rank};
+use super::recheck::{
+    PoolEvidence, account_evidence, alternative_deadline, duration_ms,
+    pool_evidence as pool_evidence_for, recheck_from,
+};
 use super::{
-    QuotaError, QuotaRouter, QuotaState, RouteRequest, active_cooldown_remaining_ms, freshly_spent,
+    AcquireDecision, QuotaError, QuotaRouter, QuotaState, Recheck, RouteRequest, SwitchEffect,
+    active_cooldown_remaining_ms, freshly_spent,
 };
 use crate::PLUGIN_ID;
 use crate::store::{AccountRecord, AccountStore};
@@ -116,70 +122,156 @@ impl QuotaRouter {
         now_ms: i64,
         quota_handoff: bool,
     ) -> Result<AcquireAccountRes, QuotaError> {
+        let decision = self.acquire_decision(&req, now_ms, quota_handoff)?;
+        if let Some(effect) = decision.effect {
+            self.apply_switch(ctx, effect).await;
+        }
+        Ok(decision.res)
+    }
+
+    pub(crate) fn acquire_decision(
+        &self,
+        req: &AcquireAccountReq,
+        now_ms: i64,
+        quota_handoff: bool,
+    ) -> Result<AcquireDecision, QuotaError> {
         let session_id = req.session_id.as_deref().filter(|s| !s.is_empty());
+        let tried: HashSet<String> = req.tried.iter().cloned().collect();
+        let continuing = req.continuing && tried.is_empty();
         if quota_handoff {
-            if let Some(res) = self.acquire_quota_handoff(&req, session_id, now_ms)? {
-                return Ok(res);
+            let handoff = Handoff {
+                req,
+                session_id,
+                tried: &tried,
+                continuing,
+                now_ms,
+            };
+            if let Some(decision) = self.quota_handoff_decision(handoff)? {
+                return Ok(decision);
             }
-        } else if req.continuing
+        } else if continuing
             && let Some(session_id) = session_id
             && let Some(aff_id) = self
                 .store
                 .get_session_affinity(session_id, &req.provider_id)?
         {
-            return self.acquire_continuing(ctx, &req, &aff_id, now_ms).await;
+            return self.continuing_decision(req, session_id, &aff_id, now_ms);
         }
-        let tried: HashSet<String> = req.tried.into_iter().collect();
         let route = RouteRequest {
-            provider_id: req.provider_id,
-            model: req.model,
-            session_id: req.session_id,
+            provider_id: req.provider_id.clone(),
+            model: req.model.clone(),
+            session_id: req.session_id.clone(),
         };
-        match self.select_account_ms(&route, &tried, now_ms) {
-            Ok(sel) => Ok(AcquireAccountRes::Use {
+        self.pool_decision(&route, &tried, now_ms)
+    }
+
+    fn pool_decision(
+        &self,
+        route: &RouteRequest,
+        tried: &HashSet<String>,
+        now_ms: i64,
+    ) -> Result<AcquireDecision, QuotaError> {
+        match self.select_account_ms(route, tried, now_ms) {
+            Ok(sel) => Ok(AcquireDecision::new(AcquireAccountRes::Use {
                 account_id: sel.account.id,
-            }),
-            Err(QuotaError::Cooldown { retry_after }) => Ok(AcquireAccountRes::Cooldown {
-                retry_after_ms: duration_to_u64_ms(retry_after),
-            }),
-            Err(err) => Ok(unavailable_from_error(err)),
+            })),
+            Err(QuotaError::Cooldown { retry_after }) => {
+                Ok(AcquireDecision::new(AcquireAccountRes::Cooldown {
+                    retry_after_ms: duration_to_u64_ms(retry_after),
+                })
+                .recheck(self.pool_recheck(route, tried, now_ms)))
+            }
+            Err(err @ QuotaError::AllSpent { .. }) => Ok(
+                AcquireDecision::new(unavailable_from_error(err))
+                    .recheck(self.pool_recheck(route, tried, now_ms)),
+            ),
+            Err(err) => Ok(AcquireDecision::new(unavailable_from_error(err))),
         }
     }
 
-    async fn acquire_continuing(
+    fn pool_recheck(
         &self,
-        ctx: Option<&Context>,
+        route: &RouteRequest,
+        tried: &HashSet<String>,
+        now_ms: i64,
+    ) -> Recheck {
+        let evidence =
+            pool_evidence_for(self, &route.provider_id, &route.model, tried, now_ms)
+                .unwrap_or(PoolEvidence::None);
+        recheck_from(evidence)
+    }
+
+    fn continuing_decision(
+        &self,
         req: &AcquireAccountReq,
+        session_id: &str,
         aff_id: &str,
         now_ms: i64,
-    ) -> Result<AcquireAccountRes, QuotaError> {
-        let session_id = req.session_id.as_deref().unwrap_or_default();
+    ) -> Result<AcquireDecision, QuotaError> {
         if self.soft_pin_requests_switch(req, session_id, aff_id, now_ms)? {
-            self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
-                .await;
-            return Ok(AcquireAccountRes::Switch {
-                from_account_id: aff_id.to_owned(),
-            });
+            return Ok(self.switch_decision(session_id, &req.provider_id, aff_id));
         }
         match self.continuing_account_status(&req.provider_id, &req.model, aff_id, now_ms)? {
-            ContinuingAccountStatus::Ready(acc) => {
-                Ok(AcquireAccountRes::Use { account_id: acc.id })
+            ContinuingAccountStatus::Ready(acc) => Ok(AcquireDecision::new(
+                AcquireAccountRes::Use { account_id: acc.id },
+            )),
+            ContinuingAccountStatus::Cooldown { retry_after } => {
+                Ok(AcquireDecision::new(AcquireAccountRes::Cooldown {
+                    retry_after_ms: duration_to_u64_ms(retry_after),
+                })
+                .recheck(Recheck::Deferred(
+                    now_ms.saturating_add(duration_ms(retry_after)),
+                )))
             }
-            ContinuingAccountStatus::Cooldown { retry_after } => Ok(AcquireAccountRes::Cooldown {
-                retry_after_ms: duration_to_u64_ms(retry_after),
-            }),
             ContinuingAccountStatus::Unusable(err) => {
                 if self.has_other_eligible_account(&req.provider_id, &req.model, aff_id, now_ms)? {
-                    self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
-                        .await;
-                    Ok(AcquireAccountRes::Switch {
-                        from_account_id: aff_id.to_owned(),
-                    })
+                    Ok(self.switch_decision(session_id, &req.provider_id, aff_id))
                 } else {
-                    Ok(unavailable_from_error(err))
+                    let recheck = self.owner_recheck(&req.provider_id, &req.model, aff_id, now_ms);
+                    Ok(AcquireDecision::new(unavailable_from_error(err)).recheck(recheck))
                 }
             }
         }
+    }
+
+    fn switch_decision(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        from_account_id: &str,
+    ) -> AcquireDecision {
+        AcquireDecision::new(AcquireAccountRes::Switch {
+            from_account_id: from_account_id.to_owned(),
+        })
+        .switch(session_id, provider_id, None)
+    }
+
+    pub(super) fn owner_recheck(
+        &self,
+        provider_id: &str,
+        model: &str,
+        owner_id: &str,
+        now_ms: i64,
+    ) -> Recheck {
+        let owner_ms = match account_evidence(self, provider_id, model, owner_id, now_ms) {
+            Ok(Some(deadline)) => deadline,
+            Ok(None) | Err(_) => return Recheck::NotDeferred,
+        };
+        match alternative_deadline(self, provider_id, model, owner_id, now_ms) {
+            Ok(Some(alternative)) => Recheck::Deferred(owner_ms.min(alternative)),
+            Ok(None) => Recheck::Deferred(owner_ms),
+            Err(_) => Recheck::NotDeferred,
+        }
+    }
+
+    async fn apply_switch(&self, ctx: Option<&Context>, effect: SwitchEffect) {
+        self.emit_switch(
+            ctx,
+            &effect.session_id,
+            &effect.provider_id,
+            (&effect.from_account_id, effect.loop_turn_id),
+        )
+        .await;
     }
 
     pub async fn report_outcome(

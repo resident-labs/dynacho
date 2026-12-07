@@ -488,6 +488,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     crate::session_meta::migrate_parents(host).await?;
     crate::session_meta::migrate_room_folders(host).await?;
     let _ = crate::job_wait::drain_all_completions(state, host).await;
+    let _ = crate::claim::drain_pending_releases(state, host).await;
     let _ = crate::push::reconcile_retained_intents(state, host).await;
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {
@@ -544,7 +545,9 @@ async fn reconcile_session<H: Host + ?Sized>(
         return reconcile_active(state, host, room_id, &sess.id, active).await;
     }
     if !room_paused && !rt.paused && has_pending_wake(&rt) {
-        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+        if rt.availability_wait.is_none()
+            && let Some(deadline) = pending_batch_deadline(&rt, host.now_ms())
+        {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());
@@ -563,11 +566,13 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     if let Some(mut rt) = found
         && (rt.active_turn.is_some()
             || !rt.open_deliveries.is_empty()
-            || !rt.replies_owed.is_empty())
+            || !rt.replies_owed.is_empty()
+            || rt.availability_wait.is_some())
     {
         rt.active_turn = None;
         rt.open_deliveries.clear();
         rt.replies_owed.clear();
+        rt.availability_wait = None;
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
     }
     resp::discard_job_holds(host, session_id).await?;
@@ -816,6 +821,7 @@ pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
 
 pub(crate) async fn on_tick<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let _ = crate::job_wait::drain_all_completions(state, host).await;
+    let _ = crate::claim::drain_pending_releases(state, host).await;
     let _ = crate::push::reconcile_retained_intents(state, host).await;
     let _ = reconcile_pending_wakes(state, host).await;
     schedule_tick(host).await;
@@ -864,7 +870,11 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
         return Ok(());
     }
     if has_pending_wake(rt) {
-        if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
+        if let Some(wait) = &rt.availability_wait {
+            if wait.retry_at_ms <= host.now_ms() {
+                host.spawn_wake(room_id.to_owned(), sess.id.clone());
+            }
+        } else if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());

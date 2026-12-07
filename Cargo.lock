@@ -1331,6 +1331,7 @@ dependencies = [
  "nacho-compute-registry",
  "nacho-contracts",
  "nacho-durable-loop",
+ "nacho-host-local",
  "nacho-kernel",
  "nacho-runtime-registry",
  "nacho-tools-core",

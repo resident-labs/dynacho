@@ -7,11 +7,12 @@ use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind, SessionSta
 
 use crate::activity::ClaimedPost;
 use crate::api::RoomsState;
-use crate::fold::{Session, load_session};
+use crate::fold::{Session, load_session, load_stored_session};
 use crate::host::{Host, HostError};
 use crate::models::{ActiveTurn, ClaimedOrigin, FeedEntry, RoomTree, SessionRuntime, SteerItem};
+use crate::profile::TurnModel;
 use crate::resp;
-use crate::store::{self, generate_id, get_meta, get_tree_for_room};
+use crate::store::{self, generate_id, get_meta, get_tree_for_room, room_key};
 use crate::turn_handoff::WakeAction;
 use crate::turn_settlement::{self, PendingSettlement};
 use crate::waiting::has_pending_wake;
@@ -56,6 +57,62 @@ pub(crate) struct Claim<'a> {
 pub(crate) struct ClaimedInputs {
     pub items: Vec<SteerItem>,
     pub posts: Vec<ClaimedPost>,
+    jobs: Vec<String>,
+}
+
+async fn release_pending_jobs<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    session: &mut Session,
+) -> Result<(), HostError> {
+    let pending = std::mem::take(&mut session.value.pending_job_releases);
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut left = Vec::new();
+    for job in pending {
+        if resp::release_job_confirmed(host, session_id, &job)
+            .await
+            .is_err()
+        {
+            left.push(job);
+        }
+    }
+    session.value.pending_job_releases = left;
+    session.save(host).await
+}
+
+async fn release_pending_for<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) {
+    let Ok(mut session) = load_session(state, host, room_id, session_id).await else {
+        return;
+    };
+    let _ = release_pending_jobs(host, session_id, &mut session).await;
+}
+
+pub(crate) async fn drain_pending_releases<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+) -> Result<(), HostError> {
+    for room_id in store::get_room_ids(host).await? {
+        let Some(meta) = get_meta(host, &room_id).await? else {
+            continue;
+        };
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
+            continue;
+        };
+        for sess in tree.sessions.values() {
+            let Ok((mut session, _)) = load_stored_session(state, host, &sess.id).await else {
+                continue;
+            };
+            let _ = release_pending_jobs(host, &sess.id, &mut session).await;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
@@ -63,6 +120,19 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
 ) -> Result<ClaimedInputs, HostError> {
+    let inputs = prepare_pending_steers(host, rt, claim).await?;
+    for job in &inputs.jobs {
+        resp::release(host, claim.viewer, resp::KIND_JOB, job).await?;
+    }
+    Ok(inputs)
+}
+
+async fn prepare_pending_steers<H: Host + ?Sized>(
+    host: &H,
+    rt: &mut SessionRuntime,
+    claim: &Claim<'_>,
+) -> Result<ClaimedInputs, HostError> {
+    let mut jobs = Vec::new();
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
     let mut posts = Vec::new();
     let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
@@ -73,7 +143,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         .map(|d| d.seq)
         .min();
     let Some(min_seq) = min_seq else {
-        return Ok(ClaimedInputs { items, posts });
+        return Ok(ClaimedInputs { items, posts, jobs });
     };
     let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;
     let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
@@ -81,9 +151,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         .iter()
         .filter_map(|(&seq, e)| e.notice_kind.clone().map(|k| (seq, k)))
         .collect();
-    if !kinds.is_empty() {
-        mark_superseded_notices(&mut rt.open_deliveries, claim.viewer, &kinds);
-    }
+    mark_superseded_notices(&mut rt.open_deliveries, claim.viewer, &kinds);
     for delivery in &mut rt.open_deliveries {
         if !claimable(delivery) {
             continue;
@@ -93,7 +161,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
             if let Some(NoticeKind::JobCompletion(job)) = &entry.notice_kind {
-                resp::release(host, claim.viewer, resp::KIND_JOB, &job.id).await?;
+                jobs.push(job.id.clone());
             }
             let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
             if delivery.reply.kind == ReplyKind::None
@@ -120,7 +188,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             });
         }
     }
-    Ok(ClaimedInputs { items, posts })
+    Ok(ClaimedInputs { items, posts, jobs })
 }
 
 fn entry_origin(tree: &RoomTree, entry: &FeedEntry) -> InputOrigin {
@@ -231,15 +299,119 @@ pub(crate) async fn claim_turn<H: Host + ?Sized>(
         schedule_batch_wake(host, room_id, session_id, deadline).await;
         return Ok(None);
     }
-    claim_fresh_turn(
-        host,
-        &tree,
-        (room_id, session_id, &turn_id),
-        step_budget,
+    drop(rt);
+    start_claimed(state, host, (room_id, session_id), &turn_id).await
+}
+
+async fn start_claimed<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    turn_id: &str,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let start = crate::availability::defer_start(state, host, room_id, session_id).await?;
+    let crate::availability::Startability::Ready {
+        profile,
+        model,
+        signal,
+    } = start
+    else {
+        return Ok(None);
+    };
+    let claimed = match claim_ready(state, host, (room_id, session_id), &profile, signal).await {
+        Ok(claimed) => claimed,
+        Err(error) => {
+            return settle_failed_claim(state, host, (room_id, session_id, turn_id), error).await;
+        }
+    };
+    let Some(claimed) = claimed else {
+        return Ok(None);
+    };
+    let Claimed {
+        room,
         rt,
-    )
-    .await
-    .map(|action| action.map(ClaimedWake::Run))
+        tree,
+        step_budget,
+    } = claimed;
+    let request = FreshClaim {
+        ids: (room_id, session_id, turn_id),
+        step_budget,
+        model,
+        signal,
+    };
+    let committed = commit_fresh_turn(state, host, &tree, &request, rt).await;
+    drop(room);
+    let Some((inputs, direct_steers)) = committed? else {
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+        return Ok(None);
+    };
+    release_pending_for(state, host, room_id, session_id).await;
+    let action = prepare_claimed_start(host, request, inputs, direct_steers).await;
+    Ok(Some(ClaimedWake::Run(action)))
+}
+
+async fn settle_failed_claim<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id, turn_id): (&str, &str, &str),
+    error: HostError,
+) -> Result<Option<ClaimedWake>, HostError> {
+    let mut pending = PendingSettlement::failed(error.message);
+    pending.input_recorded = false;
+    pending.deferred_pre_dispatch = true;
+    turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending).await?;
+    Ok(None)
+}
+
+struct Claimed {
+    room: tokio::sync::OwnedMutexGuard<()>,
+    rt: Session,
+    tree: RoomTree,
+    step_budget: Option<u32>,
+}
+
+async fn claim_ready<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    profile: &str,
+    signal: u64,
+) -> Result<Option<Claimed>, HostError> {
+    let room = state.gate(&room_key(room_id)).hold_owned().await;
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(None);
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return Ok(None);
+    };
+    if meta.paused || sess.state == SessionState::Closed || sess.has_handler() {
+        return Ok(None);
+    }
+    if sess.profile.trim() != profile || state.availability_signal() != signal {
+        drop(room);
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+        return Ok(None);
+    }
+    let step_budget = sess.step_budget.filter(|&n| n > 0);
+    let rt = load_session(state, host, room_id, session_id).await?;
+    if rt.value.paused || rt.value.active_turn.is_some() || !has_pending_wake(&rt.value) {
+        return Ok(None);
+    }
+    if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
+        drop(rt);
+        drop(room);
+        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        return Ok(None);
+    }
+    Ok(Some(Claimed {
+        room,
+        rt,
+        tree,
+        step_budget,
+    }))
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(
@@ -259,14 +431,21 @@ async fn try_unpark_turn<H: Host + ?Sized>(
     Ok(Some(action))
 }
 
-async fn claim_fresh_turn<H: Host + ?Sized>(
+struct FreshClaim<'a> {
+    ids: (&'a str, &'a str, &'a str),
+    step_budget: Option<u32>,
+    model: Result<Box<TurnModel>, HostError>,
+    signal: u64,
+}
+
+async fn commit_fresh_turn<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     tree: &RoomTree,
-    ids: (&str, &str, &str),
-    step_budget: Option<u32>,
+    request: &FreshClaim<'_>,
     mut rt: Session,
-) -> Result<Option<WakeAction>, HostError> {
-    let (room_id, session_id, turn_id) = ids;
+) -> Result<Option<(ClaimedInputs, Vec<SteerItem>)>, HostError> {
+    let (room_id, session_id, turn_id) = request.ids;
     let claim = Claim {
         room_id,
         viewer: session_id,
@@ -275,8 +454,9 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         steered: false,
     };
     let direct_steers = rt.value.queued_steers.clone();
-    let ClaimedInputs { items, posts } =
-        claim_pending_steers(host, &mut rt.value, &claim).await?;
+    let mut inputs = prepare_pending_steers(host, &mut rt.value, &claim).await?;
+    let jobs = std::mem::take(&mut inputs.jobs);
+    rt.value.pending_job_releases.extend(jobs);
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
@@ -285,22 +465,35 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         steps_completed: 0,
         settlement: None,
     });
+    if state.availability_signal() != request.signal {
+        return Ok(None);
+    }
     rt.save(host).await?;
-    drop(rt);
+    Ok(Some((inputs, direct_steers)))
+}
+
+async fn prepare_claimed_start<H: Host + ?Sized>(
+    host: &H,
+    request: FreshClaim<'_>,
+    inputs: ClaimedInputs,
+    direct_steers: Vec<SteerItem>,
+) -> WakeAction {
+    let (_, session_id, turn_id) = request.ids;
+    let ClaimedInputs { items, posts, .. } = inputs;
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
     let anchor_seq = crate::activity::append(host, session_id, activity).await;
-    let (prompt, spans, images, attachments) =
-        crate::input_provenance::collect_turn_items(items);
+    let (prompt, spans, images, attachments) = crate::input_provenance::collect_turn_items(items);
     let provenance = anchor_seq
         .filter(|_| !spans.is_empty())
         .map(|after_seq| crate::input_provenance::InitialProvenance { after_seq, spans });
-    Ok(Some(WakeAction::Start {
+    WakeAction::Start {
         turn_id: turn_id.to_owned(),
         prompt,
         direct_steers,
         images,
         attachments,
-        step_budget,
+        step_budget: request.step_budget,
         provenance,
-    }))
+        model: request.model,
+    }
 }

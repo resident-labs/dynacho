@@ -1,0 +1,300 @@
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, START_AVAILABILITY, StartAvailability, StartAvailabilityRequest,
+};
+use dyna_room::types::SessionState;
+use serde::{Deserialize, Serialize};
+
+use crate::api::RoomsState;
+use crate::fold::load_session;
+use crate::handoff_admission::Selection;
+use crate::host::{Host, HostError, call_json};
+use crate::models::SessionRuntime;
+use crate::profile;
+use crate::profile::TurnModel;
+use crate::redraw;
+use crate::store::{self, NS_SESS, get_kv, get_meta, get_tree_for_room, room_key, sess_key};
+
+const WAIT_REDRAW_KIND: &str = "quota_wait";
+const CLEARED_REDRAW_KIND: &str = "quota_cleared";
+const MIN_RETRY_DELAY_MS: i64 = 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AvailabilityWait {
+    pub provider_id: String,
+    pub model: String,
+    pub retry_at_ms: i64,
+}
+
+enum Registration {
+    Persisted,
+    Stale,
+    Stop,
+}
+
+pub(crate) enum Startability {
+    Ready {
+        profile: String,
+        model: Result<Box<TurnModel>, HostError>,
+        signal: u64,
+    },
+    Deferred,
+}
+
+struct Wait<'a> {
+    provider_id: &'a str,
+    model: &'a str,
+    retry_at_ms: i64,
+    signal: u64,
+}
+
+pub(crate) async fn defer_start<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Startability, HostError> {
+    let signal = state.availability_signal();
+    let profile = snapshot_profile(state, host, room_id, session_id)
+        .await?
+        .unwrap_or_default();
+    let model = match resolved_model(host, session_id, &profile).await {
+        Ok(model) => model,
+        Err(error) => {
+            let failed = (signal, profile, Err(error));
+            return ready(state, host, room_id, session_id, failed).await;
+        }
+    };
+    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
+    else {
+        let kept = (signal, profile, Ok(model));
+        return ready(state, host, room_id, session_id, kept).await;
+    };
+    let reply = probe(host, &selection, session_id).await;
+    let Ok(Some(retry_at_ms)) = reply else {
+        let ready_start = (signal, profile, Ok(model));
+        return ready(state, host, room_id, session_id, ready_start).await;
+    };
+    let wait = Wait {
+        provider_id: &selection.provider_id,
+        model: &selection.model,
+        retry_at_ms,
+        signal,
+    };
+    match retain(state, host, (room_id, session_id), &profile, wait).await? {
+        Registration::Persisted | Registration::Stop => Ok(Startability::Deferred),
+        Registration::Stale => {
+            host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+            Ok(Startability::Deferred)
+        }
+    }
+}
+
+async fn snapshot_profile<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<String>, HostError> {
+    let room = state.gate(&room_key(room_id)).hold_owned().await;
+    let profile = session_profile(host, room_id, session_id).await?;
+    drop(room);
+    Ok(profile)
+}
+
+async fn ready<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    (signal, profile, model): (u64, String, Result<Box<TurnModel>, HostError>),
+) -> Result<Startability, HostError> {
+    if state.availability_signal() != signal {
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+        return Ok(Startability::Deferred);
+    }
+    release(state, host, room_id, session_id).await?;
+    Ok(Startability::Ready {
+        profile,
+        model,
+        signal,
+    })
+}
+
+async fn resolved_model<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    profile: &str,
+) -> Result<Box<TurnModel>, HostError> {
+    if profile.trim().is_empty() {
+        return Err(profile::no_profile(session_id));
+    }
+    Ok(Box::new(profile::resolve_profile(host, profile).await?))
+}
+
+async fn session_profile<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<String>, HostError> {
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(None);
+    };
+    Ok(tree
+        .sessions
+        .get(session_id)
+        .map(|sess| sess.profile.trim().to_owned()))
+}
+
+pub(crate) async fn invalidate<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) {
+    if matches!(release(state, host, room_id, session_id).await, Ok(true)) {
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+    }
+}
+
+async fn probe<H: Host + ?Sized>(
+    host: &H,
+    selection: &Selection,
+    session_id: &str,
+) -> Result<Option<i64>, HostError> {
+    let request = StartAvailabilityRequest {
+        provider_id: selection.provider_id.clone(),
+        model: selection.model.clone(),
+        session_id: session_id.to_owned(),
+        previous_account_id: selection.previous_account_id.clone(),
+        requested_account_id: selection.requested_account_id.clone(),
+        continuing: selection.continuing,
+        excluded_account_id: selection.excluded_account_id.clone(),
+    };
+    let reply: StartAvailability =
+        call_json(host, ACCOUNTS_SERVICE, START_AVAILABILITY, &request).await?;
+    Ok(match reply {
+        StartAvailability::NotDeferred => None,
+        StartAvailability::TimedQuota { retry_at_ms } => Some(retry_at_ms),
+    })
+}
+
+async fn retain<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    profile: &str,
+    wait: Wait<'_>,
+) -> Result<Registration, HostError> {
+    let room = state.gate(&room_key(room_id)).hold_owned().await;
+    if !startable(host, room_id, session_id).await? {
+        return Ok(Registration::Stop);
+    }
+    if session_profile(host, room_id, session_id).await?.as_deref() != Some(profile) {
+        return Ok(Registration::Stale);
+    }
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    if rt.value.paused || rt.value.active_turn.is_some() {
+        return Ok(Registration::Stop);
+    }
+    let retry_at_ms = wait.retry_at_ms.max(host.now_ms() + MIN_RETRY_DELAY_MS);
+    let previous = rt.value.availability_wait.take();
+    let changed = previous.as_ref().is_none_or(|previous| {
+        previous.provider_id != wait.provider_id
+            || previous.model != wait.model
+            || previous.retry_at_ms != retry_at_ms
+    });
+    rt.value.availability_wait = Some(AvailabilityWait {
+        provider_id: wait.provider_id.to_owned(),
+        model: wait.model.to_owned(),
+        retry_at_ms,
+    });
+    rt.save(host).await?;
+    if state.availability_signal() != wait.signal {
+        rt.value.availability_wait = None;
+        rt.save(host).await?;
+        return Ok(Registration::Stale);
+    }
+    drop(rt);
+    drop(room);
+    if changed {
+        redraw::emit_ui_updated(host, WAIT_REDRAW_KIND).await;
+    }
+    Ok(Registration::Persisted)
+}
+
+async fn startable<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let Some(meta) = get_meta(host, room_id).await? else {
+        return Ok(false);
+    };
+    if meta.paused {
+        return Ok(false);
+    }
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
+        return Ok(false);
+    };
+    Ok(tree
+        .sessions
+        .get(session_id)
+        .is_some_and(|sess| sess.state != SessionState::Closed))
+}
+
+async fn release<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    if rt.value.availability_wait.take().is_none() {
+        return Ok(false);
+    }
+    rt.save(host).await?;
+    drop(rt);
+    redraw::emit_ui_updated(host, CLEARED_REDRAW_KIND).await;
+    Ok(true)
+}
+
+pub(crate) async fn on_limit_cleared<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    state.bump_availability_signal();
+    wake_waiting(host).await;
+}
+
+pub(crate) async fn on_profile_changed<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    state.bump_availability_signal();
+    wake_waiting(host).await;
+}
+
+async fn wake_waiting<H: Host + ?Sized>(host: &H) {
+    for room_id in store::get_room_ids(host).await.unwrap_or_default() {
+        let Some(meta) = get_meta(host, &room_id).await.ok().flatten() else {
+            continue;
+        };
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta)
+            .await
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        for sess in tree.sessions.values() {
+            if sess.state == SessionState::Closed {
+                continue;
+            }
+            let waiting = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(&sess.id))
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|rt| rt.availability_wait.is_some());
+            if waiting {
+                host.spawn_wake(room_id.clone(), sess.id.clone());
+            }
+        }
+    }
+}

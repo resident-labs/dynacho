@@ -303,6 +303,11 @@ impl Host for FakeHost {
         Box::pin(async move { result })
     }
 
+    fn publish<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.emits.lock().unwrap().push((topic.to_owned(), data));
+        Box::pin(async move { Ok(()) })
+    }
+
     fn emit_intercept<'a>(
         &'a self,
         topic: &'a str,
@@ -387,4 +392,27 @@ fn seed(host: &FakeHost) {
 fn the_plugin_names_its_service() {
     assert_eq!(ID, "dyna.profiles");
     assert_eq!(SERVICE, "service.dyna_profiles");
+}
+
+#[test]
+fn a_profile_write_publishes_its_change_for_rooms() {
+    let host = FakeHost::new();
+    create(&host, profile("haiku", "anthropic", "claude-haiku-4-5"));
+    let changed = |host: &FakeHost| {
+        host.emits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(topic, data)| {
+                topic == crate::manifest::TOPIC_PROFILES_CHANGED && data["name"] == "haiku"
+            })
+            .count()
+    };
+    assert_eq!(changed(&host), 1, "a create publishes its change");
+    let updated =
+        json!({ "action": "update", "profile": profile("haiku", "anthropic", "claude-haiku-4-6") });
+    edit(&host, updated).unwrap();
+    assert_eq!(changed(&host), 2, "an update publishes its change");
+    edit(&host, json!({ "action": "remove", "name": "haiku" })).unwrap();
+    assert_eq!(changed(&host), 3, "a remove publishes its change");
 }

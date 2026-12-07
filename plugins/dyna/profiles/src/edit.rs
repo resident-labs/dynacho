@@ -54,6 +54,7 @@ async fn create<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
     }
     store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
     store::put_profile_record(host, &profile).await?;
+    notify_changed(host, &profile.name).await;
     Ok(ProfileRes { profile })
 }
 
@@ -68,6 +69,7 @@ async fn update<H: Host + ?Sized>(
         store::put_codemode_only(host, &profile.name, profile.codemode_only).await?;
     }
     store::put_profile_record(host, &profile).await?;
+    notify_changed(host, &profile.name).await;
     Ok(ProfileRes { profile })
 }
 
@@ -86,8 +88,15 @@ async fn remove<H: Host + ?Sized>(host: &H, name: &str) -> Result<RemovedRes, Ho
     let removed = store::get_profile(host, &name).await?.is_some();
     if removed {
         store::delete_profile(host, &name).await?;
+        notify_changed(host, &name).await;
     }
     Ok(RemovedRes { removed })
+}
+
+async fn notify_changed<H: Host + ?Sized>(host: &H, name: &str) {
+    let topic = crate::manifest::TOPIC_PROFILES_CHANGED;
+    let payload = serde_json::json!({ "name": name });
+    let _ = host.publish(topic, payload).await;
 }
 
 async fn open_sessions_on<H: Host + ?Sized>(

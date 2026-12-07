@@ -297,9 +297,6 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
     } = commit;
     cancel_closed_turns(host, &turns).await;
     let to_wake = notice_targets(&tree, &notices);
-    for id in &res.closed {
-        state.drop_gate(&sess_key(id));
-    }
     let _ = host
         .emit(
             TOPIC_SESSION_CLOSED,
@@ -326,6 +323,7 @@ async fn release_closed_sandboxes<H: Host + ?Sized>(
     crate::push::cleanup_session_slots(state, host, closed).await;
     let mut failed = Vec::new();
     for id in closed {
+        state.drop_gate(&sess_key(id));
         if clear_bound_sandbox(host, id).await.is_err() {
             failed.push(id.as_str());
         }
@@ -487,6 +485,7 @@ fn close_runtime_session(
     );
     rt.active_turn = None;
     rt.replies_owed.clear();
+    rt.availability_wait = None;
     (dropped.dropped_count, dropped.notify)
 }
 

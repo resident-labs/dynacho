@@ -184,7 +184,9 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
     .await;
     assert_eq!(
         host.session_events.lock().unwrap().last(),
-        Some(&json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}}))
+        Some(
+            &json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}})
+        )
     );
     let rt = load_session(&state, &host, room, sid).await.unwrap().value;
     assert_eq!(rt.replies_owed.len(), 1);
@@ -481,7 +483,9 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
     assert!(session_replies(&host, (room, sid)).await.is_empty());
     assert_eq!(
         host.session_events.lock().unwrap().last(),
-        Some(&json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}}))
+        Some(
+            &json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}})
+        )
     );
 
     let tree = ops::load_tree(&host, room).await.unwrap();
@@ -507,7 +511,14 @@ async fn pending_background_boxed_job_holds_owed_reply_until_count_drops_to_zero
         .lock()
         .unwrap()
         .insert(sid.clone(), json!({ "pending": false, "count": 0 }));
-    job_notice(&restarted, &host, sid, "job_box_1", JobCompletionStatus::Finished).await;
+    job_notice(
+        &restarted,
+        &host,
+        sid,
+        "job_box_1",
+        JobCompletionStatus::Finished,
+    )
+    .await;
     wake_with_answer(&restarted, &host, (room, sid), 2, "Build finished.").await;
 
     let rt = load_session(&restarted, &host, room, sid)
@@ -555,4 +566,139 @@ async fn pre_model_skips_jobs_query_with_idle_sibling_and_malformed_count_fails(
         .await
         .unwrap_err();
     assert_eq!(err.code, "deserialize");
+}
+fn queued_turn(host: &FakeHost, session_id: &str, answer: &str) {
+    host.turn_results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(Ok(TurnRes {
+            session_id: session_id.to_owned(),
+            turn_id: 1,
+            step: 1,
+            phase: LoopPhase::Completed {
+                answer: answer.to_owned(),
+            },
+            steps_executed: 1,
+        }));
+}
+
+fn turns(host: &FakeHost) -> usize {
+    host.turn_reqs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len()
+}
+
+fn boxes(host: &FakeHost) -> usize {
+    host.sandbox_ensures
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len()
+}
+
+async fn awaited_job_notice(state: &RoomsState, host: &FakeHost) -> (String, String) {
+    let created = setup_room(state, host).await;
+    let (room, sid) = (created.room.id, created.root_session.id);
+    owner_dm(state, host, (&room, &sid), "Tell me when the job ends.").await;
+    claim_pending_as_orphan(state, host, &room, &sid, "start").await;
+    register_wait(state, host, &sid, "a").await;
+    settle(state, host, (&room, &sid), "start", "Waiting for the job.").await;
+    queued_turn(host, &sid, "done");
+    job_notice(state, host, &sid, "a", JobCompletionStatus::Finished).await;
+    (room, sid)
+}
+
+#[tokio::test]
+async fn a_failed_job_hold_release_is_retried_without_another_turn() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+
+    *host.fail_release.lock().unwrap_or_else(|e| e.into_inner()) = Some("a".to_owned());
+    wake::wake_session(&state, &host, &room, &sid)
+        .await
+        .unwrap();
+
+    assert_eq!(turns(&host), 1, "the claim dispatches its turn once");
+    let holds = crate::resp::list_holds(&host, &sid).await.unwrap();
+    assert_eq!(holds.len(), 1, "a failed release keeps the hold");
+    let saved = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        saved.pending_job_releases,
+        vec!["a".to_owned()],
+        "the claim writes the release it still owes"
+    );
+
+    let boxes_before = boxes(&host);
+    let restarted = RoomsState::new(RoomsConfig::default());
+    wake::reconcile_startup(&restarted, &host).await.unwrap();
+
+    assert!(
+        crate::resp::list_holds(&host, &sid)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the restart releases the hold it owed"
+    );
+    let recovered = load_session(&restarted, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert!(
+        recovered.pending_job_releases.is_empty(),
+        "the release is cleared once it lands"
+    );
+    assert_eq!(turns(&host), 1, "housekeeping dispatches no second turn");
+    assert_eq!(boxes(&host), boxes_before, "housekeeping prepares no box");
+}
+
+#[tokio::test]
+async fn housekeeping_keeps_the_retry_when_responsibilities_does_not_answer() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    host.release_passthrough.store(true, Relaxed);
+    wake::wake_session(&state, &host, &room, &sid)
+        .await
+        .unwrap();
+    let boxes_before = boxes(&host);
+    wake::on_tick(&state, &host).await;
+    let pending = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(pending.pending_job_releases, ["a"]);
+    assert_eq!(crate::resp::list_holds(&host, &sid).await.unwrap().len(), 1);
+
+    host.release_passthrough.store(false, Relaxed);
+    wake::on_tick(&state, &host).await;
+    assert_no_holds(&host, &sid).await;
+    let recovered = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert!(recovered.pending_job_releases.is_empty());
+    assert_eq!(turns(&host), 1);
+    assert_eq!(boxes(&host), boxes_before);
+}
+
+#[tokio::test]
+async fn pending_release_drain_does_not_fold_room_feeds() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    let _historical = setup_room(&state, &host).await;
+    *host.fail_release.lock().unwrap() = Some("a".to_owned());
+    wake::wake_session(&state, &host, &room, &sid).await.unwrap();
+    assert_eq!(crate::resp::list_holds(&host, &sid).await.unwrap().len(), 1);
+
+    *host.log_read_calls.lock().unwrap() = 0;
+    crate::claim::drain_pending_releases(&state, &host).await.unwrap();
+    assert_eq!(*host.log_read_calls.lock().unwrap(), 0);
+    assert_no_holds(&host, &sid).await;
 }

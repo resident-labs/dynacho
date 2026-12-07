@@ -6,9 +6,8 @@ use dyna_session_contracts::{
     StageApiTurnRes, TOPIC_CODEMODE_ADMISSION,
 };
 use nacho_contracts::agent::{LoopCheckpoint, RunTurnReq};
-use nacho_contracts::providers::non_default_account_id;
 
-use crate::account_switch::{self, Continuation};
+use crate::account_switch;
 use crate::handoff_admission::{self, AccountRequest};
 use crate::handoff_log;
 use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
@@ -106,7 +105,7 @@ async fn resolve_target<H: Host + ?Sized>(
     })
 }
 
-fn outgoing<'a>(
+pub(crate) fn outgoing<'a>(
     providers: &'a [AccountProvider],
     previous: Option<&AdmittedTurn>,
     checkpoint: Option<&LoopCheckpoint>,
@@ -139,58 +138,59 @@ async fn admit<H: Host + ?Sized>(
     profile: &TurnModel,
     (session_id, room_turn_id): (&str, &str),
 ) -> Result<BoundModel, HostError> {
-    let config = &profile.model_config;
-    let api = profile.api_binding.as_ref();
-    let id = api.map_or(config.provider.as_str(), |b| &b.provider_id);
-    let model = api.map_or(config.model.as_str(), |b| &b.model);
-    let provider = handoff_admission::provider(providers, id)?;
-    let previous_account = native
-        .owner
-        .as_ref()
-        .filter(|owner| owner.provider_id == id)
-        .map(|owner| owner.account_id.as_str())
-        .or_else(|| {
-            previous
-                .filter(|turn| turn.binding.provider == id)
-                .map(|turn| turn.binding.account.as_str())
-        })
-        .or_else(|| {
-            checkpoint
-                .filter(|cp| cp.model_config.provider == id)
-                .and_then(|cp| cp.model_config.account_id.as_deref())
-        });
-    let previous_account = non_default_account_id(previous_account);
     let continuation = account_switch::source(host, session_id).await?;
-    let (from_account, recovered_account) = match continuation.as_ref() {
-        Some(Continuation::AccountChange { provider, from }) if provider == id => {
-            (Some(from.as_str()), None)
-        }
-        Some(Continuation::NativeRecovery { provider, account }) if provider == id => {
-            (None, Some(account.as_str()))
-        }
-        _ => (None, None),
-    };
+    let selection =
+        handoff_admission::selection(profile, previous, checkpoint, native, continuation.as_ref());
+    let provider = handoff_admission::provider(providers, &selection.provider_id)?;
     let account = handoff_admission::account(
         host,
         AccountRequest {
             session_id,
             room_turn_id,
             provider,
-            model,
-            explicit: config.account_id.as_deref().or(recovered_account),
-            previous_account: previous_account.as_deref(),
-            continuing: previous.map_or(checkpoint.is_some(), |turn| turn.binding.provider == id),
-            from_account,
+            model: &selection.model,
+            explicit: selection.requested_account_id.as_deref(),
+            previous_account: selection.previous_account_id.as_deref(),
+            continuing: selection.continuing,
+            from_account: selection.excluded_account_id.as_deref(),
         },
     )
     .await?;
     Ok(BoundModel {
-        provider: id.to_owned(),
-        model: model.to_owned(),
+        provider: selection.provider_id,
+        model: selection.model,
         account,
-        reasoning: api.map_or(config.reasoning_effort, |b| b.reasoning_effort),
+        reasoning: profile
+            .api_binding
+            .as_ref()
+            .map_or(profile.model_config.reasoning_effort, |binding| {
+                binding.reasoning_effort
+            }),
         runtime: profile.runtime_id.clone(),
     })
+}
+
+pub(crate) async fn read_selection<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    profile: &TurnModel,
+) -> Result<handoff_admission::Selection, HostError> {
+    let providers = handoff_admission::providers(host).await?;
+    let previous = handoff_state::read(host, session_id).await?;
+    let checkpoint = handoff_admission::checkpoint(host, session_id).await?;
+    let source = outgoing(&providers, previous.as_ref(), checkpoint.as_ref(), profile)?;
+    let native = match source {
+        Some(source) => handoff_state::native(host, session_id, source).await?,
+        None => SessionBindingRes::default(),
+    };
+    let continuation = account_switch::source(host, session_id).await?;
+    Ok(handoff_admission::selection(
+        profile,
+        previous.as_ref(),
+        checkpoint.as_ref(),
+        &native,
+        continuation.as_ref(),
+    ))
 }
 
 async fn prepare_handoff<H: Host + ?Sized>(

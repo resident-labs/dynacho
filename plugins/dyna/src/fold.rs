@@ -24,6 +24,7 @@ impl Session {
 pub(crate) struct Standing {
     pub paused: bool,
     pub busy: bool,
+    pub deferred: Option<crate::availability::AvailabilityWait>,
 }
 
 pub(crate) async fn standing<H: Host + ?Sized>(
@@ -35,12 +36,30 @@ pub(crate) async fn standing<H: Host + ?Sized>(
         Standing {
             paused: false,
             busy: false,
+            deferred: None,
         },
         |rt| Standing {
             paused: rt.paused,
             busy: rt.active_turn.is_some(),
+            deferred: rt.availability_wait,
         },
     ))
+}
+
+pub(crate) async fn load_stored_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    session_id: &str,
+) -> Result<(Session, bool), HostError> {
+    let held = state.gate(&sess_key(session_id)).hold_owned().await;
+    let value = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
+    let missing = value.is_none();
+    let found = Session {
+        value: value.unwrap_or_default(),
+        id: session_id.to_owned(),
+        _held: held,
+    };
+    Ok((found, missing))
 }
 
 pub(crate) async fn load_session<H: Host + ?Sized>(
@@ -49,14 +68,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<Session, HostError> {
-    let held = state.gate(&sess_key(session_id)).hold_owned().await;
-    let value = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
-    let missing = value.is_none();
-    let mut found = Session {
-        value: value.unwrap_or_default(),
-        id: session_id.to_owned(),
-        _held: held,
-    };
+    let (mut found, missing) = load_stored_session(state, host, session_id).await?;
     if missing {
         return Ok(found);
     }

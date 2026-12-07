@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::ACCOUNT_CLEAR_LIMIT;
 use nacho_contracts::agent::{LoopCheckpoint, LoopPhase, TurnRes};
 
 use super::*;
@@ -17,10 +18,81 @@ async fn rooms_exact_acp_account_pin_does_not_fall_back_after_quota() {
         assert!(room.account(B).await.rank.is_some());
 
         room.dm(NEXT).await;
-        assert_terminal_failure(&mut room, "Settings > Accounts").await;
+        let held = wait_for_quota_deferral(&room).await;
+        assert_eq!(held["provider_id"], vendor.id);
+        assert_eq!(held["model"], vendor.model);
+        assert!(held["retry_at_ms"].as_i64().is_some_and(|ms| ms > 0));
         assert_only_refused_a(&room);
+
+        clear_limit(&room, B).await;
+        room.quiet().await;
+        assert_eq!(room.account(A).await.state, "spent");
+        assert_eq!(quota_deferral(&room).await, held);
+        assert_only_refused_a(&room);
+
+        clear_limit(&room, A).await;
+        assert_completed(&room.settled().await, A_ANSWER);
+        assert!(quota_deferral(&room).await.is_null());
+        assert_exact_pin_resumed(&room);
         room.finish().await;
     }
+}
+
+async fn clear_limit(room: &SwitchRoom, account: &str) {
+    accounts_write(
+        &room.host.kernel,
+        ACCOUNT_CLEAR_LIMIT,
+        json!({"account_id": account}),
+    )
+    .await;
+}
+
+async fn quota_deferral(room: &SwitchRoom) -> Value {
+    let result = call(
+        &room.host.kernel,
+        ROOMS,
+        "list_sessions",
+        json!({"room_id": room.room_id}),
+    )
+    .await;
+    let sessions = result["sessions"].as_array().unwrap();
+    let root = sessions
+        .iter()
+        .find(|s| s["session"]["id"] == room.sid)
+        .unwrap();
+    if !root["deferred"].is_null() {
+        assert_eq!(
+            root["busy"], false,
+            "a deferred start has not claimed its work"
+        );
+    }
+    root["deferred"].clone()
+}
+
+async fn wait_for_quota_deferral(room: &SwitchRoom) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let deferred = quota_deferral(room).await;
+            if !deferred.is_null() {
+                return deferred;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next DM should wait for the exact account")
+}
+
+fn assert_exact_pin_resumed(room: &SwitchRoom) {
+    assert_eq!(room.launches(), [A, A]);
+    assert_eq!(room.switches.count(), 0);
+    let frames = room.wire();
+    let [_, resumed] = prompts(&frames)[..] else {
+        panic!("expected the refused prompt and one resumed prompt: {frames:?}");
+    };
+    assert_eq!(resumed["account"], A);
+    assert_ne!(resumed["params"]["sessionId"], A_HANDLE);
+    assert_eq!(prompt_text(resumed).matches(NEXT).count(), 1);
 }
 
 #[tokio::test]

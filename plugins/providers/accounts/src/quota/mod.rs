@@ -1,6 +1,8 @@
 pub mod continuing;
 mod handoff;
 pub mod rank;
+mod recheck;
+mod start;
 pub mod status;
 
 use std::cmp::Ordering;
@@ -9,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
-    AccountState, BalanceState, QuotaReading, QuotaWindow, RoutingAccountView,
+    AccountState, AcquireAccountRes, BalanceState, QuotaReading, QuotaWindow, RoutingAccountView,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -51,6 +53,61 @@ pub enum SelectionReason {
 pub struct RouteSelection {
     pub account: AccountRecord,
     pub reason: SelectionReason,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SwitchEffect {
+    pub session_id: String,
+    pub provider_id: String,
+    pub from_account_id: String,
+    pub loop_turn_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    NotDeferred,
+    Deferred(i64),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AcquireDecision {
+    pub res: AcquireAccountRes,
+    pub recheck: Recheck,
+    pub effect: Option<SwitchEffect>,
+}
+
+impl AcquireDecision {
+    pub(crate) fn new(res: AcquireAccountRes) -> Self {
+        Self {
+            res,
+            recheck: Recheck::NotDeferred,
+            effect: None,
+        }
+    }
+
+    pub(crate) fn recheck(mut self, recheck: Recheck) -> Self {
+        self.recheck = recheck;
+        self
+    }
+
+    pub(crate) fn switch(
+        mut self,
+        session_id: &str,
+        provider_id: &str,
+        loop_turn_id: Option<u64>,
+    ) -> Self {
+        let from_account_id = match &self.res {
+            AcquireAccountRes::Switch { from_account_id } => from_account_id.clone(),
+            _ => return self,
+        };
+        self.effect = Some(SwitchEffect {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            from_account_id,
+            loop_turn_id,
+        });
+        self
+    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -550,23 +607,44 @@ fn rank_candidates(
     ranked
 }
 
+pub(crate) fn persisted_limit_until(
+    store: &AccountStore,
+    account_id: &str,
+    model: &str,
+    now_secs: i64,
+) -> Result<Option<i64>, StoreError> {
+    let Some(limit) = store.get_limit(account_id)? else {
+        return Ok(None);
+    };
+    if limit.until <= now_secs {
+        return Ok(None);
+    }
+    if let Some(scope) = limit.model.as_deref() {
+        let canonical_scope = canonical_model_key(scope);
+        if !canonical_scope.is_empty() && !canonical_model_key(model).contains(&canonical_scope) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(limit.until))
+}
+
 pub(crate) fn active_persisted_limit(
     store: &AccountStore,
     account_id: &str,
     model: &str,
     now_secs: i64,
 ) -> Option<i64> {
-    let limit = store.get_limit(account_id).ok().flatten()?;
-    if limit.until <= now_secs {
-        return None;
-    }
-    if let Some(scope) = limit.model.as_deref() {
-        let canonical_scope = canonical_model_key(scope);
-        if !canonical_scope.is_empty() && !canonical_model_key(model).contains(&canonical_scope) {
-            return None;
-        }
-    }
-    Some(limit.until)
+    persisted_limit_until(store, account_id, model, now_secs)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn account_pauses_session(account: &AccountRecord, provider_id: &str) -> bool {
+    account.provider_id == provider_id
+        && matches!(
+            account.state,
+            AccountState::Quarantined | AccountState::SignInExpired
+        )
 }
 
 pub(crate) fn freshly_spent(
