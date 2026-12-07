@@ -272,11 +272,20 @@ pub(crate) fn validate_repo(repo: &str) -> Result<(), HostError> {
 
 pub(crate) fn validate_branch(branch: &str) -> Result<(), HostError> {
     let invalid = branch.is_empty()
+        || branch == "@"
         || branch.starts_with('/')
         || branch.ends_with('/')
+        || branch.ends_with('.')
         || branch.contains("..")
-        || branch.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-        || branch.split('/').any(|seg| seg.is_empty() || seg == ".");
+        || branch.contains("@{")
+        || branch.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+        || branch
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg.starts_with('.') || seg.ends_with(".lock"));
     if invalid {
         return Err(HostError::new(
             "invalid_branch",
@@ -483,6 +492,8 @@ pub(crate) fn is_pre_publish_error(code: &str) -> bool {
     matches!(
         code,
         "tree_mismatch"
+            | "branch_head_mismatch"
+            | "missing_ref_sha"
             | "invalid_argument"
             | "invalid_branch"
             | "invalid_parent_sha"

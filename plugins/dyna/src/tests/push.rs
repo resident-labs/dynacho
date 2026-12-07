@@ -1220,3 +1220,67 @@ async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body
     assert!(paths.iter().all(|p| !p.as_str().unwrap().contains("more")));
     assert!(card["body"].as_str().unwrap().contains("+1 more omitted"));
 }
+
+#[tokio::test]
+async fn push_refuses_stale_branch_head_mismatch_cleanly_without_poisoning_checkout() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            None,
+            &[],
+            vec![file_entry("a.txt", "100644", b"x")],
+        ));
+    }
+    host.queue_commit_err(
+        "branch_head_mismatch",
+        "branch `main` is at 2222222222222222222222222222222222222222, expected 1111111111111111111111111111111111111111",
+    );
+    let res = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "main" }),
+    )
+    .await;
+    assert!(!res.ok);
+    assert!(
+        res.summary.contains("branch_head_mismatch"),
+        "expected branch_head_mismatch, got: {}",
+        res.summary
+    );
+    assert!(!res.summary.contains("published_unreconciled"));
+    assert!(transfer.mark_calls.lock().unwrap().is_empty());
+    let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
+    assert!(
+        crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &binding_key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(crate::push::list_slots(&host, "").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn push_refuses_invalid_git_branch_refs_before_compute_or_github() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
+    for bad in ["release/v1..2", "topic.lock", "feat/.hidden", "feat/a@{b}", "@"] {
+        let res = invoke_push(
+            &state,
+            &host,
+            &room_id,
+            &sid,
+            json!({ "repo": "acme/demo", "branch": bad, "create_branch": true }),
+        )
+        .await;
+        assert!(!res.ok, "branch `{bad}` should be refused");
+        assert!(res.summary.contains("invalid_branch"), "got: {}", res.summary);
+    }
+    assert!(transfer.export_calls.lock().unwrap().is_empty());
+    assert!(host.github_calls.lock().unwrap().is_empty());
+    assert!(crate::push_store::validate_branch("feat/a#b%c").is_ok());
+}
