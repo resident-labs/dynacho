@@ -623,7 +623,7 @@ async fn fail_closed_on_unauthorized_unbound_changed_workspace_and_empty_delta()
     .await;
     assert!(!unauth.ok && unauth.summary.contains("repo_not_authorized"));
 
-    let unbound = invoke_push(
+    let disallowed = invoke_push(
         &state,
         &host,
         &room_id,
@@ -631,7 +631,11 @@ async fn fail_closed_on_unauthorized_unbound_changed_workspace_and_empty_delta()
         json!({ "repo": "acme/demo", "branch": "other-branch" }),
     )
     .await;
-    assert!(!unbound.ok && unbound.summary.contains("checkout_unbound"));
+    assert!(
+        !disallowed.ok
+            && disallowed.summary.contains("branch_not_allowed")
+            && disallowed.output.contains("'main' or 'main-*'")
+    );
 
     transfer.identity.lock().unwrap().workspace_id = "ws-2".to_owned();
     let ws_changed = invoke_push(
@@ -642,7 +646,12 @@ async fn fail_closed_on_unauthorized_unbound_changed_workspace_and_empty_delta()
         json!({ "repo": "acme/demo", "branch": "main" }),
     )
     .await;
-    assert!(!ws_changed.ok && ws_changed.summary.contains("checkout_unbound"));
+    assert!(
+        !ws_changed.ok
+            && ws_changed.summary.contains("checkout_unbound")
+            && ws_changed.output.contains("ws-2")
+            && ws_changed.output.contains("ws-1")
+    );
     transfer.identity.lock().unwrap().workspace_id = "ws-1".to_owned();
 
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], vec![]));
@@ -1325,9 +1334,9 @@ async fn push_generic_write_error_stays_published_unreconciled() {
         "expected published_unreconciled, got: {}",
         res.summary
     );
-    let binding_key = crate::hydrate::push_binding_key(&sid, "acme/demo");
+    let branch_key = crate::push::push_branch_key(&sid, "acme/demo", "main");
     assert!(
-        crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &binding_key)
+        crate::store::get_kv::<_, Value>(&host, crate::push::NS_PUSH_INFLIGHT, &branch_key)
             .await
             .unwrap()
             .is_some()
@@ -1366,4 +1375,115 @@ async fn push_refuses_invalid_git_branch_refs_and_unknown_create_branch_field() 
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
     assert!(crate::push_store::validate_branch("feat/a#b%c").is_ok());
+}
+
+#[tokio::test]
+async fn root_session_pushes_topic_branch_and_rejects_outside_branches() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "root").await;
+    for bad in ["main", "other-1", "rooty", "root-"] {
+        let res = invoke_push(
+            &state,
+            &host,
+            &room_id,
+            &sid,
+            json!({ "repo": "acme/demo", "branch": bad }),
+        )
+        .await;
+        assert!(
+            !res.ok
+                && res.summary.contains("branch_not_allowed")
+                && res.output.contains("'root' or 'root-*'"),
+            "branch `{bad}` got: {} / {}",
+            res.summary,
+            res.output
+        );
+    }
+
+    for _ in 0..2 {
+        transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: topic probe"],
+            vec![file_entry("probe.txt", "100644", b"ok")],
+        ));
+    }
+    host.queue_read_branch_ok(json!({
+        "exists": false, "branch": "root-dogfood-probe-50",
+        "commit_sha": Value::Null, "tree_sha": Value::Null, "parents": [],
+    }));
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+
+    let res = invoke_push(
+        &state,
+        &host,
+        &room_id,
+        &sid,
+        json!({ "repo": "acme/demo", "branch": "root-dogfood-probe-50" }),
+    )
+    .await;
+    assert!(res.ok, "{} {}", res.summary, res.output);
+    let commit = host.github_calls.lock().unwrap()[0].clone();
+    assert_eq!(commit["branch"], "root-dogfood-probe-50");
+    assert_eq!(commit["create_branch"], true);
+    assert_eq!(commit["parent_sha"], SHA_PARENT_1);
+    let bkey = crate::push::push_branch_key(&sid, "acme/demo", "root-dogfood-probe-50");
+    let bstate: crate::push::BranchPushState =
+        crate::store::get_kv(&host, crate::push::NS_PUSH_BRANCH, &bkey)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(bstate.commit_sha, SHA_PARENT_2);
+    assert_eq!(bstate.tree_sha, SHA_TREE_1);
+}
+
+#[tokio::test]
+async fn two_topic_branches_pushed_in_turn_from_one_checkout() {
+    let (state, transfer, host) = state_and_host();
+    let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "root").await;
+    for (base_t, snap_t, head, path, bytes) in [
+        (SHA_TREE_0, SHA_TREE_1, SHA_HEAD_1, "a.txt", b"a".as_slice()),
+        (SHA_TREE_0, SHA_TREE_2, SHA_HEAD_2, "b.txt", b"b".as_slice()),
+        (SHA_TREE_1, SHA_TREE_2, SHA_HEAD_2, "a.txt", b"a2".as_slice()),
+    ] {
+        for _ in 0..2 {
+            transfer.queue_export(make_export(
+                base_t,
+                snap_t,
+                Some(head),
+                &["feat: topic"],
+                vec![file_entry(path, "100644", bytes)],
+            ));
+        }
+    }
+    host.queue_read_branch_ok(json!({
+        "exists": false, "branch": "root-topic-a",
+        "commit_sha": Value::Null, "tree_sha": Value::Null, "parents": [],
+    }));
+    host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let push_a1 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "root-topic-a" })).await;
+    assert!(push_a1.ok, "{} {}", push_a1.summary, push_a1.output);
+
+    host.queue_read_branch_ok(json!({
+        "exists": false, "branch": "root-topic-b",
+        "commit_sha": Value::Null, "tree_sha": Value::Null, "parents": [],
+    }));
+    host.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_1);
+    let push_b1 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "root-topic-b" })).await;
+    assert!(push_b1.ok, "{} {}", push_b1.summary, push_b1.output);
+
+    host.queue_read_branch_ok(json!({
+        "exists": true, "branch": "root-topic-a",
+        "commit_sha": SHA_PARENT_2, "tree_sha": SHA_TREE_1, "parents": [SHA_PARENT_1],
+    }));
+    host.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_2);
+    let push_a2 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "root-topic-a" })).await;
+    assert!(push_a2.ok, "{} {}", push_a2.summary, push_a2.output);
+
+    let calls = host.github_calls.lock().unwrap();
+    assert_eq!(calls[0]["parent_sha"], SHA_PARENT_1);
+    assert_eq!(calls[1]["parent_sha"], SHA_PARENT_1);
+    assert_eq!(calls[2]["parent_sha"], SHA_PARENT_2);
+    assert_eq!(calls[2]["create_branch"], false);
 }

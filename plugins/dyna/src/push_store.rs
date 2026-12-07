@@ -15,6 +15,7 @@ use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, pus
 use crate::store;
 
 pub(crate) const NS_PUSH_SLOT: &str = "dyna_rooms_push_slot";
+pub(crate) const NS_PUSH_BRANCH: &str = "dyna_rooms_push_branch";
 pub(crate) const TOPIC_APPROVAL_STATUS: &str = "dyna.approval.status";
 pub(crate) const PUSH_OP_KIND: &str = "github.push";
 pub(crate) const SLOT_RESERVE_LEASE_MS: i64 = 120_000;
@@ -27,6 +28,14 @@ pub(crate) struct ReadyBinding {
     pub binding: CheckoutBinding,
     pub github_parent_sha: String,
     pub expected_base_tree_sha: String,
+    pub last_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BranchPushState {
+    pub commit_sha: String,
+    pub tree_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_head_sha: Option<String>,
 }
 
@@ -84,6 +93,29 @@ pub(crate) fn push_slot_key(session_id: &str, repo: &str, branch: &str) -> Strin
     format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
 }
 
+pub(crate) fn push_branch_key(session_id: &str, repo: &str, branch: &str) -> String {
+    push_slot_key(session_id, repo, branch)
+}
+
+pub(crate) fn is_allowed_push_branch(base: &str, branch: &str) -> bool {
+    branch == base || branch.strip_prefix(base).is_some_and(|rest| rest.starts_with('-') && rest.len() > 1)
+}
+
+pub(crate) async fn clear_branch_states<H: Host + ?Sized>(
+    host: &H,
+    prefix: &str,
+) -> Result<(), HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_BRANCH.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    for entry in res.entries {
+        store::del_kv(host, NS_PUSH_BRANCH, &entry.key).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -116,14 +148,30 @@ pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
             ));
         }
     };
-    if binding.session_id != session_id
-        || binding.workspace_id != workspace_id
-        || binding.branch != branch
-    {
+    if binding.session_id != session_id {
         return Err(HostError::new(
             "checkout_unbound",
             format!(
-                "host checkout binding for '{repo}' did not match live workspace or branch '{branch}'"
+                "host checkout binding for '{repo}' did not match session '{session_id}' (bound to '{}')",
+                binding.session_id
+            ),
+        ));
+    }
+    if binding.workspace_id != workspace_id {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!(
+                "host checkout binding for '{repo}' did not match live workspace '{workspace_id}' (bound to '{}')",
+                binding.workspace_id
+            ),
+        ));
+    }
+    if !is_allowed_push_branch(&binding.branch, branch) {
+        return Err(HostError::new(
+            "branch_not_allowed",
+            format!(
+                "branch '{branch}' is not allowed for this session (allowed: '{}' or '{}-*')",
+                binding.branch, binding.branch
             ),
         ));
     }

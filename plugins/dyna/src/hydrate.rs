@@ -304,11 +304,22 @@ pub(crate) async fn on_sessions_closed<H: Host + ?Sized>(
                     match crate::push::reconcile_inflight_under_gate(state, host, &entry.key).await
                     {
                         Ok(crate::push::IntentSettlement::None) => {
-                            if store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err() {
+                            if crate::push::clear_branch_states(host, &format!("{}:", entry.key))
+                                .await
+                                .is_err()
+                                || store::del_kv(host, NS_PUSH_BINDING, &entry.key).await.is_err()
+                            {
                                 sid_failed = true;
                             }
                         }
-                        Ok(crate::push::IntentSettlement::Settled) => {}
+                        Ok(crate::push::IntentSettlement::Settled) => {
+                            if crate::push::clear_branch_states(host, &format!("{}:", entry.key))
+                                .await
+                                .is_err()
+                            {
+                                sid_failed = true;
+                            }
+                        }
                         Err(_) => {
                             sid_failed = true;
                         }
@@ -516,6 +527,7 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
         ComputeCheckoutProbeState::Absent => {
             let key = push_binding_key(&env.ready.session_id, &binding.repo);
             crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
+            crate::push::clear_branch_states(host, &format!("{key}:")).await?;
             require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
             first_hydrate(env, host, &binding.repo).await
         }

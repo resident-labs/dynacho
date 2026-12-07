@@ -58,14 +58,28 @@ async fn push_tool_fails_closed_while_inflight_and_startup_reconciles_without_co
     assert_eq!(count_ns(&host.inner.kv, NS_PUSH_INFLIGHT), 0);
     assert_eq!(host.github_calls.lock().unwrap().len(), 1);
     assert_eq!(transfer.mark_calls.lock().unwrap().len(), 1);
+    let branch_key = crate::push::push_branch_key(&sid, "acme/demo", "main");
+    let branch_state: crate::push::BranchPushState =
+        crate::store::get_kv(&host, crate::push::NS_PUSH_BRANCH, &branch_key)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        branch_state,
+        crate::push::BranchPushState {
+            commit_sha: SHA_PARENT_2.to_owned(),
+            tree_sha: SHA_TREE_1.to_owned(),
+            last_head_sha: Some(SHA_HEAD_1.to_owned()),
+        }
+    );
     let key = push_binding_key(&sid, "acme/demo");
     let binding: CheckoutBinding = crate::store::get_kv(&host, NS_PUSH_BINDING, &key).await.unwrap().unwrap();
     assert_eq!(
         binding.state,
         CheckoutBindingState::Ready {
-            github_parent_sha: SHA_PARENT_2.to_owned(),
-            expected_base_tree_sha: SHA_TREE_1.to_owned(),
-            last_head_sha: Some(SHA_HEAD_1.to_owned()),
+            github_parent_sha: SHA_PARENT_1.to_owned(),
+            expected_base_tree_sha: SHA_TREE_0.to_owned(),
+            last_head_sha: Some(crate::tests::push::SHA_HEAD_0.to_owned()),
         }
     );
 }
@@ -85,7 +99,7 @@ async fn verified_receipt_survives_binding_save_failure_and_settles_on_host_star
         ));
     }
     host.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    *host.inner.fail_put.lock().unwrap() = Some(NS_PUSH_BINDING.to_owned());
+    *host.inner.fail_put.lock().unwrap() = Some(crate::push::NS_PUSH_BRANCH.to_owned());
 
     let failed = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
     assert!(!failed.ok && failed.summary.contains("published_unreconciled"));
