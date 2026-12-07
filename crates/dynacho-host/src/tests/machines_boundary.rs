@@ -117,7 +117,7 @@ async fn session_tools_cannot_see_or_invoke_machines() {
         "service.machines::exec_shell",
         "machine_probe",
         "service.dyna_machine_tools",
-        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::invoke_tool",
         "service.dyna_machine_tools::set_room_eligibility",
     ] {
         let res: InvokeToolRes = host
@@ -281,7 +281,7 @@ impl BoxedStreamTransport for MockBoundaryTransport {
                 id: "4".to_owned(),
                 method: "tools/call".to_owned(),
                 params: json!({
-                    "name": "service.dyna_machine_tools::execute_approved",
+                    "name": "service.dyna_machine_tools::invoke_tool",
                     "arguments": {}
                 }),
             },
@@ -389,7 +389,7 @@ fn assert_codemode_frames_block_machines(frames: &[HostFrame]) {
     let expected_names = [
         "service.machines",
         "service.machines::exec_shell",
-        "service.dyna_machine_tools::execute_approved",
+        "service.dyna_machine_tools::invoke_tool",
         "service.dyna_machine_tools::set_room_eligibility",
     ];
     for (frame, name) in frames[1..].iter().zip(expected_names) {
@@ -505,7 +505,7 @@ async fn acp_loopback_mcp_bridge_cannot_list_or_invoke_machines() {
     for (id, tool_name) in [
         (2, "service.machines"),
         (3, "service.machines::exec_shell"),
-        (4, "service.dyna_machine_tools::execute_approved"),
+        (4, "service.dyna_machine_tools::invoke_tool"),
         (5, "service.dyna_machine_tools::set_room_eligibility"),
     ] {
         let call_body = post_mcp_json(
@@ -542,7 +542,7 @@ async fn connect_browser_router_rejects_owner_machines_routes_with_404() {
         (MACHINES_SERVICE, "list"),
         (MACHINES_SERVICE, "probe"),
         (MACHINES_SERVICE, "exec_shell"),
-        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "invoke_tool"),
         (dyna_machine_tools::SERVICE, "set_room_eligibility"),
     ] {
         let resp = connect_router
@@ -578,7 +578,7 @@ async fn main_host_router_requires_bearer_auth_for_owner_machines_routes() {
         (MACHINES_SERVICE, "list"),
         (MACHINES_SERVICE, "probe"),
         (MACHINES_SERVICE, "exec_shell"),
-        (dyna_machine_tools::SERVICE, "execute_approved"),
+        (dyna_machine_tools::SERVICE, "invoke_tool"),
         (dyna_machine_tools::SERVICE, "set_room_eligibility"),
     ] {
         let unauth = router
@@ -1067,4 +1067,32 @@ async fn hostexec_e2e_returns_nonzero_exit_and_interrupted_directly_without_leak
         Value::Null,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hostexec_rejects_padded_noncanonical_session_id_without_executing() {
+    let fx = setup_hostexec_fixture().await;
+    let (elig_status, elig_body) = send_owner_post(
+        &fx.router,
+        "top-secret",
+        dyna_machine_tools::SERVICE,
+        "set_room_eligibility",
+        json!({ "room_id": fx.room_id, "enrollment_id": fx.machine_id, "eligible": true }),
+    )
+    .await;
+    assert_eq!(elig_status, StatusCode::OK, "{elig_body}");
+
+    let args = json!({ "action": "run", "machine": "ovh-rise5", "command": "uname -a" });
+    for bad_session in [
+        format!(" {} ", fx.root_id),
+        format!("{} ", fx.child_id),
+        String::new(),
+        "   ".to_owned(),
+    ] {
+        let res = invoke_hostexec(&fx.host, &bad_session, args.clone()).await;
+        assert!(!res.ok, "noncanonical session_id {bad_session:?} must fail: {res:?}");
+    }
+    assert!(!fx.dial_log.exists(), "noncanonical session_id must never execute ssh");
+
+    fx.host.shutdown().await;
 }

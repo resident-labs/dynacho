@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use dyna_session_contracts::{BoxedRequestStatus, RequestOutcome};
 use nacho_contracts::tools::PreInvokePayload;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::authority::{GrantReq, handle_grant, handle_revoke};
+use crate::boxed_request;
 use crate::manifest::{TOPIC_OP_RAN, TOPIC_OPS_CLASSIFY};
 use crate::models::{
     ClassifyDecision, ClassifyGateSpec, ClassifyPayload, ClassifyRefuse, OpCard, OpClass,
@@ -262,4 +265,160 @@ fn restart_recovery_preserves_unconsumed_one_shot_grant() {
 
     let consumed = invoke_pre(&host, "worker", "hostexec", args);
     assert!(consumed.is_none());
+}
+
+fn allow_with_grant_as_root(host: &FakeHost, op_id: &str) -> Operation {
+    let res: OpDecideRes = decode(
+        call(
+            host,
+            "op_decide",
+            json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "grant",
+                "actor_session": "root",
+                "grant": true
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    res.operation
+}
+
+#[test]
+fn boxed_request_status_returns_approved_for_one_shot_and_expired_after_deadline() {
+    let host = FakeHost::default();
+    set_gate_classifier(&host, Some("peer-1"));
+    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
+
+    let halted = invoke_pre(&host, "worker", "hostexec", args).unwrap();
+    let (op_id, _) = requested_op_id(halted);
+
+    let pending = block_on(boxed_request::status(
+        &host,
+        BoxedRequestStatus {
+            session_id: "worker".to_owned(),
+            id: op_id.clone(),
+            outcome: None,
+        },
+    ))
+    .unwrap();
+    assert!(matches!(pending.outcome, Some(RequestOutcome::Pending)));
+
+    let approved = allow_as_root(&host, &op_id);
+    assert_eq!(approved.state, OpState::Approved);
+
+    let ready = block_on(boxed_request::status(
+        &host,
+        BoxedRequestStatus {
+            session_id: "worker".to_owned(),
+            id: op_id.clone(),
+            outcome: None,
+        },
+    ))
+    .unwrap();
+    let outcome = ready.outcome.expect("expected approved outcome");
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap(),
+        json!({
+            "state": "approved",
+            "tool_name": "hostexec",
+            "message": "approved, call `hostexec` again with the same arguments"
+        })
+    );
+
+    host.now.store(approved.expires_at_ms + 1, Ordering::SeqCst);
+    let expired = block_on(boxed_request::status(
+        &host,
+        BoxedRequestStatus {
+            session_id: "worker".to_owned(),
+            id: op_id,
+            outcome: None,
+        },
+    ))
+    .unwrap();
+    assert!(matches!(expired.outcome, Some(RequestOutcome::Expired)));
+}
+
+#[test]
+fn allow_with_grant_mints_only_standing_grant_and_revoke_re_gates() {
+    let host = FakeHost::default();
+    set_gate_classifier(&host, Some("peer-1"));
+    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
+
+    let halted = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
+    let (op_id, _) = requested_op_id(halted);
+
+    let decided = allow_with_grant_as_root(&host, &op_id);
+    assert_eq!(decided.state, OpState::Done);
+    let notices = host.notices.lock().unwrap().clone();
+    assert!(notices.iter().any(|n| {
+        n["session_id"] == "worker"
+            && n["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("approved by root; call hostexec again with the same arguments.")
+    }));
+
+    assert!(invoke_pre(&host, "worker", "hostexec", args.clone()).is_none());
+
+    block_on(handle_revoke(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "worker".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    let after_revoke = invoke_pre(&host, "worker", "hostexec", args)
+        .expect("after revoking standing grant, call must be gated again");
+    assert_ne!(requested_op_id(after_revoke).0, op_id);
+}
+
+#[test]
+fn separate_op_grant_consumes_approved_one_shot_so_revoke_re_gates() {
+    let host = FakeHost::default();
+    set_gate_classifier(&host, Some("peer-1"));
+    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
+
+    let halted = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
+    let (op_id, _) = requested_op_id(halted);
+    assert_eq!(allow_as_root(&host, &op_id).state, OpState::Approved);
+
+    block_on(handle_grant(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "worker".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    assert!(invoke_pre(&host, "worker", "hostexec", args.clone()).is_none());
+    let got: OpGetRes = decode(call(&host, "op_get", json!({ "id": op_id })).unwrap()).unwrap();
+    assert_eq!(got.operation.state, OpState::Done);
+
+    block_on(handle_revoke(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "worker".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    let after_revoke = invoke_pre(&host, "worker", "hostexec", args)
+        .expect("consumed one-shot must not survive standing grant revoke");
+    assert_ne!(requested_op_id(after_revoke).0, op_id);
 }

@@ -100,9 +100,6 @@ async fn handle_gate<H: Host + ?Sized>(
 ) -> Result<Option<PreInvokePayload>, HostError> {
     let actor = Principal::session(&payload.session_id);
     let view = load_room_view(host, room_id).await?;
-    if view.requester_runs(spec.class, &actor, &spec.kind) {
-        return Ok(None);
-    }
     let ctx = GateContext {
         room_id,
         payload: &payload,
@@ -111,20 +108,15 @@ async fn handle_gate<H: Host + ?Sized>(
         args_sha256: canonical_json_sha256(&payload.arguments),
         now_ms: host.now_ms(),
     };
+    if view.requester_runs(ctx.spec.class, &ctx.actor, &ctx.spec.kind) {
+        if let Some(consumed) = consume_matching_approved_locked(host, gate, &ctx).await? {
+            emit_consumed(host, &consumed).await;
+        }
+        return Ok(None);
+    }
     match consume_or_request_locked(host, gate, ctx).await? {
         GateOutcome::Consumed(consumed) => {
-            emit_event(
-                host,
-                TOPIC_OP_RAN,
-                json!({
-                    "op_id": &consumed.id,
-                    "room_id": &consumed.room_id,
-                    "state": consumed.state,
-                    "result": &consumed.result
-                }),
-            )
-            .await;
-            ui::emit_ui_updated(host, "op_consumed").await;
+            emit_consumed(host, &consumed).await;
             Ok(None)
         }
         GateOutcome::Pending { op, deduplicated } => {
@@ -144,6 +136,53 @@ async fn handle_gate<H: Host + ?Sized>(
     }
 }
 
+async fn emit_consumed<H: Host + ?Sized>(host: &H, consumed: &Operation) {
+    emit_event(
+        host,
+        TOPIC_OP_RAN,
+        json!({
+            "op_id": &consumed.id,
+            "room_id": &consumed.room_id,
+            "state": consumed.state,
+            "result": &consumed.result
+        }),
+    )
+    .await;
+    ui::emit_ui_updated(host, "op_consumed").await;
+}
+
+fn matches_approved_one_shot(op: &Operation, ctx: &GateContext<'_>) -> bool {
+    op.state == OpState::Approved
+        && !is_expired(op, ctx.now_ms)
+        && is_one_shot_tool_grant(op)
+        && op.tool_name == ctx.payload.tool_name
+        && op.actor == ctx.actor
+        && op.kind == ctx.spec.kind
+        && op.args_sha256 == ctx.args_sha256
+        && op.snapshot == ctx.spec.snapshot
+}
+
+async fn consume_matching_approved_locked<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    ctx: &GateContext<'_>,
+) -> Result<Option<Operation>, HostError> {
+    let _hold = gate.hold().await;
+    let mut bucket = get_op_bucket(host, ctx.room_id).await?;
+    let Some(op) = bucket
+        .ops
+        .iter_mut()
+        .find(|op| matches_approved_one_shot(op, ctx))
+    else {
+        return Ok(None);
+    };
+    op.state = OpState::Done;
+    op.updated_at_ms = ctx.now_ms;
+    let consumed = op.clone();
+    put_op_bucket(host, ctx.room_id, &bucket).await?;
+    Ok(Some(consumed))
+}
+
 async fn consume_or_request_locked<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -151,16 +190,11 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
 ) -> Result<GateOutcome, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, ctx.room_id).await?;
-    if let Some(op) = bucket.ops.iter_mut().find(|op| {
-        op.state == OpState::Approved
-            && !is_expired(op, ctx.now_ms)
-            && is_one_shot_tool_grant(op)
-            && op.tool_name == ctx.payload.tool_name
-            && op.actor == ctx.actor
-            && op.kind == ctx.spec.kind
-            && op.args_sha256 == ctx.args_sha256
-            && op.snapshot == ctx.spec.snapshot
-    }) {
+    if let Some(op) = bucket
+        .ops
+        .iter_mut()
+        .find(|op| matches_approved_one_shot(op, &ctx))
+    {
         op.state = OpState::Done;
         op.updated_at_ms = ctx.now_ms;
         let consumed = op.clone();

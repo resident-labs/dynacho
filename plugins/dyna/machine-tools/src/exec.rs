@@ -7,8 +7,7 @@ pub(crate) async fn fetch_open_session(
     ctx: &Context,
     session_id: &str,
 ) -> Result<SessionTreeNode, KernelError> {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
+    if session_id.is_empty() || session_id.trim() != session_id {
         return Err(KernelError::plugin(
             "invalid_args",
             "calling session_id is required",
@@ -19,7 +18,7 @@ pub(crate) async fn fetch_open_session(
             SESSION_TREE_SERVICE,
             METHOD_GET_NODE,
             Payload::json(&GetNodeReq {
-                session_id: trimmed.to_owned(),
+                session_id: session_id.to_owned(),
             })?,
         )
         .await?

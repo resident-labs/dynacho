@@ -58,6 +58,7 @@ pub struct BoxedRequestStatus {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RequestOutcome {
     Pending,
+    Approved { tool_name: String, message: String },
     Allowed { result: serde_json::Value },
     Failed { result: serde_json::Value },
     Denied { reason: String },

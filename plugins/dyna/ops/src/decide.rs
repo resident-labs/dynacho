@@ -138,7 +138,7 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     let head = format!("Operation {} ({})", op.id, op.kind);
     let chain = chain_suffix(snap, op);
     let text = match op.state {
-        OpState::Approved if is_one_shot_tool_grant(op) => format!(
+        OpState::Approved | OpState::Done if is_one_shot_tool_grant(op) => format!(
             "{head} approved by {who}; call {} again with the same arguments.{chain}",
             op.tool_name
         ),
@@ -165,6 +165,16 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     post_notice(host, &op.room_id, Some(target), &text).await;
 }
 
+fn grants_standing_authority(req: &OpDecideReq, op: &Operation, view: &RoomView) -> bool {
+    req.decision == Decision::Allow
+        && req.grant
+        && !op.room_id.is_empty()
+        && op
+            .actor
+            .session_id()
+            .is_some_and(|requester| !view.is_root(requester))
+}
+
 async fn maybe_grant<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -172,15 +182,12 @@ async fn maybe_grant<H: Host + ?Sized>(
     decided: &Operation,
     view: &RoomView,
 ) -> Result<(), HostError> {
-    if req.decision != Decision::Allow || !req.grant || decided.room_id.is_empty() {
+    if !grants_standing_authority(req, decided, view) {
         return Ok(());
     }
     let Some(requester) = decided.actor.session_id() else {
         return Ok(());
     };
-    if view.is_root(requester) {
-        return Ok(());
-    }
     authority::handle_grant(
         host,
         gate,
@@ -330,7 +337,11 @@ async fn decide_op<H: Host + ?Sized>(
             reason: req.reason.clone(),
         }),
         (Decision::Allow, _) => {
-            op.state = OpState::Approved;
+            op.state = if is_one_shot_tool_grant(op) && grants_standing_authority(req, op, view) {
+                OpState::Done
+            } else {
+                OpState::Approved
+            };
             op.decided_by = Some(actor.clone());
             op.decision_reason = req.reason.clone();
         }

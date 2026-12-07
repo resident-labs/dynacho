@@ -32,6 +32,7 @@ fn discovery_changes_only_code_description_and_uses_bounded_authored_text()
     assert!(description.contains("An empty query or no argument lists all tools available"));
     assert!(description.contains("`return (await tools.search()).map(t => t.name)`"));
     assert!(description.contains("`return await tools.describe({ name: 'post' })`"));
+    assert!(description.contains("an `\"approved\"` outcome means re-call the tool with the same arguments"));
     assert!(description.contains("\n- history: Read past v1.2 turns.\n"));
     assert!(description.ends_with(&format!("- other: {}", "é".repeat(SUMMARY_CHARS))));
     assert!(!description.contains("\n- code_exec"));
