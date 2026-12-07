@@ -204,6 +204,65 @@ async fn handle_list_models_falls_back_on_no_account_401_404_and_empty() {
 }
 
 #[tokio::test]
+async fn codex_list_models_excludes_only_explicitly_hidden_entries() {
+    let transport = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({ "models": [
+                { "slug": "gpt-6.2-astra", "visibility": "list" },
+                { "slug": "codex-auto-review", "visibility": "hide" },
+                { "slug": "internal-only", "visibility": "none" },
+                { "slug": "no-metadata" },
+                { "slug": "future-model", "visibility": "preview" },
+                { "slug": "null-metadata", "visibility": null },
+                { "slug": "other-metadata", "visibility": 1 }
+            ] }),
+        ),
+        codex_resp(
+            200,
+            json!({ "data": [
+                { "id": "data-listed", "visibility": "list" },
+                { "id": "data-hidden", "visibility": "hide" }
+            ] }),
+        ),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+    let acct = account(Vendor::Codex, "codex-tok-1", "{}");
+    let ids = |models: Vec<ModelOption>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(adapter.list_models(&acct).await.unwrap()),
+        [
+            "gpt-6.2-astra",
+            "no-metadata",
+            "future-model",
+            "null-metadata",
+            "other-metadata"
+        ]
+    );
+    assert_eq!(
+        ids(adapter.list_models(&acct).await.unwrap()),
+        ["data-listed"]
+    );
+}
+
+#[tokio::test]
+async fn handle_list_models_falls_back_when_only_hidden() {
+    let codex_http = FakeCodexTransport::new(vec![codex_resp(
+        200,
+        json!({ "models": [{ "slug": "codex-auto-review", "visibility": "hide" }] }),
+    )]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(codex_http))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
+    );
+}
+
+#[tokio::test]
 async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let codex_http = FakeCodexTransport::new(vec![
         codex_resp(

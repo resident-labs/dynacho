@@ -33,6 +33,8 @@ struct CodexModelEntry {
     id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    visibility: Option<serde_json::Value>,
 }
 
 pub fn codex_static_models() -> Vec<ModelOption> {
@@ -109,6 +111,15 @@ pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> 
     Ok(items
         .into_iter()
         .filter_map(|entry| {
+            if matches!(
+                entry
+                    .visibility
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str),
+                Some("hide" | "none")
+            ) {
+                return None;
+            }
             let id = non_empty_trimmed(entry.slug.as_deref())
                 .or_else(|| non_empty_trimmed(entry.id.as_deref()))?;
             let label = non_empty_trimmed(entry.display_name.as_deref());
