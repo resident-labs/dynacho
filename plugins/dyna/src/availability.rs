@@ -39,15 +39,10 @@ enum Registration {
 pub(crate) enum Startability {
     Ready {
         profile: String,
-        model: Option<Box<TurnModel>>,
+        model: Result<Box<TurnModel>, HostError>,
         signal: u64,
     },
     Deferred,
-}
-
-struct Probed {
-    model: TurnModel,
-    selection: Selection,
 }
 
 struct Wait<'a> {
@@ -64,21 +59,29 @@ pub(crate) async fn defer_start<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<Startability, HostError> {
     let signal = state.availability_signal();
-    let Some(profile) = snapshot_profile(state, host, room_id, session_id).await? else {
-        let none = (signal, String::new(), None);
-        return ready(state, host, room_id, session_id, none).await;
+    let profile = snapshot_profile(state, host, room_id, session_id)
+        .await?
+        .unwrap_or_default();
+    let model = match resolved_model(host, session_id, &profile).await {
+        Ok(model) => model,
+        Err(error) => {
+            let failed = (signal, profile, Err(error));
+            return ready(state, host, room_id, session_id, failed).await;
+        }
     };
-    let Some(probed) = probed(host, session_id, &profile).await? else {
-        return ready(state, host, room_id, session_id, (signal, profile, None)).await;
+    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
+    else {
+        let kept = (signal, profile, Ok(model));
+        return ready(state, host, room_id, session_id, kept).await;
     };
-    let reply = probe(host, &probed.selection, session_id).await;
+    let reply = probe(host, &selection, session_id).await;
     let Ok(Some(retry_at_ms)) = reply else {
-        let model = Some(Box::new(probed.model));
-        return ready(state, host, room_id, session_id, (signal, profile, model)).await;
+        let ready_start = (signal, profile, Ok(model));
+        return ready(state, host, room_id, session_id, ready_start).await;
     };
     let wait = Wait {
-        provider_id: &probed.selection.provider_id,
-        model: &probed.selection.model,
+        provider_id: &selection.provider_id,
+        model: &selection.model,
         retry_at_ms,
         signal,
     };
@@ -113,7 +116,7 @@ async fn ready<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
-    (signal, profile, model): (u64, String, Option<Box<TurnModel>>),
+    (signal, profile, model): (u64, String, Result<Box<TurnModel>, HostError>),
 ) -> Result<Startability, HostError> {
     if state.availability_signal() != signal {
         requeue(host, room_id, session_id).await;
@@ -127,22 +130,15 @@ async fn ready<H: Host + ?Sized>(
     })
 }
 
-async fn probed<H: Host + ?Sized>(
+async fn resolved_model<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     profile: &str,
-) -> Result<Option<Probed>, HostError> {
-    if profile.is_empty() {
-        return Ok(None);
+) -> Result<Box<TurnModel>, HostError> {
+    if profile.trim().is_empty() {
+        return Err(profile::no_profile(session_id));
     }
-    let Ok(model) = profile::resolve_profile(host, profile).await else {
-        return Ok(None);
-    };
-    let Ok(selection) = crate::handoff_prepare::read_selection(host, session_id, &model).await
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Probed { model, selection }))
+    Ok(Box::new(profile::resolve_profile(host, profile).await?))
 }
 
 async fn session_profile<H: Host + ?Sized>(

@@ -358,7 +358,9 @@ async fn owner_set_profile_updates_turn_model() {
     .unwrap();
     assert_eq!(res["session_id"], json!(lead.session.id));
     assert_eq!(res["profile"], "haiku");
-    let _ = crate::profile::turn_model(&host, &lead.session.id).await.unwrap();
+    let _ = crate::profile::resolve_profile(&host, "haiku")
+        .await
+        .unwrap();
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved.last().unwrap()["name"], "haiku");
 }

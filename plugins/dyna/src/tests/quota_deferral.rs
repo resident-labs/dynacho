@@ -1073,7 +1073,7 @@ async fn a_claimed_turn_dispatches_with_the_model_the_probe_carried() {
         attachments: Vec::new(),
         step_budget: None,
         provenance: None,
-        model: Some(Box::new(carried)),
+        model: Ok(Box::new(carried)),
     };
     let prepared = crate::turn_handoff::prepare_turn(&host, &root_id, action).await;
     prepared.run(&host, &root_id).await.unwrap();
@@ -1294,4 +1294,103 @@ async fn a_profile_edit_during_the_first_probe_does_not_dispatch_the_old_route()
         "the recheck registers the wait for the edited route"
     );
     assert_eq!(runtime_wait(&host, &root_id).await["retry_at_ms"], later);
+}
+
+#[tokio::test]
+async fn a_profile_edit_during_the_claim_save_undoes_the_claim() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(not_deferred());
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let saving = host.barrier_after("service.storage.kv_put", 2);
+    let (woke, edited) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held =
+                tokio::time::timeout(std::time::Duration::from_secs(2), saving.entered.notified())
+                    .await
+                    .is_ok();
+            host.profile_providers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("test".to_owned(), "other-provider".to_owned());
+            crate::availability::on_profile_changed(&state, &host).await;
+            saving.release.notify_one();
+            held
+        }
+    );
+
+    assert!(edited, "the claim save is held while the profile is edited");
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a claim invalidated during its own save dispatches nothing"
+    );
+    let runtime = load_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap()
+        .value;
+    assert!(runtime.active_turn.is_none(), "the stale claim is undone");
+    let feed = store::read_feed(&host, &room_id, 0, None).await.unwrap();
+    assert_eq!(
+        feed_texts(&feed),
+        vec!["go".to_owned()],
+        "the input stays queued"
+    );
+    assert!(
+        !host.availability_timers().is_empty(),
+        "the start requeues for the edited definition"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_edit_during_the_runtime_read_never_claims_the_route() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (created.room.id.clone(), created.root_session.id.clone());
+    host.set_availability_default(not_deferred());
+    owner_dm(&state, &host, &room_id, &root_id, "go").await;
+
+    let reading = host.barrier_after("service.storage.kv_get", 11);
+    let (woke, edited) = tokio::join!(
+        wake::wake_session(&state, &host, &room_id, &root_id),
+        async {
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                reading.entered.notified(),
+            )
+            .await
+            .is_ok();
+            host.profile_providers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("test".to_owned(), "other-provider".to_owned());
+            crate::availability::on_profile_changed(&state, &host).await;
+            reading.release.notify_one();
+            held
+        }
+    );
+
+    assert!(
+        edited,
+        "the runtime read is held while the profile is edited"
+    );
+    woke.unwrap();
+    assert!(
+        turn_requests(&host).is_empty(),
+        "a start invalidated while it reads the runtime dispatches nothing"
+    );
+    let runtime = load_session(&state, &host, &room_id, &root_id)
+        .await
+        .unwrap()
+        .value;
+    assert!(runtime.active_turn.is_none(), "no claim survives the edit");
+    assert!(
+        !host.availability_timers().is_empty(),
+        "the start requeues for the edited definition"
+    );
 }

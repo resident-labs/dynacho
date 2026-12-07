@@ -9,7 +9,6 @@ use serde_json::json;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::input_provenance::{self, ExpectedInput, InitialProvenance};
 use crate::models::SteerItem;
-use crate::profile;
 use crate::profile::TurnModel;
 use crate::{handoff_log, handoff_prepare};
 
@@ -22,7 +21,7 @@ pub(crate) enum WakeAction {
         attachments: Vec<AttachmentRef>,
         step_budget: Option<u32>,
         provenance: Option<InitialProvenance>,
-        model: Option<Box<TurnModel>>,
+        model: Result<Box<TurnModel>, HostError>,
     },
     Resume {
         turn_id: String,
@@ -113,7 +112,7 @@ struct TurnInput {
     attachments: Vec<AttachmentRef>,
     step_budget: Option<u32>,
     provenance: Option<InitialProvenance>,
-    model: Option<Box<TurnModel>>,
+    model: Result<Box<TurnModel>, HostError>,
 }
 
 async fn prepare_input<H: Host + ?Sized>(
@@ -124,8 +123,8 @@ async fn prepare_input<H: Host + ?Sized>(
 ) -> Result<(RunTurnReq, Option<ExpectedInput>), HostError> {
     handoff_log::reconcile(host, session_id).await?;
     let model = match input.model {
-        Some(model) => *model,
-        None => profile::turn_model(host, session_id).await?,
+        Ok(model) => *model,
+        Err(error) => return Err(error),
     };
     let mut request = RunTurnReq {
         session_id: session_id.to_owned(),

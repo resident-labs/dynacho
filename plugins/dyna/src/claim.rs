@@ -270,10 +270,27 @@ async fn start_claimed<H: Host + ?Sized>(
         ids: (room_id, session_id, turn_id),
         step_budget,
         model,
+        signal,
     };
-    let action = claim_fresh_turn(host, &tree, request, rt).await;
+    let action = claim_fresh_turn(state, host, &tree, request, rt).await;
     drop(room);
     Ok(action?.map(ClaimedWake::Run))
+}
+
+async fn requeue_stale<H: Host + ?Sized>(host: &H, room_id: &str, session_id: &str) {
+    crate::availability::requeue(host, room_id, session_id).await;
+}
+
+async fn undo_stale_claim<H: Host + ?Sized>(
+    host: &H,
+    rt: &mut Session,
+    unclaimed: SessionRuntime,
+    (room_id, session_id): (&str, &str),
+) -> Result<(), HostError> {
+    rt.value = unclaimed;
+    rt.save(host).await?;
+    requeue_stale(host, room_id, session_id).await;
+    Ok(())
 }
 
 async fn settle_failed_claim<H: Host + ?Sized>(
@@ -360,10 +377,12 @@ async fn try_unpark_turn<H: Host + ?Sized>(
 struct FreshClaim<'a> {
     ids: (&'a str, &'a str, &'a str),
     step_budget: Option<u32>,
-    model: Option<Box<TurnModel>>,
+    model: Result<Box<TurnModel>, HostError>,
+    signal: u64,
 }
 
 async fn claim_fresh_turn<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     tree: &RoomTree,
     request: FreshClaim<'_>,
@@ -373,8 +392,14 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         ids,
         step_budget,
         model,
+        signal,
     } = request;
     let (room_id, session_id, turn_id) = ids;
+    if state.availability_signal() != signal {
+        requeue_stale(host, room_id, session_id).await;
+        return Ok(None);
+    }
+    let unclaimed = rt.value.clone();
     let claim = Claim {
         room_id,
         viewer: session_id,
@@ -393,7 +418,15 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         steps_completed: 0,
         settlement: None,
     });
+    if state.availability_signal() != signal {
+        requeue_stale(host, room_id, session_id).await;
+        return Ok(None);
+    }
     rt.save(host).await?;
+    if state.availability_signal() != signal {
+        undo_stale_claim(host, &mut rt, unclaimed, (room_id, session_id)).await?;
+        return Ok(None);
+    }
     drop(rt);
     let activity = crate::activity::wake_text(&posts, direct_steers.len());
     let anchor_seq = crate::activity::append(host, session_id, activity).await;

@@ -50,25 +50,6 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     Ok(rec.into_record(parent))
 }
 
-pub(crate) async fn turn_model<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<TurnModel, HostError> {
-    let missing = || HostError::new("not_found", format!("session '{session_id}' not found"));
-    let room_id = store::get_session_room(host, session_id)
-        .await?
-        .ok_or_else(missing)?;
-    let stored = store::get_stored_tree(host, &room_id)
-        .await?
-        .ok_or_else(missing)?;
-    let record = stored.sessions.get(session_id).ok_or_else(missing)?;
-    let name = record.profile.trim();
-    if name.is_empty() {
-        return Err(no_profile(session_id));
-    }
-    resolve_profile(host, name).await
-}
-
 pub(crate) async fn resolve_profile<H: Host + ?Sized>(
     host: &H,
     name: &str,
@@ -87,7 +68,7 @@ pub(crate) async fn resolve_profile<H: Host + ?Sized>(
     })
 }
 
-fn no_profile(session_id: &str) -> HostError {
+pub(crate) fn no_profile(session_id: &str) -> HostError {
     HostError::new(
         "no_profile",
         format!("session {session_id} has no profile; set one with the session tool's set_profile"),
