@@ -749,18 +749,21 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
-    for op_id in withdrawn_ops {
+    for op in withdrawn_ops {
         emit_event(
             host,
             TOPIC_OP_DECIDED,
             json!({
-                "op_id": op_id,
+                "op_id": &op.id,
                 "room_id": &event.room_id,
                 "state": OpState::Withdrawn,
                 "reason": "session_closed"
             }),
         )
         .await;
+        if op.actor.session_id().is_some_and(|sid| !closed.contains(sid)) {
+            notify_op_outcome(host, &op).await;
+        }
     }
     notify_decider_changes(host, &event.room_id, &closed).await;
     if had_changes {
@@ -797,7 +800,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
-) -> Result<Vec<String>, HostError> {
+) -> Result<Vec<Operation>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, room_id).await?;
     let now = host.now_ms();
@@ -807,7 +810,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
             op.state = OpState::Withdrawn;
             op.updated_at_ms = now;
             op.decision_reason = "session_closed".to_owned();
-            withdrawn.push(op.id.clone());
+            withdrawn.push(op.clone());
         }
     }
     if !withdrawn.is_empty() {

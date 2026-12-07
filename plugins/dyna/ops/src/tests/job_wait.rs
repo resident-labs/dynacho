@@ -154,3 +154,53 @@ fn self_withdraw_releases_job_hold_directly() {
         r["session_id"] == "worker" && r["kind"] == "job" && r["id"] == op_id
     }));
 }
+
+#[test]
+fn target_session_close_notifies_open_requester_with_cancelled_job_completion() {
+    let host = FakeHost::default();
+    set_push_classifier(&host, "close sibling");
+
+    let res = block_on(handle_pre_invoke(
+        &host,
+        &Gate::default(),
+        PreInvokePayload {
+            session_id: "worker".to_owned(),
+            tool_name: "session".to_owned(),
+            arguments: json!({ "action": "close", "session": "sibling" }),
+            result: None,
+        },
+    ))
+    .unwrap()
+    .unwrap();
+    let op_id = serde_json::from_str::<Value>(&res.result.unwrap().output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    host.notices.lock().unwrap().clear();
+    block_on(api::on_event(
+        &host,
+        &Gate::default(),
+        TOPIC_SESSION_CLOSED,
+        json!({ "room_id": "r1", "closed": ["sibling"] }),
+    ));
+
+    let notices = host.notices.lock().unwrap().clone();
+    let cancelled = notices
+        .iter()
+        .find(|n| n["session_id"] == "worker" && n["job_completion"]["id"] == op_id)
+        .unwrap();
+    assert_eq!(cancelled["job_completion"]["status"], "cancelled");
+
+    let second_id = request_push_op(&host, "self-close-branch");
+    host.notices.lock().unwrap().clear();
+    block_on(api::on_event(
+        &host,
+        &Gate::default(),
+        TOPIC_SESSION_CLOSED,
+        json!({ "room_id": "r1", "closed": ["worker"] }),
+    ));
+    assert!(!host.notices.lock().unwrap().iter().any(|n| {
+        n["session_id"] == "worker" && n["job_completion"]["id"] == second_id
+    }));
+}
