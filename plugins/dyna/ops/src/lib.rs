@@ -42,7 +42,7 @@ pub use manifest::{
 };
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::{
-    CLIENT_ID_LIMIT, ChainEntry, ClassifyDecision, ClassifyGateSpec, ClassifyPayload,
+    ApprovalMode, CLIENT_ID_LIMIT, ChainEntry, ClassifyDecision, ClassifyGateSpec, ClassifyPayload,
     ClassifyRefuse, DEFAULT_EXPIRES_IN_MS, Decision, ExecuteApprovedReq, GrantEntry, OpCard,
     OpClass, OpDecideReq, OpDecideRes, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq,
     OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq, OpWithdrawRes,

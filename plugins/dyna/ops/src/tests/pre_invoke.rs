@@ -9,7 +9,8 @@ use crate::authority::{AuthorityReq, GrantReq, handle_authority, handle_grant, h
 use crate::boxed_request;
 use crate::manifest::{TOPIC_OP_RAN, TOPIC_OPS_CLASSIFY};
 use crate::models::{
-    ClassifyDecision, ClassifyGateSpec, ClassifyPayload, ClassifyRefuse, OpCard, OpClass,
+    ApprovalMode, ClassifyDecision, ClassifyGateSpec, ClassifyPayload, ClassifyRefuse, OpCard,
+    OpClass,
 };
 use crate::pre_invoke::handle_pre_invoke;
 
@@ -492,14 +493,17 @@ fn allow_with_grant_boxed_status_and_revoke_after_retry() {
 }
 
 #[test]
-fn revoke_before_retry_withdraws_approved_one_shot_and_re_gates() {
+fn revoke_before_retry_does_not_allow_grant_receipt_to_authorize_dispatch() {
     let host = FakeHost::default();
     set_gate_classifier(&host, Some("peer-1"));
     let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
 
     let halted_early = invoke_pre(&host, "sibling", "hostexec", args.clone()).unwrap();
     let (early_op_id, _) = requested_op_id(halted_early);
-    assert_eq!(allow_with_grant_as_root(&host, &early_op_id).state, OpState::Approved);
+    let decided = allow_with_grant_as_root(&host, &early_op_id);
+    assert_eq!(decided.state, OpState::Approved);
+    assert_eq!(decided.approval_mode, Some(ApprovalMode::Grant));
+
     block_on(handle_revoke(
         &host,
         &Gate::default(),
@@ -511,9 +515,104 @@ fn revoke_before_retry_withdraws_approved_one_shot_and_re_gates() {
         },
     ))
     .unwrap();
-    let early_got: OpGetRes = decode(call(&host, "op_get", json!({ "id": early_op_id })).unwrap()).unwrap();
-    assert_eq!(early_got.operation.state, OpState::Withdrawn);
     let after_revoke_pre_retry = invoke_pre(&host, "sibling", "hostexec", args)
-        .expect("revoke before retry must withdraw one-shot and re-gate");
+        .expect("grant receipt must not authorize dispatch after standing grant revoke");
     assert_ne!(requested_op_id(after_revoke_pre_retry).0, early_op_id);
+}
+
+#[test]
+fn revoking_leads_authority_blocks_workers_grant_receipt_retry() {
+    let host = FakeHost::default();
+    set_gate_classifier(&host, Some("peer-1"));
+    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
+
+    block_on(handle_grant(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "lead".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    let halted = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
+    let (op_id, _) = requested_op_id(halted);
+    let decided: OpDecideRes = decode(
+        call(
+            &host,
+            "op_decide",
+            json!({
+                "id": op_id,
+                "decision": "allow",
+                "reason": "lead grants worker",
+                "actor_session": "lead",
+                "grant": true
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decided.operation.state, OpState::Approved);
+    assert_eq!(decided.operation.approval_mode, Some(ApprovalMode::Grant));
+
+    block_on(handle_revoke(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "lead".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    let after_lead_revoke = invoke_pre(&host, "worker", "hostexec", args)
+        .expect("revoking lead authority must re-gate worker even with a Grant receipt");
+    assert_ne!(requested_op_id(after_lead_revoke).0, op_id);
+}
+
+#[test]
+fn revoking_standing_grant_leaves_unrelated_once_one_shot_redeemable() {
+    let host = FakeHost::default();
+    set_gate_classifier(&host, Some("peer-1"));
+    let args = json!({ "action": "run", "machine": "ovh", "command": "uname" });
+
+    let halted = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
+    let (op_id, _) = requested_op_id(halted);
+    let once = allow_as_root(&host, &op_id);
+    assert_eq!(once.state, OpState::Approved);
+    assert_eq!(once.approval_mode, Some(ApprovalMode::Once));
+
+    block_on(handle_grant(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "worker".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+    block_on(handle_revoke(
+        &host,
+        &Gate::default(),
+        GrantReq {
+            room_id: "r1".to_owned(),
+            actor_session: Some("root".to_owned()),
+            session: "worker".to_owned(),
+            kinds: vec!["machine.exec.mch_1".to_owned()],
+        },
+    ))
+    .unwrap();
+
+    let still_approved: OpGetRes = decode(call(&host, "op_get", json!({ "id": op_id })).unwrap()).unwrap();
+    assert_eq!(still_approved.operation.state, OpState::Approved);
+    assert!(invoke_pre(&host, "worker", "hostexec", args).is_none());
+    let consumed: OpGetRes = decode(call(&host, "op_get", json!({ "id": op_id })).unwrap()).unwrap();
+    assert_eq!(consumed.operation.state, OpState::Done);
 }

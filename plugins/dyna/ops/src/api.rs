@@ -282,6 +282,7 @@ fn build_new_operation(
         tool_name: String::new(),
         snapshot: None,
         card: req.card.clone(),
+        approval_mode: None,
         decider: None,
         decided_by: if prep.immediate {
             Some(prep.actor.clone())

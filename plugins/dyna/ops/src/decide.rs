@@ -13,7 +13,9 @@ use crate::domain::{
 use crate::host::{Gate, Host, HostError, call_json};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
 use crate::manifest::TOPIC_OP_DECIDED;
-use crate::models::{ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation};
+use crate::models::{
+    ApprovalMode, ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation,
+};
 use crate::question_climb;
 use crate::store::{get_op_bucket, get_op_index, put_op_bucket};
 use crate::ui;
@@ -356,16 +358,21 @@ async fn apply_allow<H: Host + ?Sized>(
     call: (&OpDecideReq, &Principal, &RoomView),
 ) -> Result<(), HostError> {
     let (req, actor, view) = call;
-    if is_one_shot_tool_grant(op) && grants_standing_authority(req, op, view)
-        && let Some(requester) = op.actor.session_id()
-    {
-        let grant_req = GrantReq {
-            room_id: op.room_id.clone(),
-            actor_session: req.actor_session.clone(),
-            session: requester.to_owned(),
-            kinds: vec![op.kind.clone()],
-        };
-        authority::grant_locked(host, view, actor, &grant_req).await?;
+    if is_one_shot_tool_grant(op) {
+        if grants_standing_authority(req, op, view) {
+            if let Some(requester) = op.actor.session_id() {
+                let grant_req = GrantReq {
+                    room_id: op.room_id.clone(),
+                    actor_session: req.actor_session.clone(),
+                    session: requester.to_owned(),
+                    kinds: vec![op.kind.clone()],
+                };
+                authority::grant_locked(host, view, actor, &grant_req).await?;
+            }
+            op.approval_mode = Some(ApprovalMode::Grant);
+        } else {
+            op.approval_mode = Some(ApprovalMode::Once);
+        }
     }
     op.state = OpState::Approved;
     op.decided_by = Some(actor.clone());

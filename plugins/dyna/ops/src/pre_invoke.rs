@@ -13,7 +13,7 @@ use crate::host::{Gate, Host, HostError, call_json, decode, encode};
 use crate::integrations::{emit_event, is_service_not_found};
 use crate::manifest::{ID, TOPIC_OP_RAN, TOPIC_OPS_CLASSIFY};
 use crate::models::{
-    ClassifyDecision, ClassifyGateSpec, ClassifyPayload, OpState, Operation,
+    ApprovalMode, ClassifyDecision, ClassifyGateSpec, ClassifyPayload, OpState, Operation,
 };
 use crate::store::{get_op_bucket, put_op_bucket, put_op_index};
 use crate::ui;
@@ -162,6 +162,10 @@ fn matches_approved_one_shot(op: &Operation, ctx: &GateContext<'_>) -> bool {
         && op.snapshot == ctx.spec.snapshot
 }
 
+fn matches_redeemable_one_shot(op: &Operation, ctx: &GateContext<'_>) -> bool {
+    matches_approved_one_shot(op, ctx) && op.approval_mode != Some(ApprovalMode::Grant)
+}
+
 async fn consume_matching_approved_locked<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -193,7 +197,7 @@ async fn consume_or_request_locked<H: Host + ?Sized>(
     if let Some(op) = bucket
         .ops
         .iter_mut()
-        .find(|op| matches_approved_one_shot(op, &ctx))
+        .find(|op| matches_redeemable_one_shot(op, &ctx))
     {
         op.state = OpState::Done;
         op.updated_at_ms = ctx.now_ms;
@@ -246,6 +250,7 @@ fn build_pending_op(id: String, expires_at_ms: i64, ctx: GateContext<'_>) -> Ope
         tool_name: ctx.payload.tool_name.clone(),
         snapshot: ctx.spec.snapshot,
         card: ctx.spec.card,
+        approval_mode: None,
         decider: None,
         decided_by: None,
         decision_reason: String::new(),
