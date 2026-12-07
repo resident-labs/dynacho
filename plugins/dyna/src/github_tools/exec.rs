@@ -77,7 +77,7 @@ async fn exec_create_pr<H: Host + ?Sized>(
     let full = canonical_repo(&args.owner, &args.repo)?;
     require_room_repo(host, room_id, &full).await?;
     if let Some(sid) = session_id {
-        verify_pr_head_ownership(host, sid, &full, &args.head).await?;
+        verify_pr_head_ownership(host, room_id, sid, &full, &args.head).await?;
     }
     let payload = encode_args(&args)?;
     let result = host.call(services::GITHUB, "create_pr", payload).await?;
