@@ -110,17 +110,24 @@ impl OpenCodeGoAdapter {
     }
 
     async fn execute_verify_key(&self, key: &SecretString) -> Result<(), VendorError> {
-        let resp = tokio::time::timeout(
-            VERIFY_TIMEOUT,
-            self.transport.send(verify_request(self.verify_url(), key)),
-        )
+        tokio::time::timeout(VERIFY_TIMEOUT, async {
+            let resp = self
+                .transport
+                .send_stream(verify_request(self.verify_url(), key))
+                .await
+                .map_err(http_to_vendor_err)?;
+            if resp.status != 200 {
+                return Err(verify_status_error(HttpResponse {
+                    status: resp.status,
+                    headers: resp.headers,
+                    body: Vec::new(),
+                }));
+            }
+            resp.collect().await.map_err(http_to_vendor_err)?;
+            Ok(())
+        })
         .await
         .map_err(|_| VendorError::Network("OpenCode Go key check timed out".to_owned()))?
-        .map_err(http_to_vendor_err)?;
-        if resp.status != 200 {
-            return Err(verify_status_error(resp));
-        }
-        Ok(())
     }
 }
 
