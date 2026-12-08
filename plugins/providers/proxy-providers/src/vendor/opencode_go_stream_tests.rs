@@ -253,6 +253,34 @@ async fn anthropic_stream_stops_at_message_stop_and_keeps_usage() {
 }
 
 #[tokio::test]
+async fn anthropic_stream_rejects_eof_without_a_terminal_signal() {
+    for body in [
+        r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}"#,
+        concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"ping\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\" \"}}",
+        ),
+    ] {
+        let fake = FakeHttp::streamed(HttpStreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(stream::iter([Ok(body.as_bytes().to_vec())])),
+        });
+        let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+        let err = adapter
+            .complete(&account(), complete_req("opencode-go", "claude-test", "sid"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+        assert_eq!(adapter.classify_error(&err), ErrorClassification::Transient);
+    }
+}
+
+#[tokio::test]
 async fn malformed_eof_without_stop_is_a_redacted_codec_error() {
     let fake = FakeHttp::streamed(HttpStreamResponse {
         status: 200,
