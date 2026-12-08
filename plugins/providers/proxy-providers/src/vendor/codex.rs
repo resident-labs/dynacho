@@ -475,13 +475,8 @@ impl CodexAdapter {
         let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, self.transport.execute(http_req))
             .await
             .map_err(|_| VendorError::ExchangeTimedOut)??;
-        let secrets = [req.code.expose(), req.pkce_verifier.expose()];
         if resp.status != 200 {
-            return Err(classify_oauth_exchange_error(
-                resp.status,
-                &resp.body,
-                &secrets,
-            ));
+            return Err(classify_oauth_exchange_error(resp.status, &resp.body));
         }
         parse_exchange_response(&resp.body, now_unix_secs())
     }
@@ -807,13 +802,13 @@ fn classify_codex_refresh_error(
     }
 }
 
-fn classify_oauth_exchange_error(status: u16, body: &[u8], secrets: &[&str]) -> VendorError {
+fn classify_oauth_exchange_error(status: u16, body: &[u8]) -> VendorError {
     if status == 408 {
         return VendorError::ExchangeTimedOut;
     }
     let parsed = serde_json::from_slice::<Value>(body).ok();
-    let (_, code, raw_msg) = extract_error_fields(parsed.as_ref(), body, status);
-    let message = sanitize_error_message(&raw_msg, secrets);
+    let (_, code, _) = extract_error_fields(parsed.as_ref(), body, status);
+    let message = format!("Codex token endpoint returned HTTP {status}");
     if !(500..=599).contains(&status)
         && (status == 401 || matches!(code.as_str(), "invalid_grant" | "invalid_client"))
     {
@@ -824,11 +819,7 @@ fn classify_oauth_exchange_error(status: u16, body: &[u8], secrets: &[&str]) -> 
     }
     VendorError::HttpStatus {
         status,
-        code: if code.is_empty() {
-            format!("oauth_http_{status}")
-        } else {
-            code
-        },
+        code: format!("oauth_http_{status}"),
         message,
         retry_after_secs: None,
     }
