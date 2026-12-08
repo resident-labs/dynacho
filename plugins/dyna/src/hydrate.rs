@@ -548,6 +548,11 @@ async fn reconcile_ready_restore<H: Host + ?Sized>(
     }
 }
 
+enum HydratingWorkspaceAction {
+    ReusePlan { allow_already_present: bool },
+    RehydrateFresh,
+}
+
 async fn retry_hydrating<H: Host + ?Sized>(
     env: &HydrateEnv<'_>,
     host: &H,
@@ -561,7 +566,14 @@ async fn retry_hydrating<H: Host + ?Sized>(
         CheckoutBindingState::Ready { .. } => return Ok(()),
     };
     let allow_already_present = if binding.workspace_id != env.ready.workspace_id {
-        reconcile_hydrating_workspace_change(env, host, &mut binding, &planned_tree).await?
+        match reconcile_hydrating_workspace_change(env, host, &mut binding, &planned_tree).await? {
+            HydratingWorkspaceAction::ReusePlan {
+                allow_already_present,
+            } => allow_already_present,
+            HydratingWorkspaceAction::RehydrateFresh => {
+                return first_hydrate(env, host, &binding.repo).await;
+            }
+        }
     } else {
         true
     };
@@ -586,7 +598,7 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
     host: &H,
     binding: &mut CheckoutBinding,
     planned_tree: &str,
-) -> Result<bool, HostError> {
+) -> Result<HydratingWorkspaceAction, HostError> {
     let key = push_binding_key(&env.ready.session_id, &binding.repo);
     let probe = probe_checked(env.transfer, env.ready, &binding.repo_subpath, planned_tree).await?;
     match probe.state {
@@ -603,21 +615,15 @@ async fn reconcile_hydrating_workspace_change<H: Host + ?Sized>(
                 binding,
             )
             .await?;
-            Ok(true)
+            Ok(HydratingWorkspaceAction::ReusePlan {
+                allow_already_present: true,
+            })
         }
         ComputeCheckoutProbeState::Absent => {
             crate::push::reconcile_inflight_under_gate(env.state, host, &key).await?;
             crate::push::clear_branch_states(host, &format!("{key}:")).await?;
-            binding.workspace_id = env.ready.workspace_id.clone();
-            write_binding_if_open(
-                env.state,
-                host,
-                (env.room_id, &env.ready.session_id),
-                &key,
-                binding,
-            )
-            .await?;
-            Ok(false)
+            require_room_authorizes_repo(host, env.room_id, &binding.repo).await?;
+            Ok(HydratingWorkspaceAction::RehydrateFresh)
         }
         ComputeCheckoutProbeState::PlainCheckout {
             has_expected_tree: true,
@@ -652,7 +658,7 @@ async fn first_hydrate<H: Host + ?Sized>(
     repo: &str,
 ) -> Result<(), HostError> {
     let session_name = load_session_name(host, env.room_id, &env.ready.session_id).await?;
-    let plan = resolve_planned_repo(host, env.ready, &session_name, repo).await?;
+    let plan = resolve_planned_repo(host, env.room_id, env.ready, &session_name, repo).await?;
     let probe = probe_checked(env.transfer, env.ready, repo, &plan.tree_sha).await?;
     match probe.state {
         ComputeCheckoutProbeState::Absent => {}
@@ -828,8 +834,34 @@ async fn probe_checked(
     Ok(res)
 }
 
+async fn pick_hydrate_tip<H: Host + ?Sized>(
+    host: &H,
+    ids: (&str, &str, &str),
+    (owner, name): (&str, &str),
+    target_branch: &str,
+    default_tip: ReadBranchRes,
+) -> Result<ReadBranchRes, HostError> {
+    let (room_id, session_id, repo) = ids;
+    if let Some(last_branch) =
+        crate::push::latest_session_owned_branch(host, room_id, session_id, repo).await?
+        && last_branch != target_branch
+    {
+        let last_tip = read_branch(host, owner, name, Some(&last_branch)).await?;
+        if last_tip.exists {
+            return Ok(last_tip);
+        }
+    }
+    let target_tip = read_branch(host, owner, name, Some(target_branch)).await?;
+    Ok(if target_tip.exists {
+        target_tip
+    } else {
+        default_tip
+    })
+}
+
 async fn resolve_planned_repo<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     ready: &ComputeReady,
     session_name: &str,
     repo: &str,
@@ -843,12 +875,14 @@ async fn resolve_planned_repo<H: Host + ?Sized>(
         ));
     }
     let target_branch = derive_target_branch(session_name, &ready.session_id, &default_tip.branch);
-    let target_tip = read_branch(host, &owner, &name, Some(&target_branch)).await?;
-    let chosen = if target_tip.exists {
-        target_tip
-    } else {
-        default_tip
-    };
+    let chosen = pick_hydrate_tip(
+        host,
+        (room_id, &ready.session_id, repo),
+        (&owner, &name),
+        &target_branch,
+        default_tip,
+    )
+    .await?;
     let (Some(commit_sha), Some(tree_sha)) = (chosen.commit_sha, chosen.tree_sha) else {
         return Err(HostError::new(
             "missing_branch_tip",

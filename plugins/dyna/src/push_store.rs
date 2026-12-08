@@ -22,6 +22,7 @@ use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, pus
 use crate::store;
 
 pub(crate) const NS_PUSH_BRANCH: &str = "dyna_rooms_push_branch";
+pub(crate) const NS_PUSH_OWNED_BRANCH: &str = "dyna_rooms_push_owned_branch";
 pub(crate) const PUSH_OP_KIND: &str = "github.push";
 pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
 pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
@@ -41,6 +42,13 @@ pub(crate) struct BranchPushState {
     pub tree_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnedBranchRecord {
+    pub session_id: String,
+    pub branch: String,
+    pub pushed_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +85,72 @@ pub(crate) struct PushInFlight {
 
 pub(crate) fn push_branch_key(session_id: &str, repo: &str, branch: &str) -> String {
     format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
+}
+
+pub(crate) fn room_branch_key(room_id: &str, repo: &str, branch: &str) -> String {
+    format!("{room_id}:{}:{branch}", repo.to_ascii_lowercase())
+}
+
+pub(crate) async fn record_owned_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(), HostError> {
+    let key = room_branch_key(room_id, repo, branch);
+    let record = OwnedBranchRecord {
+        session_id: session_id.to_owned(),
+        branch: branch.to_owned(),
+        pushed_at_ms: host.now_ms(),
+    };
+    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &record).await
+}
+
+pub(crate) async fn is_room_owned_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostError> {
+    let owned_key = room_branch_key(room_id, repo, branch);
+    if store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &owned_key)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let branch_key = push_branch_key(session_id, repo, branch);
+    Ok(
+        store::get_kv::<_, BranchPushState>(host, NS_PUSH_BRANCH, &branch_key)
+            .await?
+            .is_some(),
+    )
+}
+
+pub(crate) async fn latest_session_owned_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+) -> Result<Option<String>, HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_OWNED_BRANCH.to_owned(),
+        prefix: format!("{room_id}:{}:", repo.to_ascii_lowercase()),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let best = res
+        .entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<OwnedBranchRecord>(entry.value).ok())
+        .filter(|rec| rec.session_id == session_id)
+        .max_by(|a, b| {
+            a.pushed_at_ms
+                .cmp(&b.pushed_at_ms)
+                .then_with(|| a.branch.cmp(&b.branch))
+        });
+    Ok(best.map(|rec| rec.branch))
 }
 
 pub(crate) fn is_allowed_push_branch(base: &str, branch: &str) -> bool {

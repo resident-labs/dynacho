@@ -430,6 +430,13 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 
     transfer.queue_export(make_export(SHA_TREE_1, SHA_TREE_2, Some(SHA_HEAD_2), &[], vec![file_entry("README.md", "100644", b"updated\n")]));
     transfer.queue_mark_err("sandbox_busy", "worker restarting");
+    host.queue_read_branch_ok(json!({
+        "exists": true,
+        "branch": "feat-1",
+        "commit_sha": SHA_PARENT_2,
+        "tree_sha": SHA_TREE_1,
+        "parents": [SHA_PARENT_1],
+    }));
     host.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_2);
 
     let res2 = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "feat-1", "message": "docs: second push" })).await;
@@ -1414,7 +1421,7 @@ async fn unseen_existing_topic_refused_with_zero_compute_calls() {
     assert!(!res.ok && res.summary.contains("branch_not_owned"));
     assert!(res
         .output
-        .contains("pick a new root-<topic> name; this checkout cannot continue a branch it didn't push"));
+        .contains("pick a new root-<topic> name; this room does not own branch 'root-existing'"));
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
 }
