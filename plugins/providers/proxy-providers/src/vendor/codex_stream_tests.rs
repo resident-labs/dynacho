@@ -790,9 +790,10 @@ async fn stalled_quota_error_body_preserves_retry_hint() {
 async fn stalled_completion_error_body_preserves_status() {
     use std::time::Duration;
 
-    for (status, classification) in [
-        (408, ErrorClassification::Fatal),
-        (503, ErrorClassification::Transient),
+    for (status, code, classification) in [
+        (408, "http_408", ErrorClassification::Fatal),
+        (413, "context_too_large", ErrorClassification::Fatal),
+        (503, "http_503", ErrorClassification::Transient),
     ] {
         let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
             status,
@@ -810,7 +811,11 @@ async fn stalled_completion_error_body_preserves_status() {
         .unwrap_or_else(|_| panic!("HTTP {status} was not classified before the outer deadline"))
         .unwrap_err();
         assert_eq!(started.elapsed(), Duration::from_secs(2));
-        assert!(matches!(err, VendorError::HttpStatus { status: got, .. } if got == status));
+        assert!(matches!(
+            &err,
+            VendorError::HttpStatus { status: got, code: got_code, .. }
+                if *got == status && got_code == code
+        ));
         assert_eq!(classify_codex_vendor_error(&err), classification);
     }
 }
