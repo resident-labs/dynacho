@@ -123,8 +123,8 @@ impl CodecTransport {
                 check.finish(&body)?;
             }
         }
-        let check_end = (!done && has_end_marker).then_some(protocol);
-        stream_response(resp.status, resp.headers, body, check_end).map(Some)
+        let check_end = !done && has_end_marker;
+        stream_response(resp.status, resp.headers, body, protocol, check_end).map(Some)
     }
 }
 
@@ -171,15 +171,16 @@ fn stream_response(
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    check_end: Option<&str>,
+    protocol: &str,
+    check_end: bool,
 ) -> Result<CodecResponse, Fault> {
     let response = codec_response(HttpResponse {
         status,
         headers,
         body,
     })?;
-    if let Some(protocol) = check_end
-        && stream_is_incomplete(protocol, &response.body)
+    if (protocol == llm::openai::PROTOCOL && has_bare_json_error(&response.body))
+        || (check_end && stream_is_incomplete(protocol, &response.body))
     {
         return Err(incomplete_stream());
     }
@@ -233,10 +234,7 @@ impl GeminiStreamCheck {
 
     fn finish(&self, body: &[u8]) -> Result<(), Fault> {
         if let Some(start) = self.bare_start
-            && serde_json::Deserializer::from_slice(&body[start..])
-                .into_iter::<Value>()
-                .next()
-                .is_some_and(|chunk| chunk.is_ok_and(|chunk| json_error_envelope(&chunk)))
+            && starts_with_json_error(&body[start..])
         {
             return Err(incomplete_stream());
         }
@@ -249,6 +247,24 @@ impl GeminiStreamCheck {
 
 fn incomplete_stream() -> Fault {
     Fault::new("pool_incomplete_stream", "")
+}
+
+fn has_bare_json_error(body: &str) -> bool {
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_start().starts_with('{') {
+            return starts_with_json_error(&body.as_bytes()[offset..]);
+        }
+        offset += line.len();
+    }
+    false
+}
+
+fn starts_with_json_error(body: &[u8]) -> bool {
+    serde_json::Deserializer::from_slice(body)
+        .into_iter::<Value>()
+        .next()
+        .is_some_and(|chunk| chunk.is_ok_and(|chunk| json_error_envelope(&chunk)))
 }
 
 fn json_error_envelope(chunk: &Value) -> bool {

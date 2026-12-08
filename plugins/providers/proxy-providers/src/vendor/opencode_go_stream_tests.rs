@@ -195,7 +195,11 @@ async fn openai_stream_accepts_terminal_markers_and_json_fallback() {
 
 #[tokio::test]
 async fn openai_stream_stops_at_done_and_keeps_usage_after_finish() {
-    for trailer in ["", "data: {malformed}\n\n"] {
+    for trailer in [
+        "",
+        "data: {malformed}\n\n",
+        "{\"error\":{\"message\":\"after done\"}}\n",
+    ] {
         let chunks = [
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
@@ -235,6 +239,23 @@ async fn openai_stream_reports_in_band_error_without_exposing_details() {
             err,
             VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
         );
+    }
+}
+
+#[tokio::test]
+async fn openai_stream_rejects_a_bare_json_error_after_sse_output() {
+    let finish = r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}"#;
+    let error = json!({"error": {"message": "private-detail", "type": "server_error"}});
+    for bare in [error.to_string(), serde_json::to_string_pretty(&error).unwrap()] {
+        for ending in ["", "\n\ndata: [DONE]\n\n"] {
+            let err = complete_openai_stream(&format!("{finish}\n\n{bare}{ending}"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err,
+                VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+            );
+        }
     }
 }
 
