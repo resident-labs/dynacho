@@ -211,7 +211,7 @@ fn terminal_tool_calls_recover_missing_arguments_by_call_id() {
         r#"data: {"type":"response.function_call_arguments.done","item_id":"fc_2","arguments":"{\"key\":2}"}"#,
         "\n\n",
     );
-    let terminal = json!({
+    let mut terminal = json!({
         "type": "response.completed",
         "response": {"output": [
             {"type": "function_call", "call_id": "call_2", "name": "lookup"},
@@ -230,6 +230,20 @@ fn terminal_tool_calls_recover_missing_arguments_by_call_id() {
     assert_eq!(
         calls,
         [("call_2", r#"{"key":2}"#), ("call_1", "{}"), ("call_3", "")]
+    );
+
+    let output = terminal["response"]["output"].as_array_mut().unwrap();
+    output.push(output[0].clone());
+    let (_, result) = feed(&format!("{raw}data: {terminal}\n\n"), &[]);
+    let res = result.unwrap();
+    let calls: Vec<_> = res
+        .tool_calls
+        .iter()
+        .map(|call| (call.id.as_str(), call.arguments.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [("call_2", ""), ("call_1", "{}"), ("call_3", ""), ("call_2", "")]
     );
 }
 

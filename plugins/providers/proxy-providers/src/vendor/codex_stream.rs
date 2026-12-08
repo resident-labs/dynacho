@@ -416,6 +416,18 @@ fn assemble_final_tool_calls(
     acc: &SseAccumulator,
     recover_args: bool,
 ) -> Vec<ToolCall> {
+    let mut terminal_call_ids = HashSet::new();
+    let mut duplicate_call_ids = HashSet::new();
+    if recover_args {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) == Some("function_call")
+                && let Some(id) = non_empty_str(item.get("call_id"))
+                && !terminal_call_ids.insert(id)
+            {
+                duplicate_call_ids.insert(id);
+            }
+        }
+    }
     let mut from_items = Vec::new();
     for item in items {
         if item.get("type").and_then(Value::as_str) != Some("function_call") {
@@ -430,6 +442,7 @@ fn assemble_final_tool_calls(
             Some(args) => args.as_str(),
             None if recover_args && status_allows_argument_recovery(item) => {
                 non_empty_str(item.get("call_id"))
+                    .filter(|id| !duplicate_call_ids.contains(id))
                     .and_then(|id| finalized_arguments_for_call(acc, id, &name, item))
             }
             None => None,
