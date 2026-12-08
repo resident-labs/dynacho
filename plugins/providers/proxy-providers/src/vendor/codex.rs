@@ -37,7 +37,7 @@ pub const CODEX_DEFAULT_COMPRESSION_MIN_BYTES: usize = 1024;
 pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
-const CODEX_AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CODEX_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ERROR_MESSAGE_LEN: usize = 256;
 
@@ -325,24 +325,9 @@ impl CodexAdapter {
         let Some(resp) = stop.wait(opening, &mut draft).await else {
             return Ok(codex_stream::stopped_response(&draft));
         };
-        let mut resp = resp?;
+        let resp = resp?;
         if !(200..300).contains(&resp.status) {
-            let collect = async {
-                if resp.status != 401 {
-                    return resp.collect().await;
-                }
-                let headers = std::mem::take(&mut resp.headers);
-                let body = match tokio::time::timeout(CODEX_AUTH_BODY_TIMEOUT, resp.collect()).await {
-                    Ok(Ok(read)) => read.body,
-                    _ => Vec::new(),
-                };
-                Ok(CodexHttpResponse {
-                    status: 401,
-                    headers,
-                    body,
-                })
-            };
-            let Some(resp) = stop.wait(collect, &mut draft).await else {
+            let Some(resp) = stop.wait(collect_completion_error(resp), &mut draft).await else {
                 return Ok(codex_stream::stopped_response(&draft));
             };
             let resp = resp?;
@@ -581,6 +566,25 @@ impl VendorAdapter for CodexAdapter {
     fn classify_error(&self, err: &VendorError) -> ErrorClassification {
         classify_codex_vendor_error(err)
     }
+}
+
+async fn collect_completion_error(
+    mut resp: CodexHttpStreamResponse,
+) -> Result<CodexHttpResponse, VendorError> {
+    let status = resp.status;
+    if !matches!(status, 401 | 429) {
+        return resp.collect().await;
+    }
+    let headers = std::mem::take(&mut resp.headers);
+    let body = match tokio::time::timeout(CODEX_ERROR_BODY_TIMEOUT, resp.collect()).await {
+        Ok(Ok(read)) => read.body,
+        _ => Vec::new(),
+    };
+    Ok(CodexHttpResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 pub use super::codex_error::classify_codex_vendor_error;
