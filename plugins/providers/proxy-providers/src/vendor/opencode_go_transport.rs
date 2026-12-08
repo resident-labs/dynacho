@@ -167,11 +167,15 @@ fn stream_response(
 
 fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
     let mut saw_output = false;
+    let mut saw_finish = false;
     for data in body.lines().filter_map(sse_data) {
         if protocol == llm::gemini::PROVIDER {
             let Ok(chunk) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            if chunk.get("error").is_some_and(Value::is_object) {
+                return true;
+            }
             let Some(candidate) = chunk
                 .get("candidates")
                 .and_then(Value::as_array)
@@ -184,7 +188,7 @@ fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
             if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
                 let reason = reason.trim();
                 if !reason.is_empty() && reason != "FINISH_REASON_UNSPECIFIED" {
-                    return false;
+                    saw_finish = true;
                 }
             }
         } else {
@@ -194,7 +198,7 @@ fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
             }
         }
     }
-    saw_output
+    saw_output && !saw_finish
 }
 
 fn has_terminal_signal(protocol: &str, data: &str) -> bool {
