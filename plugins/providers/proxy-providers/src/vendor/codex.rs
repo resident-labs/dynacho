@@ -637,17 +637,9 @@ fn extract_error_fields(parsed: Option<&Value>, body: &[u8], status: u16) -> (St
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
-    let err = root
-        .get("error")
-        .filter(|v| v.is_object())
-        .or_else(|| {
-            root.get("body")
-                .and_then(|b| b.get("error"))
-                .filter(|v| v.is_object())
-        })
-        .unwrap_or(root);
+    let err = error_object(root);
     let err_type = lower_trimmed_str(err.get("type").or_else(|| root.get("error_type")));
-    let mut err_code = lower_trimmed_str(err.get("code").or_else(|| root.get("code")));
+    let mut err_code = explicit_error_code(root, err);
     if err_code.is_empty()
         && let Some(s) = err_string_code
     {
@@ -661,6 +653,21 @@ fn extract_error_fields(parsed: Option<&Value>, body: &[u8], status: u16) -> (St
         .map(str::to_owned)
         .unwrap_or_else(|| format!("HTTP {status}"));
     (err_type, err_code, msg)
+}
+
+fn error_object(root: &Value) -> &Value {
+    root.get("error")
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            root.get("body")
+                .and_then(|b| b.get("error"))
+                .filter(|v| v.is_object())
+        })
+        .unwrap_or(root)
+}
+
+fn explicit_error_code(root: &Value, err: &Value) -> String {
+    lower_trimmed_str(err.get("code").or_else(|| root.get("code")))
 }
 
 fn is_usage_limit_error(marker: &str) -> bool {
@@ -731,11 +738,12 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
         Some(root),
         root.get("body").and_then(|b| b.get("error")),
     ];
+    let string_quota = is_usage_limit_error(&lower_trimmed_str(root.get("error")))
+        && explicit_error_code(root, error_object(root)).is_empty();
     for candidate in candidates.into_iter().flatten() {
-        let code = lower_trimmed_str(candidate.get("code"));
         if !is_usage_limit_error(&lower_trimmed_str(candidate.get("type")))
-            && !is_usage_limit_error(&code)
-            && !(code.is_empty() && is_usage_limit_error(&lower_trimmed_str(candidate.get("error"))))
+            && !is_usage_limit_error(&lower_trimmed_str(candidate.get("code")))
+            && !(string_quota && std::ptr::eq(candidate, root))
         {
             continue;
         }
