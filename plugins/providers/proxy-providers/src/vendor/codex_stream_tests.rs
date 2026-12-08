@@ -356,6 +356,7 @@ async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
 
 struct IdleCodexTransport {
     status: u16,
+    headers: Vec<(String, String)>,
     chunk: Option<Vec<u8>>,
     idle: Arc<tokio::sync::Notify>,
     dropped: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -378,6 +379,7 @@ impl CodexTransport for IdleCodexTransport {
         let dropped = self.dropped.lock().unwrap().take();
         let chunk = self.chunk.clone();
         let status = self.status;
+        let headers = self.headers.clone();
         Box::pin(async move {
             let hang = async move {
                 let _guard = dropped;
@@ -395,7 +397,7 @@ impl CodexTransport for IdleCodexTransport {
                 })));
             Ok(CodexHttpStreamResponse {
                 status,
-                headers: Vec::new(),
+                headers,
                 body,
             })
         })
@@ -408,6 +410,7 @@ async fn stalled_401_body_classifies_from_status_after_two_seconds() {
 
     let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
         status: 401,
+        headers: Vec::new(),
         chunk: Some(Vec::new()),
         idle: Arc::new(tokio::sync::Notify::new()),
         dropped: Mutex::new(None),
@@ -425,6 +428,36 @@ async fn stalled_401_body_classifies_from_status_after_two_seconds() {
     assert_eq!(
         classify_codex_vendor_error(&err),
         ErrorClassification::Unauthorized
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_429_body_preserves_retry_hint() {
+    use std::time::Duration;
+
+    let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+        status: 429,
+        headers: vec![("Retry-After-Ms".to_owned(), "1500".to_owned())],
+        chunk: Some(Vec::new()),
+        idle: Arc::new(tokio::sync::Notify::new()),
+        dropped: Mutex::new(None),
+    }));
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(3),
+        adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
+    )
+    .await
+    .expect("429 classified before outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(matches!(err, VendorError::HttpStatus { status: 429, .. }));
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::QuotaRefusal {
+            retry_after: Some(Duration::from_secs(2)),
+            model_scoped: false,
+        }
     );
 }
 
@@ -451,6 +484,7 @@ async fn stop_drops_idle_codex_io_and_preserves_partial_text() {
         let idle = Arc::new(tokio::sync::Notify::new());
         let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
             status,
+            headers: Vec::new(),
             chunk,
             idle: Arc::clone(&idle),
             dropped: Mutex::new(Some(dropped_tx)),
