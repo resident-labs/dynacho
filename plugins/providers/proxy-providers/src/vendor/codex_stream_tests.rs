@@ -238,17 +238,27 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
 
 #[tokio::test]
 async fn terminal_rate_limit_uses_response_retry_hint_unless_a_reset_is_provided() {
-    for (reset, expected) in [(None, 2), (Some(30), 30)] {
-        let frame = json!({
-            "type": "response.failed",
-            "response": { "error": {
-                "type": "usage_limit_reached",
-                "resets_in_seconds": reset,
-            } },
-        });
+    for (error, header, expected) in [
+        (
+            json!({ "type": "usage_limit_reached" }),
+            ("Retry-After-Ms", "1500"),
+            2,
+        ),
+        (
+            json!({ "type": "usage_limit_reached", "resets_in_seconds": 30 }),
+            ("Retry-After-Ms", "1500"),
+            30,
+        ),
+        (
+            json!({ "code": "usage_limit_reached" }),
+            ("Retry-After", "5"),
+            5,
+        ),
+    ] {
+        let frame = json!({ "type": "response.failed", "response": { "error": error } });
         let adapter = CodexAdapter::new(QueueTransport::with_response(CodexHttpResponse {
             status: 200,
-            headers: vec![("Retry-After-Ms".to_owned(), "1500".to_owned())],
+            headers: vec![(header.0.to_owned(), header.1.to_owned())],
             body: format!("data: {frame}\n\n").into_bytes(),
         }));
         let err = adapter

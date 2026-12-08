@@ -608,35 +608,29 @@ pub fn classify_codex_http_error(
         account.grant.refresh_token.expose(),
     ];
     let message = sanitize_error_message(&raw_message, &secrets);
-    if is_usage_limit_error(&raw_type) {
-        let retry = parsed
+    let (status, code) = if status != 401 && is_usage_limit_error(&raw_type) {
+        (429, "usage_limit_reached".to_owned())
+    } else if status != 401
+        && let Some(code) = detect_capacity_error_code(&raw_type, &raw_code, &raw_message)
+    {
+        (429, code.to_owned())
+    } else {
+        (
+            status,
+            normalize_error_code(status, &raw_type, &raw_code, &raw_message),
+        )
+    };
+    let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
+        ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
             .and_then(|v| parse_usage_limit_reset_secs(v, now_secs))
-            .or_else(|| parse_retry_after_headers(headers));
-        return VendorError::HttpStatus {
-            status: 429,
-            code: "usage_limit_reached".to_owned(),
-            message,
-            retry_after_secs: retry,
-        };
-    }
-    if let Some(cap_code) = detect_capacity_error_code(&raw_type, &raw_code, &raw_message) {
-        return VendorError::HttpStatus {
-            status: 429,
-            code: cap_code.to_owned(),
-            message,
-            retry_after_secs: parse_retry_after_headers(headers),
-        };
-    }
-    let normalized_code = normalize_error_code(status, &raw_type, &raw_code, &raw_message);
-    let retry_after_secs = if status == 429 {
-        parse_retry_after_headers(headers)
-    } else {
-        None
+            .or_else(|| parse_retry_after_headers(headers)),
+        ErrorClassification::Cooldown { .. } => parse_retry_after_headers(headers),
+        _ => None,
     };
     VendorError::HttpStatus {
         status,
-        code: normalized_code,
+        code,
         message,
         retry_after_secs,
     }
@@ -683,8 +677,8 @@ fn extract_error_fields(parsed: Option<&Value>, body: &[u8], status: u16) -> (St
     (err_type, err_code, msg)
 }
 
-fn is_usage_limit_error(err_type: &str) -> bool {
-    err_type.eq_ignore_ascii_case("usage_limit_reached")
+fn is_usage_limit_error(marker: &str) -> bool {
+    marker.eq_ignore_ascii_case("usage_limit_reached")
 }
 
 fn detect_capacity_error_code(
@@ -752,7 +746,9 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
         root.get("body").and_then(|b| b.get("error")),
     ];
     for candidate in candidates.into_iter().flatten() {
-        if !lower_trimmed_str(candidate.get("type")).eq_ignore_ascii_case("usage_limit_reached") {
+        if !is_usage_limit_error(&lower_trimmed_str(candidate.get("type")))
+            && !is_usage_limit_error(&lower_trimmed_str(candidate.get("code")))
+        {
             continue;
         }
         if let Some(resets_at) = candidate.get("resets_at").and_then(Value::as_i64)
