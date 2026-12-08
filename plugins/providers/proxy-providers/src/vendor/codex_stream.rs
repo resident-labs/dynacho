@@ -11,7 +11,7 @@ use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
     CODEX_STREAM_TRUNCATED_CODE, CodexHttpStreamResponse, classify_codex_http_error,
-    lower_trimmed_str, non_empty_str,
+    has_string_quota_marker, lower_trimmed_str, non_empty_str,
 };
 
 pub(crate) async fn read_response(
@@ -506,14 +506,23 @@ fn classify_sse_terminal_error(
     headers: &[(String, String)],
     now_secs: i64,
 ) -> VendorError {
-    let err_obj = event
+    let envelope = event
         .get("response")
-        .and_then(|r| r.get("error"))
+        .filter(|response| response.get("error").is_some_and(|error| !error.is_null()))
+        .unwrap_or(event);
+    let err_obj = envelope
+        .get("error")
         .filter(|error| !error.is_null())
-        .or_else(|| event.get("error").filter(|error| !error.is_null()))
         .unwrap_or(event);
     let status = resolve_terminal_error_status(err_obj);
-    let wrapped = json!({ "error": err_obj });
+    let mut wrapped = json!({ "error": err_obj });
+    if has_string_quota_marker(envelope) {
+        for key in ["resets_at", "resets_in_seconds"] {
+            if let Some(reset) = envelope.get(key) {
+                wrapped[key] = reset.clone();
+            }
+        }
+    }
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
     classify_codex_http_error(status, headers, &body, account, now_secs)
 }

@@ -369,6 +369,32 @@ async fn terminal_rate_limit_uses_response_retry_hint_unless_a_reset_is_provided
     }
 }
 
+#[test]
+fn terminal_string_quota_errors_keep_their_own_reset_hint() {
+    for (frame, expected) in [
+        (json!({"type": "response.failed", "response": {
+            "error": "usage_limit_reached", "resets_in_seconds": 30
+        }}), Some(30)),
+        (json!({"type": "error", "error": " Usage_Limit_Reached ", "resets_at": 1_700_000_060}), Some(60)),
+        (json!({"type": "response.failed", "response": {
+            "error": "usage_limit_reached"
+        }, "resets_in_seconds": 30}), None),
+        (json!({"type": "response.failed", "response": {
+            "error": "usage_limit_reached", "code": "rate_limit_exceeded", "resets_in_seconds": 30
+        }}), None),
+    ] {
+        let raw = format!("data: {frame}\n\n");
+        let (_, result) = feed(&raw, &[]);
+        assert_eq!(
+            classify_codex_vendor_error(&result.unwrap_err()),
+            ErrorClassification::QuotaRefusal {
+                retry_after: expected.map(std::time::Duration::from_secs),
+                model_scoped: false,
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn read_response_flushes_the_draft_without_reading_past_terminal() {
     let host = TestHost::new().await;
