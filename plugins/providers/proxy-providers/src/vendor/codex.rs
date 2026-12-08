@@ -447,7 +447,11 @@ impl CodexAdapter {
             ("scope", "openid profile email"),
         ]);
         let req = self.token_post_request(form.into_bytes());
-        let resp = self.transport.execute(req).await?;
+        let resp = self.transport.execute_stream(req).await?;
+        if is_temporary_refresh_status(resp.status) {
+            return Err(classify_codex_refresh_error(resp.status, &[]));
+        }
+        let resp = resp.collect().await?;
         if resp.status != 200 {
             return Err(classify_codex_refresh_error(resp.status, &resp.body));
         }
@@ -771,11 +775,15 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
     None
 }
 
+fn is_temporary_refresh_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
+}
+
 fn classify_codex_refresh_error(status: u16, body: &[u8]) -> VendorError {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (_, code, _) = extract_error_fields(parsed.as_ref(), body, status);
     let message = format!("Codex token endpoint returned HTTP {status}");
-    let transient = matches!(status, 408 | 429) || (500..=599).contains(&status);
+    let transient = is_temporary_refresh_status(status);
     let is_permanent = !transient
         && (status == 401
             || matches!(

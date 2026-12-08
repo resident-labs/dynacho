@@ -492,12 +492,12 @@ async fn settings_signin_reports_a_malformed_codex_token_response_as_unavailable
     }
 }
 
-struct ExchangeStatusTransport {
+struct StalledTokenBodyTransport {
     status: u16,
     requests: std::sync::atomic::AtomicUsize,
 }
 
-impl CodexTransport for ExchangeStatusTransport {
+impl CodexTransport for StalledTokenBodyTransport {
     fn execute<'a>(
         &'a self,
         req: CodexHttpRequest,
@@ -537,7 +537,7 @@ async fn settings_signin_classifies_exchange_status_without_waiting_for_stalled_
             "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code.",
         ),
     ] {
-        let transport = Arc::new(ExchangeStatusTransport {
+        let transport = Arc::new(StalledTokenBodyTransport {
             status,
             requests: std::sync::atomic::AtomicUsize::default(),
         });
@@ -547,6 +547,35 @@ async fn settings_signin_classifies_exchange_status_without_waiting_for_stalled_
         )
         .await
         .expect("known exchange status should not wait for the body");
+        assert_eq!(
+            transport.requests.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_reports_temporary_status_without_waiting_for_stalled_body() {
+    let account = make_account("{}");
+    for status in [408, 429, 503] {
+        let transport = Arc::new(StalledTokenBodyTransport {
+            status,
+            requests: std::sync::atomic::AtomicUsize::default(),
+        });
+        let adapter = CodexAdapter::new(transport.clone());
+        let err = tokio::time::timeout(Duration::from_secs(1), adapter.refresh(&account))
+            .await
+            .expect("known refresh failure should not wait for the body")
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::HttpStatus {
+                status,
+                code: format!("refresh_http_{status}"),
+                message: format!("Codex token endpoint returned HTTP {status}"),
+                retry_after_secs: None,
+            }
+        );
         assert_eq!(
             transport.requests.load(std::sync::atomic::Ordering::Relaxed),
             1
