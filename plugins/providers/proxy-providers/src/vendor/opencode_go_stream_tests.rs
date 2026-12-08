@@ -224,6 +224,49 @@ async fn openai_stream_stops_at_done_and_keeps_usage_after_finish() {
 }
 
 #[tokio::test]
+async fn openai_stream_reports_in_band_error_without_exposing_details() {
+    let finish = r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}"#;
+    let error = r#"data: {"error":{"message":"private-detail","type":"server_error"}}"#;
+    for ending in ["", "\r\n\r\ndata: [DONE]\n\n"] {
+        let err = complete_openai_stream(&format!("{finish}\n\n{error}{ending}"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn openai_stream_reports_a_complete_error_without_waiting_for_eof() {
+    let body = stream::iter([
+        Ok(b"data: {\"error\":".to_vec()),
+        Ok(b"{\"message\":\"private-detail\"}}\n\n".to_vec()),
+    ])
+    .chain(stream::pending());
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(body),
+    });
+    let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+    let acct = account();
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        adapter.complete(&acct, complete_req("opencode-go", "glm-5.3", "sid")),
+    )
+    .await
+    .expect("complete error frame should not wait for EOF")
+    .unwrap_err();
+    assert_eq!(
+        err,
+        VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+    );
+    assert_eq!(adapter.classify_error(&err), ErrorClassification::Transient);
+}
+
+#[tokio::test]
 async fn anthropic_stream_stops_at_message_stop_and_keeps_usage() {
     let chunks = [
         "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n",
