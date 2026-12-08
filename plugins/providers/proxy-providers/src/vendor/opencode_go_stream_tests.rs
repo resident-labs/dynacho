@@ -280,6 +280,51 @@ async fn anthropic_stream_rejects_eof_without_a_terminal_signal() {
     }
 }
 
+async fn complete_gemini_stream(body: &str) -> Result<CompleteRes, VendorError> {
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(stream::iter([Ok(body.as_bytes().to_vec())])),
+    });
+    OpenCodeGoAdapter::new(fake, ROOT)
+        .complete(&account(), complete_req("opencode-go", "gemini-test", "sid"))
+        .await
+}
+
+#[tokio::test]
+async fn gemini_stream_requires_a_finish_reason_for_candidate_output() {
+    for reason in [json!(null), json!(" "), json!("FINISH_REASON_UNSPECIFIED")] {
+        let chunk = json!({ "candidates": [
+            { "content": { "parts": [{ "text": "partial" }] }, "finishReason": reason },
+            { "finishReason": "STOP" }
+        ] });
+        let err = complete_gemini_stream(&format!("data: {chunk}")).await.unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn gemini_stream_keeps_usage_and_candidate_less_responses() {
+    let res = complete_gemini_stream(concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+        "data: {\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":3}}",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(res.content, "ok");
+    assert_eq!(res.finish_reason, "STOP");
+    let usage = res.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (7, 3));
+
+    let blocked = complete_gemini_stream(r#"data: {"promptFeedback":{"blockReason":"SAFETY"}}"#)
+        .await
+        .unwrap();
+    assert!(blocked.content.is_empty());
+}
+
 #[tokio::test]
 async fn malformed_eof_without_stop_is_a_redacted_codec_error() {
     let fake = FakeHttp::streamed(HttpStreamResponse {

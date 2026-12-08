@@ -101,7 +101,8 @@ impl CodecTransport {
         if !done && let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        let check_end = (has_end_marker && !done).then_some(protocol);
+        let check_end = (!done && (has_end_marker || protocol == llm::gemini::PROVIDER))
+            .then_some(protocol);
         stream_response(resp.status, resp.headers, body, check_end).map(Some)
     }
 }
@@ -165,14 +166,35 @@ fn stream_response(
 }
 
 fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
-    let mut saw_data = false;
+    let mut saw_output = false;
     for data in body.lines().filter_map(sse_data) {
-        saw_data = true;
-        if has_terminal_signal(protocol, data) {
-            return false;
+        if protocol == llm::gemini::PROVIDER {
+            let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let Some(candidate) = chunk
+                .get("candidates")
+                .and_then(Value::as_array)
+                .and_then(|candidates| candidates.first())
+                .filter(|candidate| candidate.is_object())
+            else {
+                continue;
+            };
+            saw_output = true;
+            if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+                let reason = reason.trim();
+                if !reason.is_empty() && reason != "FINISH_REASON_UNSPECIFIED" {
+                    return false;
+                }
+            }
+        } else {
+            saw_output = true;
+            if has_terminal_signal(protocol, data) {
+                return false;
+            }
         }
     }
-    saw_data
+    saw_output
 }
 
 fn has_terminal_signal(protocol: &str, data: &str) -> bool {
