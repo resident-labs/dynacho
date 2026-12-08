@@ -1,6 +1,6 @@
 use std::fmt;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nacho_kernel::BoxFuture;
@@ -160,16 +160,40 @@ impl HttpResponse {
 }
 
 pub(crate) fn parse_retry_after_headers(headers: &[(String, String)]) -> Option<u64> {
-    let positive_hint = |name: &str| {
+    parse_retry_after_headers_at(headers, SystemTime::now())
+}
+
+pub(super) fn parse_retry_after_headers_at(
+    headers: &[(String, String)],
+    now: SystemTime,
+) -> Option<u64> {
+    let last_value = |name: &str| {
         headers
             .iter()
             .rev()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
-            .filter(|&value| value > 0)
+            .map(|(_, value)| value.trim())
     };
-    positive_hint("retry-after")
-        .or_else(|| positive_hint("retry-after-ms").map(|ms| ms.div_ceil(1000)))
+    let positive_hint = |value: &str| value.parse::<u64>().ok().filter(|&value| value > 0);
+    last_value("retry-after")
+        .and_then(|value| {
+            positive_hint(value).or_else(|| {
+                let remaining = httpdate::parse_http_date(value)
+                    .ok()?
+                    .duration_since(now)
+                    .ok()?;
+                (!remaining.is_zero()).then(|| {
+                    remaining
+                        .as_secs()
+                        .saturating_add(u64::from(remaining.subsec_nanos() != 0))
+                })
+            })
+        })
+        .or_else(|| {
+            last_value("retry-after-ms")
+                .and_then(positive_hint)
+                .map(|ms| ms.div_ceil(1000))
+        })
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

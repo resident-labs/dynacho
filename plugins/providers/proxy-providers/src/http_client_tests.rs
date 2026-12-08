@@ -86,6 +86,38 @@ fn retry_hints_use_positive_seconds_then_rounded_up_milliseconds() {
     }
 }
 
+#[test]
+fn retry_after_accepts_an_http_date() {
+    let response = HttpResponse {
+        status: 429,
+        headers: vec![(
+            "Retry-After".to_owned(),
+            "Fri, 01 Jan 2100 00:00:00 GMT".to_owned(),
+        )],
+        body: Vec::new(),
+    };
+    assert!(response.retry_after_secs().is_some());
+}
+
+#[test]
+fn retry_after_dates_use_positive_rounded_seconds_or_the_millisecond_fallback() {
+    use crate::http_client::parse_retry_after_headers_at;
+
+    let date = "Sun, 06 Nov 1994 08:49:37 GMT";
+    let deadline = httpdate::parse_http_date(date).unwrap();
+    let headers = vec![
+        ("Retry-After".to_owned(), date.to_owned()),
+        ("Retry-After-Ms".to_owned(), "1500".to_owned()),
+    ];
+    for (now, expected) in [
+        (deadline - Duration::from_millis(30_500), Some(31)),
+        (deadline, Some(2)),
+        (deadline + Duration::from_secs(1), Some(2)),
+    ] {
+        assert_eq!(parse_retry_after_headers_at(&headers, now), expected);
+    }
+}
+
 #[tokio::test]
 async fn malformed_request_url_is_not_in_the_client_error() {
     let client = PoolHttpClient::new(Duration::from_secs(5)).unwrap();

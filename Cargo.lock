@@ -1276,6 +1276,7 @@ dependencies = [
  "dyna-accounts-contracts",
  "futures-util",
  "getrandom 0.3.4",
+ "httpdate",
  "llm",
  "nacho-contracts",
  "nacho-kernel",
