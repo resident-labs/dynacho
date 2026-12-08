@@ -659,3 +659,35 @@ async fn non_root_cannot_open_pr_from_sibling_branch() {
     .await;
     assert!(!denied_closed.ok && denied_closed.output.contains("not allowed"), "{denied_closed:?}");
 }
+
+#[tokio::test]
+async fn reset_preserves_topic_pr_ownership_and_supports_legacy_branch_state() {
+    let state = RoomsState::new(Default::default());
+    let host = GithubToolTestHost::new();
+    let (room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
+    bind_checkout(&host, &worker_id, "org/repo", "worker").await;
+    crate::push::record_owned_branch(&host, &room_id, &worker_id, "org/repo", "worker-fix")
+        .await
+        .unwrap();
+
+    let after_reset = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "Fix", "head": "worker-fix" }),
+    )
+    .await;
+    assert!(after_reset.ok, "{after_reset:?}");
+
+    record_topic_push(&host, &worker_id, "org/repo", "worker-legacy").await;
+    let legacy = invoke_gh(
+        &state,
+        &host,
+        &worker_id,
+        "github_create_pr",
+        json!({ "owner": "org", "repo": "repo", "title": "Legacy", "head": "worker-legacy" }),
+    )
+    .await;
+    assert!(legacy.ok, "{legacy:?}");
+}

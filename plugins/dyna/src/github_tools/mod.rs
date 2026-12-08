@@ -11,9 +11,7 @@ use crate::hydrate::{CheckoutBinding, NS_PUSH_BINDING, is_valid_git_branch, push
 use crate::manifest::TOPIC_GITHUB_CREATED;
 use crate::ops;
 use crate::push::require_room_repo;
-use crate::push_store::{
-    BranchPushState, NS_PUSH_BRANCH, is_allowed_push_branch, push_branch_key, validate_branch,
-};
+use crate::push_store::{is_allowed_push_branch, is_room_owned_branch, validate_branch};
 use crate::store;
 use crate::tools::{err_tool, ok_tool};
 
@@ -345,11 +343,12 @@ pub(crate) async fn verify_pr_head_ownership<H: Host + ?Sized>(
             ));
         }
     }
-    verify_own_pr_head(host, session_id, full_repo, head).await
+    verify_own_pr_head(host, room_id, session_id, full_repo, head).await
 }
 
 async fn verify_own_pr_head<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     session_id: &str,
     full_repo: &str,
     head: &str,
@@ -380,13 +379,12 @@ async fn verify_own_pr_head<H: Host + ?Sized>(
         ));
     }
     if head != binding.branch {
-        let branch_key = push_branch_key(session_id, full_repo, head);
-        let pushed = store::get_kv::<_, BranchPushState>(host, NS_PUSH_BRANCH, &branch_key).await?;
-        if pushed.is_none() {
+        let owned = is_room_owned_branch(host, room_id, session_id, full_repo, head).await?;
+        if !owned {
             return Err(HostError::new(
                 "branch_not_owned",
                 format!(
-                    "topic branch '{head}' has not been pushed by this session; push it first before opening a PR"
+                    "topic branch '{head}' has not been pushed in this room; push it first before opening a PR"
                 ),
             ));
         }

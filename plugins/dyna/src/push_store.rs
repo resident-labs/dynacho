@@ -22,6 +22,8 @@ use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, pus
 use crate::store;
 
 pub(crate) const NS_PUSH_BRANCH: &str = "dyna_rooms_push_branch";
+pub(crate) const NS_PUSH_OWNED_BRANCH: &str = "dyna_rooms_push_owned_branch";
+pub(crate) const NS_PUSH_LAST_BRANCH: &str = "dyna_rooms_push_last_branch";
 pub(crate) const PUSH_OP_KIND: &str = "github.push";
 pub(crate) const MAX_PUSH_ENTRIES: usize = 200;
 pub(crate) const MAX_PUSH_FILE_BYTES: usize = 10 * 1024 * 1024;
@@ -41,6 +43,14 @@ pub(crate) struct BranchPushState {
     pub tree_sha: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnedBranchRecord {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LastPushedBranch {
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +87,61 @@ pub(crate) struct PushInFlight {
 
 pub(crate) fn push_branch_key(session_id: &str, repo: &str, branch: &str) -> String {
     format!("{session_id}:{}:{branch}", repo.to_ascii_lowercase())
+}
+
+pub(crate) fn room_branch_key(room_id: &str, repo: &str, branch: &str) -> String {
+    format!("{room_id}:{}:{branch}", repo.to_ascii_lowercase())
+}
+
+pub(crate) async fn record_owned_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(), HostError> {
+    let key = room_branch_key(room_id, repo, branch);
+    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &OwnedBranchRecord {}).await?;
+    let last_key = push_binding_key(session_id, repo);
+    let last = LastPushedBranch {
+        branch: branch.to_owned(),
+    };
+    store::put_kv(host, NS_PUSH_LAST_BRANCH, &last_key, &last).await
+}
+
+pub(crate) async fn is_room_owned_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostError> {
+    let owned_key = room_branch_key(room_id, repo, branch);
+    if store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &owned_key)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let branch_key = push_branch_key(session_id, repo, branch);
+    Ok(
+        store::get_kv::<_, BranchPushState>(host, NS_PUSH_BRANCH, &branch_key)
+            .await?
+            .is_some(),
+    )
+}
+
+pub(crate) async fn last_pushed_branch<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    repo: &str,
+) -> Result<Option<String>, HostError> {
+    let key = push_binding_key(session_id, repo);
+    Ok(
+        store::get_kv::<_, LastPushedBranch>(host, NS_PUSH_LAST_BRANCH, &key)
+            .await?
+            .map(|rec| rec.branch),
+    )
 }
 
 pub(crate) fn is_allowed_push_branch(base: &str, branch: &str) -> bool {
@@ -117,6 +182,14 @@ pub(crate) async fn sweep_session_branch_states<H: Host + ?Sized>(
         if !has_inflight {
             store::del_kv(host, NS_PUSH_BRANCH, &entry.key).await?;
         }
+    }
+    let last_req = KvListReq {
+        namespace: NS_PUSH_LAST_BRANCH.to_owned(),
+        prefix: format!("{session_id}:"),
+    };
+    let last_res: KvListRes = call_json(host, services::STORAGE, "kv_list", &last_req).await?;
+    for entry in last_res.entries {
+        store::del_kv(host, NS_PUSH_LAST_BRANCH, &entry.key).await?;
     }
     Ok(())
 }

@@ -797,6 +797,11 @@ async fn hydrating_w1_to_absent_w2_rejects_already_present_and_clears_plan() {
         workspace_id: "ws-2".to_owned(),
         state: ComputeCheckoutProbeState::Absent,
     });
+    transfer.queue_probe(ProbeComputeRepoRes {
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+        state: ComputeCheckoutProbeState::Absent,
+    });
     transfer.queue_hydrate(HydrateComputeRepoRes {
         status: ComputeHydrateStatus::AlreadyPresent,
         generation: "gen-2".to_owned(),

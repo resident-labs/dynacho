@@ -15,10 +15,11 @@ use crate::ops;
 pub(crate) use crate::push_store::{
     BranchPushState, InFlightState, LiveComputeSession, NS_PUSH_BRANCH, NS_PUSH_INFLIGHT,
     PUSH_OP_KIND, PushInFlight, ReadyBinding, clear_branch_states, count_entries, export_changes,
-    has_inflight_for_branch_or_legacy, is_hex_sha, is_pre_publish_error, load_ready_binding,
-    load_ready_binding_for_branch, mark_published_best_effort, push_branch_key,
-    resolve_commit_message, resolve_live_compute, summarize_paths, sweep_session_branch_states,
-    validate_branch, validate_exported_entries, validate_repo, verify_binding_workspace,
+    has_inflight_for_branch_or_legacy, is_hex_sha, is_pre_publish_error, is_room_owned_branch,
+    last_pushed_branch, load_ready_binding, load_ready_binding_for_branch,
+    mark_published_best_effort, push_branch_key, record_owned_branch, resolve_commit_message,
+    resolve_live_compute, summarize_paths, sweep_session_branch_states, validate_branch,
+    validate_exported_entries, validate_repo, verify_binding_workspace,
 };
 use crate::store;
 
@@ -101,7 +102,7 @@ pub(crate) async fn prepare_push<'a, H: Host + ?Sized>(
         ));
     }
     let ready = load_ready_binding_for_branch(host, session_id, &req.repo, &req.branch).await?;
-    let base = resolve_branch_push_base(host, &ready, &req.branch).await?;
+    let base = resolve_branch_push_base(host, room_id, &ready, &req.branch).await?;
     let live = resolve_live_compute(state, host, session_id).await?;
     verify_binding_workspace(&ready, &live.workspace_id)?;
     let exported = export_changes(
@@ -221,6 +222,26 @@ pub(crate) async fn reconcile_inflight_under_gate<H: Host + ?Sized>(
     })
 }
 
+async fn record_inflight_ownership<H: Host + ?Sized>(
+    host: &H,
+    inflight: &PushInFlight,
+) -> Result<(), HostError> {
+    record_owned_branch(
+        host,
+        &inflight.room_id,
+        &inflight.session_id,
+        &inflight.repo,
+        &inflight.branch,
+    )
+    .await
+    .map_err(|err| {
+        HostError::new(
+            "published_unreconciled",
+            format!("saving owned branch record failed: {}", err.message),
+        )
+    })
+}
+
 async fn reconcile_single_inflight_under_gate<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -233,10 +254,14 @@ async fn reconcile_single_inflight_under_gate<H: Host + ?Sized>(
     };
     let is_open = session_is_open(host, &inflight.room_id, &inflight.session_id).await?;
     let outcome = decide_intent_outcome(host, inflight_key, &mut inflight).await?;
+    if matches!(outcome, IntentOutcome::Adopted(_)) {
+        record_inflight_ownership(host, &inflight).await?;
+    }
     if !is_open {
         let binding_key = push_binding_key(&inflight.session_id, &inflight.repo);
         let branch_key = push_branch_key(&inflight.session_id, &inflight.repo, &inflight.branch);
         store::del_kv(host, NS_PUSH_BRANCH, &branch_key).await?;
+        store::del_kv(host, crate::push_store::NS_PUSH_LAST_BRANCH, &binding_key).await?;
         store::del_kv(host, NS_PUSH_BINDING, &binding_key).await?;
         store::del_kv(host, NS_PUSH_INFLIGHT, inflight_key).await?;
         return Ok(IntentSettlement::Settled);
@@ -368,8 +393,19 @@ async fn write_branch_state_if_open<H: Host + ?Sized>(
     store::put_kv(host, NS_PUSH_BRANCH, branch_key, branch_state).await
 }
 
+fn branch_diverged_error(branch: &str, remote: Option<&str>, base: &str) -> HostError {
+    let remote = remote.unwrap_or("unknown");
+    HostError::new(
+        "push_conflict",
+        format!(
+            "branch '{branch}' is at {remote}, which does not match this checkout's base {base}"
+        ),
+    )
+}
+
 async fn resolve_branch_push_base<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     ready: &ReadyBinding,
     branch: &str,
 ) -> Result<BranchPushBase, HostError> {
@@ -379,6 +415,13 @@ async fn resolve_branch_push_base<H: Host + ?Sized>(
     let create_branch = !target_tip.exists;
     let branch_key = push_branch_key(&ready.binding.session_id, &ready.binding.repo, branch);
     if let Some(prev) = store::get_kv::<_, BranchPushState>(host, NS_PUSH_BRANCH, &branch_key).await? {
+        if target_tip.exists && target_tip.commit_sha.as_deref() != Some(prev.commit_sha.as_str()) {
+            return Err(branch_diverged_error(
+                branch,
+                target_tip.commit_sha.as_deref(),
+                &prev.commit_sha,
+            ));
+        }
         return Ok(BranchPushBase {
             parent_sha: prev.commit_sha,
             base_tree_sha: prev.tree_sha,
@@ -386,14 +429,34 @@ async fn resolve_branch_push_base<H: Host + ?Sized>(
             create_branch,
         });
     }
-    if branch != ready.binding.branch && target_tip.exists {
-        return Err(HostError::new(
-            "branch_not_owned",
-            format!(
-                "pick a new {}-<topic> name; this checkout cannot continue a branch it didn't push",
-                ready.binding.branch
-            ),
-        ));
+    if target_tip.exists {
+        if branch != ready.binding.branch
+            && !is_room_owned_branch(
+                host,
+                room_id,
+                &ready.binding.session_id,
+                &ready.binding.repo,
+                branch,
+            )
+            .await?
+        {
+            return Err(HostError::new(
+                "branch_not_owned",
+                format!(
+                    "pick a new {}-<topic> name; this room does not own branch '{branch}'",
+                    ready.binding.branch
+                ),
+            ));
+        }
+        if target_tip.commit_sha.as_deref() != Some(ready.github_parent_sha.as_str())
+            || target_tip.tree_sha.as_deref() != Some(ready.expected_base_tree_sha.as_str())
+        {
+            return Err(branch_diverged_error(
+                branch,
+                target_tip.commit_sha.as_deref(),
+                &ready.github_parent_sha,
+            ));
+        }
     }
     Ok(BranchPushBase {
         parent_sha: ready.github_parent_sha.clone(),
@@ -477,6 +540,7 @@ async fn finish_verified_publish<H: Host + ?Sized>(
     verified: (&PushInFlight, &str),
 ) -> Result<Value, HostError> {
     let (inflight, commit_sha) = verified;
+    record_inflight_ownership(host, inflight).await?;
     let next_state = BranchPushState {
         commit_sha: commit_sha.to_owned(),
         tree_sha: inflight.expected_tree_sha.clone(),
