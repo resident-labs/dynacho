@@ -738,6 +738,29 @@ async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
     ));
 }
 
+#[test]
+fn refresh_errors_keep_upstream_fields_out_of_diagnostics() {
+    let body = br#"{"error":{"code":"synthetic-detail","message":"private detail"}}"#;
+    assert_eq!(
+        super::classify_codex_refresh_error(403, body),
+        VendorError::HttpStatus {
+            status: 403,
+            code: "refresh_http_403".to_owned(),
+            message: "Codex token endpoint returned HTTP 403".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+    let refusal = br#"{"error":"invalid_grant","error_description":"private detail"}"#;
+    let err = super::classify_codex_refresh_error(400, refusal);
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Quarantine {
+            permanent: true,
+            reason: "Codex token endpoint returned HTTP 400".to_owned(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn refresh_token_endpoint_status_decides_quarantine_over_auth_looking_body() {
     let bodies: [&[u8]; 2] = [
