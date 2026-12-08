@@ -766,12 +766,16 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
 }
 
 fn parse_retry_after_header(headers: &[(String, String)]) -> Option<u64> {
-    headers
-        .iter()
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-        .filter(|&secs| secs > 0)
+    let positive_hint = |name: &str| {
+        headers
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+            .filter(|&value| value > 0)
+    };
+    positive_hint("retry-after")
+        .or_else(|| positive_hint("retry-after-ms").map(|ms| ms.div_ceil(1000)))
 }
 
 fn classify_codex_refresh_error(

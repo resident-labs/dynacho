@@ -619,6 +619,30 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
 }
 
 #[test]
+fn codex_uses_millisecond_retry_hints_when_seconds_are_unavailable() {
+    let account = make_account("{}");
+    for (seconds, expected) in [
+        (None, 2),
+        (Some("0"), 2),
+        (Some("invalid"), 2),
+        (Some("30"), 30),
+    ] {
+        let mut headers = vec![("Retry-After-Ms".to_owned(), "1500".to_owned())];
+        if let Some(seconds) = seconds {
+            headers.push(("Retry-After".to_owned(), seconds.to_owned()));
+        }
+        let err = classify_codex_http_error(429, &headers, b"rate limited", &account, 0);
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::QuotaRefusal {
+                retry_after: Some(Duration::from_secs(expected)),
+                model_scoped: false,
+            }
+        );
+    }
+}
+
+#[test]
 fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
     let account = make_account("{}");
     let now = 1_700_000_000;
