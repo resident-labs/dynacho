@@ -21,7 +21,7 @@ pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
             retry_after_secs,
             ..
         } => classify_codex_http_status(*status, code, *retry_after_secs),
-        VendorError::Network(_) => ErrorClassification::Transient,
+        VendorError::Network(_) | VendorError::ExchangeTimedOut => ErrorClassification::Transient,
         VendorError::NotImplemented(_) | VendorError::Other(_) => ErrorClassification::Fatal,
     }
 }
