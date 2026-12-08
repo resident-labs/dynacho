@@ -221,6 +221,26 @@ fn response_done_preserves_incomplete_finish_reasons() {
 }
 
 #[test]
+fn token_limited_reasoning_only_reply_is_not_a_blank_success() {
+    for event_type in ["response.incomplete", "response.done"] {
+        let terminal = json!({
+            "type": event_type,
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{"type": "reasoning", "summary": []}],
+            },
+        });
+        let reasoning = r#"data: {"type":"response.reasoning_summary_text.delta","delta":"hidden"}"#;
+        let (_, result) = feed(&format!("{reasoning}\n\ndata: {terminal}\n\n"), &[]);
+        assert!(matches!(
+            result.unwrap_err(),
+            VendorError::HttpStatus { status: 502, code, .. } if code == "stream_truncated"
+        ));
+    }
+}
+
+#[test]
 fn response_done_rejects_empty_incomplete_reply() {
     let raw = r#"data: {"type":"response.done","response":{"status":"incomplete","output":[]}}"#;
     let (_, result) = feed(raw, &[]);
