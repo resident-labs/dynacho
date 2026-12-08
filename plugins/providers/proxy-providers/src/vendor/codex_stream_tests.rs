@@ -711,30 +711,32 @@ async fn stalled_quota_error_body_preserves_retry_hint() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stalled_server_error_body_preserves_transient_status() {
+async fn stalled_completion_error_body_preserves_status() {
     use std::time::Duration;
 
-    let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
-        status: 503,
-        headers: Vec::new(),
-        chunk: Some(b"{".to_vec()),
-        idle: Arc::new(tokio::sync::Notify::new()),
-        dropped: Mutex::new(None),
-    }));
-    let started = tokio::time::Instant::now();
-    let err = tokio::time::timeout(
-        Duration::from_secs(3),
-        adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
-    )
-    .await
-    .expect("503 classified before outer deadline")
-    .unwrap_err();
-    assert_eq!(started.elapsed(), Duration::from_secs(2));
-    assert!(matches!(err, VendorError::HttpStatus { status: 503, .. }));
-    assert_eq!(
-        classify_codex_vendor_error(&err),
-        ErrorClassification::Transient
-    );
+    for (status, classification) in [
+        (408, ErrorClassification::Fatal),
+        (503, ErrorClassification::Transient),
+    ] {
+        let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+            status,
+            headers: Vec::new(),
+            chunk: Some(b"{".to_vec()),
+            idle: Arc::new(tokio::sync::Notify::new()),
+            dropped: Mutex::new(None),
+        }));
+        let started = tokio::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(3),
+            adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("HTTP {status} was not classified before the outer deadline"))
+        .unwrap_err();
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+        assert!(matches!(err, VendorError::HttpStatus { status: got, .. } if got == status));
+        assert_eq!(classify_codex_vendor_error(&err), classification);
+    }
 }
 
 #[tokio::test]
