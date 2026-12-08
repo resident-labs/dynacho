@@ -39,7 +39,6 @@ pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
 const CODEX_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_ERROR_MESSAGE_LEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexHttpMethod {
@@ -589,16 +588,11 @@ pub fn classify_codex_http_error(
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
-    account: &AccountRecord,
+    _account: &AccountRecord,
     now_secs: i64,
 ) -> VendorError {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (raw_type, raw_code, raw_message) = extract_error_fields(parsed.as_ref(), body, status);
-    let secrets = [
-        account.grant.access_token.expose(),
-        account.grant.refresh_token.expose(),
-    ];
-    let message = sanitize_error_message(&raw_message, &secrets);
     let (status, code) = if status != 401 && is_usage_limit_error(&raw_type) {
         (429, "usage_limit_reached".to_owned())
     } else if status != 401
@@ -611,6 +605,7 @@ pub fn classify_codex_http_error(
             normalize_error_code(status, &raw_type, &raw_code, &raw_message),
         )
     };
+    let (code, message) = completion_error_diagnostics(status, code, &raw_message);
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
@@ -809,25 +804,52 @@ fn classify_oauth_exchange_error(status: u16, body: &[u8]) -> VendorError {
     }
 }
 
-fn sanitize_error_message(raw: &str, secrets: &[&str]) -> String {
-    let mut cleaned = raw.trim().replace(['\r', '\n'], " ");
-    for secret in secrets {
-        if !secret.is_empty() && cleaned.contains(secret) {
-            cleaned = cleaned.replace(secret, "[REDACTED]");
-        }
-    }
-    if cleaned.len() > MAX_ERROR_MESSAGE_LEN {
-        let mut end = MAX_ERROR_MESSAGE_LEN;
-        while end > 0 && !cleaned.is_char_boundary(end) {
-            end -= 1;
-        }
-        cleaned.truncate(end);
-    }
-    if cleaned.is_empty() {
-        "upstream error".to_owned()
+fn completion_error_diagnostics(
+    status: u16,
+    code: String,
+    raw_message: &str,
+) -> (String, String) {
+    let code = if code == "invalid_api_key" {
+        "auth_unavailable".to_owned()
     } else {
-        cleaned
-    }
+        code
+    };
+    let message = match code.as_str() {
+        "auth_unavailable" | "authentication_error" => "Codex authentication failed",
+        "context_too_large" => "Codex request exceeded the context limit",
+        "usage_limit_reached" | "insufficient_balance" => "Codex usage limit reached",
+        "turn_rate_limit_exceeded" | "model_at_capacity" | "model_is_at_capacity" => {
+            "Codex model is at capacity"
+        }
+        "cyber_policy" => "Codex declined the request under its safety policy",
+        CODEX_STREAM_TRUNCATED_CODE if status == 502 => "Codex stream ended before completion",
+        _ if suggests_context_overflow(&code) || suggests_context_overflow(raw_message) => {
+            return (
+                "context_too_large".to_owned(),
+                "Codex request exceeded the context limit".to_owned(),
+            );
+        }
+        _ => {
+            return (
+                format!("http_{status}"),
+                format!("Codex upstream error (HTTP {status})"),
+            );
+        }
+    };
+    (code, message.to_owned())
+}
+
+fn suggests_context_overflow(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "context",
+        "too long",
+        "maximum number of tokens",
+        "token limit",
+        "too many tokens",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
 }
 
 pub(crate) fn non_empty_str(val: Option<&Value>) -> Option<&str> {
