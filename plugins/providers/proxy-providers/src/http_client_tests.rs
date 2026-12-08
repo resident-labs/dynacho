@@ -38,6 +38,54 @@ fn debug_diagnostics_never_print_urls_body_contents_or_credentials() {
     }
 }
 
+#[test]
+fn retry_hints_use_positive_seconds_then_rounded_up_milliseconds() {
+    for (headers, expected) in [
+        (
+            &[("Retry-After", "0"), ("Retry-After-Ms", "1500")][..],
+            Some(2),
+        ),
+        (&[("Retry-After-Ms", "1500")][..], Some(2)),
+        (
+            &[("Retry-After", "bad"), ("Retry-After-Ms", "1")][..],
+            Some(1),
+        ),
+        (
+            &[
+                ("Retry-After", "7"),
+                ("retry-after", " 30 "),
+                ("Retry-After-Ms", "1500"),
+            ][..],
+            Some(30),
+        ),
+        (
+            &[("retry-after-ms", "5000"), ("Retry-After-Ms", "1500")][..],
+            Some(2),
+        ),
+        (
+            &[
+                ("retry-after", "30"),
+                ("Retry-After", "0"),
+                ("Retry-After-Ms", "1500"),
+            ][..],
+            Some(2),
+        ),
+        (&[("retry-after", "0"), ("retry-after-ms", "0")][..], None),
+        (&[("retry-after-ms", "invalid")][..], None),
+        (&[][..], None),
+    ] {
+        let response = HttpResponse {
+            status: 429,
+            headers: headers
+                .iter()
+                .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+                .collect(),
+            body: Vec::new(),
+        };
+        assert_eq!(response.retry_after_secs(), expected, "{headers:?}");
+    }
+}
+
 #[tokio::test]
 async fn malformed_request_url_is_not_in_the_client_error() {
     let client = PoolHttpClient::new(Duration::from_secs(5)).unwrap();
