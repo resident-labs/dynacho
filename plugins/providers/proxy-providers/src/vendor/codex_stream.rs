@@ -139,6 +139,7 @@ struct SseAccumulator {
     streamed_text_items: HashSet<String>,
     tool_calls_by_index: BTreeMap<usize, ToolCall>,
     tool_index_by_item_id: BTreeMap<String, usize>,
+    finalized_tool_args: BTreeMap<usize, String>,
     output_items_by_index: BTreeMap<usize, Value>,
     output_items_fallback: Vec<Value>,
     saw_output_delta: bool,
@@ -248,6 +249,7 @@ fn handle_output_item_added(event: &Value, acc: &mut SseAccumulator) {
     if let Some(item_id) = non_empty_str(item.get("id")) {
         acc.tool_index_by_item_id.insert(item_id.to_owned(), idx);
     }
+    acc.finalized_tool_args.remove(&idx);
     acc.tool_calls_by_index.insert(
         idx,
         ToolCall {
@@ -288,6 +290,14 @@ fn handle_function_call_args_done(event: &Value, acc: &mut SseAccumulator) {
     let idx = resolve_tool_index(event, acc);
     if let Some(entry) = acc.tool_calls_by_index.get_mut(&idx) {
         entry.arguments = args.to_owned();
+        if let Some(item_id) = non_empty_str(event.get("item_id"))
+            && acc.tool_index_by_item_id.get(item_id) == Some(&idx)
+            && !args.is_empty()
+        {
+            acc.finalized_tool_args.insert(idx, args.to_owned());
+        } else {
+            acc.finalized_tool_args.remove(&idx);
+        }
     }
 }
 
@@ -324,7 +334,9 @@ fn finalize_terminal_event(
         ));
     }
     let content = assemble_final_content(&items, acc);
-    let tool_calls = assemble_final_tool_calls(&items, acc);
+    let recover_args = event_type != "response.incomplete"
+        && status_allows_argument_recovery(response);
+    let tool_calls = assemble_final_tool_calls(&items, acc, recover_args);
     let finish_reason = resolve_finish_reason(event_type, response, !tool_calls.is_empty());
     if finish_reason == "length" && content.is_empty() {
         return Err(truncated_stream_error(
@@ -394,7 +406,28 @@ fn assemble_final_content(items: &[Value], acc: &SseAccumulator) -> String {
     out
 }
 
-fn assemble_final_tool_calls(items: &[Value], acc: &SseAccumulator) -> Vec<ToolCall> {
+fn status_allows_argument_recovery(value: &Value) -> bool {
+    value.get("status").is_none()
+        || value.get("status").and_then(Value::as_str) == Some("completed")
+}
+
+fn assemble_final_tool_calls(
+    items: &[Value],
+    acc: &SseAccumulator,
+    recover_args: bool,
+) -> Vec<ToolCall> {
+    let mut terminal_call_ids = HashSet::new();
+    let mut duplicate_call_ids = HashSet::new();
+    if recover_args {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) == Some("function_call")
+                && let Some(id) = non_empty_str(item.get("call_id"))
+                && !terminal_call_ids.insert(id)
+            {
+                duplicate_call_ids.insert(id);
+            }
+        }
+    }
     let mut from_items = Vec::new();
     for item in items {
         if item.get("type").and_then(Value::as_str) != Some("function_call") {
@@ -405,11 +438,17 @@ fn assemble_final_tool_calls(items: &[Value], acc: &SseAccumulator) -> Vec<ToolC
             .unwrap_or("")
             .to_owned();
         let name = non_empty_str(item.get("name")).unwrap_or("").to_owned();
-        let arguments = item
-            .get("arguments")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let arguments = match item.get("arguments") {
+            Some(args) => args.as_str(),
+            None if recover_args && status_allows_argument_recovery(item) => {
+                non_empty_str(item.get("call_id"))
+                    .filter(|id| !duplicate_call_ids.contains(id))
+                    .and_then(|id| finalized_arguments_for_call(acc, id, &name, item))
+            }
+            None => None,
+        }
+        .unwrap_or("")
+        .to_owned();
         from_items.push(ToolCall {
             id,
             name,
@@ -420,6 +459,33 @@ fn assemble_final_tool_calls(items: &[Value], acc: &SseAccumulator) -> Vec<ToolC
         return from_items;
     }
     acc.tool_calls_by_index.values().cloned().collect()
+}
+
+fn finalized_arguments_for_call<'a>(
+    acc: &'a SseAccumulator,
+    id: &str,
+    name: &str,
+    item: &Value,
+) -> Option<&'a str> {
+    let mut calls = acc
+        .tool_calls_by_index
+        .iter()
+        .filter(|(_, call)| call.id == id);
+    let (idx, call) = calls.next()?;
+    if calls.next().is_some() || acc.tool_index_by_item_id.contains_key(id) || call.name != name {
+        return None;
+    }
+    let mut item_ids = acc
+        .tool_index_by_item_id
+        .iter()
+        .filter(|(_, index)| *index == idx);
+    let (item_id, _) = item_ids.next()?;
+    if item_ids.next().is_some()
+        || non_empty_str(item.get("id")).is_some_and(|id| id != item_id)
+    {
+        return None;
+    }
+    acc.finalized_tool_args.get(idx).map(String::as_str)
 }
 
 fn parse_response_usage(response: &Value) -> Option<TokenUsage> {

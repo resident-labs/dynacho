@@ -200,6 +200,82 @@ fn function_call_arguments_split_across_chunks_are_joined() {
 }
 
 #[test]
+fn terminal_tool_calls_recover_missing_arguments_by_call_id() {
+    let raw = concat!(
+        r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"key\":1}"}"#,
+        "\n\n",
+        r#"data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"lookup"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.function_call_arguments.done","item_id":"fc_2","arguments":"{\"key\":2}"}"#,
+        "\n\n",
+    );
+    let mut terminal = json!({
+        "type": "response.completed",
+        "response": {"output": [
+            {"type": "function_call", "call_id": "call_2", "name": "lookup"},
+            {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call", "call_id": "call_3", "name": "lookup", "arguments": ""},
+        ]},
+    });
+    let (_, result) = feed(&format!("{raw}data: {terminal}\n\n"), &[]);
+    let res = result.unwrap();
+    assert_eq!(res.finish_reason, "tool_calls");
+    let calls: Vec<_> = res
+        .tool_calls
+        .iter()
+        .map(|call| (call.id.as_str(), call.arguments.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [("call_2", r#"{"key":2}"#), ("call_1", "{}"), ("call_3", "")]
+    );
+
+    let output = terminal["response"]["output"].as_array_mut().unwrap();
+    output.push(output[0].clone());
+    let (_, result) = feed(&format!("{raw}data: {terminal}\n\n"), &[]);
+    let res = result.unwrap();
+    let calls: Vec<_> = res
+        .tool_calls
+        .iter()
+        .map(|call| (call.id.as_str(), call.arguments.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [("call_2", ""), ("call_1", "{}"), ("call_3", ""), ("call_2", "")]
+    );
+}
+
+#[test]
+fn terminal_tool_calls_do_not_recover_unfinalized_or_incomplete_arguments() {
+    let added = r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup"}}"#;
+    let delta = r#"data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{}"}"#;
+    let done = r#"data: {"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{}"}"#;
+    for (event_type, response_status, item_status, args_frame, explicit_empty) in [
+        ("response.completed", "completed", "completed", delta, false),
+        ("response.incomplete", "incomplete", "incomplete", delta, false),
+        ("response.done", "incomplete", "completed", done, false),
+        ("response.completed", "completed", "incomplete", done, false),
+        ("response.completed", "completed", "in_progress", done, false),
+        ("response.completed", "completed", "completed", done, true),
+    ] {
+        let mut item = json!({
+            "type": "function_call", "call_id": "call_1", "name": "lookup", "status": item_status,
+        });
+        if explicit_empty {
+            item["arguments"] = json!("");
+        }
+        let terminal = json!({
+            "type": event_type,
+            "response": {"status": response_status, "output": [item]},
+        });
+        let (_, result) = feed(&format!("{added}\n\n{args_frame}\n\ndata: {terminal}\n\n"), &[]);
+        assert_eq!(result.unwrap().tool_calls[0].arguments, "", "{terminal}");
+    }
+}
+
+#[test]
 fn response_done_preserves_incomplete_finish_reasons() {
     for (reason, expected) in [
         ("max_output_tokens", "length"),
