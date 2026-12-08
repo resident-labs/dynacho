@@ -756,6 +756,17 @@ fn completion_diagnostics_keep_context_overflow_retry() {
 }
 
 #[test]
+fn completion_diagnostics_keep_type_only_context_overflow_retry() {
+    let body = br#"{"error":{"type":"context_length_exceeded","message":"Please shorten your input"}}"#;
+    let err = classify_codex_http_error(400, &[], body, &make_account("{}"), 0);
+    assert_eq!(
+        err.to_string(),
+        "upstream http 400 (context_too_large): Codex request exceeded the context limit"
+    );
+    assert_eq!(classify_codex_vendor_error(&err), ErrorClassification::Fatal);
+}
+
+#[test]
 fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
     let account = make_account("{}");
     let now = 1_700_000_000;

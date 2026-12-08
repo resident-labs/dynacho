@@ -252,6 +252,21 @@ fn statusless_terminal_context_error_preserves_compaction_retry() {
 }
 
 #[test]
+fn statusless_terminal_type_only_context_error_preserves_compaction_retry() {
+    let raw = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"context_length_exceeded\",\"message\":\"Please shorten your input\"}}}\n\n";
+    let (_, result) = feed(raw, &[20]);
+    let err = result.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "upstream http 502 (context_too_large): Codex request exceeded the context limit"
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Transient
+    );
+}
+
+#[test]
 fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
     let invalid = "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}\n\n";
     let (_, err) = feed(invalid, &[30]);

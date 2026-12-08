@@ -823,7 +823,7 @@ fn completion_error_diagnostics(
         }
         "cyber_policy" => "Codex declined the request under its safety policy",
         CODEX_STREAM_TRUNCATED_CODE if status == 502 => "Codex stream ended before completion",
-        _ if suggests_context_overflow(raw_message) => {
+        _ if suggests_context_overflow(&code) || suggests_context_overflow(raw_message) => {
             return (
                 "context_too_large".to_owned(),
                 "Codex request exceeded the context limit".to_owned(),
