@@ -727,6 +727,35 @@ fn completion_diagnostics_preserve_recognized_error_classes() {
 }
 
 #[test]
+fn completion_diagnostics_keep_type_only_auth_refresh() {
+    let body = br#"{"error":{"type":"invalid_api_key","message":"synthetic-detail"}}"#;
+    let err = classify_codex_http_error(403, &[], body, &make_account("{}"), 0);
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
+#[test]
+fn completion_diagnostics_keep_context_overflow_retry() {
+    let account = make_account("{}");
+    for message in [
+        "This model's maximum context length is 128000 tokens",
+        "prompt is too long: 250000 tokens > 200000 maximum",
+        "The input exceeds the maximum number of tokens allowed",
+        "request exceeds the token limit",
+        "too many tokens in the prompt",
+    ] {
+        let body = json!({"error": {"type": "invalid_request_error", "message": message}});
+        let err = classify_codex_http_error(400, &[], body.to_string().as_bytes(), &account, 0);
+        assert_eq!(
+            err.to_string(),
+            "upstream http 400 (context_too_large): Codex request exceeded the context limit"
+        );
+    }
+}
+
+#[test]
 fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
     let account = make_account("{}");
     let now = 1_700_000_000;

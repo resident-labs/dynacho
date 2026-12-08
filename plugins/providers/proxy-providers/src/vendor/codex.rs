@@ -605,7 +605,7 @@ pub fn classify_codex_http_error(
             normalize_error_code(status, &raw_type, &raw_code, &raw_message),
         )
     };
-    let (code, message) = completion_error_diagnostics(status, code);
+    let (code, message) = completion_error_diagnostics(status, code, &raw_message);
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
@@ -804,7 +804,16 @@ fn classify_oauth_exchange_error(status: u16, body: &[u8]) -> VendorError {
     }
 }
 
-fn completion_error_diagnostics(status: u16, code: String) -> (String, String) {
+fn completion_error_diagnostics(
+    status: u16,
+    code: String,
+    raw_message: &str,
+) -> (String, String) {
+    let code = if code == "invalid_api_key" {
+        "auth_unavailable".to_owned()
+    } else {
+        code
+    };
     let message = match code.as_str() {
         "auth_unavailable" | "authentication_error" => "Codex authentication failed",
         "context_too_large" => "Codex request exceeded the context limit",
@@ -814,6 +823,12 @@ fn completion_error_diagnostics(status: u16, code: String) -> (String, String) {
         }
         "cyber_policy" => "Codex declined the request under its safety policy",
         CODEX_STREAM_TRUNCATED_CODE if status == 502 => "Codex stream ended before completion",
+        _ if matches!(status, 400 | 413 | 422) && suggests_context_overflow(raw_message) => {
+            return (
+                "context_too_large".to_owned(),
+                "Codex request exceeded the context limit".to_owned(),
+            );
+        }
         _ => {
             return (
                 format!("http_{status}"),
@@ -822,6 +837,19 @@ fn completion_error_diagnostics(status: u16, code: String) -> (String, String) {
         }
     };
     (code, message.to_owned())
+}
+
+fn suggests_context_overflow(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "context",
+        "too long",
+        "maximum number of tokens",
+        "token limit",
+        "too many tokens",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
 }
 
 pub(crate) fn non_empty_str(val: Option<&Value>) -> Option<&str> {
