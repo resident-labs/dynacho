@@ -26,7 +26,7 @@ pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
     }
 }
 
-fn classify_codex_http_status(
+pub(super) fn classify_codex_http_status(
     status: u16,
     code: &str,
     retry_after_secs: Option<u64>,
