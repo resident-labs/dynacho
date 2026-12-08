@@ -808,6 +808,9 @@ fn classify_codex_refresh_error(
 }
 
 fn classify_oauth_exchange_error(status: u16, body: &[u8], secrets: &[&str]) -> VendorError {
+    if status == 408 {
+        return VendorError::ExchangeTimedOut;
+    }
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (_, code, raw_msg) = extract_error_fields(parsed.as_ref(), body, status);
     let message = sanitize_error_message(&raw_msg, secrets);
