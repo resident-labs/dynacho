@@ -281,7 +281,7 @@ fn has_terminal_signal(protocol: &str, data: &str) -> bool {
                 .and_then(|choices| choices.first())
                 .and_then(|choice| choice.get("finish_reason"))
                 .and_then(Value::as_str)
-                .is_some_and(|reason| !reason.is_empty())
+                .is_some_and(|reason| !reason.trim().is_empty())
         }),
         llm::anthropic::PROVIDER => serde_json::from_str::<Value>(data).is_ok_and(|event| {
             match event.get("type").and_then(Value::as_str) {
