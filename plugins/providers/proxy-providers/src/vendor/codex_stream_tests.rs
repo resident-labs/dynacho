@@ -180,6 +180,22 @@ fn function_call_arguments_split_across_chunks_are_joined() {
 }
 
 #[test]
+fn null_error_fields_do_not_mask_terminal_authentication_errors() {
+    for frame in [
+        r#"{"type":"response.failed","response":{"error":null},"error":{"type":"authentication_error"}}"#,
+        r#"{"type":"error","error":null,"code":"invalid_api_key"}"#,
+    ] {
+        let body = format!("data: {frame}\n\n");
+        let err = parse_codex_sse_response(body.as_bytes(), &account(), 1_700_000_000).unwrap_err();
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::Unauthorized,
+            "{frame}"
+        );
+    }
+}
+
+#[test]
 fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
     let invalid = "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}\n\n";
     let (_, err) = feed(invalid, &[30]);
