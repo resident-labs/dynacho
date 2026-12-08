@@ -480,7 +480,8 @@ fn classify_sse_terminal_error(
     let err_obj = event
         .get("response")
         .and_then(|r| r.get("error"))
-        .or_else(|| event.get("error"))
+        .filter(|error| !error.is_null())
+        .or_else(|| event.get("error").filter(|error| !error.is_null()))
         .unwrap_or(event);
     let status = resolve_terminal_error_status(err_obj);
     let wrapped = json!({ "error": err_obj });
