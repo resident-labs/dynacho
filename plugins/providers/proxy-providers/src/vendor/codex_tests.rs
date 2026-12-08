@@ -828,6 +828,21 @@ fn jwt_parser_defaults_plan_type_when_missing() {
     assert_eq!(claims.plan_type, "free");
 }
 
+#[test]
+fn oauth_exchange_errors_keep_upstream_fields_out_of_diagnostics() {
+    let body = br#"{"error":{"code":"Synthetic-Code","message":"Synthetic-Verifier other private detail"}}"#;
+    let err = super::classify_oauth_exchange_error(503, body);
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 503,
+            code: "oauth_http_503".to_owned(),
+            message: "Codex token endpoint returned HTTP 503".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+}
+
 #[tokio::test]
 async fn oauth_string_invalid_grant_without_description_triggers_quarantine() {
     let transport = MockTransport::with_responses(vec![
