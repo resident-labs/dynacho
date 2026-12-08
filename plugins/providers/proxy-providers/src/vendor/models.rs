@@ -106,14 +106,17 @@ pub(crate) async fn fetch_codex_models(
 pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> {
     let parsed: CodexModelsEnvelope = serde_json::from_slice(body)
         .map_err(|e| VendorError::Other(format!("codex models response: {e}")))?;
-    let items = parsed
-        .models
-        .filter(|models| !models.is_empty())
-        .or(parsed.data)
-        .unwrap_or_default();
+    let models = usable_models(parsed.models.unwrap_or_default());
+    if models.is_empty() {
+        Ok(usable_models(parsed.data.unwrap_or_default()))
+    } else {
+        Ok(models)
+    }
+}
+
+fn usable_models(rows: Vec<serde_json::Value>) -> Vec<ModelOption> {
     let mut seen = HashSet::new();
-    Ok(items
-        .into_iter()
+    rows.into_iter()
         .filter(serde_json::Value::is_object)
         .filter_map(|row| serde_json::from_value::<CodexModelEntry>(row).ok())
         .filter_map(|entry| {
@@ -134,7 +137,7 @@ pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> 
             let label = non_empty_trimmed(entry.display_name.as_deref());
             Some(ModelOption { id, label })
         })
-        .collect())
+        .collect()
 }
 
 pub fn derive_model_label(id: &str) -> Option<String> {

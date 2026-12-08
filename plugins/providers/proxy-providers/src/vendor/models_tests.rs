@@ -291,13 +291,20 @@ async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malforme
                 { "id": 9 },
                 { "slug": "hidden", "visibility": "hide" },
                 { "id": "good-2" }
-            ] }),
+            ], "data": [{ "id": "ignored-data" }] }),
         ),
         codex_resp(
             200,
             json!({ "models": [null], "data": [{ "id": "from-data" }] }),
         ),
-        codex_resp(200, json!({ "data": [{ "slug": 1 }] })),
+        codex_resp(
+            200,
+            json!({ "models": [{ "slug": "hidden", "visibility": "hide" }], "data": [{ "id": "from-hidden-fallback" }] }),
+        ),
+        codex_resp(
+            200,
+            json!({ "models": [null], "data": [{ "slug": 1 }] }),
+        ),
     ]);
     let host = TestHost::new().await;
     let plugin = host
@@ -318,13 +325,20 @@ async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malforme
             },
         ]
     );
-    for _ in 0..2 {
+    for expected in ["from-data", "from-hidden-fallback"] {
         assert_eq!(
             invoke_list_models(&plugin, "openai").await.models,
-            codex_static_models()
+            vec![ModelOption {
+                id: expected.to_owned(),
+                label: None,
+            }]
         );
     }
-    assert_eq!(codex_http.requests().len(), 3);
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
+    );
+    assert_eq!(codex_http.requests().len(), 4);
 }
 
 #[tokio::test]
