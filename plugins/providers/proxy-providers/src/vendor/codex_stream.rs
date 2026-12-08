@@ -21,11 +21,13 @@ pub(crate) async fn read_response(
     draft: &mut StreamDraft,
     stop: &mut StopWatch<'_>,
 ) -> Result<CompleteRes, VendorError> {
-    let mut stream = CodexSseStream::new(account, now_secs);
-    let mut resp = resp;
+    let CodexHttpStreamResponse {
+        headers, mut body, ..
+    } = resp;
+    let mut stream = CodexSseStream::new(account, &headers, now_secs);
     loop {
-        let Some(next) = stop.wait(resp.body.next(), draft).await else {
-            drop(resp);
+        let Some(next) = stop.wait(body.next(), draft).await else {
+            drop(body);
             draft.finish().await;
             return Ok(stopped_response(draft));
         };
@@ -39,7 +41,7 @@ pub(crate) async fn read_response(
             break;
         }
     }
-    drop(resp);
+    drop(body);
     let res = stream.finish()?;
     draft.finish().await;
     Ok(res)
@@ -58,22 +60,28 @@ pub(crate) struct CodexSseStream<'a> {
     acc: SseAccumulator,
     line_buf: LineBuffer,
     account: &'a AccountRecord,
+    headers: &'a [(String, String)],
     now_secs: i64,
 }
 
 impl<'a> CodexSseStream<'a> {
-    pub(crate) fn new(account: &'a AccountRecord, now_secs: i64) -> Self {
+    pub(crate) fn new(
+        account: &'a AccountRecord,
+        headers: &'a [(String, String)],
+        now_secs: i64,
+    ) -> Self {
         Self {
             acc: SseAccumulator::default(),
             line_buf: LineBuffer::default(),
             account,
+            headers,
             now_secs,
         }
     }
 
     pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
         self.line_buf.push(bytes, |line| {
-            push_line(line, &mut self.acc, self.account, self.now_secs)
+            push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)
         })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
     }
@@ -81,7 +89,7 @@ impl<'a> CodexSseStream<'a> {
     pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
         let rest = self.line_buf.take_pending();
         if !rest.is_empty() {
-            push_line(&rest, &mut self.acc, self.account, self.now_secs)?;
+            push_line(&rest, &mut self.acc, self.account, self.headers, self.now_secs)?;
         }
         if let Some(res) = self.acc.result.take() {
             return Ok(res);
@@ -101,6 +109,7 @@ fn push_line(
     line: &[u8],
     acc: &mut SseAccumulator,
     account: &AccountRecord,
+    headers: &[(String, String)],
     now_secs: i64,
 ) -> Result<(), VendorError> {
     if acc.result.is_some() {
@@ -118,7 +127,7 @@ fn push_line(
     }
     let event: Value = serde_json::from_str(data)
         .map_err(|_| truncated_stream_error("malformed SSE frame from upstream"))?;
-    process_sse_event(&event, acc, account, now_secs)
+    process_sse_event(&event, acc, account, headers, now_secs)
 }
 
 #[derive(Default)]
@@ -141,7 +150,7 @@ pub(crate) fn parse_codex_sse_response(
     account: &AccountRecord,
     now_secs: i64,
 ) -> Result<CompleteRes, VendorError> {
-    let mut stream = CodexSseStream::new(account, now_secs);
+    let mut stream = CodexSseStream::new(account, &[], now_secs);
     stream.push_chunk(body)?;
     stream.finish()
 }
@@ -150,11 +159,14 @@ fn process_sse_event(
     event: &Value,
     acc: &mut SseAccumulator,
     account: &AccountRecord,
+    headers: &[(String, String)],
     now_secs: i64,
 ) -> Result<(), VendorError> {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
     match event_type {
-        "error" | "response.failed" => Err(classify_sse_terminal_error(event, account, now_secs)),
+        "error" | "response.failed" => {
+            Err(classify_sse_terminal_error(event, account, headers, now_secs))
+        }
         "response.output_text.delta" => handle_output_text_delta(event, acc),
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
             if non_empty_str(event.get("delta")).is_some() {
@@ -462,6 +474,7 @@ fn truncated_stream_error(message: &str) -> VendorError {
 fn classify_sse_terminal_error(
     event: &Value,
     account: &AccountRecord,
+    headers: &[(String, String)],
     now_secs: i64,
 ) -> VendorError {
     let err_obj = event
@@ -472,7 +485,7 @@ fn classify_sse_terminal_error(
     let status = resolve_terminal_error_status(err_obj);
     let wrapped = json!({ "error": err_obj });
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
-    classify_codex_http_error(status, &[], &body, account, now_secs)
+    classify_codex_http_error(status, headers, &body, account, now_secs)
 }
 
 fn resolve_terminal_error_status(err_obj: &Value) -> u16 {

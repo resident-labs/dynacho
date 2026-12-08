@@ -121,7 +121,7 @@ fn feed(
 ) {
     let account = account();
     let bytes = raw.as_bytes();
-    let mut stream = CodexSseStream::new(&account, 1_700_000_000);
+    let mut stream = CodexSseStream::new(&account, &[], 1_700_000_000);
     let mut deltas = Vec::new();
     let mut start = 0;
     let mut cuts = cuts.to_vec();
@@ -234,6 +234,35 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
         &[],
     );
     assert!(after_terminal.is_ok());
+}
+
+#[tokio::test]
+async fn terminal_rate_limit_uses_response_retry_hint_unless_a_reset_is_provided() {
+    for (reset, expected) in [(None, 2), (Some(30), 30)] {
+        let frame = json!({
+            "type": "response.failed",
+            "response": { "error": {
+                "type": "usage_limit_reached",
+                "resets_in_seconds": reset,
+            } },
+        });
+        let adapter = CodexAdapter::new(QueueTransport::with_response(CodexHttpResponse {
+            status: 200,
+            headers: vec![("Retry-After-Ms".to_owned(), "1500".to_owned())],
+            body: format!("data: {frame}\n\n").into_bytes(),
+        }));
+        let err = adapter
+            .complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::QuotaRefusal {
+                retry_after: Some(std::time::Duration::from_secs(expected)),
+                model_scoped: false,
+            }
+        );
+    }
 }
 
 #[tokio::test]
