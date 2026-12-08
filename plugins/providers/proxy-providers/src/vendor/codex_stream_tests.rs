@@ -180,6 +180,27 @@ fn function_call_arguments_split_across_chunks_are_joined() {
 }
 
 #[test]
+fn response_done_preserves_explicit_failure() {
+    let failed = concat!(
+        "data: {\"type\":\"response.done\",\"response\":{\"status\":\"failed\",",
+        "\"error\":{\"type\":\"authentication_error\"}}}\n\n",
+    );
+    let err = parse_codex_sse_response(failed.as_bytes(), &account(), 1_700_000_000).unwrap_err();
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+
+    let completed = concat!(
+        "data: {\"type\":\"response.done\",\"response\":{\"status\":\"completed\",",
+        "\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n",
+    );
+    let res = parse_codex_sse_response(completed.as_bytes(), &account(), 1_700_000_000).unwrap();
+    assert_eq!(res.content, "ok");
+    assert_eq!(res.finish_reason, "stop");
+}
+
+#[test]
 fn null_error_fields_do_not_mask_terminal_authentication_errors() {
     for frame in [
         r#"{"type":"response.failed","response":{"error":null},"error":{"type":"authentication_error"}}"#,
