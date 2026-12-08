@@ -492,6 +492,68 @@ async fn settings_signin_reports_a_malformed_codex_token_response_as_unavailable
     }
 }
 
+struct ExchangeStatusTransport {
+    status: u16,
+    requests: std::sync::atomic::AtomicUsize,
+}
+
+impl CodexTransport for ExchangeStatusTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move { self.execute_stream(req).await?.collect().await })
+    }
+
+    fn execute_stream<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<super::CodexHttpStreamResponse, VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Post);
+        assert!(!req.allow_redirects);
+        self.requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move {
+            Ok(super::CodexHttpStreamResponse {
+                status: self.status,
+                headers: Vec::new(),
+                body: Box::pin(futures_util::stream::pending()),
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_signin_classifies_exchange_status_without_waiting_for_stalled_body() {
+    for (status, code, message) in [
+        (
+            503,
+            "oauth_exchange_unavailable",
+            "ChatGPT couldn't complete sign-in right now. Try again later with a new sign-in code.",
+        ),
+        (
+            408,
+            "oauth_exchange_timeout",
+            "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code.",
+        ),
+    ] {
+        let transport = Arc::new(ExchangeStatusTransport {
+            status,
+            requests: std::sync::atomic::AtomicUsize::default(),
+        });
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            assert_settings_exchange_error(transport.clone(), code, message),
+        )
+        .await
+        .expect("known exchange status should not wait for the body");
+        assert_eq!(
+            transport.requests.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+}
+
 async fn assert_settings_exchange_error(
     transport: Arc<dyn CodexTransport>,
     expected_code: &str,
