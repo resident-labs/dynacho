@@ -155,6 +155,25 @@ fn text_deltas_split_mid_line_and_mid_char_reach_the_draft_once() {
 }
 
 #[test]
+fn terminal_refusal_fills_a_blank_reply_without_replacing_normal_text() {
+    for (text, expected) in [("", "I can't help."), ("An answer.", "An answer.")] {
+        let terminal = json!({
+            "type": "response.completed",
+            "response": {"output": [{"id": "msg_1", "type": "message", "content": [
+                {"type": "output_text", "text": text},
+                {"type": "refusal", "refusal": "I can't help."},
+            ]}]},
+        });
+        let raw = format!("data: {terminal}\n\n");
+        let (deltas, res) = feed(&raw, &[]);
+        assert!(deltas.is_empty());
+        let res = res.unwrap();
+        assert_eq!(res.content, expected);
+        assert_eq!(res.finish_reason, "stop");
+    }
+}
+
+#[test]
 fn reasoning_deltas_stay_out_of_the_draft_and_content() {
     let (deltas, res) = feed(REASONING_THEN_TEXT, &[10, 200, 201]);
     let res = res.unwrap();
