@@ -163,6 +163,7 @@ async fn openai_stream_rejects_eof_without_a_terminal_marker() {
     for body in [
         r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}"#,
         r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":""}]}"#,
+        r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":" \t "}]}"#,
     ] {
         let err = complete_openai_stream(body).await.unwrap_err();
         assert_eq!(
