@@ -467,9 +467,15 @@ impl CodexAdapter {
             ("code_verifier", req.pkce_verifier.expose()),
         ]);
         let http_req = self.token_post_request(form.into_bytes());
-        let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, self.transport.execute(http_req))
-            .await
-            .map_err(|_| VendorError::ExchangeTimedOut)??;
+        let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, async {
+            let resp = self.transport.execute_stream(http_req).await?;
+            if matches!(resp.status, 408 | 500..=599) {
+                return Err(classify_oauth_exchange_error(resp.status, &[]));
+            }
+            resp.collect().await
+        })
+        .await
+        .map_err(|_| VendorError::ExchangeTimedOut)??;
         if resp.status != 200 {
             return Err(classify_oauth_exchange_error(resp.status, &resp.body));
         }
