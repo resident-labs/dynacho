@@ -123,8 +123,8 @@ impl CodecTransport {
                 check.finish(&body)?;
             }
         }
-        let check_end = (!done && has_end_marker).then_some(protocol);
-        stream_response(resp.status, resp.headers, body, check_end).map(Some)
+        let check_end = !done && has_end_marker;
+        stream_response(resp.status, resp.headers, body, protocol, check_end).map(Some)
     }
 }
 
@@ -171,16 +171,16 @@ fn stream_response(
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    check_end: Option<&str>,
+    protocol: &str,
+    check_end: bool,
 ) -> Result<CodecResponse, Fault> {
     let response = codec_response(HttpResponse {
         status,
         headers,
         body,
     })?;
-    if let Some(protocol) = check_end
-        && ((protocol == llm::openai::PROTOCOL && has_bare_json_error(&response.body))
-            || stream_is_incomplete(protocol, &response.body))
+    if (protocol == llm::openai::PROTOCOL && has_bare_json_error(&response.body))
+        || (check_end && stream_is_incomplete(protocol, &response.body))
     {
         return Err(incomplete_stream());
     }
