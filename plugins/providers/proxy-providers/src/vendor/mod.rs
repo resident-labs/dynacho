@@ -122,6 +122,9 @@ pub enum VendorError {
     #[error("network error: {0}")]
     Network(String),
 
+    #[error("sign-in code exchange timed out")]
+    ExchangeTimedOut,
+
     #[error("vendor operation not implemented: {0}")]
     NotImplemented(&'static str),
 
@@ -211,7 +214,7 @@ pub fn default_classify_error(err: &VendorError) -> ErrorClassification {
             retry_after_secs,
             ..
         } => classify_http_status(*status, code, *retry_after_secs),
-        VendorError::Network(_) => ErrorClassification::Transient,
+        VendorError::Network(_) | VendorError::ExchangeTimedOut => ErrorClassification::Transient,
         VendorError::NotImplemented(_) | VendorError::Other(_) => ErrorClassification::Fatal,
     }
 }

@@ -119,6 +119,9 @@ fn finish_error(vendor: Option<Vendor>, error: KernelError) -> KernelError {
     let name = vendor.map_or("The provider", vendor_name);
     let friendly = match code.as_str() {
         "invalid" => "That address or code doesn't match this sign-in. Paste the whole address you land on after signing in from this link.".to_owned(),
+        "oauth_exchange_timeout" => format!(
+            "The sign-in exchange with {name} timed out. Try again with a new sign-in code."
+        ),
         "oauth_error" => format!(
             "{name} didn't accept that code. Codes work once, so sign in again from the link and paste the new address."
         ),

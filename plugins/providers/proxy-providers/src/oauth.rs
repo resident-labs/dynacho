@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::PLUGIN_ID;
 use crate::store::{PoolStore, SecretString, StoreError, Vendor, identities_match};
-use crate::vendor::{ExchangeOAuthReq, StartOAuthReq, VendorAdapter};
+use crate::vendor::{ExchangeOAuthReq, StartOAuthReq, VendorAdapter, VendorError};
 
 pub const DEFAULT_OAUTH_EXPIRY_SECS: i64 = 3_600;
 const MAX_ATTEMPTS: usize = 128;
@@ -117,6 +117,9 @@ pub enum OAuthError {
 
     #[error("vendor oauth error: {0}")]
     Vendor(String),
+
+    #[error("sign-in code exchange timed out")]
+    ExchangeTimedOut,
 
     #[error("oauth lock poisoned")]
     LockPoisoned,
@@ -242,11 +245,12 @@ impl OAuthManager {
                     "[{PLUGIN_ID}][warn] {} sign-in code exchange failed: {e}",
                     snapshot.vendor.as_str()
                 );
-                self.reopen_attempt(
-                    &req.attempt_id,
-                    e.to_string(),
-                    OAuthError::Vendor(e.to_string()),
-                )
+                let reason = e.to_string();
+                let err = match e {
+                    VendorError::ExchangeTimedOut => OAuthError::ExchangeTimedOut,
+                    _ => OAuthError::Vendor(reason.clone()),
+                };
+                self.reopen_attempt(&req.attempt_id, reason, err)
             })?;
         self.finalize_exchange(&req.attempt_id, snapshot, exchanged, now)
             .await

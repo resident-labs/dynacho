@@ -489,7 +489,7 @@ impl CodexAdapter {
         let http_req = self.token_post_request(form.into_bytes());
         let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, self.transport.execute(http_req))
             .await
-            .map_err(|_| VendorError::Network("codex sign-in code exchange timed out".to_owned()))??;
+            .map_err(|_| VendorError::ExchangeTimedOut)??;
         let secrets = [req.code.expose(), req.pkce_verifier.expose()];
         if resp.status != 200 {
             return Err(classify_oauth_exchange_error(
