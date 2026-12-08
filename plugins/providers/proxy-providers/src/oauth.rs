@@ -121,6 +121,9 @@ pub enum OAuthError {
     #[error("sign-in code exchange timed out")]
     ExchangeTimedOut,
 
+    #[error("sign-in code exchange temporarily unavailable")]
+    ExchangeUnavailable,
+
     #[error("oauth lock poisoned")]
     LockPoisoned,
 }
@@ -248,6 +251,9 @@ impl OAuthManager {
                 let reason = e.to_string();
                 let err = match e {
                     VendorError::ExchangeTimedOut => OAuthError::ExchangeTimedOut,
+                    VendorError::HttpStatus {
+                        status: 500..=599, ..
+                    } => OAuthError::ExchangeUnavailable,
                     _ => OAuthError::Vendor(reason.clone()),
                 };
                 self.reopen_attempt(&req.attempt_id, reason, err)

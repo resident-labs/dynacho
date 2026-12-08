@@ -122,6 +122,9 @@ fn finish_error(vendor: Option<Vendor>, error: KernelError) -> KernelError {
         "oauth_exchange_timeout" => format!(
             "The sign-in exchange with {name} timed out. Try again with a new sign-in code."
         ),
+        "oauth_exchange_unavailable" => format!(
+            "{name} couldn't complete sign-in right now. Try again later with a new sign-in code."
+        ),
         "oauth_error" => format!(
             "{name} didn't accept that code. Codes work once, so sign in again from the link and paste the new address."
         ),
