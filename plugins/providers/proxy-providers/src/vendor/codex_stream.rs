@@ -408,6 +408,16 @@ fn assemble_final_tool_calls(items: &[Value], acc: &SseAccumulator) -> Vec<ToolC
         let arguments = item
             .get("arguments")
             .and_then(Value::as_str)
+            .filter(|args| !args.is_empty())
+            .or_else(|| {
+                if id.is_empty() {
+                    return None;
+                }
+                acc.tool_calls_by_index
+                    .values()
+                    .find(|call| call.id == id)
+                    .map(|call| call.arguments.as_str())
+            })
             .unwrap_or("")
             .to_owned();
         from_items.push(ToolCall {
