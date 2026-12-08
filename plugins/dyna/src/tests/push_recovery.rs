@@ -504,6 +504,10 @@ async fn concurrent_push_from_second_session_conflicts_before_commit() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "push_conflict");
+    assert!(err.message.contains(SHA_PARENT_2), "{}", err.message);
+    assert!(err.message.contains(SHA_PARENT_1), "{}", err.message);
+    assert!(err.message.contains("continue 'root-shared' from a session named 'root-shared'"), "{}", err.message);
+    assert!(err.message.contains("push your change to a new branch"), "{}", err.message);
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
 }
@@ -555,7 +559,10 @@ async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip(
         generation: "gen-2".to_owned(),
         workspace_id: "ws-2".to_owned(),
     };
+    host.push.read_branch_calls.lock().unwrap().clear();
     on_compute_ready(&state, &host, &replacement).await.unwrap();
+    let reads: Vec<Option<String>> = host.push.read_branch_calls.lock().unwrap().iter().map(|c| c.get("branch").and_then(Value::as_str).map(str::to_owned)).collect();
+    assert_eq!(reads, vec![None, Some("root-parser".to_owned())]);
 
     *transfer.identity.lock().unwrap() = crate::attachments::WorkspaceIdentity { generation: "gen-2".to_owned(), workspace_id: "ws-2".to_owned() };
     host.push.set_pin_generation("gen-2");
