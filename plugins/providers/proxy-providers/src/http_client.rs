@@ -155,18 +155,21 @@ impl HttpResponse {
     }
 
     pub fn retry_after_secs(&self) -> Option<u64> {
-        if let Some(raw) = self.header_ci("retry-after")
-            && let Ok(secs) = raw.trim().parse::<u64>()
-        {
-            return Some(secs);
-        }
-        if let Some(raw) = self.header_ci("retry-after-ms")
-            && let Ok(ms) = raw.trim().parse::<u64>()
-        {
-            return Some(ms.div_ceil(1000));
-        }
-        None
+        parse_retry_after_headers(&self.headers)
     }
+}
+
+pub(crate) fn parse_retry_after_headers(headers: &[(String, String)]) -> Option<u64> {
+    let positive_hint = |name: &str| {
+        headers
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+            .filter(|&value| value > 0)
+    };
+    positive_hint("retry-after")
+        .or_else(|| positive_hint("retry-after-ms").map(|ms| ms.div_ceil(1000)))
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

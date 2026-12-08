@@ -579,7 +579,13 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
         }
     }))
     .unwrap();
-    let quota_err = classify_codex_http_error(429, &[], &quota_body, &account, now);
+    let quota_err = classify_codex_http_error(
+        429,
+        &[("Retry-After".to_owned(), "30".to_owned())],
+        &quota_body,
+        &account,
+        now,
+    );
     assert!(!quota_err.to_string().contains("secret-access-token-xyz"));
     assert_eq!(
         classify_codex_vendor_error(&quota_err),

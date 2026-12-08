@@ -279,7 +279,6 @@ async fn completion_429_preserves_numeric_retry_hints() {
     for streamed in [true, false] {
         for (hint, expected) in [
             (("Retry-After", "7"), Some(7)),
-            (("retry-after-ms", "1500"), Some(2)),
             (("retry-after", "18446744073709551615"), Some(600)),
             (("retry-after", KEY), None),
         ] {

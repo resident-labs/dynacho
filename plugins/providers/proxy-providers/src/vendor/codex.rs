@@ -7,7 +7,7 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use serde_json::Value;
 
-use crate::http_client::BodyStream;
+use crate::http_client::{BodyStream, parse_retry_after_headers};
 use dyna_accounts_contracts::ModelOption;
 use crate::stop_watch::StopWatch;
 use crate::store::{AccountRecord, SecretString, Vendor};
@@ -608,7 +608,7 @@ pub fn classify_codex_http_error(
         let retry = parsed
             .as_ref()
             .and_then(|v| parse_usage_limit_reset_secs(v, now_secs))
-            .or_else(|| parse_retry_after_header(headers));
+            .or_else(|| parse_retry_after_headers(headers));
         return VendorError::HttpStatus {
             status: 429,
             code: "usage_limit_reached".to_owned(),
@@ -621,12 +621,12 @@ pub fn classify_codex_http_error(
             status: 429,
             code: cap_code.to_owned(),
             message,
-            retry_after_secs: parse_retry_after_header(headers),
+            retry_after_secs: parse_retry_after_headers(headers),
         };
     }
     let normalized_code = normalize_error_code(status, &raw_type, &raw_code, &raw_message);
     let retry_after_secs = if status == 429 {
-        parse_retry_after_header(headers)
+        parse_retry_after_headers(headers)
     } else {
         None
     };
@@ -763,15 +763,6 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
         }
     }
     None
-}
-
-fn parse_retry_after_header(headers: &[(String, String)]) -> Option<u64> {
-    headers
-        .iter()
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-        .filter(|&secs| secs > 0)
 }
 
 fn classify_codex_refresh_error(
