@@ -471,6 +471,27 @@ async fn settings_signin_reports_codex_exchange_server_errors_as_unavailable() {
     assert_eq!(transport.take_requests().len(), 1);
 }
 
+#[tokio::test]
+async fn settings_signin_reports_a_malformed_codex_token_response_as_unavailable() {
+    for body in [
+        b"not-json: test-code".as_slice(),
+        br#"{"access_token":"test-token"}"#,
+    ] {
+        let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        })]);
+        assert_settings_exchange_error(
+            transport.clone(),
+            "oauth_exchange_unavailable",
+            "ChatGPT couldn't complete sign-in right now. Try again later with a new sign-in code.",
+        )
+        .await;
+        assert_eq!(transport.take_requests().len(), 1);
+    }
+}
+
 async fn assert_settings_exchange_error(
     transport: Arc<dyn CodexTransport>,
     expected_code: &str,
@@ -891,7 +912,7 @@ async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(err1, VendorError::Other(ref m) if m.contains("refresh_token")));
+    assert_eq!(err1, VendorError::InvalidExchangeResponse("missing refresh_token"));
 
     let err2 = adapter
         .exchange_oauth(ExchangeOAuthReq {
@@ -902,7 +923,7 @@ async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
         })
         .await
         .unwrap_err();
-    assert!(matches!(err2, VendorError::Other(ref m) if m.contains("identity")));
+    assert_eq!(err2, VendorError::InvalidExchangeResponse("missing account identity"));
 }
 
 #[test]

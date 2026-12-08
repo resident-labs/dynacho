@@ -253,7 +253,8 @@ impl OAuthManager {
                     VendorError::ExchangeTimedOut => OAuthError::ExchangeTimedOut,
                     VendorError::HttpStatus {
                         status: 500..=599, ..
-                    } => OAuthError::ExchangeUnavailable,
+                    }
+                    | VendorError::InvalidExchangeResponse(_) => OAuthError::ExchangeUnavailable,
                     _ => OAuthError::Vendor(reason.clone()),
                 };
                 self.reopen_attempt(&req.attempt_id, reason, err)

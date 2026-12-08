@@ -77,16 +77,12 @@ pub(crate) fn parse_exchange_response(
     now_secs: i64,
 ) -> Result<ExchangeOAuthRes, VendorError> {
     let token_resp: OAuthTokenResponse = serde_json::from_slice(body)
-        .map_err(|_| VendorError::Other("failed to parse codex token exchange response".to_owned()))?;
+        .map_err(|_| VendorError::InvalidExchangeResponse("invalid JSON or token fields"))?;
     if token_resp.access_token.trim().is_empty() {
-        return Err(VendorError::Other(
-            "codex token exchange missing access_token".to_owned(),
-        ));
+        return Err(VendorError::InvalidExchangeResponse("missing access_token"));
     }
     if token_resp.refresh_token.trim().is_empty() {
-        return Err(VendorError::Other(
-            "codex token exchange missing refresh_token".to_owned(),
-        ));
+        return Err(VendorError::InvalidExchangeResponse("missing refresh_token"));
     }
     let claims = parse_jwt_claims(&token_resp.id_token).unwrap_or_default();
     let identity = if !claims.email.is_empty() {
@@ -95,9 +91,7 @@ pub(crate) fn parse_exchange_response(
         claims.chatgpt_account_id.clone()
     };
     if identity.trim().is_empty() {
-        return Err(VendorError::Other(
-            "codex token exchange missing account identity".to_owned(),
-        ));
+        return Err(VendorError::InvalidExchangeResponse("missing account identity"));
     }
     let label = identity.clone();
     let update = CodexMetadataUpdate {
