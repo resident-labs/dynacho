@@ -63,7 +63,8 @@ impl CodecTransport {
             return failed_response(resp).map(Some);
         }
         let extractor = request.delta_extractor.as_ref();
-        let openai = request.protocol == llm::openai::PROTOCOL;
+        let protocol = request.protocol.as_str();
+        let has_end_marker = matches!(protocol, llm::openai::PROTOCOL | llm::anthropic::PROVIDER);
         let mut done = false;
         let mut line_end = 0;
         let mut body = Vec::new();
@@ -76,14 +77,13 @@ impl CodecTransport {
                 break;
             };
             body.extend_from_slice(&chunk);
-            if openai || extractor.is_some() {
+            if has_end_marker || extractor.is_some() {
                 lines.push(&chunk, |line| -> Result<(), Fault> {
                     if done {
                         return Ok(());
                     }
                     line_end += line.len() + 1;
-                    done = openai
-                        && std::str::from_utf8(line).ok().and_then(sse_data) == Some("[DONE]");
+                    done = has_end_marker && is_end_marker(protocol, line);
                     if let Some(extractor) = extractor {
                         extract_text(extractor, line, draft)?;
                     }
@@ -101,7 +101,8 @@ impl CodecTransport {
         if !done && let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        stream_response(resp.status, resp.headers, body, openai && !done).map(Some)
+        let check_openai_end = protocol == llm::openai::PROTOCOL && !done;
+        stream_response(resp.status, resp.headers, body, check_openai_end).map(Some)
     }
 }
 
@@ -180,6 +181,22 @@ fn openai_stream_is_incomplete(body: &str) -> bool {
         }
     }
     saw_data
+}
+
+fn is_end_marker(protocol: &str, line: &[u8]) -> bool {
+    let Some(data) = std::str::from_utf8(line).ok().and_then(sse_data) else {
+        return false;
+    };
+    match protocol {
+        llm::openai::PROTOCOL => data == "[DONE]",
+        llm::anthropic::PROVIDER => {
+            (data.contains("message_stop") || data.contains('\\'))
+                && serde_json::from_str::<Value>(data).is_ok_and(|event| {
+                    event.get("type").and_then(Value::as_str) == Some("message_stop")
+                })
+        }
+        _ => false,
+    }
 }
 
 fn sse_data(line: &str) -> Option<&str> {
