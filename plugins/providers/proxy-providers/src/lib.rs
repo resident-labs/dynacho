@@ -339,7 +339,7 @@ fn vendor_error_code(err: &VendorError) -> &'static str {
         VendorError::InvalidGrant { .. } => "invalid_grant",
         VendorError::Network(_) | VendorError::ExchangeTimedOut => "network_error",
         VendorError::NotImplemented(_) => "not_implemented",
-        VendorError::Other(_) => "vendor_error",
+        VendorError::Other(_) | VendorError::InvalidExchangeResponse(_) => "vendor_error",
     }
 }
 
