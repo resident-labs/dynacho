@@ -239,6 +239,21 @@ async fn openai_stream_reports_in_band_error_without_exposing_details() {
 }
 
 #[tokio::test]
+async fn openai_stream_rejects_a_bare_json_error_after_sse_output() {
+    let finish = r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}"#;
+    let error = json!({"error": {"message": "private-detail", "type": "server_error"}});
+    for bare in [error.to_string(), serde_json::to_string_pretty(&error).unwrap()] {
+        let err = complete_openai_stream(&format!("{finish}\n\n{bare}"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
 async fn openai_stream_reports_a_complete_error_without_waiting_for_eof() {
     let body = stream::iter([
         Ok(b"data: {\"error\":".to_vec()),
