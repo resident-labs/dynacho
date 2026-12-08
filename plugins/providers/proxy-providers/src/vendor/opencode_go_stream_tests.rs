@@ -194,6 +194,36 @@ async fn openai_stream_accepts_terminal_markers_and_json_fallback() {
 }
 
 #[tokio::test]
+async fn openai_stream_stops_at_done_and_keeps_usage_after_finish() {
+    for trailer in ["", "data: {malformed}\n\n"] {
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\ndata: [DO",
+        ];
+        let tail = format!("NE]\r\n\r\n{trailer}");
+        let body = stream::iter(chunks.into_iter().map(|chunk| Ok(chunk.as_bytes().to_vec())))
+            .chain(stream::iter([
+                Ok(tail.into_bytes()),
+                Err(HttpClientError::Transport("read after [DONE]".to_owned())),
+            ]));
+        let fake = FakeHttp::streamed(HttpStreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(body),
+        });
+        let res = OpenCodeGoAdapter::new(fake, ROOT)
+            .complete(&account(), complete_req("opencode-go", "glm-5.3", "sid"))
+            .await
+            .unwrap();
+        assert_eq!(res.content, "ok");
+        assert_eq!(res.finish_reason, "stop");
+        let usage = res.usage.unwrap();
+        assert_eq!((usage.prompt_tokens, usage.completion_tokens), (7, 3));
+    }
+}
+
+#[tokio::test]
 async fn malformed_eof_without_stop_is_a_redacted_codec_error() {
     let fake = FakeHttp::streamed(HttpStreamResponse {
         status: 200,

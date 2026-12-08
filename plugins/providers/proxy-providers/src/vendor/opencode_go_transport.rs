@@ -63,6 +63,9 @@ impl CodecTransport {
             return failed_response(resp).map(Some);
         }
         let extractor = request.delta_extractor.as_ref();
+        let openai = request.protocol == llm::openai::PROTOCOL;
+        let mut done = false;
+        let mut line_end = 0;
         let mut body = Vec::new();
         let mut lines = LineBuffer::default();
         loop {
@@ -73,23 +76,32 @@ impl CodecTransport {
                 break;
             };
             body.extend_from_slice(&chunk);
-            if let Some(extractor) = extractor {
-                lines.push(&chunk, |line| extract_text(extractor, line, draft))?;
-                draft.tick().await;
+            if openai || extractor.is_some() {
+                lines.push(&chunk, |line| -> Result<(), Fault> {
+                    if done {
+                        return Ok(());
+                    }
+                    line_end += line.len() + 1;
+                    done = openai
+                        && std::str::from_utf8(line).ok().and_then(sse_data) == Some("[DONE]");
+                    if let Some(extractor) = extractor {
+                        extract_text(extractor, line, draft)?;
+                    }
+                    Ok(())
+                })?;
+                if done {
+                    body.truncate(line_end);
+                    break;
+                }
+                if extractor.is_some() {
+                    draft.tick().await;
+                }
             }
         }
-        if let Some(extractor) = extractor {
+        if !done && let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        let response = codec_response(HttpResponse {
-            status: resp.status,
-            headers: resp.headers,
-            body,
-        })?;
-        if request.protocol == llm::openai::PROTOCOL && openai_stream_is_incomplete(&response.body) {
-            return Err(Fault::new("pool_incomplete_stream", ""));
-        }
-        Ok(Some(response))
+        stream_response(resp.status, resp.headers, body, openai && !done).map(Some)
     }
 }
 
@@ -132,13 +144,26 @@ impl Transport for CodecTransport {
     }
 }
 
+fn stream_response(
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    check_openai_end: bool,
+) -> Result<CodecResponse, Fault> {
+    let response = codec_response(HttpResponse {
+        status,
+        headers,
+        body,
+    })?;
+    if check_openai_end && openai_stream_is_incomplete(&response.body) {
+        return Err(Fault::new("pool_incomplete_stream", ""));
+    }
+    Ok(response)
+}
+
 fn openai_stream_is_incomplete(body: &str) -> bool {
     let mut saw_data = false;
-    for data in body
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("data:"))
-        .map(str::trim)
-    {
+    for data in body.lines().filter_map(sse_data) {
         saw_data = true;
         if data == "[DONE]"
             || serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
@@ -155,6 +180,10 @@ fn openai_stream_is_incomplete(body: &str) -> bool {
         }
     }
     saw_data
+}
+
+fn sse_data(line: &str) -> Option<&str> {
+    line.trim_start().strip_prefix("data:").map(str::trim)
 }
 
 fn extract_text(
