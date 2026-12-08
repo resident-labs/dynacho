@@ -89,17 +89,20 @@ pub(crate) async fn fetch_codex_models(
         body: Vec::new(),
         allow_redirects: false,
     };
-    let resp = tokio::time::timeout(CODEX_MODELS_TIMEOUT, transport.execute(request))
-        .await
-        .map_err(|_| VendorError::Network("codex models request timed out".to_owned()))??;
-    if resp.status != 200 {
-        return Err(VendorError::HttpStatus {
-            status: resp.status,
-            code: "models_error".to_owned(),
-            message: format!("models endpoint returned status {}", resp.status),
-            retry_after_secs: None,
-        });
-    }
+    let resp = tokio::time::timeout(CODEX_MODELS_TIMEOUT, async {
+        let resp = transport.execute_stream(request).await?;
+        if resp.status != 200 {
+            return Err(VendorError::HttpStatus {
+                status: resp.status,
+                code: "models_error".to_owned(),
+                message: format!("models endpoint returned status {}", resp.status),
+                retry_after_secs: None,
+            });
+        }
+        resp.collect().await
+    })
+    .await
+    .map_err(|_| VendorError::Network("codex models request timed out".to_owned()))??;
     parse_codex_models(&resp.body)
 }
 
