@@ -507,3 +507,64 @@ async fn concurrent_push_from_second_session_conflicts_before_commit() {
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip() {
+    let transfer = Arc::new(FakePushTransfer::default());
+    let state = Arc::new(
+        RoomsState::new(RoomsConfig::default())
+            .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
+    );
+    let host = ColdRestoreHost { push: PushTestHost::new() };
+    let (room_id, sid_fix) = setup_bound_room(&state, &host.push, "acme/demo", "root").await;
+    let sid_parser = "ses_root_parser".to_owned();
+    let parser_binding = CheckoutBinding {
+        session_id: sid_parser.clone(),
+        workspace_id: "ws-1".to_owned(),
+        repo_subpath: "acme/demo".to_owned(),
+        repo: "acme/demo".to_owned(),
+        branch: "root-parser".to_owned(),
+        state: crate::hydrate::CheckoutBindingState::Ready {
+            github_parent_sha: SHA_PARENT_2.to_owned(),
+            expected_base_tree_sha: SHA_TREE_1.to_owned(),
+            last_head_sha: Some(SHA_HEAD_1.to_owned()),
+        },
+    };
+    crate::store::put_kv(&host, NS_PUSH_BINDING, &push_binding_key(&sid_parser, "acme/demo"), &parser_binding)
+        .await
+        .unwrap();
+
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: part 1"], vec![file_entry("a.txt", "100644", b"one\n")]));
+    host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root-parser", "parents": [] }));
+    host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
+    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-parser".to_owned(), message: None };
+    let first = crate::push::push_tool(&state, &host, &room_id, &sid_fix, req.clone()).await.unwrap();
+    assert_eq!(first["commit_sha"], SHA_PARENT_2);
+
+    crate::push::record_owned_branch(&host, &room_id, &sid_parser, "acme/demo", "root-parser")
+        .await
+        .unwrap();
+
+    host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "main", "commit_sha": SHA_PARENT_1, "tree_sha": SHA_TREE_0, "parents": [] }));
+    host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "root-parser", "commit_sha": SHA_PARENT_3, "tree_sha": SHA_TREE_2, "parents": [SHA_PARENT_2] }));
+    let replacement = ComputeReady {
+        session_id: sid_fix.clone(),
+        provider_id: "cf-container".to_owned(),
+        service: "service.compute.cf".to_owned(),
+        generation: "gen-2".to_owned(),
+        workspace_id: "ws-2".to_owned(),
+    };
+    on_compute_ready(&state, &host, &replacement).await.unwrap();
+
+    *transfer.identity.lock().unwrap() = crate::attachments::WorkspaceIdentity { generation: "gen-2".to_owned(), workspace_id: "ws-2".to_owned() };
+    host.push.set_pin_generation("gen-2");
+    let mut export3 = make_export(SHA_TREE_2, SHA_TREE_0, Some(SHA_HEAD_0), &["feat: part 3"], vec![file_entry("c.txt", "100644", b"three\n")]);
+    export3.generation = "gen-2".to_owned();
+    export3.workspace_id = "ws-2".to_owned();
+    transfer.queue_export(export3);
+    host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "root-parser", "commit_sha": SHA_PARENT_3, "tree_sha": SHA_TREE_2, "parents": [SHA_PARENT_2] }));
+    host.push.queue_commit_ok(SHA_PARENT_1, SHA_TREE_0, SHA_PARENT_3);
+    let third = crate::push::push_tool(&state, &host, &room_id, &sid_fix, req).await.unwrap();
+    assert_eq!(third["parent_sha"], SHA_PARENT_3);
+}

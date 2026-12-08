@@ -658,7 +658,7 @@ async fn first_hydrate<H: Host + ?Sized>(
     repo: &str,
 ) -> Result<(), HostError> {
     let session_name = load_session_name(host, env.room_id, &env.ready.session_id).await?;
-    let plan = resolve_planned_repo(host, env.room_id, env.ready, &session_name, repo).await?;
+    let plan = resolve_planned_repo(host, env.ready, &session_name, repo).await?;
     let probe = probe_checked(env.transfer, env.ready, repo, &plan.tree_sha).await?;
     match probe.state {
         ComputeCheckoutProbeState::Absent => {}
@@ -836,14 +836,12 @@ async fn probe_checked(
 
 async fn pick_hydrate_tip<H: Host + ?Sized>(
     host: &H,
-    ids: (&str, &str, &str),
+    (session_id, repo): (&str, &str),
     (owner, name): (&str, &str),
     target_branch: &str,
     default_tip: ReadBranchRes,
 ) -> Result<ReadBranchRes, HostError> {
-    let (room_id, session_id, repo) = ids;
-    if let Some(last_branch) =
-        crate::push::latest_session_owned_branch(host, room_id, session_id, repo).await?
+    if let Some(last_branch) = crate::push::last_pushed_branch(host, session_id, repo).await?
         && last_branch != target_branch
     {
         let last_tip = read_branch(host, owner, name, Some(&last_branch)).await?;
@@ -861,7 +859,6 @@ async fn pick_hydrate_tip<H: Host + ?Sized>(
 
 async fn resolve_planned_repo<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
     ready: &ComputeReady,
     session_name: &str,
     repo: &str,
@@ -877,7 +874,7 @@ async fn resolve_planned_repo<H: Host + ?Sized>(
     let target_branch = derive_target_branch(session_name, &ready.session_id, &default_tip.branch);
     let chosen = pick_hydrate_tip(
         host,
-        (room_id, &ready.session_id, repo),
+        (&ready.session_id, repo),
         (&owner, &name),
         &target_branch,
         default_tip,

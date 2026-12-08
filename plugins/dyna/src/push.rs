@@ -16,7 +16,7 @@ pub(crate) use crate::push_store::{
     BranchPushState, InFlightState, LiveComputeSession, NS_PUSH_BRANCH, NS_PUSH_INFLIGHT,
     PUSH_OP_KIND, PushInFlight, ReadyBinding, clear_branch_states, count_entries, export_changes,
     has_inflight_for_branch_or_legacy, is_hex_sha, is_pre_publish_error, is_room_owned_branch,
-    latest_session_owned_branch, load_ready_binding, load_ready_binding_for_branch,
+    last_pushed_branch, load_ready_binding, load_ready_binding_for_branch,
     mark_published_best_effort, push_branch_key, record_owned_branch, resolve_commit_message,
     resolve_live_compute, summarize_paths, sweep_session_branch_states, validate_branch,
     validate_exported_entries, validate_repo, verify_binding_workspace,
@@ -261,6 +261,7 @@ async fn reconcile_single_inflight_under_gate<H: Host + ?Sized>(
         let binding_key = push_binding_key(&inflight.session_id, &inflight.repo);
         let branch_key = push_branch_key(&inflight.session_id, &inflight.repo, &inflight.branch);
         store::del_kv(host, NS_PUSH_BRANCH, &branch_key).await?;
+        store::del_kv(host, crate::push_store::NS_PUSH_LAST_BRANCH, &binding_key).await?;
         store::del_kv(host, NS_PUSH_BINDING, &binding_key).await?;
         store::del_kv(host, NS_PUSH_INFLIGHT, inflight_key).await?;
         return Ok(IntentSettlement::Settled);
