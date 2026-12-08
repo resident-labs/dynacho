@@ -95,7 +95,7 @@ impl CodecTransport {
                         check.line(line, line_end)?;
                     }
                     line_end += line.len() + 1;
-                    done = has_end_marker && is_end_marker(protocol, line);
+                    done = has_end_marker && check_end_marker(protocol, line)?;
                     if let Some(extractor) = extractor {
                         extract_text(extractor, line, draft)?;
                     }
@@ -112,6 +112,7 @@ impl CodecTransport {
         }
         if !done {
             let pending = lines.take_pending();
+            check_end_marker(protocol, &pending)?;
             if let Some(check) = &mut gemini {
                 check.line(&pending, line_end)?;
             }
@@ -280,19 +281,27 @@ fn has_terminal_signal(protocol: &str, data: &str) -> bool {
     }
 }
 
-fn is_end_marker(protocol: &str, line: &[u8]) -> bool {
+fn check_end_marker(protocol: &str, line: &[u8]) -> Result<bool, Fault> {
     let Some(data) = std::str::from_utf8(line).ok().and_then(sse_data) else {
-        return false;
+        return Ok(false);
     };
     match protocol {
-        llm::openai::PROTOCOL => data == "[DONE]",
-        llm::anthropic::PROVIDER => {
-            (data.contains("message_stop") || data.contains('\\'))
-                && serde_json::from_str::<Value>(data).is_ok_and(|event| {
-                    event.get("type").and_then(Value::as_str) == Some("message_stop")
-                })
+        llm::openai::PROTOCOL => Ok(data == "[DONE]"),
+        llm::anthropic::PROVIDER
+            if data.contains("message_stop") || data.contains("error") || data.contains('\\') =>
+        {
+            let event = serde_json::from_str::<Value>(data).ok();
+            match event
+                .as_ref()
+                .and_then(|event| event.get("type"))
+                .and_then(Value::as_str)
+            {
+                Some("error") => Err(incomplete_stream()),
+                Some("message_stop") => Ok(true),
+                _ => Ok(false),
+            }
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
