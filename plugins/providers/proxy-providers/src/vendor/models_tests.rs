@@ -177,6 +177,40 @@ fn codex_catalog_accepts_null_for_the_unused_envelope_field() {
 }
 
 #[tokio::test]
+async fn handle_list_models_keeps_the_live_catalog_when_one_field_is_not_an_array() {
+    let transport = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({"models": [{"slug": "from-models"}], "data": {}}),
+        ),
+        codex_resp(
+            200,
+            json!({"models": {}, "data": [{"id": "from-data"}]}),
+        ),
+        codex_resp(200, json!({"models": {}, "data": false})),
+    ]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    for expected in ["from-models", "from-data"] {
+        assert_eq!(
+            invoke_list_models(&plugin, "openai").await.models,
+            [ModelOption {
+                id: expected.to_owned(),
+                label: None,
+            }]
+        );
+    }
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
+    );
+}
+
+#[tokio::test]
 async fn handle_list_models_falls_back_on_no_account_401_404_and_empty() {
     let codex_http = FakeCodexTransport::new(vec![
         codex_resp(401, json!({})),
