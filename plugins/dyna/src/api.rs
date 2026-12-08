@@ -5,7 +5,7 @@ pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::attachments::ComputeExportTransfer;
 use crate::commands;
@@ -13,12 +13,11 @@ use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::interrupt;
-use crate::link::LinkEnvelope;
-use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
+use crate::manifest::SERVICE;
 use crate::models::RoomsConfig;
 use crate::ops::{
-    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
-    ReadFeedTailReq, StartSessionReq,
+    self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq, ReadFeedTailReq,
+    StartSessionReq,
 };
 use crate::pending;
 use crate::profile;
@@ -31,6 +30,7 @@ pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    pub timers: crate::timers::RoomsTimers,
     gates: Mutex<HashMap<String, Gate>>,
 }
 
@@ -40,6 +40,7 @@ impl RoomsState {
             config,
             compute_export: None,
             compute_hydrate: None,
+            timers: Default::default(),
             gates: Mutex::new(HashMap::new()),
         }
     }
@@ -149,9 +150,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
         "invoke_tool" => dispatch_tool(state, host, input).await,
-        "link_tool" | "link_tool_defs" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
-        "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_repos" | "list_sessions" | "get_session_room"
         | "get_session" | "get_handoff_markers" | "get_input_provenance" => {
             dispatch_satellite(host, meta.method, input).await
@@ -293,7 +292,7 @@ async fn dispatch_owner_settings<H: Host + ?Sized>(
         }
         "owner_set_profile" => {
             let req: profile::SetProfileReq = decode(input)?;
-            encode(&profile::set_profile(state, host, Principal::Owner, req, false).await?)
+            encode(&profile::set_profile(state, host, Principal::Owner, req).await?)
         }
         "owner_set_session_runtime" => {
             encode(&room_settings::set_session_runtime(state, host, decode(input)?).await?)
@@ -331,8 +330,9 @@ async fn dispatch_tool<H: Host + ?Sized>(
         })?;
     if matches!(
         req.tool_name.as_str(),
-        dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
-    ) {
+        "session" | dyna_room::tools::HISTORY_TOOL | dyna_room::tools::PUSH_TOOL
+    ) || crate::github_tools::is_github_tool(&req.tool_name)
+    {
         verify_open_session(host, &room_id, &req.session_id).await?;
     }
     let target = ToolTarget {
@@ -341,13 +341,6 @@ async fn dispatch_tool<H: Host + ?Sized>(
         tool_name: &req.tool_name,
     };
     encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
-}
-
-#[derive(Deserialize)]
-struct LinkToolPayload {
-    tool_name: String,
-    #[serde(default)]
-    arguments: Value,
 }
 
 async fn dispatch_session_lifecycle<H: Host + ?Sized>(
@@ -373,30 +366,7 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
     }
 }
 
-async fn dispatch_link<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    method: &str,
-    input: Value,
-) -> Result<Value, HostError> {
-    let env: LinkEnvelope = decode(input)?;
-    verify_open_session(host, &env.room_id, &env.session_id).await?;
-    match method {
-        "link_tool" => {
-            let req: LinkToolPayload = decode(env.payload)?;
-            let target = ToolTarget {
-                room_id: &env.room_id,
-                session_id: &env.session_id,
-                tool_name: &req.tool_name,
-            };
-            encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
-        }
-        "link_tool_defs" => encode(&tools::tool_defs()),
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
-    }
-}
-
-async fn verify_open_session<H: Host + ?Sized>(
+pub(crate) async fn verify_open_session<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
@@ -419,21 +389,6 @@ async fn dispatch_notice<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     encode(&ops::post_notice(state, host, decode(input)?).await?)
-}
-
-async fn dispatch_execute_approved<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    input: Value,
-) -> Result<Value, HostError> {
-    let req: ExecuteApprovedReq = decode(input)?;
-    if req.kind == profile::SET_PROFILE_KIND {
-        return profile::execute_approved(state, host, req).await;
-    }
-    if req.kind == crate::push::PUSH_OP_KIND {
-        return crate::push::execute_approved(state, host, req).await;
-    }
-    ops::execute_approved(state, host, req).await
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(
@@ -470,76 +425,6 @@ async fn dispatch_satellite<H: Host + ?Sized>(
         _ => Err(HostError::new(
             "unknown_method",
             format!("unknown method {method}"),
-        )),
-    }
-}
-
-pub(crate) async fn run_approved<H, R, T>(
-    host: &H,
-    action: &str,
-    room_id: &str,
-    actor: &Principal,
-    req: &R,
-) -> Result<T, HostError>
-where
-    H: Host + ?Sized,
-    R: serde::Serialize,
-    T: serde::de::DeserializeOwned,
-{
-    decode(check_approval(host, action, room_id, actor, encode(req)?).await?)
-}
-
-pub(crate) async fn check_approval<H: Host + ?Sized>(
-    host: &H,
-    action: &str,
-    room_id: &str,
-    actor: &Principal,
-    args: Value,
-) -> Result<Value, HostError> {
-    let payload = json!({
-        "plugin_id": ID,
-        "kind": action,
-        "room_id": room_id,
-        "actor": actor,
-        "args": args,
-        "summary": format!("{action} in {room_id}"),
-        "class": "delegated",
-        "execute_service": SERVICE
-    });
-    let Ok(value) = host.emit_intercept(TOPIC_APPROVAL_CHECK, payload).await else {
-        return Err(HostError::new(
-            "approval_required",
-            format!("action '{action}' requires approval"),
-        ));
-    };
-    let op = value.get("operation");
-    let state = op.and_then(|o| o.get("state")).and_then(Value::as_str);
-    match state {
-        Some("done") => Ok(op
-            .and_then(|o| o.get("result"))
-            .and_then(|r| r.get("output"))
-            .cloned()
-            .unwrap_or(Value::Null)),
-        Some("pending") => {
-            let op_id = op.and_then(|o| o.get("id")).and_then(Value::as_str);
-            let mut error = HostError::new(
-                "approval_pending",
-                format!("approval pending: {}", op_id.unwrap_or("unknown")),
-            );
-            error.request_id = op_id.map(str::to_owned);
-            Err(error)
-        }
-        Some("failed") => Err(HostError::new(
-            "approval_failed",
-            op.and_then(|o| o.get("result"))
-                .and_then(|r| r.get("summary"))
-                .and_then(Value::as_str)
-                .unwrap_or("the approved action failed")
-                .to_owned(),
-        )),
-        _ => Err(HostError::new(
-            "approval_required",
-            format!("action '{action}' requires approval"),
         )),
     }
 }

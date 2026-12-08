@@ -3,26 +3,25 @@ use std::sync::Mutex;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_contracts::ui::UiActionReq;
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde_json::json;
 
-use crate::cache::OutputCache;
-use crate::exec;
 use crate::manifest::{
-    ID, METHOD_EXECUTE_APPROVED, METHOD_INVOKE_TOOL, METHOD_LIST_ROOM_ELIGIBILITY,
-    METHOD_SET_ROOM_ELIGIBILITY, PROVIDES, REQUIRES, SERVICE, VERSION,
+    ID, METHOD_INVOKE_TOOL, METHOD_LIST_ROOM_ELIGIBILITY, METHOD_SET_ROOM_ELIGIBILITY, PROVIDES,
+    REQUIRES, SERVICE, TOPIC_OPS_CLASSIFY, VERSION,
 };
 use crate::models::{
-    ExecuteApprovedReq, ListRoomEligibilityReq, ListRoomEligibilityRes, SetRoomEligibilityReq,
-    SetRoomEligibilityRes,
+    ListRoomEligibilityReq, ListRoomEligibilityRes, SetRoomEligibilityReq, SetRoomEligibilityRes,
 };
+use crate::policy;
 use crate::settings;
 use crate::store;
 use crate::tool;
 
 pub struct DynaMachineToolsNativePlugin {
     ctx: Mutex<Option<Context>>,
-    cache: OutputCache,
 }
 
 impl Default for DynaMachineToolsNativePlugin {
@@ -35,7 +34,6 @@ impl DynaMachineToolsNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
-            cache: OutputCache::default(),
         }
     }
 
@@ -100,12 +98,7 @@ impl DynaMachineToolsNativePlugin {
             METHOD_INVOKE_TOOL => {
                 let ctx = self.context()?;
                 let req: InvokeToolReq = input.parse_json()?;
-                Payload::json(&tool::invoke(&ctx, &self.cache, req).await)
-            }
-            METHOD_EXECUTE_APPROVED => {
-                let ctx = self.context()?;
-                let req: ExecuteApprovedReq = input.parse_json()?;
-                Payload::json(&exec::execute_approved(&ctx, &self.cache, req).await?)
+                Payload::json(&tool::invoke(&ctx, req).await)
             }
             "render_ui" => {
                 let ctx = self.context()?;
@@ -136,6 +129,7 @@ impl PluginInstance for DynaMachineToolsNativePlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE)?;
+            let _ = ctx.intercept(TOPIC_OPS_CLASSIFY, 0)?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx.clone());
             tool::register(&ctx).await;
             settings::register(&ctx).await;
@@ -161,5 +155,19 @@ impl PluginInstance for DynaMachineToolsNativePlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move { self.dispatch(service, method, input).await })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_OPS_CLASSIFY {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let ctx = self.context()?;
+            policy::classify(&ctx, data).await
+        })
     }
 }

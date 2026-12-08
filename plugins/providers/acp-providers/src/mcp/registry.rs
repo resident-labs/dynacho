@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use dyna_accounts_contracts::NativeSessionOwner;
 use dyna_session_contracts::{BoxedToolExclusions, BoxedToolExclusionsStatus};
@@ -10,6 +10,14 @@ use crate::tool_telemetry::ToolTelemetry;
 use crate::vendor::AcpVendor;
 
 use super::{constant_time_eq, tool_is_excluded};
+
+pub(crate) struct ActiveMidTurn {
+    turn_id: u64,
+    next_step: u32,
+    cancel_requested: Arc<AtomicBool>,
+}
+
+pub(crate) type MidTurnSlot = Arc<Mutex<Option<ActiveMidTurn>>>;
 
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
@@ -21,6 +29,7 @@ pub(crate) struct SessionMcpAuth {
     pub direct_tool: Option<String>,
     pub owner: Option<NativeSessionOwner>,
     pub telemetry: Option<Arc<ToolTelemetry>>,
+    pub mid_turn: MidTurnSlot,
 }
 
 impl SessionMcpAuth {
@@ -35,6 +44,23 @@ impl SessionMcpAuth {
             .chain(self.discovered_extra_mcp_tools.iter())
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn capture_mid_turn(&self) -> Option<u64> {
+        let guard = self.mid_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let active = guard.as_ref()?;
+        (!active.cancel_requested.load(Ordering::SeqCst)).then_some(active.turn_id)
+    }
+
+    pub(crate) fn next_mid_turn_step(&self, expected_turn_id: u64) -> Option<(u64, u32)> {
+        let mut guard = self.mid_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let active = guard.as_mut()?;
+        if active.turn_id != expected_turn_id || active.cancel_requested.load(Ordering::SeqCst) {
+            return None;
+        }
+        let step = active.next_step;
+        active.next_step = active.next_step.saturating_add(1);
+        Some((active.turn_id, step))
     }
 }
 
@@ -243,6 +269,42 @@ impl McpRegistry {
         let telemetry = sessions.get_mut(session_id)?.telemetry.as_mut()?;
         *telemetry = Arc::default();
         Some(Arc::clone(telemetry))
+    }
+
+    pub(crate) fn begin_turn(
+        &self,
+        session_id: &str,
+        turn_id: u64,
+        cancel_requested: &Arc<AtomicBool>,
+    ) -> Option<MidTurnGuard> {
+        let slot = self
+            .sessions
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(session_id)
+            .map(|auth| Arc::clone(&auth.mid_turn))?;
+        let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+        *guard = Some(ActiveMidTurn {
+            turn_id,
+            next_step: 1,
+            cancel_requested: Arc::clone(cancel_requested),
+        });
+        drop(guard);
+        Some(MidTurnGuard { slot, turn_id })
+    }
+}
+
+pub(crate) struct MidTurnGuard {
+    slot: MidTurnSlot,
+    turn_id: u64,
+}
+
+impl Drop for MidTurnGuard {
+    fn drop(&mut self) {
+        let mut guard = self.slot.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.as_ref().is_some_and(|a| a.turn_id == self.turn_id) {
+            *guard = None;
+        }
     }
 }
 

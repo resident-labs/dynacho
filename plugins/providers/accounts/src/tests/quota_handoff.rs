@@ -89,6 +89,25 @@ async fn first_quota_records_the_owner_for_a_later_alternate() {
 }
 
 #[tokio::test]
+async fn cooldown_outcome_neither_records_quota_nor_publishes_a_handoff() {
+    let host = TestHost::new().await;
+    let plugin = host.mount_accounts().await;
+    host.register_provider("test.cli", provider(true)).await;
+    add(&host, "a").await;
+    add(&host, "b").await;
+    report(
+        &host,
+        AccountOutcome::Cooldown {
+            duration_ms: 15_000,
+            model_scoped: false,
+        },
+    )
+    .await;
+    assert!(host.events.events_on(TOPIC_ACCOUNT_SWITCH).is_empty());
+    assert_eq!(plugin.store().get_session_affinity("s", "cli").unwrap(), None);
+}
+
+#[tokio::test]
 async fn quota_evidence_is_opt_in_and_never_overrides_a_session_pin() {
     for (opt_in, pinned, expected) in [
         (true, false, true),

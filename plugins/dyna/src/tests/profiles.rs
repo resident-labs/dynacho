@@ -62,11 +62,14 @@ async fn session_profile(state: &RoomsState, host: &FakeHost, session_id: &str) 
 }
 
 #[tokio::test]
-async fn a_turn_runs_on_the_sessions_own_profile() {
+async fn a_model_config_only_profile_runs_without_calling_accounts() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = room_with_root_profile(&state, &host, "opus").await;
+    quota_deferral::wait(&host, None);
+    host.timeline.lock().unwrap().clear();
     run_one_turn(&state, &host, &created.room.id, &created.root_session.id).await;
+    assert!(!host.marks().iter().any(|call| call.starts_with("accounts:")));
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved[0]["name"], "opus");
     let reqs = host.turn_reqs.lock().unwrap();
@@ -193,75 +196,74 @@ async fn get_session_returns_the_record_with_room_and_profile_at_the_top() {
 }
 
 #[tokio::test]
-async fn every_profile_change_by_a_session_is_a_session_set_profile_request() {
+async fn every_profile_change_by_a_session_is_classified_as_session_set_profile() {
     let state = RoomsState::new(RoomsConfig::default());
-    let submitted: std::sync::Arc<Mutex<Vec<Value>>> = std::sync::Arc::default();
-    let seen = submitted.clone();
-    let host = FakeHost {
-        ops_submit: Some(Box::new(move |input| {
-            seen.lock().unwrap().push(input);
-            Ok(json!({"operation": {"id": "op_1", "state": "pending"}}))
-        })),
-        ..FakeHost::default()
-    };
+    let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let res = tool_call(
-        &state,
-        &host,
-        &created.root_session.id,
-        "session",
-        json!({"action": "set_profile", "session": "lead", "profile": "haiku"}),
-    )
-    .await;
-    assert!(!res.ok);
-    assert!(res.summary.contains("approval_pending"));
-    let first_kind = submitted.lock().unwrap()[0]["kind"].clone();
-    assert_eq!(first_kind, SET_PROFILE_KIND);
+
+    let payload = nacho_kernel::Payload::json(&json!({
+        "room_id": room_id,
+        "session_id": &created.root_session.id,
+        "tool_name": "session",
+        "arguments": {"action": "set_profile", "session": "lead", "profile": "haiku"},
+    }))
+    .unwrap();
+    let outcome = crate::ops_policy::classify(&state, &host, payload)
+        .await
+        .unwrap();
+    let nacho_kernel::InterceptOutcome::Halt(halted) = outcome else {
+        panic!("expected Halt for set_profile");
+    };
+    let decision: Value = halted.parse_json().unwrap();
+    assert_eq!(decision["decision"]["gate"]["kind"], SET_PROFILE_KIND);
     assert_eq!(
         session_profile(&state, &host, &lead.session.id).await,
         "test"
     );
-    let denied = tool_call(
-        &state,
-        &host,
-        &lead.session.id,
-        "session",
-        json!({"action": "set_profile", "session": &created.root_session.id, "profile": "haiku"}),
-    )
-    .await;
-    assert!(denied.summary.contains("forbidden"));
-    let own = tool_call(
-        &state,
-        &host,
-        &lead.session.id,
-        "session",
-        json!({"action": "set_profile", "session": &lead.session.id, "profile": "haiku"}),
-    )
-    .await;
-    assert!(own.summary.contains("approval_pending"));
-    let ops = submitted.lock().unwrap().clone();
-    assert_eq!(ops.len(), 2);
-    assert_eq!(ops[1]["actor"]["session"], json!(lead.session.id));
+
+    let denied_payload = nacho_kernel::Payload::json(&json!({
+        "room_id": room_id,
+        "session_id": &lead.session.id,
+        "tool_name": "session",
+        "arguments": {"action": "set_profile", "session": &created.root_session.id, "profile": "haiku"},
+    }))
+    .unwrap();
+    let denied = crate::ops_policy::classify(&state, &host, denied_payload)
+        .await
+        .unwrap();
+    let nacho_kernel::InterceptOutcome::Halt(denied_halted) = denied else {
+        panic!("expected Halt refuse for forbidden set_profile");
+    };
+    let denied_json: Value = denied_halted.parse_json().unwrap();
+    assert_eq!(denied_json["decision"]["refuse"]["code"], "forbidden");
+
+    let own_payload = nacho_kernel::Payload::json(&json!({
+        "room_id": room_id,
+        "session_id": &lead.session.id,
+        "tool_name": "session",
+        "arguments": {"action": "set_profile", "session": &lead.session.id, "profile": "haiku"},
+    }))
+    .unwrap();
+    let own = crate::ops_policy::classify(&state, &host, own_payload)
+        .await
+        .unwrap();
+    let nacho_kernel::InterceptOutcome::Halt(own_halted) = own else {
+        panic!("expected Halt gate for own set_profile");
+    };
+    let own_json: Value = own_halted.parse_json().unwrap();
+    assert_eq!(own_json["decision"]["gate"]["kind"], SET_PROFILE_KIND);
 }
 
 #[tokio::test]
-async fn an_approval_that_ran_returns_its_result_without_writing_again() {
+async fn direct_set_profile_tool_applies_and_validates_profile() {
     let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(
-                json!({"operation": {"id": "op_2", "state": "done", "result": {
-                    "output": {"session_id": "ses_lead", "profile": "haiku"}
-                }}}),
-            )
-        })),
-        ..FakeHost::default()
-    };
+    let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+
     let res = tool_call(
         &state,
         &host,
@@ -271,52 +273,21 @@ async fn an_approval_that_ran_returns_its_result_without_writing_again() {
     )
     .await;
     assert!(res.ok, "{}", res.output);
-    assert!(res.output.contains("ses_lead"));
-    assert_eq!(
-        session_profile(&state, &host, &lead.session.id).await,
-        "test"
-    );
-}
-
-#[tokio::test]
-async fn an_approved_profile_change_is_applied() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let approved = |requested_by: &str| {
-        json!({
-            "op_id": "op_1",
-            "kind": SET_PROFILE_KIND,
-            "room_id": room_id,
-            "actor": {"kind": "session", "session": &created.root_session.id},
-            "args": {"room_id": room_id, "session_id": &lead.session.id, "profile": "haiku"},
-            "requested_by": requested_by,
-        })
-    };
-    let err = owner_call(&state, &host, "execute_approved", approved("dyna.ops"))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "forbidden");
-    owner_call(
-        &state,
-        &host,
-        "execute_approved",
-        approved(crate::manifest::ID),
-    )
-    .await
-    .unwrap();
     assert_eq!(
         session_profile(&state, &host, &lead.session.id).await,
         "haiku"
     );
-    let mut missing = approved(crate::manifest::ID);
-    missing["args"]["profile"] = json!("missing");
-    let err = owner_call(&state, &host, "execute_approved", missing)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "profile_not_found");
+
+    let missing = tool_call(
+        &state,
+        &host,
+        &created.root_session.id,
+        "session",
+        json!({"action": "set_profile", "session": "lead", "profile": "missing"}),
+    )
+    .await;
+    assert!(!missing.ok);
+    assert!(missing.summary.contains("profile_not_found"));
     assert_eq!(
         session_profile(&state, &host, &lead.session.id).await,
         "haiku"
@@ -358,7 +329,18 @@ async fn owner_set_profile_updates_turn_model() {
     .unwrap();
     assert_eq!(res["session_id"], json!(lead.session.id));
     assert_eq!(res["profile"], "haiku");
-    let _ = crate::profile::turn_model(&host, &lead.session.id).await.unwrap();
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id, "text": "go"}),
+    )
+    .await
+    .unwrap();
+    host.turn_results.lock().unwrap().push_back(Ok(completed(&lead.session.id)));
+    wake::wake_session(&state, &host, &created.room.id, &lead.session.id)
+        .await
+        .unwrap();
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved.last().unwrap()["name"], "haiku");
 }

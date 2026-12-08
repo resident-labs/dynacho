@@ -168,6 +168,7 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let selected = meta.selected_session_id == Some(session.id.as_str());
     let running = meta.running_ids.contains(&session.id);
     let working_children = meta.child_counts.get(&session.id).copied().unwrap_or(0);
+    let (state, dot_tone) = row_status(summary, running, working_children);
     let text = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -177,12 +178,7 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
         },
         vec![
             name_line(summary),
-            nodes::label(
-                state_line(running, working_children),
-                TextSize::Xs,
-                UiTone::Muted,
-                false,
-            ),
+            nodes::label(state, TextSize::Xs, UiTone::Muted, false),
         ],
     );
     UiNode::Clickable {
@@ -202,21 +198,16 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
         plugin_id: ID.to_owned(),
         action_id: "ui.select_session".to_owned(),
         payload: json!({ "room_id": meta.room_id, "session_id": &session.id }),
-        children: vec![tile_with_dot(session, running), text],
+        children: vec![tile_with_dot(session, dot_tone), text],
         context_menu: thread_context_menu(session),
     }
 }
 
-fn tile_with_dot(session: &SessionRecord, running: bool) -> UiNode {
+fn tile_with_dot(session: &SessionRecord, tone: UiTone) -> UiNode {
     let face = if session.parent.is_none() {
         Face::Root
     } else {
         Face::Hue
-    };
-    let tone = if running {
-        UiTone::Accent
-    } else {
-        UiTone::Muted
     };
     let dot = nodes::boxed(
         NodeStyle {
@@ -266,12 +257,17 @@ fn name_line(summary: &SessionSummary) -> UiNode {
     )
 }
 
-fn state_line(running: bool, working_children: usize) -> String {
+fn row_status(
+    summary: &SessionSummary,
+    running: bool,
+    working_children: usize,
+) -> (String, UiTone) {
     match (running, working_children) {
-        (true, _) => "Working".to_owned(),
-        (false, 0) => "Idle".to_owned(),
-        (false, 1) => "Waiting on 1 child".to_owned(),
-        (false, n) => format!("Waiting on {n} children"),
+        _ if summary.deferred.is_some() => ("Waiting".to_owned(), UiTone::Warning),
+        (true, _) => ("Working".to_owned(), UiTone::Accent),
+        (false, 0) => ("Idle".to_owned(), UiTone::Muted),
+        (false, 1) => ("Waiting on 1 child".to_owned(), UiTone::Muted),
+        (false, n) => (format!("Waiting on {n} children"), UiTone::Muted),
     }
 }
 

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use futures_util::stream;
 use nacho_kernel::BoxFuture;
 
 use crate::http_client::{
@@ -47,11 +48,12 @@ impl HttpTransport for FakeHttp {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpClientError>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push((false, request));
-            self.buffered
-                .lock()
-                .unwrap()
-                .take()
-                .expect("unexpected buffered HTTP request")
+            let buffered = self.buffered.lock().unwrap().take();
+            let streamed = self.streamed.lock().unwrap().take();
+            match buffered {
+                Some(result) => result,
+                None => streamed.expect("unexpected HTTP request").collect().await,
+            }
         })
     }
 
@@ -61,12 +63,24 @@ impl HttpTransport for FakeHttp {
     ) -> BoxFuture<'_, Result<HttpStreamResponse, HttpClientError>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push((true, request));
-            Ok(self
-                .streamed
+            if let Some(response) = self.streamed.lock().unwrap().take() {
+                return Ok(response);
+            }
+            let HttpResponse {
+                status,
+                headers,
+                body,
+            } = self
+                .buffered
                 .lock()
                 .unwrap()
                 .take()
-                .expect("unexpected streaming HTTP request"))
+                .expect("unexpected HTTP request")?;
+            Ok(HttpStreamResponse {
+                status,
+                headers,
+                body: Box::pin(stream::once(async move { Ok(body) })),
+            })
         })
     }
 }
@@ -104,7 +118,7 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     let adapter = OpenCodeGoAdapter::new(transport.clone(), ROOT);
     adapter.verify_key(&SecretString::new(KEY)).await.unwrap();
 
-    let sent = transport.request(false);
+    let sent = transport.request(true);
     assert_eq!(sent.method, HttpMethod::Get);
     assert_eq!(sent.url, "https://opencode.test/zen/go/v1/usage");
     assert_eq!(sent.redirect, RedirectMode::None);
@@ -130,6 +144,57 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     assert_eq!(
         adapter.classify_error(&err),
         ErrorClassification::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn verify_key_reports_refusal_without_reading_the_body() {
+    for status in [401, 403] {
+        let transport = FakeHttp::streamed(HttpStreamResponse {
+            status,
+            headers: Vec::new(),
+            body: Box::pin(stream::poll_fn(|_| panic!("key refusal body was polled"))),
+        });
+        let adapter = OpenCodeGoAdapter::new(transport, ROOT);
+        let err = adapter
+            .verify_key(&SecretString::new(KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::HttpStatus {
+                status,
+                code: "key_verify_error".to_owned(),
+                message: format!("key check returned status {status}"),
+                retry_after_secs: None,
+            }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn verify_key_times_out_when_the_body_stalls() {
+    use std::time::Duration;
+
+    let transport = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(stream::pending()),
+    });
+    let adapter = OpenCodeGoAdapter::new(transport.clone(), ROOT);
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(6),
+        adapter.verify_key(&SecretString::new(KEY)),
+    )
+    .await
+    .expect("key verification should return before the outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(transport.request(true).method, HttpMethod::Get);
+    assert_eq!(
+        err,
+        VendorError::Network("OpenCode Go key check timed out".to_owned())
     );
 }
 

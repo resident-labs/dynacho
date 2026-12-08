@@ -166,3 +166,227 @@ async fn live_context_ends_with_the_turn_start_in_utc_and_owner_time() {
             .unwrap();
     assert!(next.messages.is_empty());
 }
+
+async fn seed_acp_turn(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    sid: &str,
+    (room_turn, loop_turn): (&str, u64),
+) {
+    use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
+
+    set_active_turn(state, host, room_id, sid, room_turn).await;
+    handoff_state::save(
+        host,
+        sid,
+        &AdmittedTurn {
+            binding: BoundModel {
+                provider: "mistral-vibe".into(),
+                model: "default".into(),
+                account: "acct".into(),
+                reasoning: None,
+                runtime: Some("agent-cli".into()),
+            },
+            room_turn_id: room_turn.into(),
+            loop_turn_id: loop_turn,
+            route_provider: "mistral-vibe".into(),
+            route_model: "default".into(),
+            acp_direct_tool: None,
+            delivery: Delivery::Pending,
+            had_prefix: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn send_dm(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str, text: &str) {
+    owner_call(
+        state,
+        host,
+        "owner_dm",
+        json!({ "room_id": room_id, "session_id": sid, "text": text }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn pending_texts(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str) -> Vec<String> {
+    let pending: Vec<crate::models::FeedEntry> = decode(
+        owner_call(
+            state,
+            host,
+            "owner_pending",
+            json!({ "room_id": room_id, "session_id": sid }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    pending.into_iter().map(|e| e.post.text).collect()
+}
+
+#[tokio::test]
+async fn acp_session_drains_mid_turn_once_and_wakes_tail_at_turn_end() {
+    use crate::wake::SettleRequest;
+    use dyna_room::types::{TurnCause, TurnOutcome};
+
+    let (state, host, room_id, sid) = worker_host().await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_1", 1)).await;
+    send_dm(&state, &host, &room_id, &sid, "m1").await;
+
+    let step0 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 0, Vec::new())).await.unwrap();
+    assert!(step0.messages.iter().all(|m| !m.content.contains("m1")));
+    let step1 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new())).await.unwrap();
+    assert_eq!(step1.messages.iter().filter(|m| m.visible && m.content.contains("m1")).count(), 1);
+    let step2 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new())).await.unwrap();
+    assert!(step2.messages.is_empty());
+
+    send_dm(&state, &host, &room_id, &sid, "m2").await;
+    host.wakes.lock().unwrap().clear();
+    wake::settle_active_turn(&state, &host, SettleRequest {
+        room_id: room_id.clone(),
+        session_id: sid.clone(),
+        turn_id: "turn_1".into(),
+        outcome: TurnOutcome::Completed,
+        cause: TurnCause::None,
+        final_text: "done 1".into(),
+        error: String::new(),
+    }).await.unwrap();
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m2"]);
+}
+
+#[tokio::test]
+async fn acp_session_rejects_stale_loop_turn_id_and_replays_steered_on_stop_or_disconnect() {
+    use crate::wake::SettleRequest;
+    use dyna_room::types::{TurnCause, TurnOutcome};
+
+    let (state, host, room_id, sid) = worker_host().await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_2", 2)).await;
+    send_dm(&state, &host, &room_id, &sid, "m_stop").await;
+
+    let stale = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new())).await.unwrap();
+    assert!(stale.messages.iter().all(|m| !m.content.contains("m_stop")));
+    let claimed = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 2, 1, Vec::new())).await.unwrap();
+    assert!(claimed.messages.iter().any(|m| m.visible && m.content.contains("m_stop")));
+
+    host.wakes.lock().unwrap().clear();
+    wake::settle_active_turn(&state, &host, SettleRequest {
+        room_id: room_id.clone(),
+        session_id: sid.clone(),
+        turn_id: "turn_2".into(),
+        outcome: TurnOutcome::Stopped,
+        cause: TurnCause::None,
+        final_text: String::new(),
+        error: String::new(),
+    }).await.unwrap();
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m_stop"]);
+
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_3", 3)).await;
+    let replayed = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 3, 1, Vec::new())).await.unwrap();
+    assert!(replayed.messages.iter().any(|m| m.visible && m.content.contains("m_stop")));
+    host.wakes.lock().unwrap().clear();
+    wake::settle_active_turn(&state, &host, SettleRequest {
+        room_id: room_id.clone(),
+        session_id: sid.clone(),
+        turn_id: "turn_3".into(),
+        outcome: TurnOutcome::Failed,
+        cause: TurnCause::None,
+        final_text: String::new(),
+        error: "acp_closed".into(),
+    }).await.unwrap();
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["m_stop"]);
+}
+
+#[tokio::test]
+async fn acp_session_rejects_stale_hook_while_turn_b_is_active_with_turn_a_binding() {
+    let (state, host, room_id, sid) = worker_host().await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_a", 1)).await;
+    set_active_turn(&state, &host, &room_id, &sid, "turn_b").await;
+    send_dm(&state, &host, &room_id, &sid, "for_turn_b").await;
+
+    let stale = pre_model::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(stale.messages.is_empty());
+    assert!(runtime(&state, &host, &room_id, &sid).await.last_context.is_empty());
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["for_turn_b"]);
+}
+
+#[tokio::test]
+async fn acp_session_leaves_direct_steer_queued_across_step_and_stop() {
+    use crate::wake::SettleRequest;
+    use dyna_room::types::{TurnCause, TurnOutcome};
+
+    let (state, host, room_id, sid) = worker_host().await;
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_1", 1)).await;
+    owner_call(
+        &state,
+        &host,
+        "steer_session",
+        json!({ "room_id": &room_id, "session_id": &sid, "text": "direct pivot" }),
+    )
+    .await
+    .unwrap();
+
+    let step = pre_model::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(step.messages.iter().all(|m| !m.content.contains("direct pivot")));
+    assert_eq!(runtime(&state, &host, &room_id, &sid).await.queued_steers.len(), 1);
+
+    wake::settle_active_turn(
+        &state,
+        &host,
+        SettleRequest {
+            room_id: room_id.clone(),
+            session_id: sid.clone(),
+            turn_id: "turn_1".into(),
+            outcome: TurnOutcome::Stopped,
+            cause: TurnCause::None,
+            final_text: String::new(),
+            error: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime(&state, &host, &room_id, &sid).await.queued_steers.len(), 1);
+}
+
+#[tokio::test]
+async fn acp_orphan_recovery_replays_steered_dm_without_replaying_turn_start() {
+    let (state, host, room_id, sid) = worker_host().await;
+    send_dm(&state, &host, &room_id, &sid, "turn_start_dm").await;
+    {
+        let mut rt = load_session(&state, &host, &room_id, &sid).await.unwrap();
+        rt.value.open_deliveries[0].state = DeliveryState::Taken;
+        rt.value.open_deliveries[0].turn = Some("turn_orphan".into());
+        rt.value.open_deliveries[0].steered = false;
+        rt.save(&host).await.unwrap();
+    }
+    seed_acp_turn(&state, &host, &room_id, &sid, ("turn_orphan", 4)).await;
+    send_dm(&state, &host, &room_id, &sid, "mid_turn_dm").await;
+    let step = pre_model::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(sid.clone(), 4, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(step.messages.iter().any(|m| m.visible && m.content.contains("mid_turn_dm")));
+
+    wake::reconcile_startup(&state, &host).await.unwrap();
+    assert_eq!(pending_texts(&state, &host, &room_id, &sid).await, vec!["mid_turn_dm"]);
+}

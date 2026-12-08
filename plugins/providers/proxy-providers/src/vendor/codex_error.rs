@@ -1,10 +1,13 @@
 use std::time::Duration;
 
+use dyna_accounts_contracts::{
+    MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS, MODEL_CAPACITY_MAX_COOLDOWN_SECS,
+};
+
 use crate::vendor::codex::CODEX_STREAM_TRUNCATED_CODE;
 use crate::vendor::{ErrorClassification, VendorError};
 
-const DEFAULT_CAPACITY_COOLDOWN_SECS: u64 = 15;
-const MAX_CAPACITY_COOLDOWN_SECS: u64 = 60;
+const QUOTA_MAX_RETRY_AFTER_SECS: u64 = 7 * 24 * 60 * 60;
 
 pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
     match err {
@@ -18,7 +21,7 @@ pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
             retry_after_secs,
             ..
         } => classify_codex_http_status(*status, code, *retry_after_secs),
-        VendorError::Network(_) => ErrorClassification::Transient,
+        VendorError::Network(_) | VendorError::ExchangeTimedOut => ErrorClassification::Transient,
         VendorError::NotImplemented(_) | VendorError::Other(_) => ErrorClassification::Fatal,
     }
 }
@@ -53,7 +56,8 @@ fn classify_codex_http_status(
         || lower == "insufficient_balance"
     {
         return ErrorClassification::QuotaRefusal {
-            retry_after: retry_after_secs.map(Duration::from_secs),
+            retry_after: retry_after_secs
+                .map(|secs| Duration::from_secs(secs.min(QUOTA_MAX_RETRY_AFTER_SECS))),
             model_scoped: false,
         };
     }
@@ -68,6 +72,6 @@ fn classify_codex_http_status(
 
 fn capacity_cooldown_secs(retry_after_secs: Option<u64>) -> u64 {
     retry_after_secs
-        .unwrap_or(DEFAULT_CAPACITY_COOLDOWN_SECS)
-        .min(MAX_CAPACITY_COOLDOWN_SECS)
+        .unwrap_or(MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS)
+        .min(MODEL_CAPACITY_MAX_COOLDOWN_SECS)
 }

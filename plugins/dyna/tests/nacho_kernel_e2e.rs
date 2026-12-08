@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[path = "nacho_kernel_e2e/timer_saturation.rs"]
+mod timer_saturation;
+#[path = "nacho_kernel_e2e/quota_wait.rs"]
+mod quota_wait;
 #[path = "nacho_kernel_e2e/registry_authority.rs"]
 mod registry_authority;
 #[path = "nacho_kernel_e2e/reply_delivery.rs"]
@@ -15,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use dyna_goals::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
 use dyna_ops::{
-    DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
+    DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpWithdrawRes,
     QuestionAnswerRes, QuestionListRes, SERVICE as SERVICE_OPS,
 };
 use dyna_responsibilities::{
@@ -36,6 +40,7 @@ use nacho_contracts::timer::{
 };
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_durable_loop::DurableLoopNativePlugin;
+use nacho_tools_core::ToolsCoreNativePlugin;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
 };
@@ -796,45 +801,24 @@ impl PluginInstance for TestUiPlugin {
     }
 }
 
-#[derive(Default)]
-struct TestForgerPlugin {
-    ctx: Mutex<Option<Context>>,
-}
-
-impl PluginInstance for TestForgerPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "dyna.test_forger".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec!["service.test_forger".to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service("service.test_forger")?;
-            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            let ctx = self
-                .ctx
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| KernelError::plugin("not_mounted", "forger not mounted"))?;
-            ctx.call_service(SERVICE_OPS, method, input).await
-        })
-    }
+async fn invoke_via_tools(
+    kernel: &Kernel,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, KernelError> {
+    call_json(
+        kernel,
+        services::TOOLS,
+        "invoke",
+        json!(InvokeToolReq {
+            session_id: session_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            arguments,
+            parent_call_id: None,
+        }),
+    )
+    .await
 }
 
 async fn create_approval_room_ids(kernel: &Kernel) -> Result<(String, String), KernelError> {
@@ -866,9 +850,37 @@ async fn owner_ops_call<T: DeserializeOwned>(
 
 async fn mount_ops_kernel(
     llm: Arc<MockLlmPlugin>,
-    codemode: Arc<MockCodeModePlugin>,
+    _codemode: Arc<MockCodeModePlugin>,
 ) -> Result<Kernel, KernelError> {
-    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await?;
+    let kernel = Kernel::new();
+    let _ = kernel
+        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel.register_plugin(llm, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(ToolsCoreNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockComputePlugin), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockRuntimesPlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockProfilesPlugin), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaRoomsNativePlugin::new()), Payload::empty())
+        .await?;
     let _ = kernel
         .register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty())
         .await?;
@@ -881,37 +893,7 @@ async fn mount_ops_kernel(
     let _ = kernel
         .register_plugin(Arc::new(TestUiPlugin::default()), Payload::empty())
         .await?;
-    let _ = kernel
-        .register_plugin(Arc::new(TestForgerPlugin::default()), Payload::empty())
-        .await?;
     Ok(kernel)
-}
-
-#[tokio::test]
-async fn e2e_ops_fail_closed_without_dyna_ops() {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await.unwrap();
-    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
-    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
-    let child_a = start_session_id(&kernel, &room_id, "child-a", &lead_id, "").await.unwrap();
-    let child_b = start_session_id(&kernel, &room_id, "child-b", &lead_id, "").await.unwrap();
-
-    let start_res = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "w", "profile": "mock"})).await.unwrap();
-    assert!(!start_res.ok && start_res.summary.contains("approval_required"));
-    let move_res = invoke_session_tool(
-        &kernel,
-        &lead_id,
-        "session",
-        json!({"action": "move", "session": &child_a, "new_parent": &child_b}),
-    )
-    .await
-    .unwrap();
-    assert!(!move_res.ok && move_res.summary.contains("approval_required"));
-    let close_res = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "close", "session": &child_a}))
-        .await
-        .unwrap();
-    assert!(!close_res.ok && close_res.summary.contains("approval_required"));
 }
 
 #[tokio::test]
@@ -922,13 +904,14 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
 
-    let pending = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "worker", "profile": "mock"}))
+    let start_args = json!({"action": "start", "name": "worker", "profile": "mock"});
+    let pending = invoke_via_tools(&kernel, &lead_id, "session", start_args.clone())
         .await
         .unwrap();
-    assert!(!pending.ok && pending.summary.contains("approval_pending"));
+    assert!(pending.ok && pending.summary.starts_with("requested ("), "{pending:?}");
     let ops: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     assert_eq!(ops.operations.len(), 1);
-    assert_eq!(ops.operations[0].requested_by, "dyna.rooms");
+    assert_eq!(ops.operations[0].tool_name, "session");
 
     let approved: OpDecideRes = owner_ops_call(
         &kernel,
@@ -937,14 +920,19 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     )
     .await
     .unwrap();
-    assert_eq!(approved.operation.state, OpState::Done);
+    assert_eq!(approved.operation.state, OpState::Approved);
+
+    let retried = invoke_via_tools(&kernel, &lead_id, "session", start_args)
+        .await
+        .unwrap();
+    assert!(retried.ok, "{}", retried.output);
     let sessions: Value = call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
         .await
         .unwrap();
     let created = sessions["sessions"].as_array().unwrap().iter().find(|s| s["session"]["name"] == "worker").unwrap();
     assert_eq!(created["session"]["parent"], lead_id);
 
-    let _ = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "denied-w", "profile": "mock"})).await.unwrap();
+    let _ = invoke_via_tools(&kernel, &lead_id, "session", json!({"action": "start", "name": "denied-w", "profile": "mock"})).await.unwrap();
     let ops2: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let denied: OpDecideRes = call_json(
         &kernel,
@@ -956,7 +944,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     .unwrap();
     assert_eq!(denied.operation.state, OpState::Denied);
 
-    let _ = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "withdrawn-w", "profile": "mock"})).await.unwrap();
+    let _ = invoke_via_tools(&kernel, &lead_id, "session", json!({"action": "start", "name": "withdrawn-w", "profile": "mock"})).await.unwrap();
     let ops3: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let withdrawn: OpWithdrawRes = owner_ops_call(&kernel, "op_withdraw", json!({"id": &ops3.operations[0].id}))
         .await
@@ -971,7 +959,7 @@ async fn e2e_ops_root_start_with_approval_required_creates_exactly_one_session()
     let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
 
-    let started = invoke_session_tool(
+    let started = invoke_via_tools(
         &kernel,
         &root_id,
         "session",
@@ -1002,48 +990,170 @@ async fn e2e_ops_root_start_with_approval_required_creates_exactly_one_session()
     )
     .await
     .unwrap();
-    assert_eq!(ops.operations.len(), 1);
-    assert_eq!(ops.operations[0].state, OpState::Done);
+    assert!(ops.operations.is_empty());
 }
 
 #[tokio::test]
-async fn e2e_ops_default_owner_requested_by_cannot_execute_rooms_approvals() {
+async fn e2e_ops_session_move_close_and_set_profile_pass_halt() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
     let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let child_a = start_session_id(&kernel, &room_id, "child-a", &lead_id, "").await.unwrap();
+    let child_b = start_session_id(&kernel, &room_id, "child-b", &lead_id, "").await.unwrap();
 
-    let forged: OpSubmitRes = call_json(
-        &kernel,
-        "service.test_forger",
-        "op_submit",
-        json!({
-            "kind": "session.start",
-            "room_id": &room_id,
-            "actor": {"kind": "session", "session": &lead_id},
-            "args": {"room_id": &room_id, "name": "forged-worker"},
-            "execute_service": SERVICE_ROOMS
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(forged.operation.requested_by, "owner");
+    for (args, kind) in [
+        (
+            json!({"action": "move", "session": &child_a, "new_parent": &child_b}),
+            "session.move",
+        ),
+        (
+            json!({"action": "set_profile", "session": &child_a, "profile": "mock"}),
+            "session.set_profile",
+        ),
+        (
+            json!({"action": "close", "session": &child_a}),
+            "session.close",
+        ),
+    ] {
+        let halted = invoke_via_tools(&kernel, &lead_id, "session", args.clone())
+            .await
+            .unwrap();
+        assert!(halted.ok && halted.summary.starts_with("requested ("), "{halted:?}");
+        let pending: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id}))
+            .await
+            .unwrap();
+        assert_eq!(pending.operations.len(), 1);
+        assert_eq!(pending.operations[0].kind, kind);
+        let decided: OpDecideRes = owner_ops_call(
+            &kernel,
+            "op_decide",
+            json!({"id": &pending.operations[0].id, "decision": "allow"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(decided.operation.state, OpState::Approved);
+        let retried = invoke_via_tools(&kernel, &lead_id, "session", args)
+            .await
+            .unwrap();
+        assert!(retried.ok, "{kind}: {}", retried.output);
+    }
+}
 
+async fn request_and_approve_session_op(
+    kernel: &Kernel,
+    caller_id: &str,
+    args: Value,
+) -> Result<String, KernelError> {
+    let halted = invoke_via_tools(kernel, caller_id, "session", args).await?;
+    if !halted.ok || !halted.summary.starts_with("requested (") {
+        return Err(KernelError::plugin("unexpected_result", halted.summary));
+    }
+    let parsed: Value = serde_json::from_str(&halted.output)
+        .map_err(|err| KernelError::plugin("bad_json", err.to_string()))?;
+    let op_id = parsed["op_id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing op_id"))?
+        .to_owned();
     let decided: OpDecideRes = owner_ops_call(
-        &kernel,
+        kernel,
         "op_decide",
-        json!({"id": &forged.operation.id, "decision": "allow"}),
+        json!({ "id": &op_id, "decision": "allow" }),
     )
-    .await
-    .unwrap();
-    assert_eq!(decided.operation.state, OpState::Failed);
-    assert_eq!(decided.operation.result.unwrap().cause, "forbidden");
+    .await?;
+    if decided.operation.state != OpState::Approved {
+        return Err(KernelError::plugin("bad_state", "expected approved"));
+    }
+    Ok(op_id)
+}
+
+#[tokio::test]
+async fn e2e_ops_session_close_subtree_growth_invalidates_approval() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let child_id = start_session_id(&kernel, &room_id, "child", &lead_id, "").await.unwrap();
+
+    let close_args = json!({ "action": "close", "session": "child" });
+    let first_op = request_and_approve_session_op(&kernel, &lead_id, close_args.clone())
+        .await
+        .unwrap();
+
+    let _grandchild = start_session_id(&kernel, &room_id, "grandchild", &child_id, "").await.unwrap();
+
+    let retried = invoke_via_tools(&kernel, &lead_id, "session", close_args)
+        .await
+        .unwrap();
+    assert!(retried.ok && retried.summary.starts_with("requested ("), "{retried:?}");
+    let second_op = serde_json::from_str::<Value>(&retried.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(second_op, first_op);
 
     let sessions: Value = call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
         .await
         .unwrap();
-    assert!(!sessions["sessions"].as_array().unwrap().iter().any(|s| s["session"]["name"] == "forged-worker"));
+    let child_row = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"]["id"] == child_id)
+        .unwrap();
+    assert_eq!(child_row["session"]["state"], "open");
+}
+
+async fn replace_named_session(
+    kernel: &Kernel,
+    room_id: &str,
+    old_id: &str,
+    name: &str,
+    parent_id: &str,
+) -> Result<String, KernelError> {
+    let _: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": old_id }),
+    )
+    .await?;
+    start_session_id(kernel, room_id, name, parent_id, "").await
+}
+
+#[tokio::test]
+async fn e2e_ops_session_name_drift_invalidates_start_move_and_set_profile() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let mut target_id = start_session_id(&kernel, &room_id, "target", &lead_id, "").await.unwrap();
+    let _mover_id = start_session_id(&kernel, &room_id, "mover", &lead_id, "").await.unwrap();
+
+    for args in [
+        json!({ "action": "start", "name": "spawned", "parent": "target", "profile": "mock" }),
+        json!({ "action": "move", "session": "mover", "new_parent": "target" }),
+        json!({ "action": "set_profile", "session": "target", "profile": "mock" }),
+    ] {
+        let first_op = request_and_approve_session_op(&kernel, &lead_id, args.clone())
+            .await
+            .unwrap();
+        target_id = replace_named_session(&kernel, &room_id, &target_id, "target", &lead_id)
+            .await
+            .unwrap();
+        let retried = invoke_via_tools(&kernel, &lead_id, "session", args)
+            .await
+            .unwrap();
+        assert!(retried.ok && retried.summary.starts_with("requested ("), "{retried:?}");
+        let second_op = serde_json::from_str::<Value>(&retried.output).unwrap()["op_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(second_op, first_op);
+    }
 }
 
 #[tokio::test]

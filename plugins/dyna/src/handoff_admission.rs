@@ -1,7 +1,7 @@
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountProvider, AcquireAccountReq, AcquireAccountRes,
     LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ROUTING_SNAPSHOT, RoutingSnapshotReq,
-    RoutingSnapshotRes,
+    RoutingSnapshotRes, SessionBindingRes, StartAvailabilityRequest,
 };
 use nacho_contracts::agent::LoopCheckpoint;
 use nacho_contracts::providers::non_default_account_id;
@@ -9,8 +9,10 @@ use nacho_contracts::services;
 use nacho_contracts::session::{CheckpointGetReq, CheckpointGetRes};
 use serde_json::Value;
 
-use crate::account_switch::{self, FreshSwitchRecord};
+use crate::account_switch::{self, Continuation, FreshSwitchRecord};
+use crate::handoff_state::AdmittedTurn;
 use crate::host::{Host, HostError, call_json};
+use crate::profile::TurnModel;
 
 pub(crate) async fn providers<H: Host + ?Sized>(
     host: &H,
@@ -48,6 +50,55 @@ pub(crate) async fn checkpoint<H: Host + ?Sized>(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|error| HostError::new("checkpoint_decode", error.to_string()))
+}
+
+pub(crate) fn selection(
+    profile: &TurnModel,
+    previous: Option<&AdmittedTurn>,
+    checkpoint: Option<&LoopCheckpoint>,
+    source: (&SessionBindingRes, Option<&Continuation>),
+    session_id: &str,
+) -> StartAvailabilityRequest {
+    let (native, continuation) = source;
+    let config = &profile.model_config;
+    let api = profile.api_binding.as_ref();
+    let provider_id = api.map_or(config.provider.as_str(), |binding| &binding.provider_id);
+    let model = api.map_or(config.model.as_str(), |binding| &binding.model);
+    let previous_account = native
+        .owner
+        .as_ref()
+        .filter(|owner| owner.provider_id == provider_id)
+        .map(|owner| owner.account_id.as_str())
+        .or_else(|| {
+            previous
+                .filter(|turn| turn.binding.provider == provider_id)
+                .map(|turn| turn.binding.account.as_str())
+        })
+        .or_else(|| {
+            checkpoint
+                .filter(|checkpoint| checkpoint.model_config.provider == provider_id)
+                .and_then(|checkpoint| checkpoint.model_config.account_id.as_deref())
+        });
+    let (excluded_account_id, recovered_account) = match continuation {
+        Some(Continuation::AccountChange { provider, from }) if provider == provider_id => {
+            (Some(from.as_str()), None)
+        }
+        Some(Continuation::NativeRecovery { provider, account }) if provider == provider_id => {
+            (None, Some(account.as_str()))
+        }
+        _ => (None, None),
+    };
+    StartAvailabilityRequest {
+        session_id: session_id.to_owned(),
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        previous_account_id: non_default_account_id(previous_account),
+        requested_account_id: non_default_account_id(
+            config.account_id.as_deref().or(recovered_account),
+        ),
+        continuing: previous.map_or(checkpoint.is_some(), |turn| turn.binding.provider == provider_id),
+        excluded_account_id: excluded_account_id.map(str::to_owned),
+    }
 }
 
 pub(crate) struct AccountRequest<'a> {

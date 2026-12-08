@@ -66,6 +66,12 @@ pub(crate) trait Host: Send + Sync {
         data: Value,
     ) -> HostFuture<'a, Result<(), HostError>>;
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>>;
+
     fn log(&self, _level: &str, _message: &str) {}
 
     fn now_ms(&self) -> i64 {

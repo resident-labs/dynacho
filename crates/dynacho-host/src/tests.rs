@@ -309,18 +309,62 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(ids.contains("nacho.github"));
-    assert!(
-        !names.iter().any(|name| name.starts_with("github_")),
-        "model-facing nacho.github tools should be hidden: {names:?}"
-    );
-    assert_github_tools_hidden_after_reload(&host).await;
+    for allowed in [
+        "github_whoami",
+        "github_get_file",
+        "github_list_prs",
+        "github_read_pr",
+        "github_list_issues",
+        "github_read_issue",
+        "github_create_pr",
+        "github_create_issue",
+        "github_comment_issue",
+        "github_merge_pr",
+    ] {
+        assert!(names.contains(allowed), "expected authorized {allowed}: {names:?}");
+    }
+    for hidden in [
+        "github_put_file",
+        "github_commit_files",
+        "github_create_branch",
+        "github_create_repo",
+    ] {
+        assert!(!names.contains(hidden), "{hidden} must stay hidden: {names:?}");
+    }
+    assert_github_tools_policy_across_reloads(&host).await;
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     assert!(!ids.contains("nacho.plugin-devtools"));
     host.shutdown().await;
 }
 
-async fn assert_github_tools_hidden_after_reload(host: &DynachoHost) {
+async fn assert_tool_disabled(
+    host: &DynachoHost,
+    tool_name: &str,
+    arguments: Value,
+    parent_call_id: Option<&str>,
+) {
+    let req = InvokeToolReq {
+        session_id: "s1".to_owned(),
+        tool_name: tool_name.to_owned(),
+        arguments,
+        parent_call_id: parent_call_id.map(str::to_owned),
+    };
+    let res: Value = host
+        .kernel
+        .call_service("service.tools", "invoke", Payload::json(&req).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(res["ok"], false, "{tool_name} must fail: {res:?}");
+    assert!(
+        res["output"].as_str().unwrap_or_default().contains("is disabled"),
+        "expected tool_disabled for {tool_name}, got: {res:?}"
+    );
+}
+
+async fn assert_github_tools_policy_across_reloads(host: &DynachoHost) {
     host.kernel
         .reload_plugin(
             "nacho.github",
@@ -341,40 +385,63 @@ async fn assert_github_tools_hidden_after_reload(host: &DynachoHost) {
             .unwrap()
             .parse_json()
             .unwrap();
-        assert!(
-            !after_reload["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|t| t["name"].as_str())
-                .any(|name| name.starts_with("github_")),
-            "nacho.github tools must stay hidden after reload (parent_call_id={parent_call_id:?})"
-        );
-        let invoke_req = InvokeToolReq {
-            session_id: "s1".to_owned(),
-            tool_name: "github_create_pr".to_owned(),
-            arguments: json!({}),
-            parent_call_id: parent_call_id.map(str::to_owned),
-        };
-        let invoke_res: Value = host
-            .kernel
-            .call_service("service.tools", "invoke", Payload::json(&invoke_req).unwrap())
-            .await
+        let listed: BTreeSet<String> = after_reload["tools"]
+            .as_array()
             .unwrap()
-            .parse_json()
-            .unwrap();
-        assert_eq!(
-            invoke_res["ok"], false,
-            "expected invoke failure (parent_call_id={parent_call_id:?}): {invoke_res:?}"
-        );
-        assert!(
-            invoke_res["output"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("is disabled"),
-            "expected tool_disabled output (parent_call_id={parent_call_id:?}), got: {invoke_res:?}"
-        );
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        for hidden in [
+            "github_put_file",
+            "github_commit_files",
+            "github_create_branch",
+            "github_create_repo",
+        ] {
+            assert!(!listed.contains(hidden), "{hidden} must stay hidden after reload");
+            assert_tool_disabled(host, hidden, json!({}), parent_call_id).await;
+        }
+        assert!(listed.contains("github_create_pr"));
     }
+    assert_rooms_unload_fails_closed(host).await;
+}
+
+async fn assert_rooms_unload_fails_closed(host: &DynachoHost) {
+    host.kernel.unload("dyna.rooms").await.unwrap();
+    for parent_call_id in [None, Some("call-1")] {
+        for tool_name in ["github_list_prs", "github_create_pr"] {
+            assert_tool_disabled(
+                host,
+                tool_name,
+                json!({ "owner": "org", "repo": "repo" }),
+                parent_call_id,
+            )
+            .await;
+        }
+    }
+    let rooms = dyna_rooms::DynaRoomsNativePlugin::new()
+        .with_github_tool_defs(nacho_github::tool_defs());
+    host.kernel
+        .register_plugin(
+            Arc::new(rooms) as Arc<dyn nacho_kernel::PluginInstance>,
+            Payload::empty(),
+        )
+        .await
+        .unwrap();
+    let restored: Value = host
+        .kernel
+        .call_service("service.tools", "list_defs", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(
+        restored["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"].as_str() == Some("github_create_pr")),
+        "reloading dyna.rooms must restore authorized github tools"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,9 +500,9 @@ async fn boot_prunes_stale_dyna_github_tools_ext_rows() {
             .unwrap()
             .iter()
             .filter_map(|t| t["name"].as_str())
-            .filter(|n| matches!(*n, "github" | "issue" | "pr") || n.starts_with("github_"))
+            .filter(|n| matches!(*n, "github" | "issue" | "pr" | "github_put_file" | "github_commit_files" | "github_create_branch" | "github_create_repo"))
             .collect();
-        assert!(bad.is_empty(), "stale dyna.github tools must be absent (parent_call_id={parent_call_id:?}): {bad:?}");
+        assert!(bad.is_empty(), "stale/hidden github tools must be absent: {bad:?}");
     }
     rebooted.shutdown().await;
 }
@@ -860,6 +927,7 @@ mod launcher_routes;
 mod machines_boundary;
 mod marketplace;
 mod office_preview;
+mod ops_profile_tool;
 mod optional_local_services;
 mod profile_resolution;
 mod wasm_sources;

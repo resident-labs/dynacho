@@ -92,12 +92,14 @@ async fn claim_result(
             tree: &tree,
             turn_id: turn,
             steered: false,
+            take_queued: true,
         },
     )
     .await
     .unwrap();
     assert!(claimed.items[0].prompt.contains(expected));
     rt.save(host).await.unwrap();
+    crate::job_release::release_claimed(host, room, &mut rt, &claimed.jobs).await;
 }
 
 async fn owner_dm(state: &RoomsState, host: &FakeHost, target: (&str, &str), text: &str) {
@@ -555,4 +557,196 @@ async fn pre_model_skips_jobs_query_with_idle_sibling_and_malformed_count_fails(
         .await
         .unwrap_err();
     assert_eq!(err.code, "deserialize");
+}
+
+async fn awaited_job_notice(state: &RoomsState, host: &FakeHost) -> (String, String) {
+    let created = setup_room(state, host).await;
+    let (room, sid) = (created.room.id, created.root_session.id);
+    owner_dm(state, host, (&room, &sid), "Tell me when the job ends.").await;
+    claim_pending_as_orphan(state, host, &room, &sid, "start").await;
+    register_wait(state, host, &sid, "a").await;
+    settle(state, host, (&room, &sid), "start", "Waiting for the job.").await;
+    job_notice(state, host, &sid, "a", JobCompletionStatus::Finished).await;
+    (room, sid)
+}
+
+fn pending_release(host: &FakeHost, room: &str, sid: &str, job: &str) -> Option<Value> {
+    let key = crate::job_release::pending_key(sid, job);
+    host.kv
+        .lock()
+        .unwrap()
+        .get(&(crate::quota_wait::work_namespace(room), key))
+        .cloned()
+}
+
+async fn owed_releases(state: &RoomsState, host: &FakeHost, room: &str, sid: &str) -> Vec<String> {
+    load_session(state, host, room, sid)
+        .await
+        .unwrap()
+        .value
+        .pending_job_releases
+}
+
+async fn hold_count(host: &FakeHost, sid: &str) -> usize {
+    crate::resp::list_holds(host, sid).await.unwrap().len()
+}
+
+async fn assert_released(state: &RoomsState, host: &FakeHost, room: &str, sid: &str) {
+    assert!(pending_release(host, room, sid, "a").is_none());
+    assert!(owed_releases(state, host, room, sid).await.is_empty());
+    assert_no_holds(host, sid).await;
+}
+
+fn fail_release_key_puts(host: &FakeHost, sid: &str, times: usize) {
+    host.failing_puts
+        .lock()
+        .unwrap()
+        .insert(crate::job_release::pending_key(sid, "a"), times);
+}
+
+#[tokio::test]
+async fn a_crash_after_the_claim_before_its_release_index_is_healed_on_startup() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    let key = crate::job_release::pending_key(&sid, "a");
+    let namespace = crate::quota_wait::work_namespace(&room);
+    let barrier = host.barrier(&format!("kv_put:{namespace}:{key}"));
+
+    tokio::select! {
+        _ = wake::wake_session(&state, &host, &room, &sid) => panic!("the claim passed its release index"),
+        () = barrier.entered.notified() => {}
+    }
+
+    let restarted = RoomsState::new(RoomsConfig::default());
+    assert_eq!(owed_releases(&restarted, &host, &room, &sid).await, ["a"]);
+    assert!(pending_release(&host, &room, &sid, "a").is_none());
+    assert_eq!(hold_count(&host, &sid).await, 1);
+
+    wake::reconcile_startup(&restarted, &host).await.unwrap();
+    assert_released(&restarted, &host, &room, &sid).await;
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_index_write_is_rewritten_and_the_live_tick_releases_it() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    fail_release_key_puts(&host, &sid, 1);
+    *host.unanswered_release.lock().unwrap() = Some("a".to_owned());
+
+    wake_with_answer(&state, &host, (&room, &sid), 1, "The job ended.").await;
+    assert_eq!(owed_releases(&state, &host, &room, &sid).await, ["a"]);
+    assert!(pending_release(&host, &room, &sid, "a").is_some());
+    assert_eq!(hold_count(&host, &sid).await, 1);
+    let namespace = crate::quota_wait::work_namespace(&room);
+    assert!(
+        host.kv
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|(ns, key)| !key.starts_with("release_pending/") || *ns == namespace)
+    );
+
+    *host.unanswered_release.lock().unwrap() = None;
+    wake::on_tick(&state, &host).await;
+    assert_released(&state, &host, &room, &sid).await;
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn indexed_release_retry_does_not_read_the_feed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    *host.unanswered_release.lock().unwrap() = Some("a".to_owned());
+    wake_with_answer(&state, &host, (&room, &sid), 1, "The job ended.").await;
+    assert!(pending_release(&host, &room, &sid, "a").is_some());
+    assert_eq!(hold_count(&host, &sid).await, 1);
+
+    *host.unanswered_release.lock().unwrap() = None;
+    let before = *host.log_read_calls.lock().unwrap();
+    crate::job_release::retry_pending(&state, &host, &room).await;
+    assert_eq!(*host.log_read_calls.lock().unwrap(), before);
+    assert_released(&state, &host, &room, &sid).await;
+}
+
+#[tokio::test]
+async fn live_ticks_heal_the_release_index_after_the_claim_has_settled() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    fail_release_key_puts(&host, &sid, 2);
+    *host.unanswered_release.lock().unwrap() = Some("a".to_owned());
+
+    wake_with_answer(&state, &host, (&room, &sid), 1, "The job ended.").await;
+    let settled = load_session(&state, &host, &room, &sid)
+        .await
+        .unwrap()
+        .value;
+    assert!(settled.active_turn.is_none());
+    assert_eq!(settled.pending_job_releases, ["a"]);
+    assert!(pending_release(&host, &room, &sid, "a").is_none());
+    wake::on_tick(&state, &host).await;
+    assert_eq!(hold_count(&host, &sid).await, 1);
+    assert!(pending_release(&host, &room, &sid, "a").is_some());
+
+    *host.unanswered_release.lock().unwrap() = None;
+    wake::on_tick(&state, &host).await;
+    assert_released(&state, &host, &room, &sid).await;
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_index_key_without_accepted_authority_is_dropped_without_releasing() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room, sid) = awaited_job_notice(&state, &host).await;
+    let namespace = crate::quota_wait::work_namespace(&room);
+    let key = crate::job_release::pending_key(&sid, "a");
+    store::put_kv(&host, &namespace, &key, &true).await.unwrap();
+
+    wake::on_tick(&state, &host).await;
+    assert!(pending_release(&host, &room, &sid, "a").is_none());
+    assert_eq!(hold_count(&host, &sid).await, 1);
+}
+
+#[tokio::test]
+async fn a_steered_job_result_is_owed_by_the_session_until_its_hold_is_released() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    owner_dm(&state, &host, (room, sid), "Tell me when the job ends.").await;
+    claim_pending_as_orphan(&state, &host, room, sid, "start").await;
+    register_wait(&state, &host, sid, "a").await;
+    settle(&state, &host, (room, sid), "start", "Waiting for the job.").await;
+    set_active_turn(&state, &host, room, sid, "second").await;
+    job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished).await;
+    let barrier = host.barrier(&format!("release:{sid}:a"));
+
+    let payload = pre_model_payload(sid.clone(), 1, 1, Vec::new());
+    tokio::select! {
+        _ = pre_model::on_pre_model_local(&state, &host, payload) => panic!("the steered claim passed its release"),
+        () = barrier.entered.notified() => {}
+    }
+    let restarted = RoomsState::new(RoomsConfig::default());
+    assert_eq!(owed_releases(&restarted, &host, room, sid).await, ["a"]);
+    assert!(pending_release(&host, room, sid, "a").is_some());
+
+    let out = pre_model::on_pre_model_local(
+        &restarted,
+        &host,
+        pre_model_payload(sid.clone(), 1, 2, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !out.messages
+            .iter()
+            .any(|m| m.content.contains("job a ended"))
+    );
+    wake::on_tick(&restarted, &host).await;
+    assert_released(&restarted, &host, room, sid).await;
 }

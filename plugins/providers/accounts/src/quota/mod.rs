@@ -1,6 +1,7 @@
 pub mod continuing;
 mod handoff;
 pub mod rank;
+mod start;
 pub mod status;
 
 use std::cmp::Ordering;
@@ -313,7 +314,8 @@ impl QuotaRouter {
         let mut views = Vec::with_capacity(accounts.len());
         let mut eligible = Vec::new();
         for acc in accounts {
-            if let Some(blocked) = blocked_snapshot_view(&self.store, &acc, &state, model, now_ms) {
+            if let Some(blocked) = blocked_snapshot_view(&self.store, &acc, &state, model, now_ms)?
+            {
                 views.push(blocked);
             } else {
                 eligible.push(acc);
@@ -413,36 +415,36 @@ fn blocked_snapshot_view(
     state: &QuotaState,
     model: &str,
     now_ms: i64,
-) -> Option<RoutingAccountView> {
+) -> Result<Option<RoutingAccountView>, StoreError> {
     if acc.state != AccountState::Active {
-        return Some(RoutingAccountView {
+        return Ok(Some(RoutingAccountView {
             account_id: acc.id.clone(),
             state: state_str(acc.state).to_owned(),
             rank: None,
             deadline: None,
             reason: acc.reason.clone(),
-        });
+        }));
     }
     if active_cooldown_remaining_ms(state, &acc.id, model, now_ms).is_some() {
-        return Some(RoutingAccountView {
+        return Ok(Some(RoutingAccountView {
             account_id: acc.id.clone(),
             state: "cooldown".to_owned(),
             rank: None,
             deadline: None,
             reason: None,
-        });
+        }));
     }
     let now_secs = now_ms / 1000;
-    if let Some(until) = active_persisted_limit(store, &acc.id, model, now_secs) {
-        return Some(RoutingAccountView {
+    if let Some(until) = active_persisted_limit(store, &acc.id, model, now_secs)? {
+        return Ok(Some(RoutingAccountView {
             account_id: acc.id.clone(),
             state: "spent".to_owned(),
             rank: None,
             deadline: Some(until),
             reason: Some("quota_spent".to_owned()),
-        });
+        }));
     }
-    None
+    Ok(None)
 }
 
 fn state_str(state: AccountState) -> &'static str {
@@ -483,7 +485,7 @@ impl QuotaRouter {
                 continue;
             }
             if let Some(recovery) =
-                freshly_spent(&self.store, state, acc, &input.req.model, now_secs)
+                freshly_spent(&self.store, state, acc, &input.req.model, now_secs)?
             {
                 had_spent = true;
                 if let Some(rec) = recovery {
@@ -550,36 +552,44 @@ fn rank_candidates(
     ranked
 }
 
-pub(crate) fn active_persisted_limit(
+fn active_persisted_limit(
     store: &AccountStore,
     account_id: &str,
     model: &str,
     now_secs: i64,
-) -> Option<i64> {
-    let limit = store.get_limit(account_id).ok().flatten()?;
+) -> Result<Option<i64>, StoreError> {
+    let Some(limit) = store.get_limit(account_id)? else {
+        return Ok(None);
+    };
     if limit.until <= now_secs {
-        return None;
+        return Ok(None);
     }
     if let Some(scope) = limit.model.as_deref() {
         let canonical_scope = canonical_model_key(scope);
         if !canonical_scope.is_empty() && !canonical_model_key(model).contains(&canonical_scope) {
-            return None;
+            return Ok(None);
         }
     }
-    Some(limit.until)
+    Ok(Some(limit.until))
 }
 
-pub(crate) fn freshly_spent(
+fn freshly_spent(
     store: &AccountStore,
     state: &QuotaState,
     acc: &AccountRecord,
     model: &str,
     now_secs: i64,
-) -> Option<Option<i64>> {
-    if let Some(until) = active_persisted_limit(store, &acc.id, model, now_secs) {
-        return Some(Some(until));
+) -> Result<Option<Option<i64>>, StoreError> {
+    if let Some(until) = active_persisted_limit(store, &acc.id, model, now_secs)? {
+        return Ok(Some(Some(until)));
     }
-    let reading = state.readings.get(&acc.id)?;
+    Ok(state
+        .readings
+        .get(&acc.id)
+        .and_then(|r| fresh_reading_spend(r, model, now_secs)))
+}
+
+fn fresh_reading_spend(reading: &QuotaReading, model: &str, now_secs: i64) -> Option<Option<i64>> {
     if !reading_is_fresh(reading, now_secs) {
         return None;
     }

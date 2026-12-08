@@ -20,6 +20,16 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "skill",
     "model_usage",
     "hostexec",
+    "github_whoami",
+    "github_get_file",
+    "github_list_prs",
+    "github_read_pr",
+    "github_list_issues",
+    "github_read_issue",
+    "github_create_pr",
+    "github_create_issue",
+    "github_comment_issue",
+    "github_merge_pr",
 ];
 
 fn allowed_set() -> BTreeSet<&'static str> {

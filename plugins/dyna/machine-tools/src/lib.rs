@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-mod cache;
 mod exec;
 pub mod manifest;
 mod models;
 mod native;
+mod policy;
 mod settings;
 mod store;
 mod tool;

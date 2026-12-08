@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::time::Duration;
+
 use dyna_accounts_contracts::ModelOption;
 use serde::Deserialize;
 
@@ -7,7 +10,8 @@ use crate::vendor::codex::{
     CodexConfig, CodexHttpMethod, CodexHttpRequest, CodexTransport, resolve_chatgpt_account_id,
 };
 
-const CODEX_MODELS_CLIENT_VERSION: &str = "0.104.0";
+const CODEX_MODELS_TIMEOUT: Duration = Duration::from_secs(5);
+const CODEX_MODELS_CLIENT_VERSION: &str = "0.174.0";
 
 const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
     ("gpt-5.3-codex", "GPT-5.3 Codex"),
@@ -19,10 +23,8 @@ const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
 
 #[derive(Deserialize)]
 struct CodexModelsEnvelope {
-    #[serde(default)]
-    models: Vec<CodexModelEntry>,
-    #[serde(default)]
-    data: Vec<CodexModelEntry>,
+    models: Option<Vec<serde_json::Value>>,
+    data: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,8 @@ struct CodexModelEntry {
     id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    visibility: Option<serde_json::Value>,
 }
 
 pub fn codex_static_models() -> Vec<ModelOption> {
@@ -78,15 +82,16 @@ pub(crate) async fn fetch_codex_models(
     if let Some(account_id) = resolve_chatgpt_account_id(&account.vendor_meta_json) {
         headers.push(("ChatGPT-Account-Id".to_owned(), account_id));
     }
-    let resp = transport
-        .execute(CodexHttpRequest {
-            method: CodexHttpMethod::Get,
-            url,
-            headers,
-            body: Vec::new(),
-            allow_redirects: false,
-        })
-        .await?;
+    let request = CodexHttpRequest {
+        method: CodexHttpMethod::Get,
+        url,
+        headers,
+        body: Vec::new(),
+        allow_redirects: false,
+    };
+    let resp = tokio::time::timeout(CODEX_MODELS_TIMEOUT, transport.execute(request))
+        .await
+        .map_err(|_| VendorError::Network("codex models request timed out".to_owned()))??;
     if resp.status != 200 {
         return Err(VendorError::HttpStatus {
             status: resp.status,
@@ -101,16 +106,31 @@ pub(crate) async fn fetch_codex_models(
 pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> {
     let parsed: CodexModelsEnvelope = serde_json::from_slice(body)
         .map_err(|e| VendorError::Other(format!("codex models response: {e}")))?;
-    let items = if parsed.models.is_empty() {
-        parsed.data
-    } else {
-        parsed.models
-    };
+    let items = parsed
+        .models
+        .filter(|models| !models.is_empty())
+        .or(parsed.data)
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
     Ok(items
         .into_iter()
+        .filter(serde_json::Value::is_object)
+        .filter_map(|row| serde_json::from_value::<CodexModelEntry>(row).ok())
         .filter_map(|entry| {
+            if matches!(
+                entry
+                    .visibility
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str),
+                Some("hide" | "none")
+            ) {
+                return None;
+            }
             let id = non_empty_trimmed(entry.slug.as_deref())
                 .or_else(|| non_empty_trimmed(entry.id.as_deref()))?;
+            if !seen.insert(id.clone()) {
+                return None;
+            }
             let label = non_empty_trimmed(entry.display_name.as_deref());
             Some(ModelOption { id, label })
         })

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use dyna_room::types::Principal;
 use dyna_session_contracts::{
     DeliverRes, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_INBOX,
-    SESSION_TREE, SessionTreeNode,
+    SESSION_TREE, SessionTreeNode, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -17,12 +17,12 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{RESP_SERVICE, SERVICE, TOPIC_SESSION_CLOSED};
 use crate::models::{
-    OpBucket, OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
-    Operation, QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
+    OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes, Operation,
+    QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
 };
 use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
 
-type ExecFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
+type ClassifyFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
@@ -30,10 +30,13 @@ struct FakeHost {
     now: AtomicI64,
     sessions: Mutex<Vec<Value>>,
     holds: Mutex<Vec<Value>>,
+    releases: Mutex<Vec<Value>>,
     notices: Mutex<Vec<Value>>,
+    job_waits: Mutex<Vec<(Value, usize, bool)>>,
+    job_wait_error: Mutex<Option<HostError>>,
     activity: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
-    executor: Mutex<Option<ExecFn>>,
+    classifier: Mutex<Option<ClassifyFn>>,
     logs: Mutex<Vec<String>>,
 }
 
@@ -45,10 +48,13 @@ impl Default for FakeHost {
             now: AtomicI64::new(1_000_000),
             sessions: Mutex::new(default_tree_sessions()),
             holds: Mutex::new(Vec::new()),
+            releases: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
+            job_waits: Mutex::new(Vec::new()),
+            job_wait_error: Mutex::new(None),
             activity: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
-            executor: Mutex::new(None),
+            classifier: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
         }
     }
@@ -68,8 +74,8 @@ impl FakeHost {
         self.now.store(ms, Ordering::SeqCst);
     }
 
-    fn set_executor(&self, f: ExecFn) {
-        *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    fn set_classifier(&self, f: ClassifyFn) {
+        *self.classifier.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     fn entry_to_node(entry: &Value) -> SessionTreeNode {
@@ -142,20 +148,29 @@ impl FakeHost {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
                 Ok(json!({}))
             }
+            (RESP_SERVICE, "list") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let holds: Vec<Value> = self
+                    .holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .filter(|h| h["session_id"].as_str() == Some(sid))
+                    .cloned()
+                    .collect();
+                Ok(json!({ "holds": holds }))
+            }
             (RESP_SERVICE, "release") => {
+                self.releases
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(input.clone());
                 let id = input["id"].as_str().unwrap_or_default().to_owned();
                 self.holds
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .retain(|h| h["id"].as_str() != Some(id.as_str()));
                 Ok(json!({}))
-            }
-            (svc, "execute_approved") => {
-                let guard = self.executor.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_ref() {
-                    Some(f) => f(svc, input),
-                    None => Ok(json!({"executed_by": svc})),
-                }
             }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
@@ -223,6 +238,47 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        if topic == TOPIC_JOB_WAIT {
+            let notices_len = self
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
+            let op_id = data["id"].as_str().unwrap_or_default();
+            let already_stored = self
+                .kv
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&(NS_OP_INDEX.to_owned(), op_index_key(op_id)));
+            self.job_waits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((data.clone(), notices_len, already_stored));
+            let err = self
+                .job_wait_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            return Box::pin(async move {
+                match err {
+                    Some(err) => Err(err),
+                    None => Ok(data),
+                }
+            });
+        }
+        let guard = self.classifier.lock().unwrap_or_else(|e| e.into_inner());
+        let res = match guard.as_ref() {
+            Some(f) => f(topic, data),
+            None => Ok(data),
+        };
+        Box::pin(async move { res })
+    }
+
     fn log(&self, _level: &str, message: &str) {
         self.logs.lock().unwrap_or_else(|e| e.into_inner()).push(message.to_owned());
     }
@@ -257,8 +313,7 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
                 "room_id": "r1",
                 "actor": {"kind": "owner"},
                 "class": "owner",
-                "args": {"name": "a"},
-                "execute_service": "service.dyna_rooms"
+                "args": {"name": "a"}
             }),
         )
         .unwrap(),
@@ -277,8 +332,7 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
                 "class": "auto",
-                "args": {"x": 1},
-                "execute_service": "service.dyna_rooms"
+                "args": {"x": 1}
             }),
         )
         .unwrap(),
@@ -296,7 +350,7 @@ fn only_the_owner_decides_an_owner_class_request() {
             "plugin_id": "dyna.rooms",
             "kind": "session.start", "room_id": "r1",
             "actor": {"kind": "session", "session": "worker"},
-            "class": "owner", "execute_service": "service.dyna_rooms"
+            "class": "owner"
         }))
         .unwrap(),
     )
@@ -336,7 +390,7 @@ fn delegated_request_is_decided_by_root_not_by_its_requester_or_lead() {
                 "kind": "session.start", "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
                 "args": {"name": "delegated-child"},
-                "class": "delegated", "execute_service": "service.dyna_rooms"
+                "class": "delegated"
             }),
         )
         .unwrap(),
@@ -386,8 +440,7 @@ fn owner_class_waits_pending_until_decided() {
                 "plugin_id": "dyna.rooms",
                 "kind": "session.close",
                 "room_id": "r1",
-                "actor": {"kind": "session", "session": "lead"},
-                "execute_service": "service.dyna_rooms"
+                "actor": {"kind": "session", "session": "lead"}
             }),
         )
         .unwrap(),
@@ -412,41 +465,6 @@ fn owner_class_waits_pending_until_decided() {
     .unwrap();
     assert_eq!(denied.operation.state, OpState::Denied);
     assert_eq!(host.notices.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn stale_check_prevents_execution_and_marks_failed() {
-    let host = FakeHost::default();
-    host.set_executor(Box::new(|_, _| {
-        Err(HostError::new("tree_error", "target already closed"))
-    }));
-    let sub: OpSubmitRes = decode(
-        call(
-            &host,
-            "op_submit",
-            json!({
-                "plugin_id": "dyna.rooms",
-                "kind": "session.close",
-                "room_id": "r1",
-                "actor": {"kind": "session", "session": "lead"},
-                "execute_service": "service.dyna_rooms"
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let res: OpDecideRes = decode(
-        call(
-            &host,
-            "op_decide",
-            json!({"id": &sub.operation.id, "decision": "allow"}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(res.operation.state, OpState::Failed);
-    let op_res = res.operation.result.unwrap();
-    assert!(!op_res.ok && op_res.cause == "tree_error");
 }
 
 #[test]
@@ -632,185 +650,6 @@ fn global_owner_op_isolation() {
     )
     .unwrap();
     assert_eq!(owner_list.operations.len(), 1);
-}
-
-#[test]
-fn recover_interrupted_running_and_approved_ops() {
-    let host = FakeHost::default();
-    let mut sub: OpSubmitRes = decode(
-        call(
-            &host,
-            "op_submit",
-            json!({
-                "plugin_id": "dyna.rooms",
-                "kind": "session.start",
-                "room_id": "r1",
-                "actor": {"kind": "session", "session": "lead"}
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    sub.operation.state = OpState::Running;
-    let bucket = OpBucket {
-        next_num: 1,
-        ops: vec![sub.operation.clone()],
-    };
-    host.kv
-        .lock()
-        .unwrap()
-        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), encode(&bucket).unwrap());
-
-    *host.executor.lock().unwrap() = Some(Box::new(|_, _| panic!("recovery must never replay")));
-    let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
-    assert_eq!(recovered, vec![sub.operation.id.clone()]);
-    let got: OpGetRes = decode(
-        call(&host, "op_get", json!({"id": &sub.operation.id})).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(got.operation.state, OpState::Failed);
-    let result = got.operation.result.unwrap();
-    assert!(!result.ok && result.cause == "unknown_interrupted");
-    assert_eq!(
-        result.output,
-        json!({ "ok": false, "status": "unknown_interrupted", "exit_code": null, "truncated": false })
-    );
-    let events = host.events.lock().unwrap().clone();
-    assert!(events.iter().any(|(topic, payload)| {
-        topic == crate::manifest::TOPIC_OP_RAN
-            && payload["op_id"] == sub.operation.id
-            && payload["state"] == "failed"
-            && payload["result"]["cause"] == "unknown_interrupted"
-    }));
-    let notices = host.notices.lock().unwrap().clone();
-    assert!(
-        notices.iter().any(|p| {
-            p["session_id"] == "lead"
-                && p["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("but failed:") && t.contains("remote state unknown"))
-        }),
-        "expected requester failure notice on recovery: {notices:?}"
-    );
-}
-
-#[test]
-fn late_completion_after_recovery_does_not_overwrite_terminal_op_or_renotify() {
-    let host = std::sync::Arc::new(FakeHost::default());
-    let sub: OpSubmitRes = decode(
-        call(
-            host.as_ref(),
-            "op_submit",
-            json!({
-                "plugin_id": "dyna.machine-tools",
-                "kind": "machine.exec.mch_1",
-                "room_id": "r1",
-                "actor": {"kind": "session", "session": "lead"},
-                "class": "owner",
-                "execute_service": "service.dyna_machine_tools"
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let host_for_exec = std::sync::Arc::clone(&host);
-    *host.executor.lock().unwrap() = Some(Box::new(move |_, _| {
-        let recovered = block_on(api::recover_interrupted(
-            host_for_exec.as_ref(),
-            &Gate::default(),
-        ))
-        .unwrap();
-        assert_eq!(recovered.len(), 1);
-        Ok(json!({ "ok": true, "status": "done", "exit_code": 0, "truncated": false }))
-    }));
-
-    let decided: OpDecideRes = decode(
-        call(host.as_ref(), "op_decide", json!({ "id": &sub.operation.id, "decision": "allow" })).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(decided.operation.state, OpState::Failed);
-    assert_eq!(decided.operation.result.as_ref().unwrap().cause, "unknown_interrupted");
-
-    let got: OpGetRes = decode(call(host.as_ref(), "op_get", json!({ "id": &sub.operation.id })).unwrap()).unwrap();
-    assert_eq!(got.operation.state, OpState::Failed);
-    assert_eq!(got.operation.result.unwrap().cause, "unknown_interrupted");
-
-    let ran_count = host
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(t, _)| t == crate::manifest::TOPIC_OP_RAN)
-        .count();
-    assert_eq!(ran_count, 1);
-    let notice_count = host
-        .notices
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|n| n["session_id"] == "lead")
-        .count();
-    assert_eq!(notice_count, 1);
-}
-
-#[test]
-fn recovery_before_dispatch_prevents_run_approved_op_from_executing() {
-    let host = FakeHost::default();
-    let mut sub: OpSubmitRes = decode(
-        call(
-            &host,
-            "op_submit",
-            json!({
-                "plugin_id": "dyna.machine-tools",
-                "kind": "machine.exec.mch_1",
-                "room_id": "r1",
-                "actor": {"kind": "session", "session": "lead"},
-                "class": "owner",
-                "execute_service": "service.dyna_machine_tools"
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    sub.operation.state = OpState::Approved;
-    let bucket = OpBucket {
-        next_num: 1,
-        ops: vec![sub.operation.clone()],
-    };
-    host.kv
-        .lock()
-        .unwrap()
-        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), encode(&bucket).unwrap());
-
-    *host.executor.lock().unwrap() = Some(Box::new(|_, _| panic!("recovered op must never execute")));
-    let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
-    assert_eq!(recovered, vec![sub.operation.id.clone()]);
-
-    let (ran, committed) =
-        block_on(api::run_approved_op(&host, &Gate::default(), "r1", &sub.operation.id)).unwrap();
-    assert!(!committed);
-    assert_eq!(ran.state, OpState::Failed);
-    assert_eq!(ran.result.unwrap().cause, "unknown_interrupted");
-
-    let got: OpGetRes = decode(call(&host, "op_get", json!({ "id": &sub.operation.id })).unwrap()).unwrap();
-    assert_eq!(got.operation.state, OpState::Failed);
-    assert_eq!(got.operation.result.unwrap().cause, "unknown_interrupted");
-    let ran_count = host
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(t, _)| t == crate::manifest::TOPIC_OP_RAN)
-        .count();
-    assert_eq!(ran_count, 1);
-    let notice_count = host
-        .notices
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|n| n["session_id"] == "lead")
-        .count();
-    assert_eq!(notice_count, 1);
 }
 
 #[test]
@@ -1001,10 +840,125 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
     assert!(logs[0].contains("room:bad"));
 }
 
+#[test]
+fn legacy_running_record_in_bucket_decodes_as_failed_alongside_pending() {
+    let host = FakeHost::default();
+    let bucket_json = json!({
+        "next_num": 2,
+        "ops": [
+            {
+                "id": "op_legacy_running",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "running",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            },
+            {
+                "id": "op_healthy_pending",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "pending",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            }
+        ]
+    });
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), bucket_json);
+
+    let list: OpListRes = decode(
+        call(&host, "op_list", json!({ "room_id": "r1", "all": true })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list.operations.len(), 2);
+    let legacy = list
+        .operations
+        .iter()
+        .find(|o| o.id == "op_legacy_running")
+        .unwrap();
+    let healthy = list
+        .operations
+        .iter()
+        .find(|o| o.id == "op_healthy_pending")
+        .unwrap();
+    assert_eq!(legacy.state, OpState::Failed);
+    assert_eq!(serde_json::to_value(legacy.state).unwrap(), json!("failed"));
+    assert_eq!(healthy.state, OpState::Pending);
+}
+
+#[test]
+fn legacy_approved_empty_tool_name_normalizes_to_failed_on_read_and_boxed_status() {
+    let host = FakeHost::default();
+    let bucket_json = json!({
+        "next_num": 1,
+        "ops": [
+            {
+                "id": "op_legacy_approved",
+                "room_id": "r1",
+                "kind": "session.start",
+                "requested_by": "dyna.rooms",
+                "actor": {"kind": "session", "session": "worker"},
+                "decider": {"kind": "owner"},
+                "class": "owner",
+                "args_sha256": "",
+                "state": "approved",
+                "created_at_ms": 1000,
+                "updated_at_ms": 1000,
+                "expires_at_ms": 2000000
+            }
+        ]
+    });
+    {
+        let mut kv = host.kv.lock().unwrap();
+        kv.insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), bucket_json);
+        kv.insert(
+            (NS_OP_INDEX.to_owned(), op_index_key("op_legacy_approved")),
+            json!({ "room_id": "r1" }),
+        );
+    }
+
+    let got: OpGetRes = decode(
+        call(&host, "op_get", json!({ "id": "op_legacy_approved" })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(got.operation.state, OpState::Failed);
+
+    let boxed = block_on(crate::boxed_request::status(
+        &host,
+        dyna_session_contracts::BoxedRequestStatus {
+            session_id: "worker".to_owned(),
+            id: "op_legacy_approved".to_owned(),
+            outcome: None,
+        },
+    ))
+    .unwrap();
+    assert!(matches!(
+        boxed.outcome,
+        Some(dyna_session_contracts::RequestOutcome::Failed { .. })
+    ));
+}
+
 mod authority;
 mod climb;
 mod decide_grant;
 mod decider;
+mod job_wait;
+mod pre_invoke;
 mod question_climb;
 mod tools;
 mod ui;

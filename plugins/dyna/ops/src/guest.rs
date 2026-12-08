@@ -1,4 +1,5 @@
 use dyna_session_contracts::TOPIC_BOXED_REQUEST_STATUS;
+use nacho_contracts::topics;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
@@ -6,9 +7,9 @@ use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::schedule_tick;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_APPROVAL_STATUS,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
+use crate::pre_invoke;
 use crate::tools;
 use crate::ui;
 
@@ -47,6 +48,19 @@ impl Host for WasmHost {
         })
     }
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let ctx = self.ctx;
+        Box::pin(async move {
+            let payload = Payload::json(&data).map_err(host_error)?;
+            let response = ctx.emit(topic, payload).map_err(host_error)?;
+            response_json(&response)
+        })
+    }
+
     fn log(&self, level: &str, message: &str) {
         self.ctx.log(level, message);
     }
@@ -67,15 +81,14 @@ impl NachoPlugin for DynaOpsPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
-        let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
-        let _ = ctx.intercept(TOPIC_APPROVAL_STATUS, 0)?;
+        let _ = ctx.intercept(topics::TOOLS_PRE_INVOKE, 50)?;
         let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
-        let _ = block_on(api::recover_interrupted(&host, &Gate));
+        let _ = block_on(api::reconcile_job_waits(&host, &Gate));
         block_on(tools::register_tools(&host));
         block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));
@@ -121,15 +134,13 @@ impl NachoPlugin for DynaOpsPlugin {
     ) -> Result<InterceptOutcome, PluginError> {
         let host = WasmHost { ctx };
         let output = match topic {
-            TOPIC_APPROVAL_CHECK => {
-                let output = block_on(api::on_approval_check(&host, &Gate, request_json(&data)?))
-                    .map_err(plugin_error)?;
-                Payload::json(&output)?
-            }
-            TOPIC_APPROVAL_STATUS => {
-                let output = block_on(api::on_approval_status(&host, &Gate, request_json(&data)?))
-                    .map_err(plugin_error)?;
-                Payload::json(&output)?
+            topics::TOOLS_PRE_INVOKE => {
+                match block_on(pre_invoke::handle_pre_invoke(&host, &Gate, data.parse_json()?))
+                    .map_err(plugin_error)?
+                {
+                    Some(halted) => return Ok(InterceptOutcome::Halt(Payload::json(&halted)?)),
+                    None => return Ok(InterceptOutcome::Pass(data)),
+                }
             }
             TOPIC_BOXED_REQUEST_STATUS => {
                 let status = block_on(crate::boxed_request::status(&host, data.parse_json()?))

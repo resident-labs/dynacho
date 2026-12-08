@@ -2,6 +2,7 @@
 
 mod api;
 mod domain;
+mod github_created;
 mod github_deliver;
 mod github_migrate;
 mod github_observe;

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::host::HostError;
 use crate::models::{
-    CLIENT_ID_LIMIT, DEFAULT_EXPIRES_IN_MS, OpBucket, OpClass, OpResult, OpState, Operation,
+    CLIENT_ID_LIMIT, DEFAULT_EXPIRES_IN_MS, OpBucket, OpClass, OpState, Operation,
     QUESTION_ANSWERED_LIST_LIMIT, QUESTION_TEXT_LIMIT, QuestionRecord, QuestionState,
 };
 
@@ -117,8 +117,14 @@ pub(crate) fn compute_expires_at(now_ms: i64, expires_in_ms: Option<i64>) -> Res
     Ok(now_ms.saturating_add(ttl))
 }
 
+pub(crate) fn is_one_shot_tool_grant(op: &Operation) -> bool {
+    !op.tool_name.is_empty()
+}
+
 pub(crate) fn is_expired(op: &Operation, now_ms: i64) -> bool {
-    op.state == OpState::Pending && op.expires_at_ms > 0 && op.expires_at_ms <= now_ms
+    let expirable = op.state == OpState::Pending
+        || (op.state == OpState::Approved && is_one_shot_tool_grant(op));
+    expirable && op.expires_at_ms > 0 && op.expires_at_ms <= now_ms
 }
 
 pub(crate) fn should_run_immediately(actor: &Principal, class: OpClass) -> bool {
@@ -183,29 +189,6 @@ pub(crate) fn expire_pending_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Ve
     expired
 }
 
-pub(crate) fn recover_interrupted_in_bucket(bucket: &mut OpBucket, now_ms: i64) -> Vec<Operation> {
-    let mut recovered = Vec::new();
-    for op in &mut bucket.ops {
-        if matches!(op.state, OpState::Approved | OpState::Running) {
-            op.state = OpState::Failed;
-            op.updated_at_ms = now_ms;
-            op.result = Some(OpResult {
-                ok: false,
-                summary: "operation interrupted before completion; remote state unknown".to_owned(),
-                cause: "unknown_interrupted".to_owned(),
-                output: serde_json::json!({
-                    "ok": false,
-                    "status": "unknown_interrupted",
-                    "exit_code": null,
-                    "truncated": false
-                }),
-            });
-            recovered.push(op.clone());
-        }
-    }
-    recovered
-}
-
 pub(crate) fn validate_client_id(raw: Option<&str>) -> Result<Option<String>, HostError> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -268,7 +251,9 @@ pub(crate) fn sort_questions_for_list(questions: &[QuestionRecord]) -> Vec<Quest
 }
 
 pub(crate) fn op_targets_closed_session(op: &Operation, closed: &BTreeSet<String>) -> bool {
-    if op.state != OpState::Pending {
+    let active = op.state == OpState::Pending
+        || (op.state == OpState::Approved && is_one_shot_tool_grant(op));
+    if !active {
         return false;
     }
     if let Some(sid) = op.actor.session_id()

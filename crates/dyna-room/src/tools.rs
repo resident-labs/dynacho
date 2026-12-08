@@ -22,7 +22,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 fn push_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PUSH_TOOL,
-        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; a topic branch can only be continued by the session that created it); optionally pass message. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists. May return pending_approval with an op_id while awaiting approval.",
+        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; a topic branch can only be continued by the session that created it); optionally pass message. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists.",
         parameters: json!({
             "type": "object",
             "additionalProperties": false,
@@ -76,7 +76,7 @@ fn post_tool_spec() -> ToolSpec {
 fn session_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "session",
-        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). Omit parent to start it under yourself. Omit host to use the configured compute pool. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. Every change, your own included, is a session.set_profile request that climbs the session tree to a session with authority over it; root's own run at once. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
+        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). Omit parent to start it under yourself. Omit host to use the configured compute pool. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
         parameters: json!({
             "type": "object",
             "properties": {

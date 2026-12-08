@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use dyna_accounts_contracts::{START_AVAILABILITY, StartAvailability, StartAvailabilityRequest};
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use dyna_session_contracts::{
     ApiProfileBinding, METHOD_STAGE_API_TURN, PROFILES_SERVICE, StageApiTurnReq,
@@ -21,9 +22,7 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{
-    SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
-};
+use crate::manifest::{SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{ActiveTurn, FeedEntry, RoomsConfig, SteerSessionRes};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
@@ -36,6 +35,7 @@ use crate::wake;
 mod acp_admission;
 mod activity;
 mod attachments;
+mod github_tools;
 mod handoff_boundary;
 mod handoff_log;
 mod hydrate;
@@ -46,22 +46,24 @@ mod profiles;
 mod push;
 mod push_lifecycle;
 mod push_recovery;
+mod quota_deferral;
 mod runtime_route;
 mod seams;
 mod terminal_recovery;
 
-type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 type DeliverPostHook = Box<dyn Fn(&Value) -> Result<Value, HostError> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     fail_put: Mutex<Option<String>>,
+    failing_puts: Mutex<BTreeMap<String, usize>>,
     fail_delete_key: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     fail_next_log_append: Mutex<bool>,
     log_read_calls: Mutex<usize>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
+    unanswered_release: Mutex<Option<String>>,
     pending_background_jobs: Mutex<BTreeMap<String, Value>>,
     pending_background_calls: Mutex<Vec<String>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
@@ -72,7 +74,6 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
-    ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     fail_activity: bool,
@@ -106,6 +107,9 @@ struct FakeHost {
     native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
+    availability: Mutex<Option<Result<StartAvailability, HostError>>>,
+    availability_requests: Mutex<Vec<StartAvailabilityRequest>>,
+    fail_queue_list: Mutex<Option<(String, String)>>,
     clear_failure: Mutex<Option<String>>,
     clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
@@ -202,6 +206,9 @@ impl FakeHost {
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        if service == dyna_accounts_contracts::ACCOUNTS_SERVICE {
+            self.mark(format!("accounts:{method}"));
+        }
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
@@ -265,6 +272,15 @@ impl FakeHost {
         match (service, method) {
             (services::SESSION, "get_checkpoint") => {
                 Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
+            }
+            (dyna_accounts_contracts::ACCOUNTS_SERVICE, START_AVAILABILITY) => {
+                self.availability_requests.lock().unwrap().push(decode(input)?);
+                let reply = self.availability.lock().unwrap();
+                match reply.as_ref() {
+                    Some(Err(error)) => Err(error.clone()),
+                    Some(Ok(availability)) => encode(availability),
+                    None => encode(&StartAvailability::Usable),
+                }
             }
             (
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
@@ -487,6 +503,9 @@ impl FakeHost {
         let sid = input["session_id"].as_str().unwrap_or_default();
         let kind = input["kind"].as_str().unwrap_or_default();
         let id = input["id"].as_str().unwrap_or_default();
+        if self.unanswered_release.lock().unwrap().as_deref() == Some(id) {
+            return Ok(input.clone());
+        }
         self.clear_resp_hold(sid, kind, id);
         Ok(json!({ "released": true }))
     }
@@ -775,6 +794,7 @@ impl FakeHost {
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
+        self.mark(format!("kv_get:{}/{}", req.namespace, req.key));
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         let value = guard.get(&(req.namespace, req.key)).cloned();
         encode(&KvGetRes { value })
@@ -782,6 +802,12 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
+        if let Some(left) = self.failing_puts.lock().unwrap().get_mut(&req.key)
+            && *left > 0
+        {
+            *left -= 1;
+            return Err(HostError::new("put_failed", "injected kv_put failure"));
+        }
         let mut failing = self.fail_put.lock().unwrap_or_else(|e| e.into_inner());
         if failing.as_deref() == Some(req.namespace.as_str()) {
             *failing = None;
@@ -796,6 +822,12 @@ impl FakeHost {
 
     fn kv_list(&self, input: Value) -> Result<Value, HostError> {
         let req: KvListReq = decode(input)?;
+        self.mark(format!("kv_list:{}/{}", req.namespace, req.prefix));
+        if self.fail_queue_list.lock().unwrap().as_ref().is_some_and(|(ns, prefix)| {
+            ns == &req.namespace && prefix == &req.prefix
+        }) {
+            return Err(HostError::new("unavailable", "work listing failed"));
+        }
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         let entries = guard
             .iter()
@@ -933,6 +965,11 @@ impl Host for FakeHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             self.wait_at_barrier(&format!("{service}.{method}")).await;
+            if service == services::STORAGE && method == "kv_put" {
+                let ns = input["namespace"].as_str().unwrap_or_default();
+                let key = input["key"].as_str().unwrap_or_default();
+                self.wait_at_barrier(&format!("kv_put:{ns}:{key}")).await;
+            }
             self.handle(service, method, input)
         })
     }
@@ -957,6 +994,12 @@ impl Host for FakeHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
             self.wait_at_barrier(&format!("topic:{topic}")).await;
+            if topic == crate::resp::TOPIC_REQUEST && data["method"] == "release" {
+                let params = &data["params"];
+                let sid = params["session_id"].as_str().unwrap_or_default();
+                let id = params["id"].as_str().unwrap_or_default();
+                self.wait_at_barrier(&format!("release:{sid}:{id}")).await;
+            }
             self.intercept(topic, data)
         })
     }
@@ -994,12 +1037,7 @@ impl FakeHost {
     }
 
     fn intercept(&self, topic: &str, data: Value) -> Result<Value, HostError> {
-        if topic == TOPIC_APPROVAL_CHECK {
-            match &self.ops_submit {
-                Some(hook) => hook(data),
-                None => Ok(data),
-            }
-        } else if topic == dyna_session_contracts::TOPIC_PENDING_BACKGROUND_JOBS {
+        if topic == dyna_session_contracts::TOPIC_PENDING_BACKGROUND_JOBS {
             self.has_pending_background(&data)
         } else if topic == crate::resp::TOPIC_REQUEST {
             let method = data.get("method").and_then(Value::as_str).unwrap_or("");
@@ -1335,59 +1373,6 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
 }
 
 #[tokio::test]
-async fn fail_closed_approval_without_dyna_ops_and_stamped_approval() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let actor = Principal::session(&lead.session.id);
-
-    let err = api::check_approval(&host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "approval_required");
-
-    let pending_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(json!({"operation": {"id": "op_9", "state": "pending"}}))
-        })),
-        ..FakeHost::default()
-    };
-    let pending = api::check_approval(&pending_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(pending.code, "approval_pending");
-
-    let approved_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(
-                json!({"operation": {"id": "op_10", "state": "done", "result": {"ok": true, "output": {"closed": ["s1"]}}}}),
-            )
-        })),
-        ..FakeHost::default()
-    };
-    let output = api::check_approval(&approved_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap();
-    assert_eq!(output, json!({"closed": ["s1"]}));
-
-    let failed_host = FakeHost {
-        ops_submit: Some(Box::new(|_| {
-            Ok(
-                json!({"operation": {"id": "op_11", "state": "failed", "result": {"ok": false, "summary": "no such session"}}}),
-            )
-        })),
-        ..FakeHost::default()
-    };
-    let failed = api::check_approval(&failed_host, "session.close", room_id, &actor, json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(failed.code, "approval_failed");
-    assert_eq!(failed.message, "no such session");
-}
-
-#[tokio::test]
 async fn startup_reconciliation_recovers_orphaned_working_turn_and_rewakes_pending() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
@@ -1429,40 +1414,6 @@ async fn link_call(
         method,
     };
     api::dispatch(state, host, meta, input).await
-}
-
-#[tokio::test]
-async fn link_tool_requires_an_open_session() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let tool_env = json!({
-        "session_id": &worker.session.id,
-        "room_id": room_id,
-        "payload": {"tool_name": "session", "arguments": {"action": "list"}}
-    });
-
-    link_call(&state, &host, "link_tool", tool_env.clone())
-        .await
-        .unwrap();
-
-    let _ = owner_call(
-        &state,
-        &host,
-        "owner_close_session",
-        json!({"room_id": room_id, "session_id": &worker.session.id}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        link_call(&state, &host, "link_tool", tool_env)
-            .await
-            .unwrap_err()
-            .code,
-        "unauthorized"
-    );
 }
 
 #[tokio::test]

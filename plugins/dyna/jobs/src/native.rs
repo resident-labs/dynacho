@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::boxed_tools::{BoxedRuns, BoxedStreamTransport, SubcallSink};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED, VERSION};
+use crate::sandbox::PendingEnsures;
 use crate::state::JobsState;
 use crate::tools;
 use crate::{api, declaration};
@@ -29,6 +30,7 @@ pub struct DynaJobsNativePlugin {
     state: JobsState,
     gate: Arc<Gate>,
     boxed_runs: Arc<BoxedRuns>,
+    pending_ensures: Arc<PendingEnsures>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
 
@@ -39,6 +41,7 @@ impl DynaJobsNativePlugin {
             state: JobsState::new(),
             gate: Arc::new(Gate::default()),
             boxed_runs: Arc::new(BoxedRuns::default()),
+            pending_ensures: Arc::new(PendingEnsures::default()),
             boxed_transport: None,
         }
     }
@@ -62,6 +65,7 @@ impl DynaJobsNativePlugin {
             ctx: mounted.ctx,
             gate: Arc::clone(&self.gate),
             boxed_runs: Arc::clone(&self.boxed_runs),
+            pending_ensures: Arc::clone(&self.pending_ensures),
             subcall_sink: mounted.subcall_sink,
             boxed_transport: self.boxed_transport.clone(),
         }
@@ -79,6 +83,7 @@ impl DynaJobsNativePlugin {
 
 impl Drop for DynaJobsNativePlugin {
     fn drop(&mut self) {
+        self.pending_ensures.cancel_all();
         if let Some(prev) = self
             .mounted
             .lock()
@@ -101,6 +106,7 @@ struct ContextHost {
     ctx: Context,
     gate: Arc<Gate>,
     boxed_runs: Arc<BoxedRuns>,
+    pending_ensures: Arc<PendingEnsures>,
     subcall_sink: Arc<SubcallSink>,
     boxed_transport: Option<Arc<dyn BoxedStreamTransport>>,
 }
@@ -164,6 +170,10 @@ impl Host for ContextHost {
         &self.boxed_runs
     }
 
+    fn pending_ensures(&self) -> &PendingEnsures {
+        &self.pending_ensures
+    }
+
     fn subcall_sink(&self) -> &SubcallSink {
         &self.subcall_sink
     }
@@ -216,6 +226,7 @@ impl PluginInstance for DynaJobsNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            self.pending_ensures.cancel_all();
             let prev = self
                 .mounted
                 .lock()

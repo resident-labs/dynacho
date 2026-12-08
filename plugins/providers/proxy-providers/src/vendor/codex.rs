@@ -1,13 +1,15 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use serde_json::Value;
 
-use crate::http_client::BodyStream;
+use crate::http_client::{BodyStream, parse_retry_after_headers};
 use dyna_accounts_contracts::ModelOption;
+use crate::stop_watch::StopWatch;
 use crate::store::{AccountRecord, SecretString, Vendor};
 use crate::{context_cell::ContextCell, now_unix_secs, stream_draft::StreamDraft};
 use crate::vendor::codex_oauth::{
@@ -35,6 +37,8 @@ pub const CODEX_DEFAULT_COMPRESSION_MIN_BYTES: usize = 1024;
 pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
+const CODEX_AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ERROR_MESSAGE_LEN: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,9 +314,38 @@ impl CodexAdapter {
             raw_body: &raw_body,
         };
         let http_req = self.build_complete_http_request(account, &req, &prepared);
-        let resp = self.send_with_zstd_fallback(http_req, &raw_body).await?;
+        let session = req
+            .stream_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut draft = StreamDraft::new(&self.stream_ctx, session);
+        let mut stop = StopWatch::new(self.stream_ctx.get().zip(session));
+        let opening = self.send_with_zstd_fallback(http_req, &raw_body);
+        let Some(resp) = stop.wait(opening, &mut draft).await else {
+            return Ok(codex_stream::stopped_response(&draft));
+        };
+        let mut resp = resp?;
         if !(200..300).contains(&resp.status) {
-            let resp = resp.collect().await?;
+            let collect = async {
+                if resp.status != 401 {
+                    return resp.collect().await;
+                }
+                let headers = std::mem::take(&mut resp.headers);
+                let body = match tokio::time::timeout(CODEX_AUTH_BODY_TIMEOUT, resp.collect()).await {
+                    Ok(Ok(read)) => read.body,
+                    _ => Vec::new(),
+                };
+                Ok(CodexHttpResponse {
+                    status: 401,
+                    headers,
+                    body,
+                })
+            };
+            let Some(resp) = stop.wait(collect, &mut draft).await else {
+                return Ok(codex_stream::stopped_response(&draft));
+            };
+            let resp = resp?;
             return Err(classify_codex_http_error(
                 resp.status,
                 &resp.headers,
@@ -321,8 +354,7 @@ impl CodexAdapter {
                 now_unix_secs(),
             ));
         }
-        let mut draft = StreamDraft::new(&self.stream_ctx, req.stream_session_id.as_deref());
-        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft).await
+        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft, &mut stop).await
     }
 
     fn build_complete_http_request(
@@ -455,7 +487,9 @@ impl CodexAdapter {
             ("code_verifier", req.pkce_verifier.expose()),
         ]);
         let http_req = self.token_post_request(form.into_bytes());
-        let resp = self.transport.execute(http_req).await?;
+        let resp = tokio::time::timeout(CODEX_EXCHANGE_TIMEOUT, self.transport.execute(http_req))
+            .await
+            .map_err(|_| VendorError::ExchangeTimedOut)??;
         let secrets = [req.code.expose(), req.pkce_verifier.expose()];
         if resp.status != 200 {
             return Err(classify_oauth_exchange_error(
@@ -574,7 +608,7 @@ pub fn classify_codex_http_error(
         let retry = parsed
             .as_ref()
             .and_then(|v| parse_usage_limit_reset_secs(v, now_secs))
-            .or_else(|| parse_retry_after_header(headers));
+            .or_else(|| parse_retry_after_headers(headers));
         return VendorError::HttpStatus {
             status: 429,
             code: "usage_limit_reached".to_owned(),
@@ -587,12 +621,12 @@ pub fn classify_codex_http_error(
             status: 429,
             code: cap_code.to_owned(),
             message,
-            retry_after_secs: parse_retry_after_header(headers),
+            retry_after_secs: parse_retry_after_headers(headers),
         };
     }
     let normalized_code = normalize_error_code(status, &raw_type, &raw_code, &raw_message);
     let retry_after_secs = if status == 429 {
-        parse_retry_after_header(headers)
+        parse_retry_after_headers(headers)
     } else {
         None
     };
@@ -731,15 +765,6 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
     None
 }
 
-fn parse_retry_after_header(headers: &[(String, String)]) -> Option<u64> {
-    headers
-        .iter()
-        .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-        .filter(|&secs| secs > 0)
-}
-
 fn classify_codex_refresh_error(
     status: u16,
     body: &[u8],
@@ -752,18 +777,18 @@ fn classify_codex_refresh_error(
         account.grant.refresh_token.expose(),
     ];
     let message = sanitize_error_message(&raw_msg, &secrets);
-    let raw_lower = format!("{} {}", code, raw_msg.to_ascii_lowercase());
-    let is_permanent = status == 401
-        || [
-            "refresh_token_reused",
-            "refresh_token_expired",
-            "refresh_token_invalidated",
-            "token_revoked",
-            "invalid_grant",
-            "invalid_client",
-        ]
-        .iter()
-        .any(|needle| raw_lower.contains(needle));
+    let transient = matches!(status, 408 | 429) || (500..=599).contains(&status);
+    let is_permanent = !transient
+        && (status == 401
+            || matches!(
+                code.as_str(),
+                "refresh_token_reused"
+                    | "refresh_token_expired"
+                    | "refresh_token_invalidated"
+                    | "token_revoked"
+                    | "invalid_grant"
+                    | "invalid_client"
+            ));
     if is_permanent {
         return VendorError::InvalidGrant {
             permanent: true,
@@ -772,7 +797,7 @@ fn classify_codex_refresh_error(
     }
     VendorError::HttpStatus {
         status,
-        code: if code.is_empty() {
+        code: if code.is_empty() || transient {
             format!("refresh_http_{status}")
         } else {
             code

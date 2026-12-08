@@ -1,3 +1,4 @@
+use std::future::pending;
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
@@ -7,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::SERVICE_NAME;
 use crate::http_client::BodyStream;
+use crate::stop_watch::StopWatch;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::stream_draft::{STREAM_NS, StreamDraft};
 use crate::test_support::{
@@ -235,7 +237,7 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
 }
 
 #[tokio::test]
-async fn read_response_feeds_the_draft_and_finishes_it() {
+async fn read_response_flushes_the_draft_without_reading_past_terminal() {
     let host = TestHost::new().await;
     let log = host.log.clone();
     let cell = host.capture_context();
@@ -243,20 +245,25 @@ async fn read_response_feeds_the_draft_and_finishes_it() {
     let emoji = TEXT_STREAM.find("🌍").unwrap();
     let bytes = TEXT_STREAM.as_bytes();
     let chunks = [&bytes[..emoji + 3], &bytes[emoji + 3..]];
-    let body: BodyStream<VendorError> = Box::pin(stream::iter(
-        chunks
-            .into_iter()
-            .map(|chunk| Ok::<Vec<u8>, VendorError>(chunk.to_vec())),
-    ));
+    let mut items = chunks.map(|chunk| Ok(chunk.to_vec())).to_vec();
+    items.push(Err(VendorError::Network("late reset".to_owned())));
+    let body: BodyStream<VendorError> = Box::pin(stream::iter(items));
     let resp = CodexHttpStreamResponse {
         status: 200,
         headers: Vec::new(),
         body,
     };
-    let mut draft = StreamDraft::new(&cell, Some("sess-read"));
-    let res = read_response(resp, &account, 1_700_000_000, &mut draft)
-        .await
-        .unwrap();
+    let mut draft =
+        StreamDraft::new(&cell, Some("sess-read")).with_interval(std::time::Duration::MAX);
+    let res = read_response(
+        resp,
+        &account,
+        1_700_000_000,
+        &mut draft,
+        &mut StopWatch::new(None),
+    )
+    .await
+    .unwrap();
     assert_eq!(res.content, "Héllo 🌍!");
     assert_eq!(draft.text(), "Héllo 🌍!");
     let puts = log.puts();
@@ -345,4 +352,134 @@ async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
         classify_codex_vendor_error(&err),
         ErrorClassification::Unauthorized
     );
+}
+
+struct IdleCodexTransport {
+    status: u16,
+    chunk: Option<Vec<u8>>,
+    idle: Arc<tokio::sync::Notify>,
+    dropped: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl CodexTransport for IdleCodexTransport {
+    fn execute<'a>(
+        &'a self,
+        _req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async { Err(VendorError::Other("unexpected buffered request".to_owned())) })
+    }
+
+    fn execute_stream<'a>(
+        &'a self,
+        _req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpStreamResponse, VendorError>> {
+        use futures_util::StreamExt;
+        let idle = Arc::clone(&self.idle);
+        let dropped = self.dropped.lock().unwrap().take();
+        let chunk = self.chunk.clone();
+        let status = self.status;
+        Box::pin(async move {
+            let hang = async move {
+                let _guard = dropped;
+                idle.notify_one();
+                pending::<()>().await;
+            };
+            let Some(chunk) = chunk else {
+                hang.await;
+                unreachable!();
+            };
+            let body: BodyStream<VendorError> =
+                Box::pin(stream::iter([Ok(chunk)]).chain(stream::once(async move {
+                    hang.await;
+                    unreachable!()
+                })));
+            Ok(CodexHttpStreamResponse {
+                status,
+                headers: Vec::new(),
+                body,
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_401_body_classifies_from_status_after_two_seconds() {
+    use std::time::Duration;
+
+    let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+        status: 401,
+        chunk: Some(Vec::new()),
+        idle: Arc::new(tokio::sync::Notify::new()),
+        dropped: Mutex::new(None),
+    }));
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(3),
+        adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
+    )
+    .await
+    .expect("401 classified before outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(matches!(err, VendorError::HttpStatus { status: 401, .. }));
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn stop_drops_idle_codex_io_and_preserves_partial_text() {
+    let terminal = TEXT_STREAM
+        .find("data: {\"type\":\"response.completed")
+        .unwrap();
+    for (status, chunk, expected) in [
+        (200, None, ""),
+        (
+            200,
+            Some(TEXT_STREAM.as_bytes()[..terminal].to_vec()),
+            "Héllo 🌍!",
+        ),
+        (401, Some(b"{".to_vec()), ""),
+        (429, None, ""),
+        (429, Some(b"{\"error\":".to_vec()), ""),
+        (503, None, ""),
+        (503, Some(b"{\"error\":".to_vec()), ""),
+    ] {
+        let host = TestHost::new().await;
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        let idle = Arc::new(tokio::sync::Notify::new());
+        let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+            status,
+            chunk,
+            idle: Arc::clone(&idle),
+            dropped: Mutex::new(Some(dropped_tx)),
+        }))
+        .with_stream_context(host.capture_context());
+        let acct = account();
+        let reply = adapter.complete(&acct, complete_req("openai", "gpt-5.4-codex", "sid"));
+        let stop = async {
+            idle.notified().await;
+            host.storage.seed("loop_cancel", "sid", json!(true));
+            assert!(
+                dropped_rx.await.is_err(),
+                "pending upstream I/O was dropped"
+            );
+        };
+        let (res, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(reply, stop)
+        })
+        .await
+        .expect("stopped while upstream was idle");
+        let res = res.unwrap();
+        assert_eq!(res.content, expected);
+        assert!(res.tool_calls.is_empty());
+        assert!(res.usage.is_none());
+        assert_eq!(res.finish_reason, "stop");
+        let puts = stream_puts(&host.log);
+        assert_eq!(
+            puts.last().map(|put| put.2.clone()),
+            (!expected.is_empty()).then(|| json!(expected))
+        );
+    }
 }

@@ -12,12 +12,19 @@ use crate::vendor::{ExchangeOAuthRes, RefreshOutcome, VendorError};
 #[derive(Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     refresh_token: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     id_token: String,
     #[serde(default)]
     expires_in: i64,
+}
+
+fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 pub(crate) fn parse_refresh_response(

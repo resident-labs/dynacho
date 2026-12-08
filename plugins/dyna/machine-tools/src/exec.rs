@@ -1,20 +1,13 @@
-use std::time::Instant;
-
-use dyna_machines_contracts::{ExecShellReq, ExecShellRes, METHOD_EXEC_SHELL};
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SessionTreeNode};
 use nacho_kernel::{Context, KernelError, Payload};
 
-use crate::cache::{CachedOutput, OutputCache};
-use crate::manifest::{ID, MACHINES_SERVICE, SESSION_TREE_SERVICE};
-use crate::models::{ApprovedExecArgs, ExecuteApprovedReq, SafeReceipt};
-use crate::store;
+use crate::manifest::SESSION_TREE_SERVICE;
 
 pub(crate) async fn fetch_open_session(
     ctx: &Context,
     session_id: &str,
 ) -> Result<SessionTreeNode, KernelError> {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
+    if session_id.is_empty() || session_id.trim() != session_id {
         return Err(KernelError::plugin(
             "invalid_args",
             "calling session_id is required",
@@ -25,7 +18,7 @@ pub(crate) async fn fetch_open_session(
             SESSION_TREE_SERVICE,
             METHOD_GET_NODE,
             Payload::json(&GetNodeReq {
-                session_id: trimmed.to_owned(),
+                session_id: session_id.to_owned(),
             })?,
         )
         .await?
@@ -43,83 +36,4 @@ pub(crate) async fn fetch_open_session(
         ));
     }
     Ok(node)
-}
-
-pub(crate) async fn execute_approved(
-    ctx: &Context,
-    cache: &OutputCache,
-    req: ExecuteApprovedReq,
-) -> Result<SafeReceipt, KernelError> {
-    if req.requested_by != ID {
-        return Err(KernelError::plugin(
-            "forbidden",
-            format!("execute_approved requested_by '{}' is not '{ID}'", req.requested_by),
-        ));
-    }
-    let args: ApprovedExecArgs = serde_json::from_value(req.args)
-        .map_err(|err| KernelError::plugin("invalid_args", format!("invalid approved args: {err}")))?;
-    let expected_kind = format!("machine.exec.{}", args.enrollment_id);
-    if req.kind != expected_kind {
-        return Err(KernelError::plugin(
-            "unknown_kind",
-            format!("unexpected approved op kind '{}'", req.kind),
-        ));
-    }
-    let requester_session = req
-        .actor
-        .session_id()
-        .map(str::to_owned)
-        .ok_or_else(|| KernelError::plugin("forbidden", "approved op actor must be a session"))?;
-    verify_dispatch_preconditions(ctx, &requester_session, &req.room_id, &args).await?;
-    let exec_req = ExecShellReq {
-        enrollment_id: args.enrollment_id,
-        expected_peer: args.expected_peer,
-        command: args.command,
-        cwd: args.cwd,
-        timeout_ms: args.timeout_ms,
-        max_output_bytes: None,
-    };
-    let res: ExecShellRes = ctx
-        .call_service(MACHINES_SERVICE, METHOD_EXEC_SHELL, Payload::json(&exec_req)?)
-        .await?
-        .parse_json()?;
-    let receipt = SafeReceipt {
-        ok: res.ok,
-        exit_code: res.exit_code,
-        truncated: res.truncated,
-        status: res.status,
-    };
-    cache.insert(CachedOutput {
-        op_id: req.op_id,
-        requester_session,
-        status: res.status,
-        exit_code: res.exit_code,
-        truncated: res.truncated,
-        stdout: res.stdout,
-        stderr: res.stderr,
-        inserted_at: Instant::now(),
-    });
-    Ok(receipt)
-}
-
-async fn verify_dispatch_preconditions(
-    ctx: &Context,
-    requester_session: &str,
-    room_id: &str,
-    args: &ApprovedExecArgs,
-) -> Result<(), KernelError> {
-    let node = fetch_open_session(ctx, requester_session).await?;
-    if node.scope_id != room_id {
-        return Err(KernelError::plugin(
-            "forbidden",
-            "requester session no longer belongs to op room",
-        ));
-    }
-    if !store::is_eligible(ctx, room_id, &args.enrollment_id).await? {
-        return Err(KernelError::plugin(
-            "not_eligible",
-            "machine is not eligible for this room",
-        ));
-    }
-    Ok(())
 }

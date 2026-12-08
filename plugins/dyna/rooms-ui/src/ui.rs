@@ -12,7 +12,7 @@ use crate::api::UiState;
 use crate::commands;
 use crate::host::{Host, HostError, call_void, decode, encode};
 pub(crate) use crate::manifest::UI_SHELL;
-use crate::manifest::{ID, SERVICE};
+use crate::manifest::{CONTEXT_SERVICE, ID, SERVICE};
 use crate::mentions::parse_mentions;
 use crate::panel;
 use crate::rooms;
@@ -104,6 +104,20 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms-ui",
         )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OwnerClock {
+    owner_utc_offset_minutes: i32,
+}
+
+pub(crate) async fn clock<H: Host + ?Sized>(host: &H) -> dyna_room::time::Clock {
+    let owner: Result<OwnerClock, HostError> =
+        crate::host::call_json(host, CONTEXT_SERVICE, "owner_clock", &Value::Null).await;
+    dyna_room::time::Clock {
+        now_ms: host.now_ms(),
+        offset_minutes: owner.map_or(0, |owner| owner.owner_utc_offset_minutes),
     }
 }
 

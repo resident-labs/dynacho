@@ -99,7 +99,15 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
     let transport = FakeCodexTransport::new(vec![
         codex_resp(
             200,
-            json!({ "models": [{ "slug": "gpt-5.3-codex", "display_name": "GPT-5.3 Codex" }] }),
+            json!({ "models": [
+                {
+                    "slug": "gpt-6.2-astra",
+                    "display_name": "GPT-6.2 Astra",
+                    "visibility": "list",
+                    "minimal_client_version": "0.166.0"
+                },
+                { "slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol" }
+            ] }),
         ),
         codex_resp(
             200,
@@ -118,10 +126,16 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
 
     assert_eq!(
         first,
-        vec![ModelOption {
-            id: "gpt-5.3-codex".to_owned(),
-            label: Some("GPT-5.3 Codex".to_owned()),
-        }]
+        vec![
+            ModelOption {
+                id: "gpt-6.2-astra".to_owned(),
+                label: Some("GPT-6.2 Astra".to_owned()),
+            },
+            ModelOption {
+                id: "gpt-6.2-sol".to_owned(),
+                label: Some("GPT-6.2 Sol".to_owned()),
+            },
+        ]
     );
     assert_eq!(
         second,
@@ -136,13 +150,30 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
     assert_eq!(reqs[0].method, CodexHttpMethod::Get);
     assert_eq!(
         reqs[0].url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.104.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.174.0"
     );
     assert!(!reqs[0].allow_redirects);
     assert_eq!(reqs[0].header("authorization"), Some("Bearer codex-tok-1"));
     assert_eq!(reqs[0].header("chatgpt-account-id"), Some("acct-42"));
     assert_eq!(reqs[0].header("originator"), Some(CODEX_ORIGINATOR));
     assert_eq!(reqs[0].header("user-agent"), Some(CODEX_USER_AGENT));
+}
+
+#[test]
+fn codex_catalog_accepts_null_for_the_unused_envelope_field() {
+    let expected = [ModelOption {
+        id: "gpt-live".to_owned(),
+        label: None,
+    }];
+    for body in [
+        br#"{"models":null,"data":[{"id":"gpt-live"}]}"#.as_slice(),
+        br#"{"models":[{"slug":"gpt-live"}],"data":null}"#,
+    ] {
+        assert_eq!(
+            crate::vendor::models::parse_codex_models(body).unwrap(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
@@ -190,6 +221,139 @@ async fn handle_list_models_falls_back_on_no_account_401_404_and_empty() {
 }
 
 #[tokio::test]
+async fn codex_list_models_excludes_only_explicitly_hidden_entries() {
+    let transport = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({ "models": [
+                { "slug": "gpt-6.2-astra", "visibility": "list" },
+                { "slug": "codex-auto-review", "visibility": "hide" },
+                { "slug": "internal-only", "visibility": "none" },
+                { "slug": "no-metadata" },
+                { "slug": "future-model", "visibility": "preview" },
+                { "slug": "null-metadata", "visibility": null },
+                { "slug": "other-metadata", "visibility": 1 }
+            ] }),
+        ),
+        codex_resp(
+            200,
+            json!({ "data": [
+                { "id": "data-listed", "visibility": "list" },
+                { "id": "data-hidden", "visibility": "hide" }
+            ] }),
+        ),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+    let acct = account(Vendor::Codex, "codex-tok-1", "{}");
+    let ids = |models: Vec<ModelOption>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(adapter.list_models(&acct).await.unwrap()),
+        [
+            "gpt-6.2-astra",
+            "no-metadata",
+            "future-model",
+            "null-metadata",
+            "other-metadata"
+        ]
+    );
+    assert_eq!(
+        ids(adapter.list_models(&acct).await.unwrap()),
+        ["data-listed"]
+    );
+}
+
+#[tokio::test]
+async fn handle_list_models_falls_back_when_only_hidden() {
+    let codex_http = FakeCodexTransport::new(vec![codex_resp(
+        200,
+        json!({ "models": [{ "slug": "codex-auto-review", "visibility": "hide" }] }),
+    )]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(codex_http))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
+    );
+}
+
+#[tokio::test]
+async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malformed() {
+    let codex_http = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({ "models": [
+                null,
+                { "slug": "good-1", "display_name": "Good 1" },
+                ["positional", null, "Positional", null],
+                { "id": 9 },
+                { "slug": "hidden", "visibility": "hide" },
+                { "id": "good-2" }
+            ] }),
+        ),
+        codex_resp(
+            200,
+            json!({ "models": [null], "data": [{ "id": "from-data" }] }),
+        ),
+        codex_resp(200, json!({ "data": [{ "slug": 1 }] })),
+    ]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(codex_http.clone()))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        vec![
+            ModelOption {
+                id: "good-1".to_owned(),
+                label: Some("Good 1".to_owned()),
+            },
+            ModelOption {
+                id: "good-2".to_owned(),
+                label: None,
+            },
+        ]
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            invoke_list_models(&plugin, "openai").await.models,
+            codex_static_models()
+        );
+    }
+    assert_eq!(codex_http.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn handle_list_models_keeps_the_first_visible_row_per_id() {
+    let transport = FakeCodexTransport::new(vec![codex_resp(
+        200,
+        json!({ "models": [
+            { "slug": "repeated", "visibility": "hide" },
+            { "slug": " repeated ", "display_name": "First label" },
+            { "slug": "other" },
+            { "id": "repeated", "display_name": "Later label" },
+            { "id": "Repeated" }
+        ] }),
+    )]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    let models = invoke_list_models(&plugin, "openai").await.models;
+    assert_eq!(
+        models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+        ["repeated", "other", "Repeated"]
+    );
+    assert_eq!(models[0].label.as_deref(), Some("First label"));
+}
+
+#[tokio::test]
 async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let codex_http = FakeCodexTransport::new(vec![
         codex_resp(
@@ -233,12 +397,103 @@ async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
     let models_req = codex_http.requests().pop().unwrap();
     assert_eq!(
         models_req.url,
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.104.0"
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.174.0"
     );
     assert_eq!(
         models_req.header("authorization"),
         Some("Bearer fresh-oauth-tok")
     );
+}
+
+async fn list_models_with_expired_grant(
+    refresh_response: CodexHttpResponse,
+) -> (Vec<ModelOption>, AccountState, Vec<CodexHttpRequest>) {
+    let codex_http = FakeCodexTransport::new(vec![refresh_response]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(
+            Arc::clone(&codex_http) as Arc<dyn CodexTransport>,
+        ))])
+        .await;
+    seed_account(&host, plugin.store(), "x-exp", Vendor::Codex, "x@test").await;
+    plugin
+        .store()
+        .save_grant(
+            "x-exp",
+            TokenGrant {
+                access_token: SecretString::new("stale-tok"),
+                refresh_token: SecretString::new("refresh-v1"),
+                expires_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let models = invoke_list_models(&plugin, "openai").await.models;
+    let state = host.accounts.get("x-exp").unwrap().state;
+    (models, state, codex_http.requests())
+}
+
+#[tokio::test]
+async fn handle_list_models_returns_static_catalog_when_refresh_is_refused() {
+    let (models, state, requests) = list_models_with_expired_grant(codex_resp(
+        400,
+        json!({ "error": "invalid_grant", "error_description": "refresh_token_reused" }),
+    ))
+    .await;
+    assert_eq!(models, codex_static_models());
+    assert_eq!(state, AccountState::SignInExpired);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, crate::vendor::codex::CODEX_TOKEN_URL);
+    assert_eq!(requests[0].method, CodexHttpMethod::Post);
+}
+
+#[tokio::test]
+async fn handle_list_models_still_tries_live_discovery_after_transient_refresh_failure() {
+    let (models, state, requests) = list_models_with_expired_grant(codex_resp(503, json!({}))).await;
+    assert_eq!(models, codex_static_models());
+    assert_eq!(state, AccountState::Active);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].url, crate::vendor::codex::CODEX_TOKEN_URL);
+    assert_eq!(requests[1].method, CodexHttpMethod::Get);
+    assert_eq!(requests[1].header("authorization"), Some("Bearer stale-tok"));
+}
+
+#[derive(Default)]
+struct StalledCodexTransport(std::sync::atomic::AtomicUsize);
+
+impl CodexTransport for StalledCodexTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, crate::vendor::VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Get);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handle_list_models_falls_back_when_discovery_stalls() {
+    use std::time::Duration;
+
+    let transport = Arc::new(StalledCodexTransport::default());
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport.clone()))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    let started = tokio::time::Instant::now();
+    let res = tokio::time::timeout(
+        Duration::from_secs(6),
+        invoke_list_models(&plugin, "openai"),
+    )
+    .await
+    .expect("catalog fallback before outer deadline");
+    assert_eq!(res.models, codex_static_models());
+    assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(host.accounts.get("x1").unwrap().state, AccountState::Active);
 }
 
 #[test]

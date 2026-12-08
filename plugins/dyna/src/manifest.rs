@@ -7,8 +7,7 @@ pub const SERVICE: &str = "service.dyna_rooms";
 pub const PROVIDES: [&str; 3] = [SERVICE, SESSION_INBOX, SESSION_TREE];
 pub const REQUIRES: [&str; 2] = [services::STORAGE, services::SESSION];
 
-pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
-pub const TOPIC_OP_DECIDED: &str = "dyna.op.decided";
+pub const TOPIC_OPS_CLASSIFY: &str = "dyna.ops.classify";
 pub const TOPIC_PROFILES_LOOKUP: &str = "dyna.profiles.lookup";
 #[allow(dead_code)]
 pub const TOPIC_WORKSPACE_PREPARE: &str = "dyna.workspace.prepare";
@@ -20,5 +19,6 @@ pub const TOPIC_ROOMS_TICK: &str = "dyna.rooms.tick";
 pub const TOPIC_ROOMS_BATCH: &str = "dyna.rooms.batch";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 pub const TOPIC_ROOM_REPOS_UPDATED: &str = "dyna.room.repos_updated";
+pub const TOPIC_GITHUB_CREATED: &str = "dyna.github.created";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;

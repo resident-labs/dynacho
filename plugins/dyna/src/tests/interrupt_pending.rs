@@ -198,7 +198,7 @@ async fn an_api_session_ignores_since_ms_for_an_ancestor() {
 }
 
 #[tokio::test]
-async fn an_acp_session_cuts_a_message_off_at_since_ms() {
+async fn an_acp_session_interrupts_until_step_pre_model_drains_it() {
     let rig = rig().await;
     let sid = rig.worker.session.id.clone();
     seed_binding(&rig, &sid, "turn_1", Some("acp")).await;
@@ -206,11 +206,17 @@ async fn an_acp_session_cuts_a_message_off_at_since_ms() {
     owner_says(&rig, &sid, "look").await;
     rig.host.set_now_ms(AT + 5_000);
     let owner = json!({ "kind": "owner", "name": "owner" });
-    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 1)).await, Value::Null);
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 1)).await, owner);
     assert_eq!(interrupt_since(&rig, &sid, Some(AT)).await, owner);
-    rig.host.set_now_ms(AT + 10_000);
-    owner_says(&rig, &sid, "again").await;
-    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, owner);
+    let step = pre_model::on_pre_model_local(
+        &rig.state,
+        &rig.host,
+        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(step.messages.iter().any(|m| m.visible && m.content.contains("look")));
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, Value::Null);
 }
 
 #[tokio::test]

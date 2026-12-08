@@ -6,6 +6,7 @@ mod line_buffer;
 pub mod oauth;
 pub mod refresh;
 mod signin;
+mod stop_watch;
 pub mod store;
 pub mod stream_draft;
 mod usage_sync;
@@ -325,6 +326,7 @@ fn oauth_to_kernel_err(err: OAuthError) -> KernelError {
         | OAuthError::TooManyAttempts => "conflict",
         OAuthError::Store(_) => "store_error",
         OAuthError::Vendor(_) => "oauth_error",
+        OAuthError::ExchangeTimedOut => "oauth_exchange_timeout",
         OAuthError::LockPoisoned => "lock_poisoned",
     };
     KernelError::plugin(code, err.to_string())
@@ -334,7 +336,7 @@ fn vendor_error_code(err: &VendorError) -> &'static str {
     match err {
         VendorError::HttpStatus { .. } => "upstream_http",
         VendorError::InvalidGrant { .. } => "invalid_grant",
-        VendorError::Network(_) => "network_error",
+        VendorError::Network(_) | VendorError::ExchangeTimedOut => "network_error",
         VendorError::NotImplemented(_) => "not_implemented",
         VendorError::Other(_) => "vendor_error",
     }

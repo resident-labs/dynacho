@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use llm::fault::Fault;
@@ -9,23 +7,20 @@ use llm::transport::Transport;
 use nacho_contracts::http::{
     HttpRequest as CodecRequest, HttpResponse as CodecResponse, HttpStreamReq, SseDeltaExtractor,
 };
-use nacho_contracts::services;
-use nacho_contracts::storage::{KvGetReq, KvGetRes};
-use nacho_kernel::{Context, Payload};
 use serde_json::Value;
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 use crate::context_cell::ContextCell;
 use crate::http_client::{
-    DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
-    OrderedHeaders, RedirectMode,
+    DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse,
+    HttpStreamResponse, HttpTransport, OrderedHeaders, RedirectMode,
 };
 use crate::line_buffer::LineBuffer;
+use crate::stop_watch::StopWatch;
 use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 
-const CANCEL_NS: &str = "loop_cancel";
-const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const RATE_LIMITED_WITH_HINT: &str = "pool_http_429";
+const MAX_RETRY_AFTER_SECS: u64 = 600;
 
 pub(super) struct CodecTransport {
     http: Arc<dyn HttpTransport>,
@@ -64,10 +59,10 @@ impl CodecTransport {
             return Ok(None);
         };
         let mut resp = resp.map_err(transport_fault)?;
-        let extractor = request
-            .delta_extractor
-            .as_ref()
-            .filter(|_| (200..300).contains(&resp.status));
+        if !(200..300).contains(&resp.status) {
+            return failed_response(resp).map(Some);
+        }
+        let extractor = request.delta_extractor.as_ref();
         let mut body = Vec::new();
         let mut lines = LineBuffer::default();
         loop {
@@ -86,12 +81,15 @@ impl CodecTransport {
         if let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        codec_response(HttpResponse {
+        let response = codec_response(HttpResponse {
             status: resp.status,
             headers: resp.headers,
             body,
-        })
-        .map(Some)
+        })?;
+        if request.protocol == llm::openai::PROTOCOL && openai_stream_is_incomplete(&response.body) {
+            return Err(Fault::new("pool_incomplete_stream", ""));
+        }
+        Ok(Some(response))
     }
 }
 
@@ -99,14 +97,17 @@ impl Transport for CodecTransport {
     async fn request(&self, request: &CodecRequest) -> Result<CodecResponse, Fault> {
         let resp = self
             .http
-            .send(post(
+            .send_stream(post(
                 &request.url,
                 &request.headers,
                 request.body.as_deref(),
             ))
             .await
             .map_err(transport_fault)?;
-        codec_response(resp)
+        if !(200..300).contains(&resp.status) {
+            return failed_response(resp);
+        }
+        codec_response(resp.collect().await.map_err(transport_fault)?)
     }
 
     async fn request_stream(&self, request: &HttpStreamReq) -> Result<CodecResponse, Fault> {
@@ -131,38 +132,29 @@ impl Transport for CodecTransport {
     }
 }
 
-struct StopWatch<'a> {
-    target: Option<(Context, &'a str)>,
-    timer: Interval,
-}
-
-impl<'a> StopWatch<'a> {
-    fn new(target: Option<(Context, &'a str)>) -> Self {
-        let mut timer = interval_at(
-            Instant::now() + CANCEL_CHECK_INTERVAL,
-            CANCEL_CHECK_INTERVAL,
-        );
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        Self { target, timer }
-    }
-
-    async fn wait<F: Future>(&mut self, io: F, draft: &mut StreamDraft) -> Option<F::Output> {
-        tokio::pin!(io);
-        loop {
-            tokio::select! {
-                biased;
-                _ = self.timer.tick(), if self.target.is_some() => {
-                    if let Some((ctx, session_id)) = &self.target
-                        && stop_requested(ctx, session_id).await
-                    {
-                        return None;
-                    }
-                    draft.tick().await;
-                }
-                ready = &mut io => return Some(ready),
-            }
+fn openai_stream_is_incomplete(body: &str) -> bool {
+    let mut saw_data = false;
+    for data in body
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("data:"))
+        .map(str::trim)
+    {
+        saw_data = true;
+        if data == "[DONE]"
+            || serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
+                chunk
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|choices| choices.first())
+                    .and_then(|choice| choice.get("finish_reason"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|reason| !reason.is_empty())
+            })
+        {
+            return false;
         }
     }
+    saw_data
 }
 
 fn extract_text(
@@ -175,21 +167,6 @@ fn extract_text(
         draft.push(&delta);
     }
     Ok(())
-}
-
-async fn stop_requested(ctx: &Context, session_id: &str) -> bool {
-    let req = KvGetReq {
-        namespace: CANCEL_NS.to_owned(),
-        key: session_id.to_owned(),
-    };
-    let Ok(payload) = Payload::json(&req) else {
-        return false;
-    };
-    let Ok(out) = ctx.call_service(services::STORAGE, "kv_get", payload).await else {
-        return false;
-    };
-    out.parse_json::<KvGetRes>()
-        .is_ok_and(|res| res.value.is_some())
 }
 
 fn post(url: &str, headers: &BTreeMap<String, String>, body: Option<&str>) -> HttpRequest {
@@ -208,6 +185,14 @@ fn post(url: &str, headers: &BTreeMap<String, String>, body: Option<&str>) -> Ht
 }
 
 fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
+    if resp.status == 429
+        && let Some(secs) = resp.retry_after_secs()
+    {
+        return Err(Fault::new(
+            RATE_LIMITED_WITH_HINT,
+            secs.min(MAX_RETRY_AFTER_SECS).to_string(),
+        ));
+    }
     let body = if (200..300).contains(&resp.status) {
         String::from_utf8(resp.body).map_err(|_| invalid_utf8())?
     } else {
@@ -217,6 +202,14 @@ fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
         status: resp.status,
         headers: resp.headers.into_iter().collect(),
         body,
+    })
+}
+
+fn failed_response(resp: HttpStreamResponse) -> Result<CodecResponse, Fault> {
+    codec_response(HttpResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body: Vec::new(),
     })
 }
 
@@ -233,12 +226,20 @@ fn transport_fault(err: HttpClientError) -> Fault {
 
 pub(super) fn codec_to_vendor_err(fault: Fault) -> VendorError {
     let code = fault.code;
-    if let Some(status) = code.strip_prefix("http_").and_then(|raw| raw.parse().ok()) {
+    let (status, retry_after_secs) = if code == RATE_LIMITED_WITH_HINT {
+        (Some(429), fault.message.parse().ok())
+    } else {
+        (
+            code.strip_prefix("http_").and_then(|raw| raw.parse().ok()),
+            None,
+        )
+    };
+    if let Some(status) = status {
         return VendorError::HttpStatus {
             status,
             code: format!("http_{status}"),
             message: format!("OpenCode Go returned HTTP {status}"),
-            retry_after_secs: None,
+            retry_after_secs,
         };
     }
     let message = match code.as_str() {

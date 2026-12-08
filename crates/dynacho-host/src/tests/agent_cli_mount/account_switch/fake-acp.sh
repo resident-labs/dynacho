@@ -16,16 +16,20 @@ while IFS= read -r line; do
         *'"method":"initialize"'*)
             result='{"protocolVersion":1}' ;;
         *'"method":"session/new"'*)
+            if [ -f "$root/$account.session-created" ]; then
+                sid="native-$account-$$"
+            fi
+            : > "$root/$account.session-created"
             result=$(printf '{"sessionId":"%s"}' "$sid") ;;
         *'"method":"session/set_config_option"'*)
             result='{}' ;;
         *'"method":"session/prompt"'*)
-            case "$account:$line" in
-                switch-account-a:*Quota-73*)
+            case "$sid:$line" in
+                native-switch-account-a:*Quota-73*)
                     IFS= read -r refusal < "$root/acp-refusal.json"
                     printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$refusal"
                     continue ;;
-                switch-account-a:*Quota-Warning-74*)
+                native-switch-account-a:*Quota-Warning-74*)
                     text='⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 131h52m30s.' ;;
                 *) text="Answered on $account." ;;
             esac

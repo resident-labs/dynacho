@@ -12,18 +12,14 @@ use dyna_room::types::{
     BoxState, BoxWant, Conversation, DeliveryState, Principal, SessionId, SessionState, Surface,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::fold::{Standing, load_session, standing};
-use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::ID;
+use crate::host::{Host, HostError};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
     post_entry,
-};
-use crate::ops_sessions::{
-    StartCaller, close_session_inner, move_session_inner, start_session_inner,
 };
 use crate::redraw;
 use crate::runtime_route;
@@ -126,55 +122,6 @@ async fn write_room<H: Host + ?Sized>(
     Ok(CreateRoomRes { room: meta, root_session: root })
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ExecuteApprovedReq {
-    #[allow(dead_code)]
-    pub op_id: String,
-    pub kind: String,
-    pub room_id: String,
-    pub actor: Principal,
-    pub args: Value,
-    pub requested_by: String,
-}
-
-pub(crate) async fn execute_approved<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: ExecuteApprovedReq,
-) -> Result<Value, HostError> {
-    if req.requested_by != ID {
-        return Err(HostError::new(
-            "forbidden",
-            format!("execute_approved requested_by '{}' is not '{ID}'", req.requested_by),
-        ));
-    }
-    match req.kind.as_str() {
-        "session.start" => {
-            let mut parsed: StartSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            let ctx = StartCaller {
-                principal: req.actor,
-                pre_approved: true,
-            };
-            encode(&start_session_inner(state, host, ctx, parsed).await?)
-        }
-        "session.close" => {
-            let mut parsed: CloseSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            encode(&close_session_inner(state, host, req.actor, parsed, true).await?)
-        }
-        "session.move" => {
-            let mut parsed: MoveSessionReq = decode(req.args)?;
-            parsed.room_id = req.room_id;
-            encode(&move_session_inner(state, host, req.actor, parsed, true).await?)
-        }
-        other => Err(HostError::new(
-            "unknown_kind",
-            format!("unsupported approved kind '{other}'"),
-        )),
-    }
-}
-
 pub(crate) struct HandlerDelivery {
     session_id: SessionId,
     service: String,
@@ -194,19 +141,26 @@ impl HandlerDelivery {
     }
 }
 
+#[derive(Default)]
+struct PostOptions {
+    notice_kind: Option<NoticeKind>,
+    immediate: bool,
+    notify_only: bool,
+}
+
 pub(crate) async fn post_message<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
 ) -> Result<PostRes, HostError> {
-    post_message_with_notice(state, host, input, (None, false)).await
+    post_message_with_options(state, host, input, PostOptions::default()).await
 }
 
-async fn post_message_with_notice<H: Host + ?Sized>(
+async fn post_message_with_options<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
-    notice: (Option<NoticeKind>, bool),
+    options: PostOptions,
 ) -> Result<PostRes, HostError> {
     let dedup_key = input
         .req
@@ -216,7 +170,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         .filter(|id| !id.is_empty())
         .map(|id| client_post_key(&input.room_id, &input.from, id));
     let Some(key) = dedup_key else {
-        return post_with_attachments(state, host, input, notice).await;
+        return post_with_attachments(state, host, input, options).await;
     };
     let held = state.gate(&key).hold_owned().await;
     if let Some(prior) = get_kv::<H, PostRes>(host, NS_CLIENT_POST, &key).await? {
@@ -224,7 +178,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         state.drop_gate(&key);
         return Ok(prior);
     }
-    let res = post_with_attachments(state, host, input, notice).await;
+    let res = post_with_attachments(state, host, input, options).await;
     if let Ok(ref ok) = res {
         put_kv(host, NS_CLIENT_POST, &key, ok).await?;
     }
@@ -237,7 +191,7 @@ async fn post_with_attachments<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     mut input: PostInput,
-    notice: (Option<NoticeKind>, bool),
+    options: PostOptions,
 ) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
     let paths = std::mem::take(&mut input.req.paths);
@@ -258,7 +212,7 @@ async fn post_with_attachments<H: Host + ?Sized>(
         input.req.attachments.extend(attached);
         created_ids
     };
-    post_message_inner(state, host, input, notice, (event_id, &created_ids)).await
+    post_message_inner(state, host, input, options, (event_id, &created_ids)).await
 }
 
 type RoutedPost = (Vec<SessionId>, Vec<HandlerDelivery>, Vec<SessionId>);
@@ -268,7 +222,7 @@ fn plan_post<H: Host + ?Sized>(
     room_tree: &RoomTree,
     input: &PostInput,
     event_id: &str,
-    notice: &(Option<NoticeKind>, bool),
+    options: &PostOptions,
 ) -> Result<FeedEntry, HostError> {
     let tree = room_tree.tree();
     let endpoints = room_tree.endpoints();
@@ -294,12 +248,17 @@ fn plan_post<H: Host + ?Sized>(
         has_mentions,
         home: home.clone(),
         reply_to: input.req.reply_to.clone(),
-        immediate_override: notice.1,
+        immediate_override: options.immediate,
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
+    if options.notify_only {
+        for delivery in &mut deliveries {
+            delivery.wake = false;
+        }
+    }
     let mut entry = post_entry(event_id, input, (home, mentions), deliveries, host.now_ms());
-    entry.notice_kind = notice.0.clone();
+    entry.notice_kind = options.notice_kind.clone();
     Ok(entry)
 }
 
@@ -333,12 +292,12 @@ async fn post_message_inner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
-    notice: (Option<NoticeKind>, bool),
+    options: PostOptions,
     (event_id, created_ids): (String, &[String]),
 ) -> Result<PostRes, HostError> {
     let (paused, entry, seq, routed) = {
         let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
-        let prepared = prepare_post_entry(host, &input, &event_id, &notice).await;
+        let prepared = prepare_post_entry(host, &input, &event_id, &options).await;
         let (meta, room_tree, entry) = match prepared {
             Ok(parts) => parts,
             Err(err) => {
@@ -380,12 +339,12 @@ async fn prepare_post_entry<H: Host + ?Sized>(
     host: &H,
     input: &PostInput,
     event_id: &str,
-    notice: &(Option<NoticeKind>, bool),
+    options: &PostOptions,
 ) -> Result<(RoomMeta, RoomTree, FeedEntry), HostError> {
     let meta = load_meta(host, &input.room_id).await?;
     let room_tree = load_tree(host, &input.room_id).await?;
     refuse_closed_sender(&room_tree, &input.from)?;
-    let entry = plan_post(host, &room_tree, input, event_id, notice)?;
+    let entry = plan_post(host, &room_tree, input, event_id, options)?;
     Ok((meta, room_tree, entry))
 }
 
@@ -539,6 +498,15 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
     host: &H,
     req: PostNoticeReq,
 ) -> Result<PostRes, HostError> {
+    post_notice_with_wake(state, host, req, true).await
+}
+
+pub(crate) async fn post_notice_with_wake<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: PostNoticeReq,
+    wake: bool,
+) -> Result<PostRes, HostError> {
     let mentions = match req.target_session_id {
         Some(target) if !target.is_empty() => {
             let room_tree = load_tree(host, &req.room_id).await?;
@@ -566,7 +534,12 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             attachments: req.attachments,
         },
     };
-    post_message_with_notice(state, host, input, (req.notice_kind, req.immediate)).await
+    let options = PostOptions {
+        notice_kind: req.notice_kind,
+        immediate: req.immediate,
+        notify_only: !wake,
+    };
+    post_message_with_options(state, host, input, options).await
 }
 
 pub(crate) async fn list_sessions<H: Host + ?Sized>(
@@ -575,12 +548,14 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
 ) -> Result<ListSessionsRes, HostError> {
     let room_tree = load_tree(host, room_id).await?;
     let tree = room_tree.tree();
+    let mut waits = crate::quota_wait::list(host, room_id).await?;
     let mut sessions = Vec::with_capacity(room_tree.sessions.len());
     for session in room_tree.sessions.values() {
         let busy = standing(host, &session.id).await?.busy;
         sessions.push(SessionSummary {
             depth: tree.depth(&session.id),
             busy,
+            deferred: waits.remove(&session.id),
             session: session.clone(),
         });
     }

@@ -9,7 +9,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::json;
 
 use crate::oauth::{SignInStatusRes, StartSignInRes, generate_opaque_id};
-use crate::refresh::RefreshMode;
+use crate::refresh::{RefreshError, RefreshMode};
 use crate::signin::{PendingSignIn as OAuthPendingSignIn, vendor_icon, vendor_name};
 use crate::store::{AccountRecord, Vendor};
 use crate::{
@@ -119,6 +119,9 @@ fn finish_error(vendor: Option<Vendor>, error: KernelError) -> KernelError {
     let name = vendor.map_or("The provider", vendor_name);
     let friendly = match code.as_str() {
         "invalid" => "That address or code doesn't match this sign-in. Paste the whole address you land on after signing in from this link.".to_owned(),
+        "oauth_exchange_timeout" => format!(
+            "The sign-in exchange with {name} timed out. Try again with a new sign-in code."
+        ),
         "oauth_error" => format!(
             "{name} didn't accept that code. Codes work once, so sign in again from the link and paste the new address."
         ),
@@ -280,10 +283,15 @@ impl DynaModelPoolPlugin {
         let now = now_unix_secs();
         let active =
             if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
-                self.refresh
+                match self
+                    .refresh
                     .refresh_account(&account.id, adapter.as_ref(), RefreshMode::OnDemand, now)
                     .await
-                    .unwrap_or(account)
+                {
+                    Ok(refreshed) => refreshed,
+                    Err(RefreshError::Quarantined { .. }) => return Ok(adapter.static_models()),
+                    Err(_) => account,
+                }
             } else {
                 account
             };

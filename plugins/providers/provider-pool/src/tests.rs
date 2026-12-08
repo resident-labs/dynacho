@@ -3,10 +3,10 @@ mod pinned;
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{
-    ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountOutcome, AccountState, AccountSummary,
-    AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS,
-    ListAccountProvidersRes, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ROUTING_SNAPSHOT,
-    ReportOutcomeReq, ReportOutcomeRes, RoutingSnapshotRes,
+    ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AUTH_RETRY_COOLDOWN_CODE, AccountOutcome, AccountState,
+    AccountSummary, AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS,
+    ListAccountProvidersRes, ListAccountsReq, ListAccountsRes, MODEL_CAPACITY_COOLDOWN_CODE,
+    REPORT_OUTCOME, ROUTING_SNAPSHOT, ReportOutcomeReq, ReportOutcomeRes, RoutingSnapshotRes,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
@@ -253,6 +253,59 @@ async fn agent_done_reports_rate_limited_without_changing_next_turn_admission() 
     let store = state.lock().unwrap();
     assert_eq!(store.acquire_calls.len(), 2);
     assert!(store.acquire_calls[1].continuing);
+}
+
+#[tokio::test]
+async fn agent_done_reports_auth_retry_cooldown_without_quota_refusal() {
+    let state = Arc::new(Mutex::new(FakeAccountsState {
+        accounts: vec![account("acct-1", "vendor-a"), account("acct-2", "vendor-a")],
+        ..Default::default()
+    }));
+    let kernel = setup(Arc::clone(&state)).await;
+    emit_pre_turn(&kernel, "s1", 1, "vendor-a").await;
+    emit_done_error(
+        &kernel,
+        "s1",
+        1,
+        "upstream http 401 (authentication_error): expired (retry_after_secs=900)",
+        AUTH_RETRY_COOLDOWN_CODE,
+    )
+    .await;
+    let reports = state.lock().unwrap().report_calls.clone();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].outcome,
+        AccountOutcome::Cooldown {
+            duration_ms: 15_000,
+            model_scoped: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn agent_done_reports_model_capacity_as_scoped_cooldown_with_carried_duration() {
+    for (message, duration_ms) in [
+        ("busy (retry_after_secs=25)", 25_000),
+        ("busy", 15_000),
+        ("busy (retry_after_secs=3600)", 60_000),
+    ] {
+        let state = Arc::new(Mutex::new(FakeAccountsState {
+            accounts: vec![account("acct-1", "vendor-a")],
+            ..Default::default()
+        }));
+        let kernel = setup(Arc::clone(&state)).await;
+        emit_pre_turn(&kernel, "s1", 1, "vendor-a").await;
+        emit_done_error(&kernel, "s1", 1, message, MODEL_CAPACITY_COOLDOWN_CODE).await;
+        let reports = state.lock().unwrap().report_calls.clone();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].outcome,
+            AccountOutcome::Cooldown {
+                duration_ms,
+                model_scoped: true,
+            }
+        );
+    }
 }
 
 async fn emit_pre_turn(kernel: &Kernel, session_id: &str, turn_id: u64, provider: &str) {

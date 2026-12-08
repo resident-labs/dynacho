@@ -6,6 +6,7 @@ use dyna_session_contracts::{
     TOPIC_BOXED_TOOL_CALL, TOPIC_COMPUTE_READY, TOPIC_JOB_WAIT,
 };
 use nacho_contracts::agent::{PreModelPayload, PreTurnPayload};
+use nacho_contracts::llm::ToolDef;
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -19,7 +20,7 @@ use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::hydrate::ComputeHydrateTransfer;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OP_DECIDED, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_OPS_CLASSIFY, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK,
     TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
@@ -36,6 +37,7 @@ pub struct DynaRoomsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
+    github_tool_defs: Vec<ToolDef>,
 }
 
 impl DynaRoomsNativePlugin {
@@ -44,6 +46,7 @@ impl DynaRoomsNativePlugin {
             mounted: Mutex::new(None),
             compute_export: None,
             compute_hydrate: None,
+            github_tool_defs: Vec::new(),
         }
     }
 
@@ -54,6 +57,11 @@ impl DynaRoomsNativePlugin {
 
     pub fn with_compute_hydrate(mut self, transfer: Arc<dyn ComputeHydrateTransfer>) -> Self {
         self.compute_hydrate = Some(transfer);
+        self
+    }
+
+    pub fn with_github_tool_defs(mut self, defs: Vec<ToolDef>) -> Self {
+        self.github_tool_defs = defs;
         self
     }
 
@@ -161,10 +169,10 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_ACP_TOOL_ADMISSION, 0)?;
             let _ = ctx.intercept(TOPIC_BOXED_TOOL_CALL, 0)?;
             let _ = ctx.intercept(TOPIC_COMPUTE_READY, 0)?;
+            let _ = ctx.intercept(TOPIC_OPS_CLASSIFY, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
-            let _ = ctx.subscribe(TOPIC_OP_DECIDED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
             let state = Arc::new(
@@ -180,13 +188,13 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             });
-            tools::register_tools(&*host).await;
+            tools::register_tools(&*host, &self.github_tool_defs).await;
             commands::register(&*host).await;
             crate::room_settings::migrate_legacy_repos(&state, &*host)
                 .await
                 .map_err(kernel_error)?;
             let _ = wake::reconcile_startup(&state, &*host).await;
-            wake::schedule_tick(&*host).await;
+            state.timers.schedule_tick(&*host).await;
             Ok(())
         })
     }
@@ -203,9 +211,9 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
+                host.state.timers.stop(&host).await;
                 tools::unregister_tools(&host).await;
                 commands::unregister(&host).await;
-                wake::cancel_tick(&host).await;
             }
             Ok(())
         })
@@ -243,7 +251,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
                     | TOPIC_SESSION_CLOSED
-                    | TOPIC_OP_DECIDED
                     | TOPIC_ACCOUNT_SWITCH
                     | topics::UI_UPDATED
             );
@@ -270,12 +277,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 }
                 TOPIC_ROOMS_BATCH => {
                     if let Ok(value) = data.parse_json() {
-                        wake::on_batch_wake(&host, value);
-                    }
-                }
-                TOPIC_OP_DECIDED => {
-                    if let Ok(value) = data.parse_json() {
-                        crate::push::on_op_decided(&state, &host, value).await;
+                        state.timers.on_batch(&host, value).await;
                     }
                 }
                 topics::UI_UPDATED => {
@@ -343,6 +345,9 @@ async fn dispatch_mounted_intercept(
             .await
             .map_err(kernel_error)?;
         return Ok(InterceptOutcome::Pass(data));
+    }
+    if topic == TOPIC_OPS_CLASSIFY {
+        return crate::ops_policy::classify(state, host, data).await;
     }
     if topic == topics::AGENT_PRE_TURN {
         let mut payload: PreTurnPayload = data.parse_json()?;

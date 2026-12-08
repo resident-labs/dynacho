@@ -6,11 +6,14 @@ use serde_json::{Value, json};
 
 use crate::add_key::AddKeyRes;
 use crate::http_client::{HttpClientError, HttpRequest, HttpResponse, HttpTransport};
-use crate::store::Vendor;
-use crate::test_support::TestHost;
+use crate::store::{AccountState, SecretString, TokenGrant, Vendor};
+use crate::test_support::{TestHost, complete_req, seed_account};
 use crate::usage_sync::MODEL_USAGE_SERVICE;
+use crate::vendor::codex::{
+    CODEX_TOKEN_URL, CodexAdapter, CodexHttpRequest, CodexHttpResponse, CodexTransport,
+};
 use crate::vendor::opencode_go::OpenCodeGoAdapter;
-use crate::vendor::{StubVendorAdapter, VendorAdapter};
+use crate::vendor::{StubVendorAdapter, VendorAdapter, VendorError};
 
 const GOOD_KEY: &str = "sk-opencode-go-sync-key-12345678";
 
@@ -148,4 +151,80 @@ async fn add_key_and_delete_credentials_sync_to_model_usage() {
     assert!(calls.iter().any(|(m, v)| {
         m == "remove_source" && v["id"] == format!("account:opencode-go:{}", added.account_id)
     }));
+}
+
+struct TokenEndpoint(u16, &'static str);
+
+impl CodexTransport for TokenEndpoint {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move {
+            if req.url != CODEX_TOKEN_URL {
+                return Err(VendorError::Network("completion unavailable".to_owned()));
+            }
+            Ok(CodexHttpResponse {
+                status: self.0,
+                headers: Vec::new(),
+                body: self.1.as_bytes().to_vec(),
+            })
+        })
+    }
+}
+
+async fn refresh_failure_usage_calls(
+    response: TokenEndpoint,
+) -> (Vec<(String, Value)>, AccountState) {
+    let host = TestHost::new().await;
+    let usage = Arc::new(RecordingModelUsagePlugin::default());
+    host.kernel
+        .register_plugin(
+            Arc::clone(&usage) as Arc<dyn PluginInstance>,
+            Payload::empty(),
+        )
+        .await
+        .unwrap();
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(Arc::new(response)))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+    plugin
+        .store()
+        .save_grant(
+            "x1",
+            TokenGrant {
+                access_token: SecretString::new("stale-tok"),
+                refresh_token: SecretString::new("refresh-v1"),
+                expires_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x1".to_owned());
+    let result = plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            "complete",
+            Payload::json(&req).unwrap(),
+        )
+        .await;
+    assert!(result.is_err());
+    (usage.calls(), host.accounts.get("x1").unwrap().state)
+}
+
+#[tokio::test]
+async fn only_confirmed_refresh_refusal_disables_usage_polling() {
+    let (calls, state) =
+        refresh_failure_usage_calls(TokenEndpoint(400, r#"{"error":"invalid_grant"}"#)).await;
+    assert_eq!(state, AccountState::SignInExpired);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "update_source");
+    assert_eq!(calls[0].1["id"], "account:openai:x1");
+    assert_eq!(calls[0].1["enabled"], false);
+
+    let (calls, state) = refresh_failure_usage_calls(TokenEndpoint(503, "{}")).await;
+    assert_eq!(state, AccountState::Active);
+    assert!(calls.is_empty());
 }

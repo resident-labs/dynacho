@@ -9,23 +9,25 @@ use crate::decide::{
 };
 use crate::domain::{
     DedupKey, can_view_room, can_withdraw, canonical_json_sha256, compute_expires_at,
-    expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
-    recover_interrupted_in_bucket, request_scope, resolve_action_actor, resolve_submit_actor,
-    should_run_immediately, sort_questions_for_list, validate_client_id, validate_question_text,
+    expire_pending_in_bucket, find_live_pending_dedup, is_expired, is_one_shot_tool_grant,
+    op_targets_closed_session,
+    request_scope, resolve_action_actor, resolve_submit_actor, should_run_immediately,
+    sort_questions_for_list, validate_client_id, validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    emit_event, invoke_execute_approved, resp_release_question, schedule_tick,
+    emit_event, list_active_session_ids, list_job_hold_ids, resp_release_job,
+    resp_release_question, schedule_tick,
 };
 use crate::manifest::{
     SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
     TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
-    ExecuteApprovedReq, LinkEnvelope, OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes,
-    OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq,
-    OpWithdrawRes, Operation, QuestionAskReq, QuestionAskRes, QuestionListReq, QuestionListRes,
-    QuestionRecord, QuestionState, SessionClosedEvent, TransferredEvent,
+    LinkEnvelope, OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq, OpListRes,
+    OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq, OpWithdrawRes, Operation,
+    QuestionAskReq, QuestionAskRes, QuestionListReq, QuestionListRes, QuestionRecord,
+    QuestionState, SessionClosedEvent, TransferredEvent,
 };
 use crate::question_climb;
 use crate::store::{
@@ -60,36 +62,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         return encode(&ui::handle_action(host, gate, decode(input)?).await);
     }
     dispatch_method(host, gate, meta.method, input).await
-}
-
-pub(crate) async fn on_approval_check<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    input: Value,
-) -> Result<Value, HostError> {
-    encode(&handle_op_submit(host, gate, decode(input)?).await?)
-}
-
-pub(crate) async fn on_approval_status<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    input: Value,
-) -> Result<Value, HostError> {
-    match input.get("action").and_then(Value::as_str) {
-        Some("get") => match handle_op_get(host, decode(input)?).await {
-            Ok(res) => Ok(json!({ "found": true, "operation": res.operation })),
-            Err(err) if err.code == "not_found" => Ok(json!({ "found": false })),
-            Err(err) => Err(err),
-        },
-        Some("withdraw") => {
-            let _ = handle_op_withdraw(host, gate, decode(input)?).await;
-            Ok(json!({ "ok": true }))
-        }
-        _ => Err(HostError::new(
-            "invalid_argument",
-            "approval status action must be 'get' or 'withdraw'",
-        )),
-    }
 }
 
 async fn dispatch_method<H: Host + ?Sized>(
@@ -198,7 +170,7 @@ async fn handle_link_question<H: Host + ?Sized>(
     }
 }
 
-fn make_op_id(room_id: &str, num: u64) -> String {
+pub(crate) fn make_op_id(room_id: &str, num: u64) -> String {
     if room_id.is_empty() {
         format!("op__{num}")
     } else {
@@ -269,7 +241,7 @@ fn build_new_operation(
         kind: prep.kind.clone(),
         class: req.class.unwrap_or_default(),
         state: if prep.immediate {
-            OpState::Approved
+            OpState::Done
         } else {
             OpState::Pending
         },
@@ -278,8 +250,10 @@ fn build_new_operation(
         args: req.args.clone(),
         args_sha256: prep.args_sha256.clone(),
         summary: req.summary.clone(),
-        execute_service: req.execute_service.trim().to_owned(),
+        tool_name: String::new(),
+        snapshot: None,
         card: req.card.clone(),
+        approval_mode: None,
         decider: None,
         decided_by: if prep.immediate {
             Some(prep.actor.clone())
@@ -291,7 +265,16 @@ fn build_new_operation(
         } else {
             String::new()
         },
-        result: None,
+        result: if prep.immediate {
+            Some(OpResult {
+                ok: true,
+                summary: "approved".to_owned(),
+                cause: String::new(),
+                output: Value::Null,
+            })
+        } else {
+            None
+        },
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
         expires_at_ms,
@@ -323,7 +306,7 @@ async fn handle_op_submit<H: Host + ?Sized>(
             deduplicated,
         });
     }
-    finish_submit(host, gate, operation, prep.immediate).await
+    finish_submit(host, operation, prep.immediate).await
 }
 
 async fn submit_locked<H: Host + ?Sized>(
@@ -366,7 +349,6 @@ async fn submit_locked<H: Host + ?Sized>(
 
 async fn finish_submit<H: Host + ?Sized>(
     host: &H,
-    gate: &Gate,
     mut created: Operation,
     immediate: bool,
 ) -> Result<OpSubmitRes, HostError> {
@@ -378,142 +360,22 @@ async fn finish_submit<H: Host + ?Sized>(
             deduplicated: false,
         });
     }
-    let (ran, _) = run_approved_op(host, gate, &created.room_id, &created.id).await?;
+    emit_event(
+        host,
+        TOPIC_OP_RAN,
+        json!({
+            "op_id": &created.id,
+            "room_id": &created.room_id,
+            "state": created.state,
+            "result": &created.result
+        }),
+    )
+    .await;
     ui::emit_ui_updated(host, "op_submitted").await;
     Ok(OpSubmitRes {
-        operation: ran,
+        operation: created,
         deduplicated: false,
     })
-}
-
-pub(crate) async fn run_approved_op<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    room_id: &str,
-    op_id: &str,
-) -> Result<(Operation, bool), HostError> {
-    let (running, started) = transition_op_if(
-        host,
-        gate,
-        (room_id, op_id),
-        OpState::Approved,
-        (OpState::Running, None),
-    )
-    .await?;
-    if !started {
-        return Ok((running, false));
-    }
-    let (final_state, result) = if running.execute_service.is_empty() {
-        (
-            OpState::Done,
-            OpResult {
-                ok: true,
-                summary: "approved".to_owned(),
-                cause: String::new(),
-                output: Value::Null,
-            },
-        )
-    } else {
-        let exec_req = ExecuteApprovedReq {
-            op_id: running.id.clone(),
-            kind: running.kind.clone(),
-            room_id: running.room_id.clone(),
-            actor: running.actor.clone(),
-            args: running.args.clone(),
-            requested_by: running.requested_by.clone(),
-        };
-        let res = invoke_execute_approved(host, &running.execute_service, &exec_req).await;
-        op_result_from_exec(res)
-    };
-    let (finished, committed) = transition_op_if(
-        host,
-        gate,
-        (room_id, op_id),
-        OpState::Running,
-        (final_state, Some(result)),
-    )
-    .await?;
-    if committed {
-        emit_event(
-            host,
-            TOPIC_OP_RAN,
-            json!({
-                "op_id": &finished.id,
-                "room_id": &finished.room_id,
-                "state": finished.state,
-                "result": &finished.result
-            }),
-        )
-        .await;
-    }
-    Ok((finished, committed))
-}
-
-fn op_result_from_exec(outcome: Result<Value, HostError>) -> (OpState, OpResult) {
-    match outcome {
-        Ok(output) if output.get("ok").and_then(Value::as_bool) == Some(false) => {
-            let cause = output
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("failed")
-                .to_owned();
-            let summary = format!("operation {cause}");
-            (
-                OpState::Failed,
-                OpResult {
-                    ok: false,
-                    summary,
-                    cause,
-                    output,
-                },
-            )
-        }
-        Ok(output) => (
-            OpState::Done,
-            OpResult {
-                ok: true,
-                summary: "ok".to_owned(),
-                cause: String::new(),
-                output,
-            },
-        ),
-        Err(err) => (
-            OpState::Failed,
-            OpResult {
-                ok: false,
-                summary: err.message,
-                cause: err.code,
-                output: Value::Null,
-            },
-        ),
-    }
-}
-
-async fn transition_op_if<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    target: (&str, &str),
-    expected: OpState,
-    next: (OpState, Option<OpResult>),
-) -> Result<(Operation, bool), HostError> {
-    let (room_id, op_id) = target;
-    let (next_state, result) = next;
-    let _hold = gate.hold().await;
-    let mut bucket = get_op_bucket(host, room_id).await?;
-    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == op_id) else {
-        return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
-    };
-    if op.state != expected {
-        return Ok((op.clone(), false));
-    }
-    op.state = next_state;
-    op.updated_at_ms = host.now_ms();
-    if let Some(res) = result {
-        op.result = Some(res);
-    }
-    let snapshot = op.clone();
-    put_op_bucket(host, room_id, &bucket).await?;
-    Ok((snapshot, true))
 }
 
 pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
@@ -539,6 +401,10 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     .await;
     if actor != snapshot.actor {
         notify_op_outcome(host, &snapshot).await;
+    } else if is_one_shot_tool_grant(&snapshot)
+        && let Some(requester) = snapshot.actor.session_id()
+    {
+        resp_release_job(host, requester, &snapshot.id).await;
     }
     ui::emit_ui_updated(host, "op_withdrawn").await;
     Ok(OpWithdrawRes {
@@ -648,41 +514,6 @@ pub(crate) async fn handle_op_expire<H: Host + ?Sized>(
         }
     }
     Ok(OpExpireRes { expired })
-}
-
-pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-) -> Result<Vec<String>, HostError> {
-    let now = host.now_ms();
-    let mut recovered = Vec::new();
-    for (room_id, _) in list_op_buckets(host).await? {
-        let recovered_ops = {
-            let _hold = gate.hold().await;
-            let mut bucket = get_op_bucket(host, &room_id).await?;
-            let ops = recover_interrupted_in_bucket(&mut bucket, now);
-            if !ops.is_empty() {
-                put_op_bucket(host, &room_id, &bucket).await?;
-            }
-            ops
-        };
-        for op in recovered_ops {
-            emit_event(
-                host,
-                TOPIC_OP_RAN,
-                json!({
-                    "op_id": &op.id,
-                    "room_id": &op.room_id,
-                    "state": op.state,
-                    "result": &op.result
-                }),
-            )
-            .await;
-            crate::decide::notify_op_outcome(host, &op).await;
-            recovered.push(op.id);
-        }
-    }
-    Ok(recovered)
 }
 
 pub(crate) async fn reconcile_indexes<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
@@ -824,6 +655,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &st
     match topic {
         TOPIC_TICK => {
             let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
+            let _ = reconcile_job_waits(host, gate).await;
             schedule_tick(host).await;
         }
         TOPIC_TRANSFERRED => {
@@ -921,18 +753,21 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
-    for op_id in withdrawn_ops {
+    for op in withdrawn_ops {
         emit_event(
             host,
             TOPIC_OP_DECIDED,
             json!({
-                "op_id": op_id,
+                "op_id": &op.id,
                 "room_id": &event.room_id,
                 "state": OpState::Withdrawn,
                 "reason": "session_closed"
             }),
         )
         .await;
+        if op.actor.session_id().is_some_and(|sid| !closed.contains(sid)) {
+            notify_op_outcome(host, &op).await;
+        }
     }
     notify_decider_changes(host, &event.room_id, &closed).await;
     if had_changes {
@@ -969,7 +804,7 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
-) -> Result<Vec<String>, HostError> {
+) -> Result<Vec<Operation>, HostError> {
     let _hold = gate.hold().await;
     let mut bucket = get_op_bucket(host, room_id).await?;
     let now = host.now_ms();
@@ -979,11 +814,60 @@ async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
             op.state = OpState::Withdrawn;
             op.updated_at_ms = now;
             op.decision_reason = "session_closed".to_owned();
-            withdrawn.push(op.id.clone());
+            withdrawn.push(op.clone());
         }
     }
     if !withdrawn.is_empty() {
         put_op_bucket(host, room_id, &bucket).await?;
     }
     Ok(withdrawn)
+}
+
+enum ReconcileWaitAction {
+    Keep,
+    Release,
+    Notify(Box<Operation>),
+}
+
+async fn classify_op_wait_locked<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    hold_id: &str,
+) -> Result<ReconcileWaitAction, HostError> {
+    let _hold = gate.hold().await;
+    let found = match get_op_index(host, hold_id).await? {
+        Some(idx) => get_op_bucket(host, &idx.room_id)
+            .await?
+            .ops
+            .into_iter()
+            .find(|o| o.id == hold_id),
+        None => None,
+    };
+    Ok(match found {
+        None => ReconcileWaitAction::Release,
+        Some(op) if op.state == OpState::Pending => ReconcileWaitAction::Keep,
+        Some(op) if op.state == OpState::Withdrawn && op.decided_by.as_ref() == Some(&op.actor) => {
+            ReconcileWaitAction::Release
+        }
+        Some(op) => ReconcileWaitAction::Notify(Box::new(op)),
+    })
+}
+
+pub(crate) async fn reconcile_job_waits<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+) -> Result<(), HostError> {
+    for sid in list_active_session_ids(host).await? {
+        for hold_id in list_job_hold_ids(host, &sid).await? {
+            if !hold_id.starts_with("op_") {
+                continue;
+            }
+            match classify_op_wait_locked(host, gate, &hold_id).await? {
+                ReconcileWaitAction::Keep => {}
+                ReconcileWaitAction::Release => resp_release_job(host, &sid, &hold_id).await,
+                ReconcileWaitAction::Notify(op) => notify_op_outcome(host, &op).await,
+            }
+        }
+    }
+    Ok(())
 }

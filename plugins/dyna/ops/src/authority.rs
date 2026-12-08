@@ -308,16 +308,14 @@ fn check_may_grant(view: &RoomView, actor: &Principal, req: &GrantReq) -> Result
     }
 }
 
-pub(crate) async fn handle_grant<H: Host + ?Sized>(
+pub(crate) async fn grant_locked<H: Host + ?Sized>(
     host: &H,
-    gate: &Gate,
-    req: GrantReq,
-) -> Result<GrantRes, HostError> {
-    check_kinds(&req)?;
-    let actor = resolve_action_actor(req.actor_session.as_deref());
-    let view = load_room_view(host, &req.room_id).await?;
-    check_may_grant(&view, &actor, &req)?;
-    let _hold = gate.hold().await;
+    view: &RoomView,
+    actor: &Principal,
+    req: &GrantReq,
+) -> Result<(), HostError> {
+    check_kinds(req)?;
+    check_may_grant(view, actor, req)?;
     let mut record = get_authority(host, &req.room_id, &req.session).await?;
     for kind in &req.kinds {
         let entry = GrantEntry {
@@ -328,7 +326,19 @@ pub(crate) async fn handle_grant<H: Host + ?Sized>(
             record.entries.push(entry);
         }
     }
-    put_authority(host, &req.room_id, &req.session, &record).await?;
+    put_authority(host, &req.room_id, &req.session, &record).await
+}
+
+pub(crate) async fn handle_grant<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: GrantReq,
+) -> Result<GrantRes, HostError> {
+    check_kinds(&req)?;
+    let actor = resolve_action_actor(req.actor_session.as_deref());
+    let view = load_room_view(host, &req.room_id).await?;
+    let _hold = gate.hold().await;
+    grant_locked(host, &view, &actor, &req).await?;
     Ok(GrantRes {
         session: req.session,
         kinds: req.kinds,

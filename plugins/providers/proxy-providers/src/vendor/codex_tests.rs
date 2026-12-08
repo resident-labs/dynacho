@@ -393,6 +393,81 @@ async fn oauth_start_and_exchange_extract_jwt_claims() {
     assert!(!reqs[0].allow_redirects);
 }
 
+#[derive(Default)]
+struct StalledExchangeTransport(std::sync::atomic::AtomicUsize);
+
+impl CodexTransport for StalledExchangeTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Post);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn exchange_oauth_times_out_without_resending_the_code() {
+    let transport = Arc::new(StalledExchangeTransport::default());
+    let adapter = CodexAdapter::new(transport.clone());
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(16),
+        adapter.exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("test-auth-code"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("test-verifier"),
+            state: "state-1".to_owned(),
+        }),
+    )
+    .await
+    .expect("exchange should return before the outer deadline")
+    .unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(15));
+    assert_eq!(err, VendorError::ExchangeTimedOut);
+    assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settings_signin_reports_a_codex_exchange_timeout() {
+    use dyna_accounts_contracts::{PendingSignIn, SIGNIN_FINISH, SIGNIN_START};
+    use nacho_kernel::{KernelError, Payload, PluginInstance};
+
+    let host = crate::test_support::TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(Arc::new(
+            StalledExchangeTransport::default(),
+        )))])
+        .await;
+    let pending: PendingSignIn = plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            SIGNIN_START,
+            Payload::json(&json!({ "provider_id": "openai" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let err = plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            SIGNIN_FINISH,
+            Payload::json(&json!({ "attempt_id": pending.attempt_id, "input": "test-code" }))
+                .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    let KernelError::Plugin { message, .. } = err else {
+        panic!("expected a sign-in error: {err:?}");
+    };
+    assert_eq!(
+        message,
+        "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code."
+    );
+}
+
 #[tokio::test]
 async fn refresh_preserves_metadata_when_id_token_omitted() {
     let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
@@ -420,6 +495,53 @@ async fn refresh_preserves_metadata_when_id_token_omitted() {
     assert_eq!(meta["custom_flag"], "yes");
     assert!(meta.get("access_token").is_none());
     assert!(meta.get("refresh_token").is_none());
+}
+
+#[tokio::test]
+async fn refresh_preserves_existing_tokens_when_optional_tokens_are_null() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"{"access_token":"rotated-access","refresh_token":null,"id_token":null,"expires_in":7200}"#.to_vec(),
+    })]);
+    let adapter = CodexAdapter::new(transport);
+    let account = make_account(
+        r#"{"chatgpt_account_id":"acct_keep","email":"keep@example.com","id_token":"stored-id"}"#,
+    );
+    let before = crate::now_unix_secs();
+    let outcome = adapter.refresh(&account).await.unwrap();
+    let after = crate::now_unix_secs();
+    assert_eq!(outcome.grant.access_token.expose(), "rotated-access");
+    assert_eq!(
+        outcome.grant.refresh_token.expose(),
+        account.grant.refresh_token.expose()
+    );
+    assert!((before + 7200..=after + 7200).contains(&outcome.grant.expires_at));
+    let meta: Value = serde_json::from_str(outcome.vendor_meta_json.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["chatgpt_account_id"], "acct_keep");
+    assert_eq!(meta["email"], "keep@example.com");
+    assert_eq!(meta["id_token"], "stored-id");
+}
+
+#[test]
+fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
+    use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
+
+    for body in [
+        r#"{"access_token":null}"#,
+        r#"{"access_token":" "}"#,
+        r#"{"access_token":"a","refresh_token":7}"#,
+        r#"{"access_token":"a","id_token":7}"#,
+    ] {
+        assert!(parse_refresh_response(body.as_bytes(), &make_account("{}"), 0).is_err());
+    }
+    let id_token = make_jwt(&json!({ "email": "ok@example.com" }));
+    for body in [
+        json!({ "access_token": "a", "refresh_token": null, "id_token": id_token }),
+        json!({ "access_token": "a", "refresh_token": "r", "id_token": null }),
+    ] {
+        assert!(parse_exchange_response(&serde_json::to_vec(&body).unwrap(), 0).is_err());
+    }
 }
 
 #[test]
@@ -457,7 +579,13 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
         }
     }))
     .unwrap();
-    let quota_err = classify_codex_http_error(429, &[], &quota_body, &account, now);
+    let quota_err = classify_codex_http_error(
+        429,
+        &[("Retry-After".to_owned(), "30".to_owned())],
+        &quota_body,
+        &account,
+        now,
+    );
     assert!(!quota_err.to_string().contains("secret-access-token-xyz"));
     assert_eq!(
         classify_codex_vendor_error(&quota_err),
@@ -496,6 +624,37 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
     );
 }
 
+#[test]
+fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
+    let account = make_account("{}");
+    let now = 1_700_000_000;
+    for (header, body, expected) in [
+        (Some("18446744073709551615"), "rate limited", Some(604_800)),
+        (
+            None,
+            r#"{"error":{"type":"usage_limit_reached","resets_in_seconds":18446744073709551615}}"#,
+            Some(604_800),
+        ),
+        (
+            None,
+            r#"{"error":{"type":"usage_limit_reached","resets_at":1700363240}}"#,
+            Some(363_240),
+        ),
+        (Some("30"), "rate limited", Some(30)),
+        (None, "rate limited", None),
+    ] {
+        let headers = header.map(|value| ("Retry-After".to_owned(), value.to_owned()));
+        let err = classify_codex_http_error(429, headers.as_slice(), body.as_bytes(), &account, now);
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::QuotaRefusal {
+                retry_after: expected.map(Duration::from_secs),
+                model_scoped: false,
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
     let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
@@ -511,6 +670,82 @@ async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
         classify_codex_vendor_error(&err),
         ErrorClassification::Quarantine { permanent: true, .. }
     ));
+}
+
+#[tokio::test]
+async fn refresh_token_endpoint_status_decides_quarantine_over_auth_looking_body() {
+    let bodies: [&[u8]; 2] = [
+        br#"{"error":"invalid_grant","error_description":"refresh_token_reused"}"#,
+        br#"{"error":{"code":"token_revoked","message":"invalid_grant: authentication_error"}}"#,
+    ];
+    for (status, permanent) in [
+        (400, true),
+        (401, true),
+        (408, false),
+        (429, false),
+        (503, false),
+    ] {
+        for body in bodies {
+            let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+                status,
+                headers: Vec::new(),
+                body: body.to_vec(),
+            })]);
+            let adapter = CodexAdapter::new(transport);
+            let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+            let err = adapter.refresh(&account).await.unwrap_err();
+            let class = classify_codex_vendor_error(&err);
+            if permanent {
+                assert!(matches!(err, VendorError::InvalidGrant { permanent: true, .. }));
+                assert!(matches!(class, ErrorClassification::Quarantine { permanent: true, .. }));
+            } else {
+                assert!(matches!(err, VendorError::HttpStatus { .. }), "{status}: {err:?}");
+                assert!(!matches!(class, ErrorClassification::Quarantine { .. }), "{status}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn refresh_invalid_request_400_stays_signed_in_while_invalid_grant_400_signs_out() {
+    for (body, permanent) in [
+        (&br#"{"error":"invalid_grant"}"#[..], true),
+        (&br#"{"error":"invalid_request","error_description":"Missing required parameter"}"#[..], false),
+        (&br#"{"error":"invalid_request","error_description":"invalid_grant"}"#[..], false),
+    ] {
+        let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        })]);
+        let adapter = CodexAdapter::new(transport);
+        let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+        let err = adapter.refresh(&account).await.unwrap_err();
+        assert_eq!(matches!(err, VendorError::InvalidGrant { .. }), permanent, "{err:?}");
+        assert_eq!(
+            matches!(classify_codex_vendor_error(&err), ErrorClassification::Quarantine { .. }),
+            permanent
+        );
+    }
+}
+
+#[tokio::test]
+async fn refresh_structured_code_quarantines_other_statuses_only_when_exact() {
+    for (body, permanent) in [
+        (&br#"{"error":"invalid_grant"}"#[..], true),
+        (&br#"{"error":{"code":"refresh_token_expired","message":"x"}}"#[..], true),
+        (&br#"{"error":"server_error","error_description":"invalid_grant mentioned"}"#[..], false),
+    ] {
+        let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+            status: 403,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        })]);
+        let adapter = CodexAdapter::new(transport);
+        let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+        let err = adapter.refresh(&account).await.unwrap_err();
+        assert_eq!(matches!(err, VendorError::InvalidGrant { .. }), permanent, "{err:?}");
+    }
 }
 
 #[test]
