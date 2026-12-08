@@ -148,17 +148,21 @@ fn key_label(key: &str) -> String {
 }
 
 fn rejected_key(err: &VendorError, key: &str) -> KernelError {
+    if let VendorError::HttpStatus { status, .. } = err
+        && let Some(kind) = ProviderErrorKind::from_status(*status)
+    {
+        return match kind {
+            ProviderErrorKind::AuthExpired => KernelError::plugin(
+                "invalid_key",
+                "OpenCode Go didn't accept that key. Check the key and try again.",
+            ),
+            ProviderErrorKind::RateLimited => KernelError::plugin(
+                kind.code(),
+                "OpenCode Go is limiting key checks right now. Wait a moment and try again.",
+            ),
+        };
+    }
     match err {
-        VendorError::HttpStatus {
-            status: 401 | 403, ..
-        } => KernelError::plugin(
-            "invalid_key",
-            "OpenCode Go didn't accept that key. Check the key and try again.",
-        ),
-        VendorError::HttpStatus { status: 429, .. } => KernelError::plugin(
-            ProviderErrorKind::RateLimited.code(),
-            "OpenCode Go is limiting key checks right now. Wait a moment and try again.",
-        ),
         VendorError::Network(_)
         | VendorError::HttpStatus {
             status: 500..=599, ..
