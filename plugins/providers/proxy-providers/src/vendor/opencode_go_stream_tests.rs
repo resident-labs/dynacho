@@ -344,6 +344,34 @@ async fn gemini_stream_rejects_in_band_errors_without_exposing_details() {
 }
 
 #[tokio::test]
+async fn gemini_stream_reports_a_complete_error_without_waiting_for_eof() {
+    let body = stream::iter([
+        Ok(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\n".to_vec()),
+        Ok(b"data: {\"error\":{\"code\":503,".to_vec()),
+        Ok(b"\"message\":\"private-detail\"}}\n\n".to_vec()),
+    ])
+    .chain(stream::pending());
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(body),
+    });
+    let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+    let acct = account();
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        adapter.complete(&acct, complete_req("opencode-go", "gemini-test", "sid")),
+    )
+    .await
+    .expect("complete error frame should not wait for EOF")
+    .unwrap_err();
+    assert_eq!(
+        err,
+        VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn gemini_stream_rejects_a_bare_json_error_after_sse_output() {
     let completed = r#"data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"STOP"}]}"#;
     let error = json!({"error": {"code": 503, "message": "private-detail", "status": "UNAVAILABLE"}});

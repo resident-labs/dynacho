@@ -58,13 +58,22 @@ impl CodecTransport {
         let Some(resp) = stop.wait(opening, draft).await else {
             return Ok(None);
         };
-        let mut resp = resp.map_err(transport_fault)?;
+        Self::read_stream_body(resp.map_err(transport_fault)?, request, draft, &mut stop).await
+    }
+
+    async fn read_stream_body(
+        mut resp: HttpStreamResponse,
+        request: &HttpStreamReq,
+        draft: &mut StreamDraft,
+        stop: &mut StopWatch<'_>,
+    ) -> Result<Option<CodecResponse>, Fault> {
         if !(200..300).contains(&resp.status) {
             return failed_response(resp).map(Some);
         }
         let extractor = request.delta_extractor.as_ref();
         let protocol = request.protocol.as_str();
         let has_end_marker = matches!(protocol, llm::openai::PROTOCOL | llm::anthropic::PROVIDER);
+        let mut gemini = (protocol == llm::gemini::PROVIDER).then(GeminiStreamCheck::default);
         let mut done = false;
         let mut line_end = 0;
         let mut body = Vec::new();
@@ -77,10 +86,13 @@ impl CodecTransport {
                 break;
             };
             body.extend_from_slice(&chunk);
-            if has_end_marker || extractor.is_some() {
+            if has_end_marker || extractor.is_some() || gemini.is_some() {
                 lines.push(&chunk, |line| -> Result<(), Fault> {
                     if done {
                         return Ok(());
+                    }
+                    if let Some(check) = &mut gemini {
+                        check.line(line, line_end)?;
                     }
                     line_end += line.len() + 1;
                     done = has_end_marker && is_end_marker(protocol, line);
@@ -98,11 +110,19 @@ impl CodecTransport {
                 }
             }
         }
-        if !done && let Some(extractor) = extractor {
-            extract_text(extractor, &lines.take_pending(), draft)?;
+        if !done {
+            let pending = lines.take_pending();
+            if let Some(check) = &mut gemini {
+                check.line(&pending, line_end)?;
+            }
+            if let Some(extractor) = extractor {
+                extract_text(extractor, &pending, draft)?;
+            }
+            if let Some(check) = &gemini {
+                check.finish(&body)?;
+            }
         }
-        let check_end = (!done && (has_end_marker || protocol == llm::gemini::PROVIDER))
-            .then_some(protocol);
+        let check_end = (!done && has_end_marker).then_some(protocol);
         stream_response(resp.status, resp.headers, body, check_end).map(Some)
     }
 }
@@ -160,64 +180,74 @@ fn stream_response(
     if let Some(protocol) = check_end
         && stream_is_incomplete(protocol, &response.body)
     {
-        return Err(Fault::new("pool_incomplete_stream", ""));
+        return Err(incomplete_stream());
     }
     Ok(response)
 }
 
 fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
-    if protocol == llm::gemini::PROVIDER {
-        let bare_error = body
-            .split_inclusive('\n')
-            .scan(0, |offset, line| {
-                let start = *offset;
-                *offset += line.len();
-                Some((start, line))
-            })
-            .find(|(_, line)| line.trim_start().starts_with('{'))
-            .and_then(|(start, _)| {
-                serde_json::Deserializer::from_str(&body[start..])
-                    .into_iter::<Value>()
-                    .next()
-                    .and_then(Result::ok)
-            });
-        if bare_error.is_some_and(|chunk| gemini_error_envelope(&chunk)) {
-            return true;
+    let mut data = body.lines().filter_map(sse_data).peekable();
+    data.peek().is_some() && !data.any(|frame| has_terminal_signal(protocol, frame))
+}
+
+#[derive(Default)]
+struct GeminiStreamCheck {
+    saw_candidate: bool,
+    saw_finish: bool,
+    bare_start: Option<usize>,
+}
+
+impl GeminiStreamCheck {
+    fn line(&mut self, line: &[u8], offset: usize) -> Result<(), Fault> {
+        let line = std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
+        let Some(data) = sse_data(line) else {
+            if line.trim_start().starts_with('{') {
+                self.bare_start.get_or_insert(offset);
+            }
+            return Ok(());
+        };
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            return Ok(());
+        };
+        if gemini_error_envelope(&chunk) {
+            return Err(incomplete_stream());
         }
-    }
-    let mut saw_output = false;
-    let mut saw_finish = false;
-    for data in body.lines().filter_map(sse_data) {
-        if protocol == llm::gemini::PROVIDER {
-            let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
-            if gemini_error_envelope(&chunk) {
-                return true;
-            }
-            let Some(candidate) = chunk
-                .get("candidates")
-                .and_then(Value::as_array)
-                .and_then(|candidates| candidates.first())
-                .filter(|candidate| candidate.is_object())
-            else {
-                continue;
-            };
-            saw_output = true;
-            if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
-                let reason = reason.trim();
-                if !reason.is_empty() && reason != "FINISH_REASON_UNSPECIFIED" {
-                    saw_finish = true;
-                }
-            }
-        } else {
-            saw_output = true;
-            if has_terminal_signal(protocol, data) {
-                return false;
+        let Some(candidate) = chunk
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first())
+            .filter(|candidate| candidate.is_object())
+        else {
+            return Ok(());
+        };
+        self.saw_candidate = true;
+        if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+            let reason = reason.trim();
+            if !reason.is_empty() && reason != "FINISH_REASON_UNSPECIFIED" {
+                self.saw_finish = true;
             }
         }
+        Ok(())
     }
-    saw_output && !saw_finish
+
+    fn finish(&self, body: &[u8]) -> Result<(), Fault> {
+        if let Some(start) = self.bare_start
+            && serde_json::Deserializer::from_slice(&body[start..])
+                .into_iter::<Value>()
+                .next()
+                .is_some_and(|chunk| chunk.is_ok_and(|chunk| gemini_error_envelope(&chunk)))
+        {
+            return Err(incomplete_stream());
+        }
+        if self.saw_candidate && !self.saw_finish {
+            return Err(incomplete_stream());
+        }
+        Ok(())
+    }
+}
+
+fn incomplete_stream() -> Fault {
+    Fault::new("pool_incomplete_stream", "")
 }
 
 fn gemini_error_envelope(chunk: &Value) -> bool {
