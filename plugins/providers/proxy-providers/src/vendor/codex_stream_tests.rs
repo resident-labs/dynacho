@@ -200,6 +200,37 @@ fn function_call_arguments_split_across_chunks_are_joined() {
 }
 
 #[test]
+fn response_done_preserves_incomplete_finish_reasons() {
+    for (reason, expected) in [
+        ("max_output_tokens", "length"),
+        ("content_filter", "content_filter"),
+    ] {
+        let terminal = json!({
+            "type": "response.done",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": reason},
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}],
+            },
+        });
+        let (_, result) = feed(&format!("data: {terminal}\n\n"), &[]);
+        let res = result.unwrap();
+        assert_eq!(res.content, "partial");
+        assert_eq!(res.finish_reason, expected);
+    }
+}
+
+#[test]
+fn response_done_rejects_empty_incomplete_reply() {
+    let raw = r#"data: {"type":"response.done","response":{"status":"incomplete","output":[]}}"#;
+    let (_, result) = feed(raw, &[]);
+    assert!(matches!(
+        result.unwrap_err(),
+        VendorError::HttpStatus { status: 502, code, .. } if code == "stream_truncated"
+    ));
+}
+
+#[test]
 fn response_done_preserves_explicit_failure() {
     let failed = concat!(
         "data: {\"type\":\"response.done\",\"response\":{\"status\":\"failed\",",
