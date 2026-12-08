@@ -446,6 +446,42 @@ fn terminal_string_quota_errors_keep_their_own_reset_hint() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn read_response_rejects_done_without_terminal_payload_before_eof() {
+    use futures_util::StreamExt;
+
+    let resp = CodexHttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(
+            stream::iter([
+                Ok(concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+                    "data: [DO",
+                )
+                .as_bytes()
+                .to_vec()),
+                Ok(b"NE]\r\n\r\n".to_vec()),
+            ])
+            .chain(stream::pending()),
+        ),
+    };
+    let account = account();
+    let mut draft = StreamDraft::new(&crate::context_cell::ContextCell::new(), None);
+    let mut stop = StopWatch::new(None);
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        read_response(resp, &account, 1_700_000_000, &mut draft, &mut stop),
+    )
+    .await
+    .expect("the done marker ends the read before EOF")
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        VendorError::HttpStatus { status: 502, code, .. } if code == "stream_truncated"
+    ));
+}
+
 #[tokio::test]
 async fn read_response_flushes_the_draft_without_reading_past_terminal() {
     let host = TestHost::new().await;
@@ -456,6 +492,7 @@ async fn read_response_flushes_the_draft_without_reading_past_terminal() {
     let bytes = TEXT_STREAM.as_bytes();
     let chunks = [&bytes[..emoji + 3], &bytes[emoji + 3..]];
     let mut items = chunks.map(|chunk| Ok(chunk.to_vec())).to_vec();
+    items[1].as_mut().unwrap().extend_from_slice(b"data: [DONE]\n\n");
     items.push(Err(VendorError::Network("late reset".to_owned())));
     let body: BodyStream<VendorError> = Box::pin(stream::iter(items));
     let resp = CodexHttpStreamResponse {

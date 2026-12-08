@@ -99,9 +99,7 @@ impl<'a> CodexSseStream<'a> {
                 "upstream stream ended without terminal response payload",
             ));
         }
-        Err(truncated_stream_error(
-            "upstream stream closed before response.completed",
-        ))
+        Err(missing_terminal_response())
     }
 }
 
@@ -122,7 +120,10 @@ fn push_line(
         return Ok(());
     };
     let data = rest.trim();
-    if data.is_empty() || data == "[DONE]" {
+    if data == "[DONE]" {
+        return Err(missing_terminal_response());
+    }
+    if data.is_empty() {
         return Ok(());
     }
     let event: Value = serde_json::from_str(data)
@@ -496,6 +497,10 @@ fn resolve_tool_index(event: &Value, acc: &SseAccumulator) -> usize {
         return idx;
     }
     acc.tool_calls_by_index.len()
+}
+
+fn missing_terminal_response() -> VendorError {
+    truncated_stream_error("upstream stream closed before response.completed")
 }
 
 fn truncated_stream_error(message: &str) -> VendorError {
