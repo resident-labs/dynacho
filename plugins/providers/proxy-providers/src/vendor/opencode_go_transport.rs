@@ -210,7 +210,7 @@ impl GeminiStreamCheck {
         let Ok(chunk) = serde_json::from_str::<Value>(data) else {
             return Ok(());
         };
-        if gemini_error_envelope(&chunk) {
+        if json_error_envelope(&chunk) {
             return Err(incomplete_stream());
         }
         let Some(candidate) = chunk
@@ -236,7 +236,7 @@ impl GeminiStreamCheck {
             && serde_json::Deserializer::from_slice(&body[start..])
                 .into_iter::<Value>()
                 .next()
-                .is_some_and(|chunk| chunk.is_ok_and(|chunk| gemini_error_envelope(&chunk)))
+                .is_some_and(|chunk| chunk.is_ok_and(|chunk| json_error_envelope(&chunk)))
         {
             return Err(incomplete_stream());
         }
@@ -251,7 +251,7 @@ fn incomplete_stream() -> Fault {
     Fault::new("pool_incomplete_stream", "")
 }
 
-fn gemini_error_envelope(chunk: &Value) -> bool {
+fn json_error_envelope(chunk: &Value) -> bool {
     chunk.get("error").is_some_and(Value::is_object)
 }
 
@@ -286,7 +286,14 @@ fn check_end_marker(protocol: &str, line: &[u8]) -> Result<bool, Fault> {
         return Ok(false);
     };
     match protocol {
-        llm::openai::PROTOCOL => Ok(data == "[DONE]"),
+        llm::openai::PROTOCOL if data == "[DONE]" => Ok(true),
+        llm::openai::PROTOCOL
+            if (data.contains("error") || data.contains('\\'))
+                && serde_json::from_str::<Value>(data)
+                    .is_ok_and(|chunk| json_error_envelope(&chunk)) =>
+        {
+            Err(incomplete_stream())
+        }
         llm::anthropic::PROVIDER
             if data.contains("message_stop") || data.contains("error") || data.contains('\\') =>
         {
