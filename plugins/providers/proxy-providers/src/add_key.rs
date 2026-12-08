@@ -2,6 +2,7 @@ use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountState, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
     ReservedAccountId, UPSERT_ACCOUNT, UpsertAccountReq, validate_account_write_id,
 };
+use nacho_contracts::providers::ProviderErrorKind;
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -153,6 +154,10 @@ fn rejected_key(err: &VendorError, key: &str) -> KernelError {
         } => KernelError::plugin(
             "invalid_key",
             "OpenCode Go didn't accept that key. Check the key and try again.",
+        ),
+        VendorError::HttpStatus { status: 429, .. } => KernelError::plugin(
+            ProviderErrorKind::RateLimited.code(),
+            "OpenCode Go is limiting key checks right now. Wait a moment and try again.",
         ),
         VendorError::Network(_)
         | VendorError::HttpStatus {

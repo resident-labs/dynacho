@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::ReservedAccountId;
-use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
+use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind};
 use nacho_kernel::{KernelError, Payload, PluginInstance};
 use serde_json::{Value, json};
 
@@ -158,6 +158,24 @@ async fn a_rejected_key_is_invalid_key_and_never_appears_in_the_message() {
     );
     assert!(!message.contains(GOOD_KEY));
     assert!(host.accounts.accounts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_throttled_key_check_asks_to_retry_later_and_saves_nothing() {
+    let (host, plugin) = plugin_with_usage(429).await;
+    let writes = host.log.puts().len();
+    let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
+        .await
+        .unwrap_err();
+    let (code, message) = plugin_err(err);
+    assert_eq!(code, ProviderErrorKind::RateLimited.code());
+    assert_eq!(
+        message,
+        "OpenCode Go is limiting key checks right now. Wait a moment and try again."
+    );
+    assert!(!message.contains(GOOD_KEY));
+    assert!(host.accounts.accounts.lock().unwrap().is_empty());
+    assert_eq!(host.log.puts().len(), writes);
 }
 
 #[tokio::test]
