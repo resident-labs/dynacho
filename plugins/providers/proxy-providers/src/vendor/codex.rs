@@ -732,8 +732,10 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
         root.get("body").and_then(|b| b.get("error")),
     ];
     for candidate in candidates.into_iter().flatten() {
+        let code = lower_trimmed_str(candidate.get("code"));
         if !is_usage_limit_error(&lower_trimmed_str(candidate.get("type")))
-            && !is_usage_limit_error(&lower_trimmed_str(candidate.get("code")))
+            && !is_usage_limit_error(&code)
+            && !(code.is_empty() && is_usage_limit_error(&lower_trimmed_str(candidate.get("error"))))
         {
             continue;
         }

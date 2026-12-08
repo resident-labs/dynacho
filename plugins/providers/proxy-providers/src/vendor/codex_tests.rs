@@ -787,6 +787,16 @@ fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
             r#"{"error":{"code":" Usage_Limit_Reached ","resets_in_seconds":900}}"#,
             Some(900),
         ),
+        (
+            Some("5"),
+            r#"{"error":" Usage_Limit_Reached ","resets_in_seconds":900}"#,
+            Some(900),
+        ),
+        (
+            Some("5"),
+            r#"{"error":"usage_limit_reached","code":"other","resets_in_seconds":900}"#,
+            Some(5),
+        ),
         (Some("30"), "rate limited", Some(30)),
         (None, "rate limited", None),
     ] {
