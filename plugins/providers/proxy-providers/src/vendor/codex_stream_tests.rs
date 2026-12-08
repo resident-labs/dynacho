@@ -591,33 +591,35 @@ async fn stalled_401_body_classifies_from_status_after_two_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stalled_429_body_preserves_retry_hint() {
+async fn stalled_quota_error_body_preserves_retry_hint() {
     use std::time::Duration;
 
-    let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
-        status: 429,
-        headers: vec![("Retry-After-Ms".to_owned(), "1500".to_owned())],
-        chunk: Some(Vec::new()),
-        idle: Arc::new(tokio::sync::Notify::new()),
-        dropped: Mutex::new(None),
-    }));
-    let started = tokio::time::Instant::now();
-    let err = tokio::time::timeout(
-        Duration::from_secs(3),
-        adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
-    )
-    .await
-    .expect("429 classified before outer deadline")
-    .unwrap_err();
-    assert!(started.elapsed() >= Duration::from_secs(2));
-    assert!(matches!(err, VendorError::HttpStatus { status: 429, .. }));
-    assert_eq!(
-        classify_codex_vendor_error(&err),
-        ErrorClassification::QuotaRefusal {
-            retry_after: Some(Duration::from_secs(2)),
-            model_scoped: false,
-        }
-    );
+    for status in [402, 429] {
+        let adapter = CodexAdapter::new(Arc::new(IdleCodexTransport {
+            status,
+            headers: vec![("Retry-After-Ms".to_owned(), "1500".to_owned())],
+            chunk: Some(Vec::new()),
+            idle: Arc::new(tokio::sync::Notify::new()),
+            dropped: Mutex::new(None),
+        }));
+        let started = tokio::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(3),
+            adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
+        )
+        .await
+        .expect("quota refusal classified before outer deadline")
+        .unwrap_err();
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(matches!(err, VendorError::HttpStatus { status: got, .. } if got == status));
+        assert_eq!(
+            classify_codex_vendor_error(&err),
+            ErrorClassification::QuotaRefusal {
+                retry_after: Some(Duration::from_secs(2)),
+                model_scoped: false,
+            }
+        );
+    }
 }
 
 #[tokio::test]
