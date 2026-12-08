@@ -324,8 +324,13 @@ fn finalize_terminal_event(
     }
     let content = assemble_final_content(&items, acc);
     let tool_calls = assemble_final_tool_calls(&items, acc);
-    let usage = parse_response_usage(response);
     let finish_reason = resolve_finish_reason(event_type, response, !tool_calls.is_empty());
+    if finish_reason == "length" && content.is_empty() {
+        return Err(truncated_stream_error(
+            "upstream returned empty incomplete response",
+        ));
+    }
+    let usage = parse_response_usage(response);
     Ok(CompleteRes {
         content,
         tool_calls,
