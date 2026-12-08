@@ -394,6 +394,40 @@ fn statusless_terminal_type_only_context_error_preserves_compaction_retry() {
 }
 
 #[test]
+fn terminal_stream_errors_preserve_numeric_status_from_the_envelope() {
+    for (event, expected, classification) in [
+        (
+            json!({"type": "error", "status_code": 429, "error": {"message": "private detail"}}),
+            429,
+            ErrorClassification::QuotaRefusal {
+                retry_after: None,
+                model_scoped: false,
+            },
+        ),
+        (
+            json!({"type": "response.failed", "status_code": 403, "response": {
+                "status": "failed", "error": {"message": "private detail"},
+            }}),
+            403,
+            ErrorClassification::Fatal,
+        ),
+        (
+            json!({"type": "error", "status_code": 429, "error": {"status": 400}}),
+            400,
+            ErrorClassification::Fatal,
+        ),
+    ] {
+        let (_, result) = feed(&format!("data: {event}\n\n"), &[]);
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, VendorError::HttpStatus { status, .. } if status == expected),
+            "{err}"
+        );
+        assert_eq!(classify_codex_vendor_error(&err), classification);
+    }
+}
+
+#[test]
 fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
     let invalid = "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}\n\n";
     let (_, err) = feed(invalid, &[30]);
