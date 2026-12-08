@@ -592,7 +592,7 @@ fn classify_sse_terminal_error(
         .get("error")
         .filter(|error| !error.is_null())
         .unwrap_or(event);
-    let status = resolve_terminal_error_status(err_obj);
+    let status = resolve_terminal_error_status(err_obj, envelope, event);
     let mut wrapped = json!({ "error": err_obj });
     if has_string_quota_marker(envelope) {
         for key in ["resets_at", "resets_in_seconds"] {
@@ -605,13 +605,15 @@ fn classify_sse_terminal_error(
     classify_codex_http_error(status, headers, &body, account, now_secs)
 }
 
-fn resolve_terminal_error_status(err_obj: &Value) -> u16 {
-    for key in ["status_code", "status"] {
-        if let Some(code) = err_obj.get(key).and_then(Value::as_u64)
-            && (400..=599).contains(&code)
-            && let Ok(status) = u16::try_from(code)
-        {
-            return status;
+fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> u16 {
+    for source in [err_obj, envelope, event] {
+        for key in ["status_code", "status"] {
+            if let Some(code) = source.get(key).and_then(Value::as_u64)
+                && (400..=599).contains(&code)
+                && let Ok(status) = u16::try_from(code)
+            {
+                return status;
+            }
         }
     }
     let err_type = lower_trimmed_str(err_obj.get("type"));
