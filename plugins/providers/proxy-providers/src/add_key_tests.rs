@@ -180,17 +180,22 @@ async fn a_throttled_key_check_asks_to_retry_later_and_saves_nothing() {
 
 #[tokio::test]
 async fn a_key_that_cannot_be_checked_says_opencode_go_was_unreachable() {
-    let (_host, plugin) = plugin_with_usage(503).await;
-    let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        plugin_err(err),
-        (
-            "network_error".to_owned(),
-            "Couldn't reach OpenCode Go to check that key. Try again.".to_owned()
-        )
-    );
+    for status in [503, 408] {
+        let (host, plugin) = plugin_with_usage(status).await;
+        let writes = host.log.puts().len();
+        let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            plugin_err(err),
+            (
+                "network_error".to_owned(),
+                "Couldn't reach OpenCode Go to check that key. Try again.".to_owned()
+            )
+        );
+        assert!(host.accounts.accounts.lock().unwrap().is_empty());
+        assert_eq!(host.log.puts().len(), writes);
+    }
 }
 
 #[tokio::test]
