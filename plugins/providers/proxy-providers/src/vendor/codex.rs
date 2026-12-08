@@ -562,7 +562,7 @@ async fn collect_completion_error(
     mut resp: CodexHttpStreamResponse,
 ) -> Result<CodexHttpResponse, VendorError> {
     let status = resp.status;
-    if !matches!(status, 401 | 429) {
+    if !matches!(status, 401 | 402 | 429) {
         return resp.collect().await;
     }
     let headers = std::mem::take(&mut resp.headers);
