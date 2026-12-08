@@ -431,15 +431,26 @@ async fn exchange_oauth_times_out_without_resending_the_code() {
 
 #[tokio::test(start_paused = true)]
 async fn settings_signin_reports_a_codex_exchange_timeout() {
+    assert_settings_exchange_timeout(Arc::new(StalledExchangeTransport::default())).await;
+}
+
+#[tokio::test]
+async fn settings_signin_reports_upstream_http_408_as_a_codex_exchange_timeout() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 408,
+        headers: Vec::new(),
+        body: br#"{"error":"invalid_grant","error_description":"test-code expired"}"#.to_vec(),
+    })]);
+    assert_settings_exchange_timeout(transport.clone()).await;
+    assert_eq!(transport.take_requests().len(), 1);
+}
+
+async fn assert_settings_exchange_timeout(transport: Arc<dyn CodexTransport>) {
     use dyna_accounts_contracts::{PendingSignIn, SIGNIN_FINISH, SIGNIN_START};
     use nacho_kernel::{KernelError, Payload, PluginInstance};
 
     let host = crate::test_support::TestHost::new().await;
-    let plugin = host
-        .plugin(vec![Arc::new(CodexAdapter::new(Arc::new(
-            StalledExchangeTransport::default(),
-        )))])
-        .await;
+    let plugin = host.plugin(vec![Arc::new(CodexAdapter::new(transport))]).await;
     let pending: PendingSignIn = plugin
         .invoke_service(
             crate::SERVICE_NAME,
@@ -459,13 +470,15 @@ async fn settings_signin_reports_a_codex_exchange_timeout() {
         )
         .await
         .unwrap_err();
-    let KernelError::Plugin { message, .. } = err else {
+    let KernelError::Plugin { code, message } = err else {
         panic!("expected a sign-in error: {err:?}");
     };
+    assert_eq!(code, "oauth_exchange_timeout");
     assert_eq!(
         message,
         "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code."
     );
+    assert!(host.accounts.accounts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
