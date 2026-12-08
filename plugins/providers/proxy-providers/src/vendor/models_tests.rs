@@ -159,6 +159,23 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
     assert_eq!(reqs[0].header("user-agent"), Some(CODEX_USER_AGENT));
 }
 
+#[test]
+fn codex_catalog_accepts_null_for_the_unused_envelope_field() {
+    let expected = [ModelOption {
+        id: "gpt-live".to_owned(),
+        label: None,
+    }];
+    for body in [
+        br#"{"models":null,"data":[{"id":"gpt-live"}]}"#.as_slice(),
+        br#"{"models":[{"slug":"gpt-live"}],"data":null}"#,
+    ] {
+        assert_eq!(
+            crate::vendor::models::parse_codex_models(body).unwrap(),
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn handle_list_models_falls_back_on_no_account_401_404_and_empty() {
     let codex_http = FakeCodexTransport::new(vec![
