@@ -450,11 +450,7 @@ impl CodexAdapter {
         let req = self.token_post_request(form.into_bytes());
         let resp = self.transport.execute(req).await?;
         if resp.status != 200 {
-            return Err(classify_codex_refresh_error(
-                resp.status,
-                &resp.body,
-                account,
-            ));
+            return Err(classify_codex_refresh_error(resp.status, &resp.body));
         }
         parse_refresh_response(&resp.body, account, now_unix_secs())
     }
@@ -760,18 +756,10 @@ fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
     None
 }
 
-fn classify_codex_refresh_error(
-    status: u16,
-    body: &[u8],
-    account: &AccountRecord,
-) -> VendorError {
+fn classify_codex_refresh_error(status: u16, body: &[u8]) -> VendorError {
     let parsed = serde_json::from_slice::<Value>(body).ok();
-    let (_, code, raw_msg) = extract_error_fields(parsed.as_ref(), body, status);
-    let secrets = [
-        account.grant.access_token.expose(),
-        account.grant.refresh_token.expose(),
-    ];
-    let message = sanitize_error_message(&raw_msg, &secrets);
+    let (_, code, _) = extract_error_fields(parsed.as_ref(), body, status);
+    let message = format!("Codex token endpoint returned HTTP {status}");
     let transient = matches!(status, 408 | 429) || (500..=599).contains(&status);
     let is_permanent = !transient
         && (status == 401
@@ -792,11 +780,7 @@ fn classify_codex_refresh_error(
     }
     VendorError::HttpStatus {
         status,
-        code: if code.is_empty() || transient {
-            format!("refresh_http_{status}")
-        } else {
-            code
-        },
+        code: format!("refresh_http_{status}"),
         message,
         retry_after_secs: None,
     }
