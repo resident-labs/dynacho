@@ -814,7 +814,9 @@ fn classify_oauth_exchange_error(status: u16, body: &[u8], secrets: &[&str]) -> 
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (_, code, raw_msg) = extract_error_fields(parsed.as_ref(), body, status);
     let message = sanitize_error_message(&raw_msg, secrets);
-    if status == 401 || code == "invalid_grant" || code == "invalid_client" {
+    if !(500..=599).contains(&status)
+        && (status == 401 || matches!(code.as_str(), "invalid_grant" | "invalid_client"))
+    {
         return VendorError::InvalidGrant {
             permanent: true,
             message,

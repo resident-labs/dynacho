@@ -327,6 +327,7 @@ fn oauth_to_kernel_err(err: OAuthError) -> KernelError {
         OAuthError::Store(_) => "store_error",
         OAuthError::Vendor(_) => "oauth_error",
         OAuthError::ExchangeTimedOut => "oauth_exchange_timeout",
+        OAuthError::ExchangeUnavailable => "oauth_exchange_unavailable",
         OAuthError::LockPoisoned => "lock_poisoned",
     };
     KernelError::plugin(code, err.to_string())

@@ -431,7 +431,12 @@ async fn exchange_oauth_times_out_without_resending_the_code() {
 
 #[tokio::test(start_paused = true)]
 async fn settings_signin_reports_a_codex_exchange_timeout() {
-    assert_settings_exchange_timeout(Arc::new(StalledExchangeTransport::default())).await;
+    assert_settings_exchange_error(
+        Arc::new(StalledExchangeTransport::default()),
+        "oauth_exchange_timeout",
+        "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code.",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -441,11 +446,36 @@ async fn settings_signin_reports_upstream_http_408_as_a_codex_exchange_timeout()
         headers: Vec::new(),
         body: br#"{"error":"invalid_grant","error_description":"test-code expired"}"#.to_vec(),
     })]);
-    assert_settings_exchange_timeout(transport.clone()).await;
+    assert_settings_exchange_error(
+        transport.clone(),
+        "oauth_exchange_timeout",
+        "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code.",
+    )
+    .await;
     assert_eq!(transport.take_requests().len(), 1);
 }
 
-async fn assert_settings_exchange_timeout(transport: Arc<dyn CodexTransport>) {
+#[tokio::test]
+async fn settings_signin_reports_codex_exchange_server_errors_as_unavailable() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 503,
+        headers: Vec::new(),
+        body: br#"{"error":"invalid_grant","error_description":"test-code expired"}"#.to_vec(),
+    })]);
+    assert_settings_exchange_error(
+        transport.clone(),
+        "oauth_exchange_unavailable",
+        "ChatGPT couldn't complete sign-in right now. Try again later with a new sign-in code.",
+    )
+    .await;
+    assert_eq!(transport.take_requests().len(), 1);
+}
+
+async fn assert_settings_exchange_error(
+    transport: Arc<dyn CodexTransport>,
+    expected_code: &str,
+    expected_message: &str,
+) {
     use dyna_accounts_contracts::{PendingSignIn, SIGNIN_FINISH, SIGNIN_START};
     use nacho_kernel::{KernelError, Payload, PluginInstance};
 
@@ -473,11 +503,8 @@ async fn assert_settings_exchange_timeout(transport: Arc<dyn CodexTransport>) {
     let KernelError::Plugin { code, message } = err else {
         panic!("expected a sign-in error: {err:?}");
     };
-    assert_eq!(code, "oauth_exchange_timeout");
-    assert_eq!(
-        message,
-        "The sign-in exchange with ChatGPT timed out. Try again with a new sign-in code."
-    );
+    assert_eq!(code, expected_code);
+    assert_eq!(message, expected_message);
     assert!(host.accounts.accounts.lock().unwrap().is_empty());
 }
 
