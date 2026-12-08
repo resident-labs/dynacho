@@ -8,10 +8,10 @@ use serde_json::json;
 use crate::SERVICE_NAME;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::{TestHost, seed_account};
-use crate::vendor::VendorAdapter;
+use crate::vendor::{VendorAdapter, VendorError};
 use crate::vendor::codex::{
     CODEX_ORIGINATOR, CODEX_USER_AGENT, CodexAdapter, CodexHttpMethod, CodexHttpRequest,
-    CodexHttpResponse, CodexTransport,
+    CodexHttpResponse, CodexHttpStreamResponse, CodexTransport,
 };
 use crate::vendor::models::{codex_static_models, derive_model_label};
 use crate::vendor::opencode_go::OpenCodeGoAdapter;
@@ -508,6 +508,69 @@ async fn handle_list_models_falls_back_when_discovery_stalls() {
     assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(started.elapsed() >= Duration::from_secs(5));
     assert_eq!(host.accounts.get("x1").unwrap().state, AccountState::Active);
+}
+
+struct StalledCodexModelsBody(u16);
+
+impl CodexTransport for StalledCodexModelsBody {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move { self.execute_stream(req).await?.collect().await })
+    }
+
+    fn execute_stream<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpStreamResponse, VendorError>> {
+        assert_eq!(req.method, CodexHttpMethod::Get);
+        Box::pin(async move {
+            Ok(CodexHttpStreamResponse {
+                status: self.0,
+                headers: Vec::new(),
+                body: Box::pin(futures_util::stream::pending()),
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handle_list_models_falls_back_without_waiting_for_error_body() {
+    use std::time::Duration;
+
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(Arc::new(
+            StalledCodexModelsBody(503),
+        )))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    let res = tokio::time::timeout(
+        Duration::from_secs(1),
+        invoke_list_models(&plugin, "openai"),
+    )
+    .await
+    .expect("catalog fallback without waiting for the error body");
+    assert_eq!(res.models, codex_static_models());
+}
+
+#[tokio::test(start_paused = true)]
+async fn list_models_times_out_while_reading_a_successful_response_body() {
+    use std::time::Duration;
+
+    let adapter = CodexAdapter::new(Arc::new(StalledCodexModelsBody(200)));
+    let acct = account(Vendor::Codex, "codex-tok", "{}");
+    let started = tokio::time::Instant::now();
+    let err = tokio::time::timeout(Duration::from_secs(6), adapter.list_models(&acct))
+        .await
+        .expect("model discovery finishes before the outer deadline")
+        .unwrap_err();
+    assert!(
+        matches!(err, VendorError::Network(message) if message == "codex models request timed out")
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
 #[test]
