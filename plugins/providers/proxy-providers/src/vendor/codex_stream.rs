@@ -191,15 +191,17 @@ fn process_sse_event(
             Ok(())
         }
         "response.completed" | "response.done" | "response.incomplete" => {
-            if event_type == "response.done"
-                && event
-                    .get("response")
-                    .and_then(|response| response.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("failed")
-            {
-                return Err(classify_sse_terminal_error(event, account, headers, now_secs));
-            }
+            let event_type = if event_type == "response.done" {
+                match event.pointer("/response/status").and_then(Value::as_str) {
+                    Some("failed") => {
+                        return Err(classify_sse_terminal_error(event, account, headers, now_secs));
+                    }
+                    Some("incomplete") => "response.incomplete",
+                    _ => event_type,
+                }
+            } else {
+                event_type
+            };
             acc.saw_terminal = true;
             acc.result = Some(finalize_terminal_event(event, event_type, acc)?);
             Ok(())
