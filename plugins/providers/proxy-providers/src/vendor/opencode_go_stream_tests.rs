@@ -280,6 +280,45 @@ async fn anthropic_stream_rejects_eof_without_a_terminal_signal() {
     }
 }
 
+#[tokio::test]
+async fn anthropic_stream_reports_an_error_with_or_without_eof() {
+    let prefix = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: error\r\n";
+    let error = r#"data: {"type":"error","error":{"type":"overloaded_error","message":"private-detail"}}"#;
+    for close in [true, false] {
+        let ending = if close { "" } else { "\r\n\r\n" };
+        let body = stream::iter([
+            Ok(prefix.as_bytes().to_vec()),
+            Ok(format!("{error}{ending}").into_bytes()),
+        ])
+        .chain(stream::poll_fn(move |_| {
+            if close {
+                std::task::Poll::Ready(None)
+            } else {
+                std::task::Poll::Pending
+            }
+        }));
+        let fake = FakeHttp::streamed(HttpStreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(body),
+        });
+        let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+        let acct = account();
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            adapter.complete(&acct, complete_req("opencode-go", "claude-test", "sid")),
+        )
+        .await
+        .expect("a complete error should not wait for EOF")
+        .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+        assert_eq!(adapter.classify_error(&err), ErrorClassification::Transient);
+    }
+}
+
 async fn complete_gemini_stream(body: &str) -> Result<CompleteRes, VendorError> {
     let fake = FakeHttp::streamed(HttpStreamResponse {
         status: 200,
