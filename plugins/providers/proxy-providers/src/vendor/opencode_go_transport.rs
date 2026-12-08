@@ -166,6 +166,25 @@ fn stream_response(
 }
 
 fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
+    if protocol == llm::gemini::PROVIDER {
+        let bare_error = body
+            .split_inclusive('\n')
+            .scan(0, |offset, line| {
+                let start = *offset;
+                *offset += line.len();
+                Some((start, line))
+            })
+            .find(|(_, line)| line.trim_start().starts_with('{'))
+            .and_then(|(start, _)| {
+                serde_json::Deserializer::from_str(&body[start..])
+                    .into_iter::<Value>()
+                    .next()
+                    .and_then(Result::ok)
+            });
+        if bare_error.is_some_and(|chunk| gemini_error_envelope(&chunk)) {
+            return true;
+        }
+    }
     let mut saw_output = false;
     let mut saw_finish = false;
     for data in body.lines().filter_map(sse_data) {
@@ -173,7 +192,7 @@ fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
             let Ok(chunk) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
-            if chunk.get("error").is_some_and(Value::is_object) {
+            if gemini_error_envelope(&chunk) {
                 return true;
             }
             let Some(candidate) = chunk
@@ -199,6 +218,10 @@ fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
         }
     }
     saw_output && !saw_finish
+}
+
+fn gemini_error_envelope(chunk: &Value) -> bool {
+    chunk.get("error").is_some_and(Value::is_object)
 }
 
 fn has_terminal_signal(protocol: &str, data: &str) -> bool {

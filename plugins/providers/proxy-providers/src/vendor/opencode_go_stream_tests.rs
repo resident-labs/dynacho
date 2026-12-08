@@ -344,6 +344,21 @@ async fn gemini_stream_rejects_in_band_errors_without_exposing_details() {
 }
 
 #[tokio::test]
+async fn gemini_stream_rejects_a_bare_json_error_after_sse_output() {
+    let completed = r#"data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"STOP"}]}"#;
+    let error = json!({"error": {"code": 503, "message": "private-detail", "status": "UNAVAILABLE"}});
+    for bare in [error.to_string(), serde_json::to_string_pretty(&error).unwrap()] {
+        let err = complete_gemini_stream(&format!("{completed}\n\n{bare}\n"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_eof_without_stop_is_a_redacted_codec_error() {
     let fake = FakeHttp::streamed(HttpStreamResponse {
         status: 200,
