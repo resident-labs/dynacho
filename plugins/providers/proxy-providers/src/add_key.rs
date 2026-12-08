@@ -165,7 +165,8 @@ fn rejected_key(err: &VendorError, key: &str) -> KernelError {
     match err {
         VendorError::Network(_)
         | VendorError::HttpStatus {
-            status: 500..=599, ..
+            status: 408 | 500..=599,
+            ..
         } => KernelError::plugin(
             "network_error",
             "Couldn't reach OpenCode Go to check that key. Try again.",
