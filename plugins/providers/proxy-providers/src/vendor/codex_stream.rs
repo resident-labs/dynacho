@@ -411,9 +411,13 @@ fn parse_response_usage(response: &Value) -> Option<TokenUsage> {
     if input.is_none() && output.is_none() {
         return None;
     }
+    let cached = usage
+        .pointer("/input_tokens_details/cached_tokens")
+        .and_then(Value::as_u64);
     Some(TokenUsage {
         prompt_tokens: u32::try_from(input.unwrap_or(0)).unwrap_or(u32::MAX),
         completion_tokens: u32::try_from(output.unwrap_or(0)).unwrap_or(u32::MAX),
+        cache_read: u32::try_from(cached.unwrap_or(0)).unwrap_or(u32::MAX),
         ..TokenUsage::default()
     })
 }

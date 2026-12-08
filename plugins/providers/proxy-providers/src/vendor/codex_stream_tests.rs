@@ -93,7 +93,7 @@ const TEXT_STREAM: &str = concat!(
     "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"Héllo \"}\n\n",
     "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"🌍!\"}\n\n",
     "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Héllo 🌍!\"}]}}\n\n",
-    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Héllo 🌍!\"}]}],\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Héllo 🌍!\"}]}],\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"input_tokens_details\":{\"cached_tokens\":4}}}}\n\n",
 );
 
 const REASONING_THEN_TEXT: &str = concat!(
@@ -148,6 +148,7 @@ fn text_deltas_split_mid_line_and_mid_char_reach_the_draft_once() {
     assert!(res.tool_calls.is_empty());
     let usage = res.usage.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (12, 5));
+    assert_eq!((usage.cache_read, usage.cache_write), (4, 0));
     let whole =
         parse_codex_sse_response(TEXT_STREAM.as_bytes(), &account(), 1_700_000_000).unwrap();
     assert_eq!(whole.content, "Héllo 🌍!");
