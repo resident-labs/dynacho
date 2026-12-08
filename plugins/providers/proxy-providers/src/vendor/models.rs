@@ -23,10 +23,8 @@ const CODEX_STATIC_MODELS: &[(&str, &str)] = &[
 
 #[derive(Deserialize)]
 struct CodexModelsEnvelope {
-    #[serde(default)]
-    models: Vec<serde_json::Value>,
-    #[serde(default)]
-    data: Vec<serde_json::Value>,
+    models: Option<Vec<serde_json::Value>>,
+    data: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -108,11 +106,11 @@ pub(crate) async fn fetch_codex_models(
 pub fn parse_codex_models(body: &[u8]) -> Result<Vec<ModelOption>, VendorError> {
     let parsed: CodexModelsEnvelope = serde_json::from_slice(body)
         .map_err(|e| VendorError::Other(format!("codex models response: {e}")))?;
-    let items = if parsed.models.is_empty() {
-        parsed.data
-    } else {
-        parsed.models
-    };
+    let items = parsed
+        .models
+        .filter(|models| !models.is_empty())
+        .or(parsed.data)
+        .unwrap_or_default();
     let mut seen = HashSet::new();
     Ok(items
         .into_iter()
