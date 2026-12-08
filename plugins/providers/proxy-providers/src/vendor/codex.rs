@@ -732,14 +732,18 @@ fn normalize_error_code(status: u16, err_type: &str, err_code: &str, message: &s
     format!("http_{status}")
 }
 
+pub(super) fn has_string_quota_marker(root: &Value) -> bool {
+    is_usage_limit_error(&lower_trimmed_str(root.get("error")))
+        && explicit_error_code(root, error_object(root)).is_empty()
+}
+
 fn parse_usage_limit_reset_secs(root: &Value, now_secs: i64) -> Option<u64> {
     let candidates = [
         root.get("error"),
         Some(root),
         root.get("body").and_then(|b| b.get("error")),
     ];
-    let string_quota = is_usage_limit_error(&lower_trimmed_str(root.get("error")))
-        && explicit_error_code(root, error_object(root)).is_empty();
+    let string_quota = has_string_quota_marker(root);
     for candidate in candidates.into_iter().flatten() {
         if !is_usage_limit_error(&lower_trimmed_str(candidate.get("type")))
             && !is_usage_limit_error(&lower_trimmed_str(candidate.get("code")))
