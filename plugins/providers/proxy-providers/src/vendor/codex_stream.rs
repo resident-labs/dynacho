@@ -367,6 +367,22 @@ fn assemble_final_content(items: &[Value], acc: &SseAccumulator) -> String {
             }
         }
     }
+    if out.is_empty() {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) != Some("message") {
+                continue;
+            }
+            if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                for part in parts {
+                    if part.get("type").and_then(Value::as_str) == Some("refusal")
+                        && let Some(text) = part.get("refusal").and_then(Value::as_str)
+                    {
+                        out.push_str(text);
+                    }
+                }
+            }
+        }
+    }
     out
 }
 
