@@ -245,14 +245,21 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
         err,
         VendorError::HttpStatus {
             status: 400,
-            code: "invalid_request_error".to_owned(),
-            message: "bad request".to_owned(),
+            code: "http_400".to_owned(),
+            message: "Codex upstream error (HTTP 400)".to_owned(),
             retry_after_secs: None,
         }
     );
     assert_eq!(
         classify_codex_vendor_error(&err),
         ErrorClassification::Fatal
+    );
+
+    let encoded = "data: {\"type\":\"error\",\"error\":{\"code\":\"synthetic-code\",\"message\":\"synthetic-detail\"}}\n\n";
+    let (_, result) = feed(encoded, &[20]);
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "upstream http 502 (http_502): Codex upstream error (HTTP 502)"
     );
 
     let failed = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"limit reached\"}}}\n\n";
@@ -440,7 +447,7 @@ async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
         VendorError::HttpStatus {
             status: 401,
             code: "auth_unavailable".to_owned(),
-            message: "token expired".to_owned(),
+            message: "Codex authentication failed".to_owned(),
             retry_after_secs: None,
         }
     );

@@ -686,6 +686,47 @@ fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() 
 }
 
 #[test]
+fn completion_errors_do_not_expose_unknown_upstream_diagnostics() {
+    let body = br#"{"error":{"code":"synthetic-code","message":"synthetic-detail"}}"#;
+    let err = classify_codex_http_error(503, &[], body, &make_account("{}"), 1_700_000_000);
+    let diagnostic = err.to_string();
+    assert!(!diagnostic.contains("synthetic-"), "{diagnostic}");
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Transient
+    );
+}
+
+#[test]
+fn completion_diagnostics_preserve_recognized_error_classes() {
+    for (status, body, expected) in [
+        (
+            400,
+            r#"{"error":{"code":"authentication_error"}}"#,
+            ErrorClassification::Unauthorized,
+        ),
+        (
+            503,
+            r#"{"error":{"type":"model_is_at_capacity"}}"#,
+            ErrorClassification::Cooldown {
+                duration: Duration::from_secs(
+                    dyna_accounts_contracts::MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS,
+                ),
+                model_scoped: true,
+            },
+        ),
+        (
+            502,
+            r#"{"error":{"code":"stream_truncated"}}"#,
+            ErrorClassification::Fatal,
+        ),
+    ] {
+        let err = classify_codex_http_error(status, &[], body.as_bytes(), &make_account("{}"), 0);
+        assert_eq!(classify_codex_vendor_error(&err), expected);
+    }
+}
+
+#[test]
 fn codex_quota_retry_hints_are_bounded_without_losing_weekly_resets() {
     let account = make_account("{}");
     let now = 1_700_000_000;
