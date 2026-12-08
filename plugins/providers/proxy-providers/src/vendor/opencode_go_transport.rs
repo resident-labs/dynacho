@@ -101,8 +101,8 @@ impl CodecTransport {
         if !done && let Some(extractor) = extractor {
             extract_text(extractor, &lines.take_pending(), draft)?;
         }
-        let check_openai_end = protocol == llm::openai::PROTOCOL && !done;
-        stream_response(resp.status, resp.headers, body, check_openai_end).map(Some)
+        let check_end = (has_end_marker && !done).then_some(protocol);
+        stream_response(resp.status, resp.headers, body, check_end).map(Some)
     }
 }
 
@@ -149,38 +149,56 @@ fn stream_response(
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    check_openai_end: bool,
+    check_end: Option<&str>,
 ) -> Result<CodecResponse, Fault> {
     let response = codec_response(HttpResponse {
         status,
         headers,
         body,
     })?;
-    if check_openai_end && openai_stream_is_incomplete(&response.body) {
+    if let Some(protocol) = check_end
+        && stream_is_incomplete(protocol, &response.body)
+    {
         return Err(Fault::new("pool_incomplete_stream", ""));
     }
     Ok(response)
 }
 
-fn openai_stream_is_incomplete(body: &str) -> bool {
+fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
     let mut saw_data = false;
     for data in body.lines().filter_map(sse_data) {
         saw_data = true;
-        if data == "[DONE]"
-            || serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
-                chunk
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|choices| choices.first())
-                    .and_then(|choice| choice.get("finish_reason"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|reason| !reason.is_empty())
-            })
-        {
+        if has_terminal_signal(protocol, data) {
             return false;
         }
     }
     saw_data
+}
+
+fn has_terminal_signal(protocol: &str, data: &str) -> bool {
+    match protocol {
+        llm::openai::PROTOCOL if data == "[DONE]" => true,
+        llm::openai::PROTOCOL => serde_json::from_str::<Value>(data).is_ok_and(|chunk| {
+            chunk
+                .get("choices")
+                .and_then(Value::as_array)
+                .and_then(|choices| choices.first())
+                .and_then(|choice| choice.get("finish_reason"))
+                .and_then(Value::as_str)
+                .is_some_and(|reason| !reason.is_empty())
+        }),
+        llm::anthropic::PROVIDER => serde_json::from_str::<Value>(data).is_ok_and(|event| {
+            match event.get("type").and_then(Value::as_str) {
+                Some("message_stop") => true,
+                Some("message_delta") => event
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
+                    .is_some_and(|reason| !reason.trim().is_empty()),
+                _ => false,
+            }
+        }),
+        _ => false,
+    }
 }
 
 fn is_end_marker(protocol: &str, line: &[u8]) -> bool {
