@@ -59,6 +59,7 @@ pub(super) fn stopped_response(draft: &StreamDraft) -> CompleteRes {
 pub(crate) struct CodexSseStream<'a> {
     acc: SseAccumulator,
     line_buf: LineBuffer,
+    at_stream_start: bool,
     account: &'a AccountRecord,
     headers: &'a [(String, String)],
     now_secs: i64,
@@ -73,6 +74,7 @@ impl<'a> CodexSseStream<'a> {
         Self {
             acc: SseAccumulator::default(),
             line_buf: LineBuffer::default(),
+            at_stream_start: true,
             account,
             headers,
             now_secs,
@@ -81,6 +83,7 @@ impl<'a> CodexSseStream<'a> {
 
     pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
         self.line_buf.push(bytes, |line| {
+            let line = strip_initial_bom(line, &mut self.at_stream_start);
             push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)
         })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
@@ -89,7 +92,8 @@ impl<'a> CodexSseStream<'a> {
     pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
         let rest = self.line_buf.take_pending();
         if !rest.is_empty() {
-            push_line(&rest, &mut self.acc, self.account, self.headers, self.now_secs)?;
+            let line = strip_initial_bom(&rest, &mut self.at_stream_start);
+            push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)?;
         }
         if let Some(res) = self.acc.result.take() {
             return Ok(res);
@@ -100,6 +104,14 @@ impl<'a> CodexSseStream<'a> {
             ));
         }
         Err(missing_terminal_response())
+    }
+}
+
+fn strip_initial_bom<'a>(line: &'a [u8], at_stream_start: &mut bool) -> &'a [u8] {
+    if std::mem::take(at_stream_start) {
+        line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)
+    } else {
+        line
     }
 }
 
