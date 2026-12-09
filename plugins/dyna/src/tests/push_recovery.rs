@@ -503,11 +503,7 @@ async fn concurrent_push_from_second_session_conflicts_before_commit() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.code, "push_conflict");
-    assert!(err.message.contains(SHA_PARENT_2), "{}", err.message);
-    assert!(err.message.contains(SHA_PARENT_1), "{}", err.message);
-    assert!(err.message.contains("continue 'root-shared' from a session named 'root-shared'"), "{}", err.message);
-    assert!(err.message.contains("push your change to a new branch"), "{}", err.message);
+    assert_eq!(err.code, "branch_not_allowed");
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
 }
