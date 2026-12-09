@@ -9,6 +9,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::feed_history::{self, Mode};
 use crate::host::{Host, HostError, call_json};
 use crate::tools::ok_tool;
 
@@ -23,12 +24,25 @@ enum Action {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    Session,
+    RoomFeed,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryArgs {
     action: Action,
     after_seq: Option<u64>,
     seq: Option<u64>,
     offset: Option<usize>,
+    #[serde(default)]
+    source: Option<Source>,
+    #[serde(default)]
+    mode: Option<Mode>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 fn invalid_args() -> HostError {
@@ -75,12 +89,43 @@ fn raw_text(kind: HistoryKind, payload: &Value) -> Cow<'_, str> {
     }
 }
 
+fn invalid_feed_args() -> HostError {
+    HostError::new(
+        "invalid_history_args",
+        r#"Send {"action":"read","source":"room_feed","mode":"around","seq":10,"limit":10,"after_seq":null,"offset":null} to read your room's public feed. mode is seq (one post, offset pages its text), before, after or around; seq is the anchor. List is not supported for the feed."#,
+    )
+}
+
+fn feed_request(args: &HistoryArgs) -> Result<feed_history::Request, HostError> {
+    let mode = args.mode.unwrap_or_default();
+    let seq = match (mode, args.seq) {
+        (Mode::After, seq) => seq.unwrap_or(0),
+        (_, seq) => seq.filter(|seq| *seq > 0).ok_or_else(invalid_feed_args)?,
+    };
+    if !matches!(args.action, Action::Read) {
+        return Err(invalid_feed_args());
+    }
+    Ok(feed_history::Request {
+        mode,
+        seq,
+        limit: args.limit,
+        offset: args.offset.unwrap_or(0),
+    })
+}
+
 pub(crate) async fn read<H: Host + ?Sized>(
     host: &H,
-    session_id: &str,
+    target: (&str, &str),
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
+    let (room_id, session_id) = target;
     let args: HistoryArgs = serde_json::from_value(arguments).map_err(|_| invalid_args())?;
+    if matches!(args.source, Some(Source::RoomFeed)) {
+        return feed_history::read(host, room_id, feed_request(&args)?).await;
+    }
+    if args.mode.is_some() || args.limit.is_some() {
+        return Err(invalid_args());
+    }
     match args.action {
         Action::List => {
             let events =
@@ -174,6 +219,20 @@ async fn exact<H: Host + ?Sized>(
         ));
     };
     let text = visible_text(host, session_id, event, kind).await?;
+    paged_text(
+        &text,
+        offset,
+        "history item",
+        |chunk, next_offset| json!({"seq": seq, "kind": event.kind, "text": chunk, "next_offset": next_offset}),
+    )
+}
+
+pub(crate) fn paged_text(
+    text: &str,
+    offset: usize,
+    summary: &str,
+    item: impl Fn(&str, Option<usize>) -> Value,
+) -> Result<InvokeToolRes, HostError> {
     let Some(remaining) = text.get(offset..) else {
         return Err(HostError::new(
             "invalid_offset",
@@ -182,10 +241,7 @@ async fn exact<H: Host + ?Sized>(
     };
     let render = |end| {
         let next_offset = (end < remaining.len()).then_some(offset + end);
-        let item = json!({
-            "seq": seq, "kind": event.kind, "text": &remaining[..end], "next_offset": next_offset
-        });
-        ok_tool("history item", item.to_string())
+        ok_tool(summary, item(&remaining[..end], next_offset).to_string())
     };
     let end = remaining.floor_char_boundary(RESPONSE_CAP.min(remaining.len()));
     let candidate = render(end);
@@ -224,7 +280,7 @@ pub(crate) async fn visible_text<'a, H: Host + ?Sized>(
     }
 }
 
-fn fits(response: &InvokeToolRes) -> Result<bool, HostError> {
+pub(crate) fn fits(response: &InvokeToolRes) -> Result<bool, HostError> {
     let bytes = serde_json::to_vec(response)
         .map_err(|error| HostError::new("serialize", error.to_string()))?;
     Ok(bytes.len() <= RESPONSE_CAP)

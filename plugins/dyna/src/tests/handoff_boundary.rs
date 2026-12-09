@@ -52,7 +52,8 @@ async fn first_admission_seals_the_existing_log_tail_even_when_it_is_empty() {
 async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inputs() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let sid = setup_room(&state, &host).await.root_session.id;
+    let created = setup_room(&state, &host).await;
+    let (room_id, sid) = (created.room.id, created.root_session.id);
     log(&host, &sid, 41, "private to old conversation");
     let response = clear_context(&state, &host, &sid).await;
     assert!(response.found && response.banner.is_some() && response.error.is_none());
@@ -67,7 +68,7 @@ async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inpu
     );
     let old = history::read(
         &host,
-        &sid,
+        (&room_id, &sid),
         json!({"action": "read", "after_seq": null, "seq": 41, "offset": null}),
     )
     .await
