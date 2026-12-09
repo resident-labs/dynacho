@@ -766,3 +766,131 @@ async fn room_feed_arguments_are_strict_and_session_reads_are_unchanged() {
         "own"
     );
 }
+
+#[tokio::test]
+async fn room_feed_oversized_metadata_is_bounded_so_every_post_fits_and_pages_advance() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let mentions: Vec<Value> = (0..2_000)
+        .map(|_| json!({"kind": "service", "name": "n".repeat(300)}))
+        .collect();
+    let seq = public_post(&kernel, &room, "big").await;
+    {
+        let mut logs = storage.logs.lock().unwrap();
+        let entry = logs
+            .get_mut(&format!("dyna.room.{room}.feed"))
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        entry.data["post"]["mentions"] = json!(mentions);
+        entry.data["post"]["source"] = json!({
+            "room": "r", "room_name": "r".repeat(20_000), "session_name": "s".repeat(20_000)
+        });
+        entry.data["id"] = json!("i".repeat(20_000));
+    }
+    let second = public_post(&kernel, &room, "second").await;
+
+    for mode in ["around", "after", "before"] {
+        let anchor = match mode {
+            "after" => seq - 1,
+            "before" => second,
+            _ => seq,
+        };
+        let page = native(&kernel, &root, feed_args(mode, anchor, Some(1))).await.unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        let body = body(&page);
+        assert_eq!(body["items"][0]["seq"], seq);
+        assert_eq!(body["items"][0]["text"], "big");
+        assert_eq!(body["items"][0]["meta_truncated"], true);
+        assert_eq!(body["items"][0]["mentions"].as_array().unwrap().len(), 16);
+    }
+    let exact = native(&kernel, &root, feed_args("seq", seq, None)).await.unwrap();
+    assert!(serde_json::to_vec(&exact).unwrap().len() <= 8 * 1024);
+    assert_eq!(body(&exact)["text"], "big");
+    assert_eq!(body(&exact)["meta_truncated"], true);
+}
+
+#[tokio::test]
+async fn room_feed_escaping_heavy_metadata_still_fits_and_pages_advance() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let noisy = "\u{1}".repeat(512);
+    let seq = public_post(&kernel, &room, &noisy).await;
+    {
+        let mut logs = storage.logs.lock().unwrap();
+        let entry = logs
+            .get_mut(&format!("dyna.room.{room}.feed"))
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        let name = "\u{1}".repeat(128);
+        entry.data["id"] = json!(name);
+        entry.data["post"]["mentions"] =
+            json!((0..16).map(|_| json!({"kind": "service", "name": name})).collect::<Vec<_>>());
+        entry.data["post"]["source"] =
+            json!({"room": "r", "room_name": name, "session_name": name});
+        entry.data["from"] = json!({"kind": "service", "name": name});
+    }
+    let second = public_post(&kernel, &room, "second").await;
+
+    let page = native(&kernel, &root, feed_args("after", seq - 1, Some(1))).await.unwrap();
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+    assert_eq!(body(&page)["items"][0]["seq"], seq);
+    assert_eq!(body(&page)["items"][0]["text"], noisy);
+    assert_eq!(body(&page)["next_after_seq"], seq);
+    let next = native(&kernel, &root, feed_args("after", seq, Some(1))).await.unwrap();
+    assert_eq!(texts(&next), ["second"]);
+    assert_eq!(body(&next)["items"][0]["seq"], second);
+    for mode in ["around", "before"] {
+        let anchor = if mode == "before" { second } else { seq };
+        let page = native(&kernel, &root, feed_args(mode, anchor, Some(1))).await.unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        assert_eq!(body(&page)["items"][0]["seq"], seq);
+    }
+
+    let long = "\u{1}".repeat(3_000);
+    let exact_seq = public_post(&kernel, &room, &long).await;
+    let mut offset = 0;
+    let mut rebuilt = String::new();
+    loop {
+        let mut args = feed_args("seq", exact_seq, None);
+        args["offset"] = json!(offset);
+        let response = native(&kernel, &root, args).await.unwrap();
+        assert!(serde_json::to_vec(&response).unwrap().len() <= 8 * 1024);
+        let item = body(&response);
+        let chunk = item["text"].as_str().unwrap();
+        assert!(!chunk.is_empty());
+        rebuilt.push_str(chunk);
+        let Some(next) = item["next_offset"].as_u64() else { break };
+        assert!(next as usize > offset);
+        offset = next as usize;
+    }
+    assert_eq!(rebuilt, long);
+}
+
+#[tokio::test]
+async fn room_feed_backward_anchor_far_beyond_the_tail_is_clamped_to_the_raw_head() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let only = public_post(&kernel, &room, "only").await;
+    for _ in 0..3 {
+        private_post(&kernel, &room, "dm").await;
+    }
+    for mode in ["before", "around"] {
+        let args = feed_args(mode, 1_000_000_000, Some(5));
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            native(&kernel, &root, args),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(texts(&page), ["only"]);
+        assert_eq!(body(&page)["items"][0]["seq"], only);
+        assert_eq!(body(&page)["prev_before_seq"], Value::Null);
+    }
+    let overlarge = native(&kernel, &root, feed_args("seq", only, Some(21))).await;
+    error_code(overlarge.unwrap_err(), "invalid_history_args");
+}

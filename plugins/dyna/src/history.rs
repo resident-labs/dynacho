@@ -258,7 +258,14 @@ pub(crate) fn paged_text(
             high = mid - 1;
         }
     }
-    bounded(render(remaining.floor_char_boundary(low)))
+    let end = remaining.floor_char_boundary(low);
+    if end == 0 && !remaining.is_empty() {
+        return Err(HostError::new(
+            "history_size",
+            "history response exceeds the byte limit",
+        ));
+    }
+    bounded(render(end))
 }
 
 pub(crate) async fn visible_text<'a, H: Host + ?Sized>(

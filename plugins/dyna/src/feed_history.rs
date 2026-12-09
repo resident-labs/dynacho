@@ -16,6 +16,8 @@ const SCAN_PAGES: usize = 8;
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 20;
 const ITEM_TEXT_CAP: usize = 512;
+const NAME_CAP: usize = 128;
+const MAX_MENTIONS: usize = 16;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +36,12 @@ pub(crate) struct Request {
     pub offset: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Detail {
+    Full,
+    Minimal,
+}
+
 struct Names(HashMap<String, String>);
 
 impl Names {
@@ -50,41 +58,55 @@ impl Names {
         }
     }
 
-    fn meta(&self, entry: &FeedEntry) -> Map<String, Value> {
-        let mentions: Vec<String> = entry
-            .post
-            .mentions
-            .iter()
-            .map(|mention| self.principal(mention))
-            .collect();
-        let source = entry
-            .post
-            .source
-            .as_ref()
-            .map(|src| json!({"room": src.room_name, "session": src.session_name}));
-        let Value::Object(map) = json!({
-            "seq": entry.seq,
-            "id": entry.id,
-            "from": self.principal(&entry.from),
-            "created_at_ms": entry.created_at_ms,
-            "mentions": mentions,
-            "source": source,
-        }) else {
-            return Map::new();
+    fn meta(&self, entry: &FeedEntry, detail: Detail) -> Map<String, Value> {
+        let mut cut = entry.post.mentions.len() > MAX_MENTIONS;
+        let mut bound = |text: &str| {
+            let end = text.floor_char_boundary(NAME_CAP.min(text.len()));
+            cut |= end < text.len();
+            text[..end].to_owned()
         };
+        let id = bound(&entry.id);
+        let mut map = Map::new();
+        map.insert("seq".to_owned(), json!(entry.seq));
+        map.insert("id".to_owned(), json!(id));
+        map.insert("created_at_ms".to_owned(), json!(entry.created_at_ms));
+        if matches!(detail, Detail::Full) {
+            let mentions: Vec<String> = entry
+                .post
+                .mentions
+                .iter()
+                .take(MAX_MENTIONS)
+                .map(|mention| bound(&self.principal(mention)))
+                .collect();
+            let source = entry.post.source.as_ref().map(
+                |src| json!({"room": bound(&src.room_name), "session": bound(&src.session_name)}),
+            );
+            map.insert(
+                "from".to_owned(),
+                json!(bound(&self.principal(&entry.from))),
+            );
+            map.insert("mentions".to_owned(), json!(mentions));
+            map.insert("source".to_owned(), json!(source));
+        } else {
+            cut = true;
+        }
+        if cut {
+            map.insert("meta_truncated".to_owned(), json!(true));
+        }
         map
     }
 
-    fn summary(&self, entry: &FeedEntry) -> Value {
+    fn summary(&self, entry: &FeedEntry, detail: Detail) -> Value {
         let text = entry.post.text.as_str();
         let end = text.floor_char_boundary(ITEM_TEXT_CAP.min(text.len()));
-        let mut item = self.meta(entry);
+        let mut item = self.meta(entry, detail);
         item.insert("text".to_owned(), json!(&text[..end]));
         item.insert("truncated".to_owned(), json!(end < text.len()));
         Value::Object(item)
     }
 }
 
+#[derive(Clone)]
 struct Window {
     seq: u64,
     before: Vec<FeedEntry>,
@@ -95,13 +117,13 @@ struct Window {
 }
 
 impl Window {
-    fn render(&self, names: &Names) -> InvokeToolRes {
+    fn render(&self, names: &Names, detail: Detail) -> InvokeToolRes {
         let items: Vec<Value> = self
             .before
             .iter()
             .chain(&self.anchor)
             .chain(&self.after)
-            .map(|entry| names.summary(entry))
+            .map(|entry| names.summary(entry, detail))
             .collect();
         let body = json!({
             "items": items, "prev_before_seq": self.prev, "next_after_seq": self.next
@@ -110,6 +132,10 @@ impl Window {
     }
 
     fn trim(&mut self) -> bool {
+        let total = self.before.len() + self.anchor.iter().len() + self.after.len();
+        if total <= 1 {
+            return false;
+        }
         if !self.after.is_empty() && self.after.len() >= self.before.len() {
             self.after.pop();
             self.next = Some(self.after.last().map_or(self.seq, |entry| entry.seq));
@@ -129,6 +155,15 @@ pub(crate) async fn read<H: Host + ?Sized>(
     room_id: &str,
     req: Request,
 ) -> Result<InvokeToolRes, HostError> {
+    if req
+        .limit
+        .is_some_and(|limit| limit == 0 || limit > MAX_LIMIT)
+    {
+        return Err(HostError::new(
+            "invalid_history_args",
+            format!("limit must be between 1 and {MAX_LIMIT}"),
+        ));
+    }
     let names = room_names(host, room_id).await?;
     if matches!(req.mode, Mode::Seq) {
         return exact(host, room_id, &names, &req).await;
@@ -140,22 +175,32 @@ pub(crate) async fn read<H: Host + ?Sized>(
         ));
     }
     let limit = req.limit.unwrap_or(DEFAULT_LIMIT);
-    if limit == 0 || limit > MAX_LIMIT {
-        return Err(HostError::new(
-            "invalid_history_args",
-            format!("limit must be between 1 and {MAX_LIMIT}"),
-        ));
-    }
-    let mut window = window(host, room_id, &req, limit).await?;
-    while !history::fits(&window.render(&names))? {
-        if !window.trim() {
-            return Err(HostError::new(
-                "history_size",
-                "history response exceeds the byte limit",
-            ));
+    let window = window(host, room_id, &req, limit).await?;
+    for detail in [Detail::Full, Detail::Minimal] {
+        if let Some(response) = fit(window.clone(), &names, detail)? {
+            return Ok(response);
         }
     }
-    Ok(window.render(&names))
+    Err(HostError::new(
+        "history_size",
+        "history response exceeds the byte limit",
+    ))
+}
+
+fn fit(
+    mut window: Window,
+    names: &Names,
+    detail: Detail,
+) -> Result<Option<InvokeToolRes>, HostError> {
+    loop {
+        let response = window.render(names, detail);
+        if history::fits(&response)? {
+            return Ok(Some(response));
+        }
+        if !window.trim() {
+            return Ok(None);
+        }
+    }
 }
 
 async fn window<H: Host + ?Sized>(
@@ -202,26 +247,32 @@ async fn exact<H: Host + ?Sized>(
             "no visible room feed post at that sequence",
         ));
     };
-    history::paged_text(
-        &entry.post.text,
-        req.offset,
-        "room feed post",
-        |chunk, next| {
-            let mut item = names.meta(&entry);
-            item.insert("text".to_owned(), json!(chunk));
-            item.insert("next_offset".to_owned(), json!(next));
-            Value::Object(item)
-        },
-    )
+    let page = |detail| {
+        history::paged_text(
+            &entry.post.text,
+            req.offset,
+            "room feed post",
+            |chunk, next| {
+                let mut item = names.meta(&entry, detail);
+                item.insert("text".to_owned(), json!(chunk));
+                item.insert("next_offset".to_owned(), json!(next));
+                Value::Object(item)
+            },
+        )
+    };
+    match page(Detail::Full) {
+        Err(error) if error.code == "history_size" => page(Detail::Minimal),
+        other => other,
+    }
 }
 
 async fn room_names<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<Names, HostError> {
-    let tree = store::get_tree(host, room_id).await?;
+    let tree = store::get_stored_tree(host, room_id).await?;
     Ok(Names(
         tree.map(|tree| {
             tree.sessions
-                .values()
-                .map(|session| (session.id.clone(), session.name.clone()))
+                .into_values()
+                .map(|session| (session.id, session.name))
                 .collect()
         })
         .unwrap_or_default(),
@@ -279,7 +330,10 @@ async fn scan_before<H: Host + ?Sized>(
     anchor: u64,
     want: usize,
 ) -> Result<(Vec<FeedEntry>, Option<u64>), HostError> {
-    let mut upper = anchor;
+    let head = store::read_feed_tail(host, room_id, 0, false)
+        .await?
+        .head_seq;
+    let mut upper = anchor.min(head.saturating_add(1));
     let mut found: Vec<FeedEntry> = Vec::new();
     let mut windows = 0;
     while upper > 1 && found.len() < want && windows < SCAN_PAGES {
