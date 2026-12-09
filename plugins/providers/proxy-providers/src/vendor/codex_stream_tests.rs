@@ -897,6 +897,25 @@ async fn stalled_completion_error_body_preserves_status() {
 }
 
 #[tokio::test]
+async fn forbidden_completion_with_complete_auth_body_still_requires_refresh() {
+    let transport = QueueTransport::with_response(CodexHttpResponse {
+        status: 403,
+        headers: Vec::new(),
+        body: br#"{"error":{"type":"invalid_api_key"}}"#.to_vec(),
+    });
+    let adapter = CodexAdapter::new(transport);
+    let err = adapter
+        .complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid"))
+        .await
+        .unwrap_err();
+    assert!(matches!(&err, VendorError::HttpStatus { status: 403, .. }));
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
+#[tokio::test]
 async fn bad_request_with_complete_body_keeps_context_limit_diagnostic() {
     let transport = QueueTransport::with_response(CodexHttpResponse {
         status: 400,

@@ -861,6 +861,36 @@ fn completion_errors_do_not_expose_unknown_upstream_diagnostics() {
     );
 }
 
+#[tokio::test]
+async fn forbidden_completion_body_read_failure_preserves_status_and_headers() {
+    let headers = vec![("Retry-After".to_owned(), "7".to_owned())];
+    let response = super::CodexHttpStreamResponse {
+        status: 403,
+        headers: headers.clone(),
+        body: Box::pin(futures_util::stream::iter([
+            Ok(b"{".to_vec()),
+            Err(VendorError::Network("body reset".to_owned())),
+        ])),
+    };
+    let collected = super::collect_completion_error(response).await.unwrap();
+    assert_eq!(collected.status, 403);
+    assert_eq!(collected.headers, headers);
+    assert!(collected.body.is_empty());
+    let err = classify_codex_http_error(
+        collected.status,
+        &collected.headers,
+        &collected.body,
+        &make_account("{}"),
+        0,
+    );
+    assert!(matches!(
+        &err,
+        VendorError::HttpStatus { status: 403, code, retry_after_secs: None, .. }
+            if code == "http_403"
+    ));
+    assert_eq!(classify_codex_vendor_error(&err), ErrorClassification::Fatal);
+}
+
 #[test]
 fn completion_diagnostics_preserve_recognized_error_classes() {
     for (status, body, expected) in [
