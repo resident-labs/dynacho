@@ -531,6 +531,46 @@ async fn terminal_rate_limit_uses_response_retry_hint_unless_a_reset_is_provided
 }
 
 #[test]
+fn terminal_string_rate_limit_uses_the_retry_after_header() {
+    let account = account();
+    let headers = [("Retry-After".to_owned(), "12".to_owned())];
+    for (event, expected) in [
+        (json!({"type": "error", "error": " Rate_Limit_Exceeded "}), 429),
+        (
+            json!({"type": "response.failed", "response": {"error": "rate_limit_exceeded"}}),
+            429,
+        ),
+        (json!({"type": "error", "status_code": 403, "error": "rate_limit_exceeded"}), 403),
+        (json!({"type": "error", "code": "other", "error": "rate_limit_exceeded"}), 502),
+        (
+            json!({
+                "type": "response.failed", "code": "model_at_capacity",
+                "response": {"error": "rate_limit_exceeded"},
+            }),
+            502,
+        ),
+    ] {
+        let mut stream = CodexSseStream::new(&account, &headers, 1_700_000_000);
+        let err = stream
+            .push_chunk(format!("data: {event}\n\n").as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(&err, VendorError::HttpStatus { status, .. } if *status == expected),
+            "{err}"
+        );
+        if expected == 429 {
+            assert_eq!(
+                classify_codex_vendor_error(&err),
+                ErrorClassification::QuotaRefusal {
+                    retry_after: Some(std::time::Duration::from_secs(12)),
+                    model_scoped: false,
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn terminal_string_quota_errors_keep_their_own_reset_hint() {
     for (frame, expected) in [
         (json!({"type": "response.failed", "response": {
