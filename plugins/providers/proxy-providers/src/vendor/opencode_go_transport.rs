@@ -85,9 +85,8 @@ impl CodecTransport {
             let Some(chunk) = next.transpose().map_err(transport_fault)? else {
                 break;
             };
-            body.extend_from_slice(&chunk);
             if has_end_marker || extractor.is_some() || gemini.is_some() {
-                lines.push(&chunk, |line| -> Result<(), Fault> {
+                lines.push(&chunk, Some(&mut body), |line| -> Result<(), Fault> {
                     if done {
                         return Ok(());
                     }
@@ -108,10 +107,12 @@ impl CodecTransport {
                 if extractor.is_some() {
                     draft.tick().await;
                 }
+            } else {
+                body.extend_from_slice(&chunk);
             }
         }
         if !done {
-            let pending = lines.take_pending();
+            let pending = lines.take_pending(Some(&mut body));
             check_end_marker(protocol, &pending)?;
             if let Some(check) = &mut gemini {
                 check.line(&pending, line_end)?;
@@ -123,8 +124,7 @@ impl CodecTransport {
                 check.finish(&body)?;
             }
         }
-        let check_end = !done && has_end_marker;
-        stream_response(resp.status, resp.headers, body, protocol, check_end).map(Some)
+        stream_response(resp.status, resp.headers, body, protocol, !done && has_end_marker).map(Some)
     }
 }
 
