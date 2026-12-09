@@ -676,6 +676,31 @@ async fn refresh_preserves_existing_tokens_when_optional_tokens_are_null() {
 }
 
 #[test]
+fn token_responses_treat_null_expiry_like_omitted_expiry() {
+    use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
+
+    let account = make_account("{}");
+    let now = 1_700_000_000;
+    let mut body = json!({
+        "access_token": "rotated-access",
+        "refresh_token": "rotated-refresh",
+        "id_token": make_jwt(&json!({"email": "ok@example.com"})),
+    });
+    let omitted = serde_json::to_vec(&body).unwrap();
+    body["expires_in"] = Value::Null;
+    let null = serde_json::to_vec(&body).unwrap();
+    for body in [omitted, null] {
+        let refreshed = parse_refresh_response(&body, &account, now).unwrap();
+        let exchanged = parse_exchange_response(&body, now).unwrap();
+        for grant in [refreshed.grant, exchanged.grant] {
+            assert_eq!(grant.access_token.expose(), "rotated-access");
+            assert_eq!(grant.refresh_token.expose(), "rotated-refresh");
+            assert_eq!(grant.expires_at, now);
+        }
+    }
+}
+
+#[test]
 fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
     use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
 
@@ -684,6 +709,7 @@ fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
         r#"{"access_token":" "}"#,
         r#"{"access_token":"a","refresh_token":7}"#,
         r#"{"access_token":"a","id_token":7}"#,
+        r#"{"access_token":"a","expires_in":"3600"}"#,
     ] {
         assert!(parse_refresh_response(body.as_bytes(), &make_account("{}"), 0).is_err());
     }

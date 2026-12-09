@@ -16,8 +16,7 @@ struct OAuthTokenResponse {
     refresh_token: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     id_token: String,
-    #[serde(default)]
-    expires_in: i64,
+    expires_in: Option<i64>,
 }
 
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -44,7 +43,7 @@ pub(crate) fn parse_refresh_response(
     } else {
         SecretString::new(token_resp.refresh_token)
     };
-    let expires_at = now_secs.saturating_add(token_resp.expires_in.max(0));
+    let expires_at = now_secs.saturating_add(token_resp.expires_in.unwrap_or_default().max(0));
     let claims = parse_jwt_claims(&token_resp.id_token).ok();
     let update = CodexMetadataUpdate {
         chatgpt_account_id: claims
@@ -112,7 +111,8 @@ pub(crate) fn parse_exchange_response(
         grant: TokenGrant {
             access_token: SecretString::new(token_resp.access_token),
             refresh_token: SecretString::new(token_resp.refresh_token),
-            expires_at: now_secs.saturating_add(token_resp.expires_in.max(0)),
+            expires_at: now_secs
+                .saturating_add(token_resp.expires_in.unwrap_or_default().max(0)),
         },
         vendor_meta_json,
     })
