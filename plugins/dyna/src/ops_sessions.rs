@@ -11,7 +11,7 @@ use dyna_room::types::{
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::fold::{Session, load_session, standing};
@@ -22,7 +22,7 @@ use crate::models::{
     SetSessionPausedReq, SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
 use crate::ops::{load_meta, load_tree, post_notice, resolve_session_id};
-use crate::push_store::{NS_PUSH_LAST_BRANCH, NS_PUSH_OWNED_BRANCH, room_branch_key};
+use crate::push_store::NS_PUSH_LAST_BRANCH;
 use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
@@ -198,7 +198,7 @@ async fn commit_start<H: Host + ?Sized>(
         child: &record,
         parent_id: &parent_id,
         meta: &meta,
-        tree: &mut tree,
+        tree: &tree,
         brief: StartBrief {
             event_id: brief_event_id,
             session_id,
@@ -224,7 +224,7 @@ struct ChildStart<'a> {
     child: &'a SessionRecord,
     parent_id: &'a str,
     meta: &'a RoomMeta,
-    tree: &'a mut RoomTree,
+    tree: &'a RoomTree,
     brief: StartBrief<'a>,
 }
 
@@ -275,20 +275,24 @@ impl ChildStart<'_> {
     }
 
     async fn handoff<H: Host + ?Sized>(
-        mut self,
+        &self,
         host: &H,
         target: (&str, &str),
     ) -> Result<bool, HostError> {
         let (repo, branch) = target;
-        let previous =
-            crate::push_store::transfer_branch(host, &self.meta.id, &self.child.id, repo, branch)
-                .await?;
-        let mut published = false;
-        if let Err(error) = self.publish_handoff(host, target, &mut published).await {
-            self.rollback_handoff(host, target, previous, published)
-                .await?;
+        if let Err(error) = self.publish_handoff(host, target).await {
+            self.discard_unpublished_child(host, repo).await?;
             return Err(error);
         }
+        if self.has_brief() {
+            enqueue_start_brief(host, &self.meta.id, &self.brief).await?;
+        }
+        crate::push_store::transfer_branch(host, &self.meta.id, &self.child.id, repo, branch)
+            .await
+            .map_err(|err| HostError::new(err.code, format!(
+                "session '{}' was created, but ownership of {repo}:{branch} did not transfer: {}. Close the session before retrying its name",
+                self.child.name, err.message
+            )))?;
         Ok(self.has_brief() && !self.meta.paused)
     }
 
@@ -296,7 +300,6 @@ impl ChildStart<'_> {
         &self,
         host: &H,
         (repo, branch): (&str, &str),
-        published: &mut bool,
     ) -> Result<(), HostError> {
         let id = &self.child.id;
         let watermark = store::feed_head(host, &self.meta.id)
@@ -306,33 +309,17 @@ impl ChildStart<'_> {
         crate::push_store::set_handoff_tip(host, id, repo, branch).await?;
         resp::hold_child(host, self.parent_id, id, &self.child.name).await?;
         self.bind_runtime(host).await?;
-        put_tree(host, &self.meta.id, self.tree).await?;
-        *published = true;
-        if self.has_brief() {
-            enqueue_start_brief(host, &self.meta.id, &self.brief).await?;
-        }
-        Ok(())
+        put_tree(host, &self.meta.id, self.tree).await
     }
 
-    async fn rollback_handoff<H: Host + ?Sized>(
-        &mut self,
+    async fn discard_unpublished_child<H: Host + ?Sized>(
+        &self,
         host: &H,
-        (repo, branch): (&str, &str),
-        previous: Value,
-        published: bool,
+        repo: &str,
     ) -> Result<(), HostError> {
         let id = &self.child.id;
-        let room_id = &self.meta.id;
-        self.tree.sessions.remove(id);
-        let owner_key = room_branch_key(room_id, repo, branch);
         let hint_key = crate::hydrate::push_binding_key(id, repo);
         let cleanup = [
-            put_kv(host, NS_PUSH_OWNED_BRANCH, &owner_key, &previous).await,
-            if published {
-                put_tree(host, room_id, self.tree).await
-            } else {
-                Ok(())
-            },
             resp::release_child(host, self.parent_id, id).await,
             store::del_kv(host, NS_PUSH_LAST_BRANCH, &hint_key).await,
             store::del_kv(host, NS_INDEX, &sess_room_key(id)).await,
