@@ -84,9 +84,11 @@ async fn account_switch_delivers_only_real_prompt_updates() {
         let [history, refused, fresh] = prompts(&frames)[..] else {
             panic!("expected two prompts on A and one on B");
         };
+        assert_fresh_b(&frames);
         let a_prompt = launch_prompt(&frames, A);
         let b_prompt = launch_prompt(&frames, B);
-        assert!(a_prompt.contains(ONE) && !a_prompt.contains(TWO));
+        assert_eq!(a_prompt.lines().filter(|line| *line == ONE).count(), 1);
+        assert!(!a_prompt.contains(TWO));
         assert_eq!(history["account"], A);
         assert_eq!(refused["account"], A);
         assert_eq!(fresh["account"], B);
@@ -100,12 +102,11 @@ async fn account_switch_delivers_only_real_prompt_updates() {
         assert_eq!(b_prompt.contains(TWO), changed);
         assert_eq!(b_prompt.contains(ONE), !changed);
         if changed {
+            assert_eq!(b_prompt, a_prompt.replacen(ONE, TWO, 1));
             let patch = refused
-                .strip_prefix(HEADER)
-                .and_then(|text| text.strip_prefix('\n'))
-                .and_then(|text| text.split_once("\n\n"))
-                .expect("single prompt patch before the turn input")
-                .0;
+                .split("\n\n")
+                .find_map(|block| block.strip_prefix(HEADER)?.strip_prefix('\n'))
+                .expect("single prompt patch at a block boundary");
             assert_eq!(apply_update(a_prompt.to_owned(), patch), b_prompt);
         } else {
             assert_eq!(a_prompt, b_prompt);
