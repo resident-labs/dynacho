@@ -100,7 +100,7 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             run_session_tool(state, host, target.room_id, caller, decode(arguments)?).await
         }
         dyna_room::tools::HISTORY_TOOL => {
-            crate::history::read(host, target.session_id, arguments).await
+            crate::history::read(host, (target.room_id, target.session_id), arguments).await
         }
         dyna_room::tools::PUSH_TOOL => {
             run_push_tool(

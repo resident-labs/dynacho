@@ -116,6 +116,9 @@ async fn registered_native_definition_advertises_history_contract() {
     for field in ["after_seq", "seq", "offset"] {
         assert_eq!(properties[field]["type"], json!(["integer", "null"]));
     }
+    assert_eq!(properties["source"]["type"], json!(["string", "null"]));
+    assert_eq!(properties["mode"]["type"], json!(["string", "null"]));
+    assert_eq!(properties["limit"]["type"], json!(["integer", "null"]));
     assert!(native_def.description.contains("UTF-8 byte"));
 }
 
@@ -471,4 +474,467 @@ async fn storage_failure_is_not_an_empty_page_or_an_absent_item() {
         item.to_string().contains("test storage unavailable"),
         "{item}"
     );
+}
+
+async fn feed_post(kernel: &Kernel, room: &str, surface: &str, home: Value, text: &str) -> u64 {
+    let res: Value = call_json(
+        kernel,
+        services::STORAGE,
+        "log_append",
+        json!({"stream": format!("dyna.room.{room}.feed"), "data": {
+            "id": format!("evt-{}", text.chars().take(8).collect::<String>()),
+            "seq": 0,
+            "from": {"kind": "owner"},
+            "surface": surface,
+            "post": {
+                "text": text, "home": home, "context": "private context",
+                "hook": "private hook", "mentions": [{"kind": "engine"}]
+            },
+            "created_at_ms": 1700,
+            "deliveries": [{
+                "to": {"kind": "owner"}, "surface": "dm", "reply": {"kind": "none"},
+                "wake": true, "why": "private delivery"
+            }]
+        }}),
+    )
+    .await
+    .unwrap();
+    res["seq"].as_u64().unwrap()
+}
+
+async fn public_post(kernel: &Kernel, room: &str, text: &str) -> u64 {
+    feed_post(kernel, room, "feed", json!({"kind": "feed"}), text).await
+}
+
+async fn private_post(kernel: &Kernel, room: &str, text: &str) -> u64 {
+    feed_post(
+        kernel,
+        room,
+        "dm",
+        json!({"kind": "dm", "session": "x"}),
+        text,
+    )
+    .await
+}
+
+fn feed_args(mode: &str, seq: u64, limit: Option<usize>) -> Value {
+    json!({
+        "action": "read", "source": "room_feed", "mode": mode, "seq": seq,
+        "limit": limit, "after_seq": null, "offset": null
+    })
+}
+
+fn texts(response: &InvokeToolRes) -> Vec<String> {
+    body(response)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+struct Seeded {
+    kernel: Kernel,
+    root: String,
+    foreign: String,
+    ids: [u64; 5],
+}
+
+async fn seeded() -> Seeded {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let (foreign_room, foreign) = create_room_ids(&kernel).await.unwrap();
+    let a = public_post(&kernel, &room, "a").await;
+    let hidden = private_post(&kernel, &room, "dm-secret").await;
+    let b = public_post(&kernel, &room, "b").await;
+    let card = feed_post(&kernel, &room, "card", json!({"kind": "feed"}), "card").await;
+    let c = public_post(&kernel, &room, "c").await;
+    let discord = feed_post(
+        &kernel,
+        &room,
+        "feed",
+        json!({"kind": "discord", "channel": "z"}),
+        "d",
+    )
+    .await;
+    assert_eq!(a, public_post(&kernel, &foreign_room, "foreign").await);
+    assert!(card > hidden && discord > c);
+
+    Seeded { kernel, root, foreign, ids: [a, hidden, b, c, discord] }
+}
+
+#[tokio::test]
+async fn room_feed_ranges_follow_seq_and_skip_private_posts() {
+    let Seeded { kernel, root, ids: [_, hidden, b, c, _], .. } = seeded().await;
+    let around = native(&kernel, &root, feed_args("around", b, Some(3)))
+        .await
+        .unwrap();
+    assert_eq!(texts(&around), ["a", "b", "card"]);
+    assert_eq!(body(&around)["prev_before_seq"], Value::Null);
+    let around = direct(&kernel, &root, feed_args("around", hidden, Some(3)))
+        .await
+        .unwrap();
+    assert_eq!(texts(&around), ["a", "b"]);
+    let before = native(&kernel, &root, feed_args("before", c, Some(2)))
+        .await
+        .unwrap();
+    assert_eq!(texts(&before), ["b", "card"]);
+    assert_eq!(body(&before)["prev_before_seq"], b);
+    let after = native(&kernel, &root, feed_args("after", 0, Some(10)))
+        .await
+        .unwrap();
+    assert_eq!(texts(&after), ["a", "b", "card", "c"]);
+    assert_eq!(body(&after)["next_after_seq"], Value::Null);
+}
+
+#[tokio::test]
+async fn room_feed_items_expose_only_public_fields_in_the_calling_room() {
+    let Seeded { kernel, root, foreign, ids: [a, hidden, b, _, discord] } = seeded().await;
+    let after = native(&kernel, &root, feed_args("after", 0, Some(10))).await.unwrap();
+    let item = &body(&after)["items"][0];
+    assert_eq!(
+        item,
+        &json!({
+            "seq": a, "id": "evt-a", "from": "owner", "created_at_ms": 1700,
+            "text": "a"
+        })
+    );
+    let exact = native(&kernel, &root, feed_args("seq", b, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        body(&exact),
+        json!({
+            "seq": b, "id": "evt-b", "from": "owner", "created_at_ms": 1700,
+            "text": "b", "next_offset": null
+        })
+    );
+    let foreign_read = native(&kernel, &foreign, feed_args("seq", a, None))
+        .await
+        .unwrap();
+    assert_eq!(body(&foreign_read)["text"], "foreign");
+    for seq in [hidden, discord, discord + 9] {
+        error_code(
+            native(&kernel, &root, feed_args("seq", seq, None))
+                .await
+                .unwrap_err(),
+            "history_not_found",
+        );
+    }
+    let all = format!("{:?}", body(&after));
+    for leak in ["dm-secret", "private", "deliveries", "foreign"] {
+        assert!(!all.contains(leak), "{leak}");
+    }
+}
+
+#[tokio::test]
+async fn room_feed_cursors_walk_every_public_post_once_across_private_gaps_and_size_caps() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let mut expected = Vec::new();
+    for index in 0..30 {
+        let text = format!("{index}-{}", "é".repeat(300));
+        expected.push(public_post(&kernel, &room, &text).await);
+        if index % 10 == 4 {
+            for _ in 0..700 {
+                private_post(&kernel, &room, "dm").await;
+            }
+        }
+    }
+    let mut forward = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let page = native(&kernel, &root, feed_args("after", cursor, Some(20)))
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        let page = body(&page);
+        forward.extend(
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["seq"].as_u64().unwrap()),
+        );
+        let Some(next) = page["next_after_seq"].as_u64() else {
+            break;
+        };
+        assert!(next > cursor);
+        cursor = next;
+    }
+    assert_eq!(forward, expected);
+
+    let mut backward = Vec::new();
+    let mut cursor = expected.last().unwrap() + 1;
+    loop {
+        let page = native(&kernel, &root, feed_args("before", cursor, Some(20)))
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        let page = body(&page);
+        let mut seqs: Vec<u64> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["seq"].as_u64().unwrap())
+            .collect();
+        seqs.append(&mut backward);
+        backward = seqs;
+        let Some(prev) = page["prev_before_seq"].as_u64() else {
+            break;
+        };
+        assert!(prev < cursor);
+        cursor = prev;
+    }
+    assert_eq!(backward, expected);
+}
+
+#[tokio::test]
+async fn room_feed_exact_reads_page_long_text_and_truncate_range_items() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let text = "終é".repeat(5_000);
+    let seq = public_post(&kernel, &room, &text).await;
+    let range = native(&kernel, &root, feed_args("around", seq, Some(1)))
+        .await
+        .unwrap();
+    let item = &body(&range)["items"][0];
+    assert_eq!(item["text"], &text[..text.floor_char_boundary(512)]);
+    let mut offset = 0;
+    let mut rebuilt = String::new();
+    loop {
+        let mut args = feed_args("seq", seq, None);
+        args["offset"] = json!(offset);
+        let response = native(&kernel, &root, args).await.unwrap();
+        assert!(serde_json::to_vec(&response).unwrap().len() <= 8 * 1024);
+        let item = body(&response);
+        rebuilt.push_str(item["text"].as_str().unwrap());
+        let Some(next) = item["next_offset"].as_u64() else {
+            break;
+        };
+        offset = next as usize;
+    }
+    assert_eq!(rebuilt, text);
+}
+
+#[tokio::test]
+async fn room_feed_arguments_are_strict_and_session_reads_are_unchanged() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let seq = public_post(&kernel, &room, "a").await;
+    let event = append(&kernel, &root, "user_message", json!({"content": "own"})).await;
+    let mut bad = vec![
+        json!({"action": "list", "source": "room_feed", "after_seq": 0, "seq": null, "offset": null}),
+        feed_args("around", 0, Some(3)),
+        feed_args("before", seq, Some(0)),
+        feed_args("before", seq, Some(21)),
+        json!({"action":"read","source":"room_feed","mode":"before","seq":seq,"limit":3,"offset":2,"after_seq":null}),
+        json!({"action":"read","source":"session","mode":"after","seq":event,"limit":3,"offset":null,"after_seq":null}),
+        json!({"action":"read","source":null,"mode":null,"limit":3,"seq":event,"offset":null,"after_seq":null}),
+    ];
+    for field in ["room_id", "session_id", "room"] {
+        let mut args = feed_args("seq", seq, None);
+        args[field] = json!("other");
+        bad.push(args);
+    }
+    for args in bad {
+        let err = native(&kernel, &root, args.clone()).await.unwrap_err();
+        assert!(err.to_string().contains("invalid_"), "{args}: {err}");
+    }
+    let same = native(&kernel, &root, read_args(event, None))
+        .await
+        .unwrap();
+    assert_eq!(body(&same)["text"], "own");
+    let nulls = json!({
+        "action":"read","after_seq":null,"seq":event,"offset":null,
+        "source":null,"mode":null,"limit":null
+    });
+    let session = native(&kernel, &root, nulls).await.unwrap();
+    assert_eq!(body(&session)["text"], "own");
+    let session = json!({
+        "action":"read","after_seq":null,"seq":event,"offset":null,
+        "source":"session","mode":null,"limit":null
+    });
+    assert_eq!(
+        body(&native(&kernel, &root, session).await.unwrap())["text"],
+        "own"
+    );
+}
+
+#[tokio::test]
+async fn room_feed_oversized_metadata_is_bounded_so_every_post_fits_and_pages_advance() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let mentions: Vec<Value> = (0..2_000)
+        .map(|_| json!({"kind": "service", "name": "n".repeat(300)}))
+        .collect();
+    let seq = public_post(&kernel, &room, "big").await;
+    {
+        let mut logs = storage.logs.lock().unwrap();
+        let entry = logs
+            .get_mut(&format!("dyna.room.{room}.feed"))
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        entry.data["post"]["mentions"] = json!(mentions);
+        entry.data["post"]["source"] = json!({
+            "room": "r", "room_name": "r".repeat(20_000), "session_name": "s".repeat(20_000)
+        });
+        entry.data["id"] = json!("i".repeat(20_000));
+    }
+    let second = public_post(&kernel, &room, "second").await;
+
+    for mode in ["around", "after", "before"] {
+        let anchor = match mode {
+            "after" => seq - 1,
+            "before" => second,
+            _ => seq,
+        };
+        let page = native(&kernel, &root, feed_args(mode, anchor, Some(1))).await.unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        let body = body(&page);
+        assert_eq!(body["items"][0]["seq"], seq);
+        assert_eq!(body["items"][0]["text"], "big");
+        assert_eq!(body["items"][0]["id"], "i".repeat(128));
+        assert_eq!(body["items"][0]["from"], "owner");
+        assert_eq!(body["items"][0].as_object().unwrap().len(), 5);
+    }
+    let exact = native(&kernel, &root, feed_args("seq", seq, None)).await.unwrap();
+    assert!(serde_json::to_vec(&exact).unwrap().len() <= 8 * 1024);
+    assert_eq!(body(&exact)["text"], "big");
+    assert_eq!(body(&exact)["id"], "i".repeat(128));
+    assert_eq!(body(&exact)["from"], "owner");
+}
+
+#[tokio::test]
+async fn room_feed_escaping_heavy_metadata_still_fits_and_pages_advance() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let noisy = "\u{1}".repeat(512);
+    let seq = public_post(&kernel, &room, &noisy).await;
+    {
+        let mut logs = storage.logs.lock().unwrap();
+        let entry = logs
+            .get_mut(&format!("dyna.room.{room}.feed"))
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        let name = "\u{1}".repeat(128);
+        entry.data["id"] = json!(name);
+        entry.data["post"]["mentions"] =
+            json!((0..16).map(|_| json!({"kind": "service", "name": name})).collect::<Vec<_>>());
+        entry.data["post"]["source"] =
+            json!({"room": "r", "room_name": name, "session_name": name});
+        entry.data["from"] = json!({"kind": "service", "name": name});
+    }
+    let second = public_post(&kernel, &room, "second").await;
+
+    let page = native(&kernel, &root, feed_args("after", seq - 1, Some(1))).await.unwrap();
+    assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+    assert_eq!(body(&page)["items"][0]["seq"], seq);
+    assert_eq!(body(&page)["items"][0]["text"], noisy);
+    assert_eq!(body(&page)["items"][0]["from"], "\u{1}".repeat(128));
+    assert_eq!(body(&page)["next_after_seq"], seq);
+    let next = native(&kernel, &root, feed_args("after", seq, Some(1))).await.unwrap();
+    assert_eq!(texts(&next), ["second"]);
+    assert_eq!(body(&next)["items"][0]["seq"], second);
+    for mode in ["around", "before"] {
+        let anchor = if mode == "before" { second } else { seq };
+        let page = native(&kernel, &root, feed_args(mode, anchor, Some(1))).await.unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
+        assert_eq!(body(&page)["items"][0]["seq"], seq);
+    }
+
+    let long = "\u{1}".repeat(3_000);
+    let exact_seq = public_post(&kernel, &room, &long).await;
+    let mut offset = 0;
+    let mut rebuilt = String::new();
+    loop {
+        let mut args = feed_args("seq", exact_seq, None);
+        args["offset"] = json!(offset);
+        let response = native(&kernel, &root, args).await.unwrap();
+        assert!(serde_json::to_vec(&response).unwrap().len() <= 8 * 1024);
+        let item = body(&response);
+        let chunk = item["text"].as_str().unwrap();
+        assert!(!chunk.is_empty());
+        rebuilt.push_str(chunk);
+        let Some(next) = item["next_offset"].as_u64() else { break };
+        assert!(next as usize > offset);
+        offset = next as usize;
+    }
+    assert_eq!(rebuilt, long);
+}
+
+#[tokio::test]
+async fn room_feed_around_admits_the_nearest_post_first_when_bytes_are_limited() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let noisy = "\u{1}".repeat(512);
+    let earlier = public_post(&kernel, &room, &noisy).await;
+    private_post(&kernel, &room, "dm").await;
+    let anchor = public_post(&kernel, &room, &noisy).await;
+    let later = public_post(&kernel, &room, &noisy).await;
+    let page = native(&kernel, &root, feed_args("around", anchor, Some(3)))
+        .await
+        .unwrap();
+    let page = body(&page);
+    assert_eq!(page["items"][0]["seq"], anchor);
+    assert_eq!(page["items"][1]["seq"], later);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["prev_before_seq"], anchor);
+    let before = native(&kernel, &root, feed_args("before", anchor, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(body(&before)["items"][0]["seq"], earlier);
+}
+
+#[tokio::test]
+async fn room_feed_backward_reads_stay_bounded_without_a_head_hint() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let first = public_post(&kernel, &room, "first").await;
+    for _ in 0..1_024 {
+        private_post(&kernel, &room, "dm").await;
+    }
+    let last = public_post(&kernel, &room, "last").await;
+
+    for (anchor, expected, max_reads) in [(first + 1, "first", 2), (u64::MAX, "last", 66)] {
+        let reads = storage.log_reads.load(Ordering::Relaxed);
+        let page = native(&kernel, &root, feed_args("before", anchor, Some(1)))
+            .await
+            .unwrap();
+        assert_eq!(texts(&page), [expected]);
+        let reads = storage.log_reads.load(Ordering::Relaxed) - reads;
+        assert!(reads <= max_reads, "anchor {anchor}: {reads} reads, max {max_reads}");
+        if anchor == u64::MAX {
+            assert_eq!(body(&page)["items"][0]["seq"], last);
+        }
+    }
+}
+
+#[tokio::test]
+async fn room_feed_backward_anchor_far_beyond_the_tail_is_clamped_to_the_raw_head() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let only = public_post(&kernel, &room, "only").await;
+    for _ in 0..3 {
+        private_post(&kernel, &room, "dm").await;
+    }
+    for mode in ["before", "around"] {
+        let args = feed_args(mode, 1_000_000_000, Some(5));
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            native(&kernel, &root, args),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(texts(&page), ["only"]);
+        assert_eq!(body(&page)["items"][0]["seq"], only);
+        assert_eq!(body(&page)["prev_before_seq"], Value::Null);
+    }
+    let overlarge = native(&kernel, &root, feed_args("seq", only, Some(21))).await;
+    error_code(overlarge.unwrap_err(), "invalid_history_args");
 }

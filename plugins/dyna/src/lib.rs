@@ -8,6 +8,7 @@ mod attachments;
 mod claim;
 mod closed_turn;
 mod commands;
+mod feed_history;
 mod fold;
 mod forward;
 mod github_tools;
