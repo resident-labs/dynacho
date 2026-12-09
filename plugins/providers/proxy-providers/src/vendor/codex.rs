@@ -245,6 +245,7 @@ impl fmt::Debug for CodexMetadataUpdate {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodexJwtClaims {
+    pub exp: Option<i64>,
     pub email: String,
     pub chatgpt_account_id: String,
     pub plan_type: String,

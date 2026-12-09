@@ -16,8 +16,19 @@ struct OAuthTokenResponse {
     refresh_token: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     id_token: String,
-    #[serde(default)]
-    expires_in: i64,
+    expires_in: Option<i64>,
+}
+
+impl OAuthTokenResponse {
+    fn expires_at(&self, now_secs: i64) -> i64 {
+        if let Some(expires_in) = self.expires_in {
+            return now_secs.saturating_add(expires_in.max(0));
+        }
+        parse_jwt_claims(self.access_token.trim())
+            .ok()
+            .and_then(|claims| claims.exp)
+            .unwrap_or(now_secs)
+    }
 }
 
 fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -39,12 +50,12 @@ pub(crate) fn parse_refresh_response(
             "codex refresh response missing access_token".to_owned(),
         ));
     }
+    let expires_at = token_resp.expires_at(now_secs);
     let refresh_token = if token_resp.refresh_token.trim().is_empty() {
         account.grant.refresh_token.clone()
     } else {
         SecretString::new(token_resp.refresh_token)
     };
-    let expires_at = now_secs.saturating_add(token_resp.expires_in.max(0));
     let claims = parse_jwt_claims(&token_resp.id_token).ok();
     let update = CodexMetadataUpdate {
         chatgpt_account_id: claims
@@ -94,6 +105,7 @@ pub(crate) fn parse_exchange_response(
         return Err(VendorError::InvalidExchangeResponse("missing account identity"));
     }
     let label = identity.clone();
+    let expires_at = token_resp.expires_at(now_secs);
     let update = CodexMetadataUpdate {
         chatgpt_account_id: (!claims.chatgpt_account_id.is_empty())
             .then_some(claims.chatgpt_account_id),
@@ -112,7 +124,7 @@ pub(crate) fn parse_exchange_response(
         grant: TokenGrant {
             access_token: SecretString::new(token_resp.access_token),
             refresh_token: SecretString::new(token_resp.refresh_token),
-            expires_at: now_secs.saturating_add(token_resp.expires_in.max(0)),
+            expires_at,
         },
         vendor_meta_json,
     })
@@ -192,6 +204,7 @@ pub fn parse_jwt_claims(token: &str) -> Result<CodexJwtClaims, VendorError> {
         .unwrap_or(CODEX_DEFAULT_PLAN_TYPE)
         .to_owned();
     Ok(CodexJwtClaims {
+        exp: root.get("exp").and_then(Value::as_i64),
         email,
         chatgpt_account_id,
         plan_type,

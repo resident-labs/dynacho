@@ -676,6 +676,78 @@ async fn refresh_preserves_existing_tokens_when_optional_tokens_are_null() {
 }
 
 #[test]
+fn token_responses_treat_null_expiry_like_omitted_expiry() {
+    use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
+
+    let account = make_account("{}");
+    let now = 1_700_000_000;
+    let mut body = json!({
+        "access_token": "rotated-access",
+        "refresh_token": "rotated-refresh",
+        "id_token": make_jwt(&json!({"email": "ok@example.com"})),
+    });
+    let omitted = serde_json::to_vec(&body).unwrap();
+    body["expires_in"] = Value::Null;
+    let null = serde_json::to_vec(&body).unwrap();
+    for body in [omitted, null] {
+        let refreshed = parse_refresh_response(&body, &account, now).unwrap();
+        let exchanged = parse_exchange_response(&body, now).unwrap();
+        for grant in [refreshed.grant, exchanged.grant] {
+            assert_eq!(grant.access_token.expose(), "rotated-access");
+            assert_eq!(grant.refresh_token.expose(), "rotated-refresh");
+            assert_eq!(grant.expires_at, now);
+        }
+    }
+}
+
+#[tokio::test]
+async fn null_expiry_uses_access_token_exp_and_avoids_repeated_refresh() {
+    use crate::test_support::{TestHost, complete_req, pool_with_account};
+    use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
+
+    let now = crate::now_unix_secs();
+    let exp = now + 3600;
+    let access_token = make_jwt(&json!({"exp": exp}));
+    let mut reply = json!({
+        "access_token": access_token,
+        "refresh_token": "rotated-refresh",
+        "id_token": make_jwt(&json!({"email": "ok@example.com", "exp": now + 7200})),
+        "expires_in": null,
+    });
+    let body = serde_json::to_vec(&reply).unwrap();
+    let account = make_account("{}");
+    let exchanged = parse_exchange_response(&body, now).unwrap();
+    assert_eq!(exchanged.grant.expires_at, exp);
+    assert_eq!(parse_refresh_response(&body, &account, now).unwrap().grant.expires_at, exp);
+    reply.as_object_mut().unwrap().remove("expires_in");
+    let body = serde_json::to_vec(&reply).unwrap();
+    assert_eq!(parse_exchange_response(&body, now).unwrap().grant.expires_at, exp);
+    reply["expires_in"] = json!(0);
+    let body = serde_json::to_vec(&reply).unwrap();
+    assert_eq!(parse_refresh_response(&body, &account, now).unwrap().grant.expires_at, now);
+
+    let response = CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: br#"data: {"type":"response.completed","response":{"output":[]}}"#.to_vec(),
+    };
+    let transport = MockTransport::with_responses(vec![Ok(response.clone()), Ok(response)]);
+    let host = TestHost::new().await;
+    let adapter = Arc::new(CodexAdapter::new(transport.clone()));
+    let plugin = pool_with_account(&host, Vendor::Codex, vec![adapter]).await;
+    plugin.store().save_grant("acc-Codex", exchanged.grant).await.unwrap();
+
+    let req = nacho_kernel::Payload::json(&complete_req("openai", "gpt-5.4-codex", "sid")).unwrap();
+    for _ in 0..2 {
+        let _: Value = host.kernel.call_service(crate::SERVICE_NAME, "complete", req.clone())
+            .await.unwrap().parse_json().unwrap();
+    }
+    let requests = transport.take_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|req| req.url == CODEX_RESPONSES_URL));
+}
+
+#[test]
 fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
     use crate::vendor::codex_oauth::{parse_exchange_response, parse_refresh_response};
 
@@ -684,6 +756,7 @@ fn token_responses_still_reject_missing_required_tokens_and_wrong_types() {
         r#"{"access_token":" "}"#,
         r#"{"access_token":"a","refresh_token":7}"#,
         r#"{"access_token":"a","id_token":7}"#,
+        r#"{"access_token":"a","expires_in":"3600"}"#,
     ] {
         assert!(parse_refresh_response(body.as_bytes(), &make_account("{}"), 0).is_err());
     }
