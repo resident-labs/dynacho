@@ -802,3 +802,68 @@ async fn real_ops_legacy_room_only_record_belongs_to_root() {
     let root = invoke_tool_on(&h, &h.root_id, dyna_room::tools::PUSH_TOOL, args).await;
     assert!(root.ok && root.output.contains("\"pushed\""), "{root:?}");
 }
+
+async fn create_room_with_id(h: &ChildOpsHarness, id: &str) -> CreateRoomRes {
+    let created: CreateRoomRes = h
+        .kernel
+        .call_service(
+            SERVICE,
+            "create_room",
+            Payload::json(&json!({ "id": id, "name": id, "root_profile": "neon" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    h.kernel
+        .call_service(
+            SERVICE,
+            "register_repo",
+            Payload::json(&json!({ "room_id": id, "repo": "acme/demo" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    emit_compute_ready(&h.kernel, &created.root_session.id).await;
+    created
+}
+
+#[tokio::test]
+async fn real_ops_foreign_record_with_colon_room_id_refuses_even_beside_local_record() {
+    let h = boot_child_ops_harness().await;
+    let dest = create_room_with_id(&h, "team").await;
+    let worker = start_named_worker(&h.kernel, "team", "worker-x").await;
+    emit_compute_ready(&h.kernel, &worker.session.id).await;
+    let owned_ns = crate::push_store::NS_PUSH_OWNED_BRANCH.to_owned();
+    h.stubs.kv.lock().unwrap().insert(
+        (
+            owned_ns.clone(),
+            crate::push_store::room_branch_key("team:a", "acme/demo", "worker-x"),
+        ),
+        json!({ "session_id": "ses_foreign" }),
+    );
+    let args = json!({ "repo": "acme/demo", "branch": "worker-x" });
+    for round in 0..2 {
+        if round == 1 {
+            h.stubs.kv.lock().unwrap().insert(
+                (
+                    owned_ns.clone(),
+                    crate::push_store::room_branch_key("team", "acme/demo", "worker-x"),
+                ),
+                json!({ "session_id": worker.session.id }),
+            );
+        }
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_2,
+            Some(SHA_HEAD_2),
+            &["fix: foreign"],
+            vec![file_entry("f.rs", "100644", b"f")],
+        ));
+        for session in [&worker.session.id, &dest.root_session.id] {
+            let res =
+                invoke_tool_on(&h, session, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+            assert!(!res.ok && res.summary.contains("branch_not_allowed"), "{round} {res:?}");
+        }
+    }
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
+}

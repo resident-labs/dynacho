@@ -233,12 +233,12 @@ async fn branch_recorded_in_other_room<H: Host + ?Sized>(
         prefix: String::new(),
     };
     let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
-    let suffix = format!("{}:{branch}", repo.to_ascii_lowercase());
+    let suffix = format!(":{}:{branch}", repo.to_ascii_lowercase());
     Ok(res.entries.iter().any(|entry| {
         entry
             .key
-            .split_once(':')
-            .is_some_and(|(room, rest)| room != room_id && rest == suffix)
+            .strip_suffix(&suffix)
+            .is_some_and(|room| room != room_id)
     }))
 }
 
@@ -248,13 +248,13 @@ async fn caller_may_push_branch<H: Host + ?Sized>(
     binding_branch: &str,
     (repo, branch): (&str, &str),
 ) -> Result<bool, HostError> {
+    if branch_recorded_in_other_room(host, room_id, repo, branch).await? {
+        return Ok(false);
+    }
     let key = room_branch_key(room_id, repo, branch);
     let Some(record) =
         store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &key).await?
     else {
-        if branch_recorded_in_other_room(host, room_id, repo, branch).await? {
-            return Ok(false);
-        }
         return Ok(is_allowed_push_branch(binding_branch, branch));
     };
     let root = crate::ops::load_meta(host, room_id).await?.root_session_id;
