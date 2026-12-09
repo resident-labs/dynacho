@@ -70,7 +70,7 @@ async fn delivered_updates_reconstruct_the_current_prompt_from_the_first_system_
     close(kernel).await;
 }
 
-fn apply_update(old: String, update: &str) -> String {
+pub(in crate::tests) fn apply_update(old: String, update: &str) -> String {
     let old: Vec<_> = old.lines().collect();
     let mut next = Vec::new();
     let mut cursor = 0;

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{ACTIVITY_SENTINEL, append_activity_sentinel};
 
 mod profiles_compaction;
-mod replay;
+pub(super) mod replay;
 
 const SESSION: &str = "context-events";
 const PROVIDER: &str = "service.test_context_events_provider";
