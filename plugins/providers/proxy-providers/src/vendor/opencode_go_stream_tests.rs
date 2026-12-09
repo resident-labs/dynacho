@@ -346,6 +346,30 @@ async fn anthropic_stream_rejects_eof_without_a_terminal_signal() {
 }
 
 #[tokio::test]
+async fn anthropic_stream_rejects_a_bare_json_error_before_message_stop() {
+    let text = r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}"#;
+    let finish = r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#;
+    let error = r#"{"type":"error","error":{"type":"overloaded_error","message":"private-detail"}}"#;
+    for ending in ["", "\n\ndata: {\"type\":\"message_stop\"}\n\n"] {
+        let body = format!("{text}\n\n{finish}\n\n{error}{ending}");
+        let fake = FakeHttp::streamed(HttpStreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Box::pin(stream::iter([Ok(body.into_bytes())])),
+        });
+        let adapter = OpenCodeGoAdapter::new(fake, ROOT);
+        let err = adapter
+            .complete(&account(), complete_req("opencode-go", "claude-test", "sid"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            VendorError::Network("OpenCode Go returned an unreadable completion".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
 async fn anthropic_stream_reports_an_error_with_or_without_eof() {
     let prefix = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: error\r\n";
     let error = r#"data: {"type":"error","error":{"type":"overloaded_error","message":"private-detail"}}"#;
