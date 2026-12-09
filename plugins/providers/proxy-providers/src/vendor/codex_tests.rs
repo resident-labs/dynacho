@@ -818,6 +818,62 @@ fn completion_diagnostics_preserve_recognized_error_classes() {
 }
 
 #[test]
+fn completion_error_code_falls_back_to_the_outer_code_when_nested_code_is_blank() {
+    let account = make_account("{}");
+    for (nested, expected) in [
+        (json!(null), "context_too_large"),
+        (json!("  "), "context_too_large"),
+        (json!("other"), "http_400"),
+    ] {
+        let body = json!({"code": "context_length_exceeded", "error": {"code": nested}});
+        let err = classify_codex_http_error(400, &[], body.to_string().as_bytes(), &account, 0);
+        assert!(
+            matches!(&err, VendorError::HttpStatus { status: 400, code, .. } if code == expected),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn nested_auth_error_on_http_400_takes_precedence_over_outer_context_code() {
+    let body = br#"{"code":"context_length_exceeded","error":{"code":null,"type":"invalid_api_key"}}"#;
+    let err = classify_codex_http_error(400, &[], body, &make_account("{}"), 0);
+    assert_eq!(
+        err.to_string(),
+        "upstream http 400 (auth_unavailable): Codex authentication failed"
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
+#[test]
+fn blank_nested_error_codes_preserve_capacity_and_auth_classification() {
+    let account = make_account("{}");
+    for (status, body, expected) in [
+        (
+            429,
+            br#"{"code":"rate_limit_exceeded","error":{"code":null,"type":"rate_limit_error","message":"The model is at capacity"}}"#.as_slice(),
+            ErrorClassification::Cooldown {
+                duration: Duration::from_secs(
+                    dyna_accounts_contracts::MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS,
+                ),
+                model_scoped: true,
+            },
+        ),
+        (
+            403,
+            br#"{"code":"forbidden","error":{"code":null,"type":"invalid_api_key"}}"#.as_slice(),
+            ErrorClassification::Unauthorized,
+        ),
+    ] {
+        let err = classify_codex_http_error(status, &[], body, &account, 0);
+        assert_eq!(classify_codex_vendor_error(&err), expected, "{err}");
+    }
+}
+
+#[test]
 fn completion_diagnostics_keep_type_only_auth_refresh() {
     let body = br#"{"error":{"type":"invalid_api_key","message":"synthetic-detail"}}"#;
     let err = classify_codex_http_error(403, &[], body, &make_account("{}"), 0);

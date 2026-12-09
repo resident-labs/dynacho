@@ -615,7 +615,11 @@ pub fn classify_codex_http_error(
             normalize_error_code(status, &raw_type, &raw_code, &raw_message),
         )
     };
-    let (code, message) = completion_error_diagnostics(status, code, &raw_message);
+    let outer_code = parsed
+        .as_ref()
+        .filter(|_| raw_code.is_empty())
+        .and_then(|root| root.get("code"));
+    let (code, message) = completion_error_diagnostics(status, code, &raw_message, outer_code);
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
@@ -727,8 +731,7 @@ fn normalize_error_code(status: u16, err_type: &str, err_code: &str, message: &s
         return "auth_unavailable".to_owned();
     }
     if status == 413
-        || err_code == "context_length_exceeded"
-        || err_code == "context_too_large"
+        || is_context_error_code(err_code)
         || lower_msg.contains("context length")
     {
         return "context_too_large".to_owned();
@@ -832,10 +835,15 @@ fn classify_oauth_exchange_error(status: u16, body: &[u8]) -> VendorError {
     }
 }
 
+fn is_context_error_code(code: &str) -> bool {
+    matches!(code, "context_length_exceeded" | "context_too_large")
+}
+
 fn completion_error_diagnostics(
     status: u16,
     code: String,
     raw_message: &str,
+    outer_code: Option<&Value>,
 ) -> (String, String) {
     let code = if code == "invalid_api_key" {
         "auth_unavailable".to_owned()
@@ -851,7 +859,10 @@ fn completion_error_diagnostics(
         }
         "cyber_policy" => "Codex declined the request under its safety policy",
         CODEX_STREAM_TRUNCATED_CODE if status == 502 => "Codex stream ended before completion",
-        _ if suggests_context_overflow(&code) || suggests_context_overflow(raw_message) => {
+        _ if suggests_context_overflow(&code)
+            || suggests_context_overflow(raw_message)
+            || (status == 400 && is_context_error_code(&lower_trimmed_str(outer_code))) =>
+        {
             return (
                 "context_too_large".to_owned(),
                 "Codex request exceeded the context limit".to_owned(),
