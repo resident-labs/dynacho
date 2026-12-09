@@ -2184,10 +2184,6 @@ async fn e2e_close_at_pre_turn_keeps_the_started_turn_idle() {
         "the loop reached the model instead of stopping: {checkpoint:?}"
     );
     assert_eq!(checkpoint["phase"]["answer"], "Stopped.");
-    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
-        .await
-        .unwrap();
-    assert!(!feed.iter().any(|e| e["post"]["text"] == "worker woke."));
 }
 
 #[tokio::test]

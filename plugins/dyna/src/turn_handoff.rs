@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use dyna_room::types::AttachmentRef;
 use dyna_session_contracts::{METHOD_VERIFY_STAGED_TURN, PROFILES_SERVICE, VerifyStagedTurnReq};
 use nacho_contracts::agent::{ResumeReq, RunTurnReq, TurnRes};
@@ -31,40 +28,10 @@ pub(crate) enum WakeAction {
         step_budget: Option<u32>,
     },
 }
-pub(crate) struct StartMarker {
-    session_id: String,
-    room_turn_id: String,
-    armed: AtomicBool,
-}
-
-impl StartMarker {
-    pub(crate) fn new(session_id: &str, room_turn_id: &str) -> Arc<Self> {
-        Arc::new(Self {
-            session_id: session_id.to_owned(),
-            room_turn_id: room_turn_id.to_owned(),
-            armed: AtomicBool::new(true),
-        })
-    }
-}
-
-tokio::task_local! {
-    pub(crate) static START_MARKER: Arc<StartMarker>;
-}
-
-pub(crate) fn take_start_marker(session_id: &str) -> Option<String> {
-    START_MARKER
-        .try_with(|marker| {
-            (marker.session_id == session_id && marker.armed.swap(false, Ordering::AcqRel))
-                .then(|| marker.room_turn_id.clone())
-        })
-        .ok()
-        .flatten()
-}
 
 pub(crate) struct PreparedTurn {
     pub step_budget: Option<u32>,
     pub deferred_pre_dispatch: bool,
-    room_turn_id: Option<String>,
     request: Option<Result<(RunTurnReq, Option<ExpectedInput>), HostError>>,
 }
 
@@ -104,14 +71,12 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
             PreparedTurn {
                 step_budget,
                 deferred_pre_dispatch,
-                room_turn_id: Some(turn_id),
                 request: Some(request),
             }
         }
         WakeAction::Resume { step_budget, .. } => PreparedTurn {
             step_budget,
             deferred_pre_dispatch: false,
-            room_turn_id: None,
             request: None,
         },
     }
@@ -133,7 +98,7 @@ impl PreparedTurn {
             return execute_resume_turn(host, req).await;
         };
         let (request, expected) = request?;
-        let result = execute_run_turn(host, request, self.room_turn_id.as_deref()).await;
+        let result = execute_run_turn(host, request).await;
         let _ = handoff_log::reconcile(host, session_id).await;
         if let Some(expected) = expected {
             input_provenance::record_if_matched(host, session_id, &expected).await;
@@ -194,15 +159,10 @@ async fn prepare_input<H: Host + ?Sized>(
 async fn execute_run_turn<H: Host + ?Sized>(
     host: &H,
     mut req: RunTurnReq,
-    room_turn_id: Option<&str>,
 ) -> Result<TurnRes, HostError> {
     let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
     req.expected_runtime_id = Some(assignment.runtime_id);
-    let call = call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", &req);
-    match room_turn_id {
-        Some(turn) => START_MARKER.scope(StartMarker::new(&req.session_id, turn), call).await,
-        None => call.await,
-    }
+    call_json(host, services::RUNTIMES, "run_turn", &req).await
 }
 
 async fn verify_parked_staged_turn<H: Host + ?Sized>(

@@ -7,7 +7,7 @@ use dyna_room::types::{
     SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
 use nacho_contracts::agent::{LoopPhase, ResumeReq, TurnRes};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::claim::{ClaimCheck, ClaimedWake, claim_turn, gate_claim};
@@ -24,7 +24,7 @@ use crate::store::{
     self, NS_INDEX, NS_SESS, del_kv, get_kv, get_meta, get_room_ids, get_tree_for_room, put_kv,
     room_key, sess_key,
 };
-use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn, take_start_marker};
+use crate::turn_handoff::{WakeAction, execute_resume_turn, prepare_turn};
 use crate::turn_settlement::{self, PendingSettlement};
 pub(crate) use crate::waiting::compute_waits;
 use crate::waiting::{
@@ -97,6 +97,9 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
+    if !resumed {
+        post_wake_notice(state, host, room_id, session_id).await;
+    }
     let step_budget = prepared.step_budget;
     let deferred_pre_dispatch = prepared.deferred_pre_dispatch;
     let initial = prepared.run(host, session_id).await;
@@ -114,64 +117,19 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending).await
 }
 
-fn is_pending_start(payload: &Value) -> bool {
-    matches!(
-        payload
-            .get("phase")
-            .and_then(|phase| phase.get("phase"))
-            .and_then(Value::as_str),
-        Some("pending_model" | "pending_exec" | "pending_external")
-    )
-}
-
-async fn started_session<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    room_turn_id: &str,
-) -> Option<(String, String)> {
-    let room_id = store::get_session_room(host, session_id).await.ok()??;
-    let rt = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id))
-        .await
-        .ok()??;
-    rt.active_turn
-        .filter(|active| {
-            active.turn_id == room_turn_id && !active.parked && active.settlement.is_none()
-        })?;
-    let tree = store::get_stored_tree(host, &room_id).await.ok()??;
-    let session = tree
-        .sessions
-        .get(session_id)
-        .filter(|session| session.state == SessionState::Open)?;
-    let name = session
-        .name
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some((room_id, name))
-}
-
-pub(crate) async fn on_turn_started<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    payload: &Value,
-) {
-    if !is_pending_start(payload) {
-        return;
-    }
-    let Some(session_id) = payload.get("session_id").and_then(Value::as_str) else {
+async fn post_wake_notice<H: Host + ?Sized>(state: &RoomsState, host: &H, room_id: &str, session_id: &str) {
+    let Ok(Some(tree)) = store::get_stored_tree(host, room_id).await else {
         return;
     };
-    let Some(room_turn_id) = take_start_marker(session_id) else {
+    let Some(session) = tree.sessions.get(session_id) else {
         return;
     };
-    let Some((room_id, name)) = started_session(host, session_id, &room_turn_id).await else {
-        return;
-    };
+    let name = session.name.split_whitespace().collect::<Vec<_>>().join(" ");
     let _ = post_notice_with_wake(
         state,
         host,
         PostNoticeReq {
-            room_id,
+            room_id: room_id.to_owned(),
             target_session_id: None,
             text: format!("{name} woke."),
             notice_kind: None,
