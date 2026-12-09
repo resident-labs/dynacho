@@ -299,6 +299,13 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
 
     let kernel = boot(Some(&db), &provider).await;
     assert_eq!(resume(&kernel).await.steps_executed, 0);
+    let unchanged = run_turn(&kernel, "same prompt after restart", None).await;
+    assert!(matches!(unchanged.phase, LoopPhase::Completed { .. }));
+    let continued_log = events(&kernel).await;
+    assert_eq!(
+        kinds(&continued_log[log.len()..]),
+        ["user_message", "assistant_message"]
+    );
     let cleared: ClearRes = call(
         &kernel,
         services::LOOP,
@@ -309,22 +316,46 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
     assert!(cleared.cleared);
     assert_eq!(
         serde_json::to_value(events(&kernel).await).unwrap(),
-        serde_json::to_value(&log).unwrap()
+        serde_json::to_value(&continued_log).unwrap()
     );
     let fresh = run_turn(&kernel, "start with clean history", None).await;
     assert!(matches!(fresh.phase, LoopPhase::Completed { .. }));
-    {
-        let requests = provider.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        let history = &requests[1].messages;
-        assert!(history[0].content.starts_with(NEW));
-        assert!(history.iter().all(|msg| msg.content != DIFF));
-    }
+    assert_restarted_model_prompts(&provider.requests.lock().unwrap());
     assert_eq!(
-        kinds(&events(&kernel).await[6..]),
+        kinds(&events(&kernel).await[continued_log.len()..]),
         ["user_message", "assistant_message"]
     );
     close(kernel).await;
+}
+
+fn assert_restarted_model_prompts(requests: &[CompleteReq]) {
+    const REPLACEMENT: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
+    let [resumed, unchanged, fresh] = requests else {
+        panic!("expected resumed, unchanged and fresh model requests");
+    };
+    let baseline = &resumed.messages[0];
+    let expected = &fresh.messages[0];
+    assert_eq!(baseline.role, "system");
+    assert_eq!(expected.role, "system");
+    assert!(expected.content.starts_with(NEW));
+    for request in [resumed, unchanged] {
+        assert_eq!(request.messages[0].content, baseline.content);
+        let mut patches = request.messages.iter().filter_map(|msg| {
+            assert!(!msg.content.starts_with(REPLACEMENT));
+            let patch = msg.content.strip_prefix(replay::HEADER)?;
+            assert_eq!(msg.role, "user");
+            Some(patch)
+        });
+        let patch = patches.next().expect("missing prompt change after restart");
+        assert!(patches.next().is_none(), "extra update after restart");
+        assert_eq!(
+            replay::apply_update(baseline.content.clone(), patch),
+            expected.content
+        );
+    }
+    assert!(fresh.messages.iter().all(|msg| {
+        !msg.content.starts_with(replay::HEADER) && !msg.content.starts_with(REPLACEMENT)
+    }));
 }
 
 fn assert_resumed_context(log: &[SessionEvent], provider: &MockPromptProvider) {
