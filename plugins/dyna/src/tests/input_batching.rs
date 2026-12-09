@@ -406,6 +406,8 @@ async fn start_briefed_child(
     parent_id: &str,
 ) -> StartSessionRes {
     let req = dyna_room::api::StartSessionReq {
+        branch: None,
+        repo: None,
         room_id: room_id.to_owned(),
         name: "reviewer".to_owned(),
         parent: Some(parent_id.to_owned()),

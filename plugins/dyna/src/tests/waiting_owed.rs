@@ -15,6 +15,8 @@ async fn start_from(
 ) -> String {
     let (room_id, parent_id) = ids;
     let req = StartSessionReq {
+        branch: None,
+        repo: None,
         room_id: room_id.to_owned(),
         name: name.to_owned(),
         parent: Some(parent_id.to_owned()),

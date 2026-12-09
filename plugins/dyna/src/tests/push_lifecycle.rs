@@ -867,3 +867,5 @@ async fn real_ops_foreign_record_with_colon_room_id_refuses_even_beside_local_re
     }
     assert!(h.stubs.github_calls.lock().unwrap().is_empty());
 }
+
+mod branch_handoff;

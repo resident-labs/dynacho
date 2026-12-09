@@ -18,7 +18,7 @@ use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
-    EntryDelivery, FeedEntry, PostNoticeReq, RoomTree, SessionRecord, SessionRuntime,
+    EntryDelivery, FeedEntry, PostNoticeReq, RoomMeta, RoomTree, SessionRecord, SessionRuntime,
     SetSessionPausedReq, SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
 use crate::ops::{load_meta, load_tree, post_notice, resolve_session_id};
@@ -45,17 +45,84 @@ pub(crate) struct MoveSessionRes {
     pub depth: usize,
 }
 
+fn handoff_repo<'a>(meta: &'a RoomMeta, requested: Option<&str>) -> Result<&'a str, HostError> {
+    let repo = match (requested, meta.repos.as_slice()) {
+        (Some(repo), repos) => repos.iter().find(|r| r.repo.eq_ignore_ascii_case(repo)),
+        (None, [repo]) => Some(repo),
+        (None, []) => None,
+        (None, _) => {
+            return Err(HostError::new(
+                "repo_required",
+                "specify repo for a branch handoff in a multi-repository room",
+            ));
+        }
+    };
+    repo.map(|r| r.repo.as_str()).ok_or_else(|| {
+        HostError::new(
+            "repo_not_authorized",
+            "branch handoff requires a repository registered in this room",
+        )
+    })
+}
+
+async fn validate_handoff<'a, H: Host + ?Sized>(
+    host: &H,
+    caller: &Principal,
+    req: &'a StartSessionReq,
+    meta: &'a RoomMeta,
+) -> Result<Option<(&'a str, &'a str)>, HostError> {
+    let Some(branch) = req.branch.as_deref() else {
+        return if req.repo.is_some() {
+            Err(HostError::new(
+                "invalid_args",
+                "session.start repo requires branch",
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    crate::push_store::validate_branch(branch)?;
+    let repo = handoff_repo(meta, req.repo.as_deref())?;
+    let starter = match caller {
+        Principal::Owner => &meta.root_session_id,
+        Principal::Session { session } => {
+            crate::api::verify_open_session(host, &meta.id, session).await?;
+            session
+        }
+        _ => {
+            return Err(HostError::new(
+                "forbidden",
+                "branch handoff requires a session or owner",
+            ));
+        }
+    };
+    if !crate::push_store::caller_may_push_branch(host, (&meta.id, starter), None, (repo, branch))
+        .await?
+    {
+        return Err(HostError::new(
+            "branch_not_allowed",
+            format!("starter cannot hand off {repo}:{branch}"),
+        ));
+    }
+    let (owner, name) = dyna_room::repo::split_repo(repo)
+        .ok_or_else(|| HostError::new("invalid_repo", format!("invalid repository '{repo}'")))?;
+    crate::hydrate::read_required_branch(host, owner, name, branch).await?;
+    Ok(Some((repo, branch)))
+}
+
 pub(crate) async fn validate_start_session<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     req: &StartSessionReq,
-) -> Result<SessionId, HostError> {
+    meta: &RoomMeta,
+) -> Result<(SessionId, Option<String>), HostError> {
     crate::profile::check_start_profile(host, req).await?;
     let _ = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let tree = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
-    Ok(parent_id)
+    let handoff = validate_handoff(host, caller, req, meta).await?;
+    Ok((parent_id, handoff.map(|(repo, _)| repo.to_owned())))
 }
 
 pub(crate) async fn start_session<H: Host + ?Sized>(
@@ -71,7 +138,9 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     let brief_event_id = generate_id("evt")?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
     let (res, should_wake) = commit_start(state, host, &caller, &req, start_ids).await?;
-    if let Some(parent_id) = res.session.parent.as_deref() {
+    if req.branch.is_none()
+        && let Some(parent_id) = res.session.parent.as_deref()
+    {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
     if should_wake {
@@ -120,6 +189,7 @@ async fn commit_start<H: Host + ?Sized>(
     let mut tree = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
+    let handoff = validate_handoff(host, caller, req, &meta).await?;
     let sess_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
     runtime_route::bind_session_runtime(
         host,
@@ -154,8 +224,35 @@ async fn commit_start<H: Host + ?Sized>(
     session_meta::create_child(host, session_id, &req.name, &parent_id).await?;
     put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
+    if let Some((repo, branch)) = handoff {
+        crate::push_store::set_handoff_tip(host, session_id, repo, branch).await?;
+    }
     put_tree(host, &req.room_id, &tree).await?;
+    if let Some(target) = handoff {
+        complete_handoff(host, &record, &parent_id, &mut tree, target).await?;
+    }
     Ok((StartSessionRes { session: record, depth }, should_wake))
+}
+
+async fn complete_handoff<H: Host + ?Sized>(
+    host: &H,
+    child: &SessionRecord,
+    parent_id: &str,
+    tree: &mut RoomTree,
+    (repo, branch): (&str, &str),
+) -> Result<(), HostError> {
+    let result = async {
+        resp::hold_child(host, parent_id, &child.id, &child.name).await?;
+        crate::push_store::transfer_branch(host, &child.room_id, &child.id, repo, branch).await
+    }
+    .await;
+    if let Err(error) = result {
+        tree.sessions.remove(&child.id);
+        put_tree(host, &child.room_id, tree).await?;
+        resp::release_child(host, parent_id, &child.id).await?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn resolve_parent(

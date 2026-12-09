@@ -57,6 +57,10 @@ pub(crate) async fn unregister_tools<H: Host + ?Sized>(host: &H) {
 pub(crate) struct SessionToolArgs {
     pub action: String,
     #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub parent: Option<String>,
@@ -262,6 +266,8 @@ pub(crate) fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSes
         room_id: room_id.to_owned(),
         name,
         parent: args.parent,
+        branch: args.branch,
+        repo: args.repo,
         host: args.host.unwrap_or_default(),
         runtime: args.runtime,
         profile: args.profile.unwrap_or_default(),

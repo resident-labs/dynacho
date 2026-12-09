@@ -102,25 +102,32 @@ async fn classify_session_start<H: Host + ?Sized>(
     args: SessionToolArgs,
 ) -> Result<Option<GateSpec>, HostError> {
     let req = tools::start_req(room_id, args)?;
-    let parent_id = ops_sessions::validate_start_session(host, caller, &req).await?;
     let meta = ops::load_meta(host, room_id).await?;
+    let (parent_id, repo) = ops_sessions::validate_start_session(host, caller, &req, &meta).await?;
     if !meta.approval_required {
         return Ok(None);
     }
-    let snapshot = json!({ "parent": parent_id }).to_string();
+    let mut snapshot = json!({ "parent": parent_id });
+    let mut details = json!({
+        "room_id": room_id,
+        "name": req.name,
+        "profile": req.profile,
+        "parent": req.parent,
+        "goal": req.goal,
+    });
+    if let Some(repo) = repo {
+        snapshot["repo"] = json!(repo);
+        snapshot["branch"] = json!(req.branch);
+        details["repo"] = json!(repo);
+        details["branch"] = json!(req.branch);
+    }
     Ok(Some(GateSpec {
         kind: "session.start",
         summary: format!("session.start '{}' in {room_id}", req.name),
         card_title: format!("Start session '{}'", req.name),
         card_body: format!("Profile: {}", req.profile),
-        card_details: json!({
-            "room_id": room_id,
-            "name": req.name,
-            "profile": req.profile,
-            "parent": req.parent,
-            "goal": req.goal,
-        }),
-        snapshot: Some(snapshot),
+        card_details: details,
+        snapshot: Some(snapshot.to_string()),
     }))
 }
 

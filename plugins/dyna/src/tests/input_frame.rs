@@ -25,6 +25,8 @@ async fn setup_buddy() -> (RoomsState, FakeHost, String, String, String) {
     let room_id = created.room.id.clone();
     let root_id = created.root_session.id.clone();
     let start_req = StartSessionReq {
+        branch: None,
+        repo: None,
         room_id: room_id.clone(),
         name: "chat-buddy".to_owned(),
         parent: Some(root_id.clone()),
@@ -141,6 +143,8 @@ async fn child_result_inherits_owed_owner_dm_reply_target_in_frame() {
     .await
     .unwrap();
     let child_req = StartSessionReq {
+        branch: None,
+        repo: None,
         room_id: room_id.clone(),
         name: "reviewer".to_owned(),
         parent: Some(root_id.clone()),
