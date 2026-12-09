@@ -835,6 +835,20 @@ fn completion_error_code_falls_back_to_the_outer_code_when_nested_code_is_blank(
 }
 
 #[test]
+fn nested_auth_error_on_http_400_takes_precedence_over_outer_context_code() {
+    let body = br#"{"code":"context_length_exceeded","error":{"code":null,"type":"invalid_api_key"}}"#;
+    let err = classify_codex_http_error(400, &[], body, &make_account("{}"), 0);
+    assert_eq!(
+        err.to_string(),
+        "upstream http 400 (auth_unavailable): Codex authentication failed"
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
+
+#[test]
 fn blank_nested_error_codes_preserve_capacity_and_auth_classification() {
     let account = make_account("{}");
     for (status, body, expected) in [
