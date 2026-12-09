@@ -11,7 +11,7 @@ use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
     CODEX_STREAM_TRUNCATED_CODE, CodexHttpStreamResponse, classify_codex_http_error,
-    has_refusal_evidence, has_string_quota_marker, lower_trimmed_str, non_empty_str,
+    has_string_quota_marker, lower_trimmed_str, non_empty_str,
 };
 
 pub(crate) async fn read_response(
@@ -54,7 +54,7 @@ pub(crate) async fn read_response(
 pub(crate) struct StreamFailure {
     pub(crate) err: VendorError,
     pub(crate) before_output: bool,
-    pub(crate) refusal: bool,
+    pub(crate) transient: bool,
 }
 
 impl StreamFailure {
@@ -62,7 +62,7 @@ impl StreamFailure {
         Self {
             err,
             before_output: false,
-            refusal: false,
+            transient: false,
         }
     }
 }
@@ -126,7 +126,7 @@ impl<'a> CodexSseStream<'a> {
         StreamFailure {
             err,
             before_output: !self.has_output_activity(),
-            refusal: matches!(self.acc.refusal, RefusalEvidence::Found),
+            transient: matches!(self.acc.transient, TransientEvidence::Found),
         }
     }
 
@@ -190,7 +190,7 @@ enum OutputActivity {
 }
 
 #[derive(Default)]
-enum RefusalEvidence {
+enum TransientEvidence {
     #[default]
     None,
     Found,
@@ -209,7 +209,7 @@ struct SseAccumulator {
     output_items_fallback: Vec<Value>,
     saw_output_delta: bool,
     output_activity: OutputActivity,
-    refusal: RefusalEvidence,
+    transient: TransientEvidence,
     saw_terminal: bool,
 }
 
@@ -695,22 +695,57 @@ fn classify_sse_terminal_error(
         }
     }
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
-    if has_refusal_evidence(status, &body, event.get("code")) {
-        acc.refusal = RefusalEvidence::Found;
+    if is_known_transient_terminal_error(event, envelope, err_obj, status) {
+        acc.transient = TransientEvidence::Found;
     }
     classify_codex_http_error(status, headers, &body, account, now_secs)
 }
 
-fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> u16 {
+fn is_known_transient_terminal_error(
+    event: &Value,
+    envelope: &Value,
+    err_obj: &Value,
+    status: u16,
+) -> bool {
+    if !(500..=599).contains(&status) {
+        return false;
+    }
+    let signals: Vec<String> = [
+        Some(err_obj),
+        err_obj.get("type"),
+        err_obj.get("code"),
+        envelope.get("code"),
+        event.get("code"),
+    ]
+    .into_iter()
+    .map(lower_trimmed_str)
+    .filter(|signal| !signal.is_empty())
+    .collect();
+    if signals.is_empty() {
+        return explicit_terminal_error_status(err_obj, envelope, event).is_some();
+    }
+    signals
+        .iter()
+        .all(|signal| matches!(signal.as_str(), "server_error" | "internal_server_error"))
+}
+
+fn explicit_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> Option<u16> {
     for source in [err_obj, envelope, event] {
         for key in ["status_code", "status"] {
             if let Some(code) = source.get(key).and_then(Value::as_u64)
                 && (400..=599).contains(&code)
                 && let Ok(status) = u16::try_from(code)
             {
-                return status;
+                return Some(status);
             }
         }
+    }
+    None
+}
+
+fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> u16 {
+    if let Some(status) = explicit_terminal_error_status(err_obj, envelope, event) {
+        return status;
     }
     let err_type = lower_trimmed_str(err_obj.get("type"));
     let err_code = if non_empty_str(envelope.get("code")).is_none()

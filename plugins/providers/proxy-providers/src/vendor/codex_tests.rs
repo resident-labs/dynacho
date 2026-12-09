@@ -1613,3 +1613,27 @@ async fn stop_just_before_the_retry_resend_does_not_send_a_retry() {
     assert!(result.unwrap().content.is_empty());
     assert_eq!(transport.take_requests().len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn sse_nontransient_or_unrecognized_terminal_errors_are_not_replayed() {
+    let events = [
+        json!({"type": "response.failed", "response": {"error": {
+            "code": "invalid_prompt",
+            "message": "The input exceeds the maximum number of tokens allowed: private detail",
+        }}}),
+        json!({"type": "response.failed", "response": {"error": {
+            "code": "bio_policy", "message": "private detail",
+        }}}),
+        json!({"type": "error", "status_code": 503, "error": {"code": "bio_policy"}}),
+        json!({"type": "error", "error": {"type": "server_error"}, "code": "model_at_capacity"}),
+        json!({"type": "error", "error": {"type": "server_error", "code": "bio_policy"}}),
+        json!({"type": "error", "error": {"message": "boom"}}),
+    ];
+    for event in events {
+        let body = format!("data: {event}\n\n");
+        let (res, reqs) =
+            complete_with(vec![http_reply(200, &body), http_reply(200, RETRY_OK_SSE)]).await;
+        assert!(res.is_err(), "{event}");
+        assert_eq!(reqs.len(), 1, "{event}");
+    }
+}
