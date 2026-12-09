@@ -289,6 +289,31 @@ async fn openai_stream_reports_a_complete_error_without_waiting_for_eof() {
 }
 
 #[tokio::test]
+async fn anthropic_stream_retains_the_first_frame_after_a_split_bom() {
+    let raw = concat!(
+        "\u{feff}data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"first\"}}\r\n\r\n",
+        "data: {\"type\":\"message_stop\"}\r\n\r\ndata: {malformed}\r\n\r\n",
+    );
+    let bytes = raw.as_bytes();
+    let body = stream::iter([
+        Ok(bytes[..1].to_vec()),
+        Ok(bytes[1..2].to_vec()),
+        Ok(bytes[2..].to_vec()),
+        Err(HttpClientError::Transport("late reset".to_owned())),
+    ]);
+    let fake = FakeHttp::streamed(HttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Box::pin(body),
+    });
+    let res = OpenCodeGoAdapter::new(fake, ROOT)
+        .complete(&account(), complete_req("opencode-go", "claude-test", "sid"))
+        .await
+        .unwrap();
+    assert_eq!(res.content, "first");
+}
+
+#[tokio::test]
 async fn anthropic_stream_stops_at_message_stop_and_keeps_usage() {
     let chunks = [
         "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n",

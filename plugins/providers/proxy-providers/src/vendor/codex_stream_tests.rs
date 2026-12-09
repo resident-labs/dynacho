@@ -155,6 +155,24 @@ fn text_deltas_split_mid_line_and_mid_char_reach_the_draft_once() {
 }
 
 #[test]
+fn leading_utf8_bom_does_not_hide_the_first_sse_delta() {
+    let raw = concat!(
+        "\u{feff}data: {\"type\":\"response.output_text.delta\",\"delta\":\"first\"}\r\n\r\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\r\n\r\n",
+    );
+    let (deltas, result) = feed(raw, &[1, 2, 6]);
+    assert_eq!(deltas, ["first"]);
+    assert_eq!(result.unwrap().content, "first");
+}
+
+#[test]
+fn bom_is_ignored_only_at_stream_start_even_without_a_final_newline() {
+    let terminal = r#"data: {"type":"response.completed","response":{"output":[]}}"#;
+    assert!(feed(&format!("\u{feff}{terminal}"), &[2]).1.is_ok());
+    assert!(feed(&format!(": keepalive\n\n\u{feff}{terminal}"), &[]).1.is_err());
+}
+
+#[test]
 fn terminal_refusal_fills_a_blank_reply_without_replacing_normal_text() {
     for (text, expected) in [("", "I can't help."), ("An answer.", "An answer.")] {
         let terminal = json!({

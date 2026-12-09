@@ -80,14 +80,14 @@ impl<'a> CodexSseStream<'a> {
     }
 
     pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
-        self.line_buf.push(bytes, |line| {
+        self.line_buf.push(bytes, None, |line| {
             push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)
         })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
     }
 
     pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
-        let rest = self.line_buf.take_pending();
+        let rest = self.line_buf.take_pending(None);
         if !rest.is_empty() {
             push_line(&rest, &mut self.acc, self.account, self.headers, self.now_secs)?;
         }
