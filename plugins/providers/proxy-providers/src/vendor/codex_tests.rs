@@ -835,6 +835,31 @@ fn completion_error_code_falls_back_to_the_outer_code_when_nested_code_is_blank(
 }
 
 #[test]
+fn blank_nested_error_codes_preserve_capacity_and_auth_classification() {
+    let account = make_account("{}");
+    for (status, body, expected) in [
+        (
+            429,
+            br#"{"code":"rate_limit_exceeded","error":{"code":null,"type":"rate_limit_error","message":"The model is at capacity"}}"#.as_slice(),
+            ErrorClassification::Cooldown {
+                duration: Duration::from_secs(
+                    dyna_accounts_contracts::MODEL_CAPACITY_DEFAULT_COOLDOWN_SECS,
+                ),
+                model_scoped: true,
+            },
+        ),
+        (
+            403,
+            br#"{"code":"forbidden","error":{"code":null,"type":"invalid_api_key"}}"#.as_slice(),
+            ErrorClassification::Unauthorized,
+        ),
+    ] {
+        let err = classify_codex_http_error(status, &[], body, &account, 0);
+        assert_eq!(classify_codex_vendor_error(&err), expected, "{err}");
+    }
+}
+
+#[test]
 fn completion_diagnostics_keep_type_only_auth_refresh() {
     let body = br#"{"error":{"type":"invalid_api_key","message":"synthetic-detail"}}"#;
     let err = classify_codex_http_error(403, &[], body, &make_account("{}"), 0);

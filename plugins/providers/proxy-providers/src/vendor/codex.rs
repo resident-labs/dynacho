@@ -616,6 +616,20 @@ pub fn classify_codex_http_error(
         )
     };
     let (code, message) = completion_error_diagnostics(status, code, &raw_message);
+    let (code, message) = if status == 400
+        && code == "http_400"
+        && raw_code.is_empty()
+        && parsed.as_ref().is_some_and(|root| {
+            matches!(
+                lower_trimmed_str(root.get("code")).as_str(),
+                "context_length_exceeded" | "context_too_large"
+            )
+        })
+    {
+        completion_error_diagnostics(status, "context_too_large".to_owned(), &raw_message)
+    } else {
+        (code, message)
+    };
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
@@ -677,10 +691,7 @@ fn error_object(root: &Value) -> &Value {
 }
 
 fn explicit_error_code(root: &Value, err: &Value) -> String {
-    non_empty_str(err.get("code"))
-        .or_else(|| non_empty_str(root.get("code")))
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default()
+    lower_trimmed_str(err.get("code").or_else(|| root.get("code")))
 }
 
 fn is_usage_limit_error(marker: &str) -> bool {
