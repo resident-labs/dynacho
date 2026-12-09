@@ -175,6 +175,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(topics::UI_UPDATED)?;
+            let _ = ctx.subscribe(topics::AGENT_POST_COMPACT)?;
             let state = Arc::new(
                 RoomsState::new(cfg)
                     .with_compute_export(self.compute_export.clone())
@@ -253,6 +254,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     | TOPIC_SESSION_CLOSED
                     | TOPIC_ACCOUNT_SWITCH
                     | topics::UI_UPDATED
+                    | topics::AGENT_POST_COMPACT
             );
             if !interested {
                 return Ok(());
@@ -268,6 +270,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_ACCOUNT_SWITCH => {
                     if let Ok(event) = data.parse_json() {
                         let _ = account_switch::on_account_switch(&state, &host, event).await;
+                    }
+                }
+                topics::AGENT_POST_COMPACT => {
+                    if let Ok(value) = data.parse_json::<Value>() {
+                        let _ = crate::compaction::on_post_compact(&state, &host, value).await;
                     }
                 }
                 TOPIC_SESSION_CLOSED => {
