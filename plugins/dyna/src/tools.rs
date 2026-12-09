@@ -112,15 +112,6 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             )
             .await
         }
-        dyna_room::tools::CHECKOUT_TOOL => {
-            run_checkout_tool(
-                state,
-                host,
-                (target.room_id, target.session_id),
-                decode(arguments)?,
-            )
-            .await
-        }
         other if crate::github_tools::is_github_tool(other) => Ok(
             crate::github_tools::invoke_tool(host, target.room_id, target.session_id, other, arguments)
                 .await,
@@ -129,18 +120,6 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             "unknown_tool",
             format!("unsupported tool '{other}'"),
         )),
-    }
-}
-
-async fn run_checkout_tool<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    ids: (&str, &str),
-    req: crate::hydrate::CheckoutToolReq,
-) -> Result<InvokeToolRes, HostError> {
-    match crate::hydrate::checkout_tool(state, host, ids, req).await {
-        Ok(res) => Ok(ok_tool("checkout completed", res.to_string())),
-        Err(err) => Ok(err_tool(&err.code, &err.message)),
     }
 }
 

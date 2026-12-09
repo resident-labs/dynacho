@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
-    ComputeHydrateStatus, ComputeHydrateTransfer, RemoveComputeRepoReq, RemoveFuture, HydrateComputeRepoReq, HydrateComputeRepoRes,
+    ComputeHydrateStatus, ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes,
     HydrateFuture, NS_PUSH_BINDING, NS_PUSH_INFLIGHT, ProbeComputeRepoReq, ProbeComputeRepoRes,
     ProbeFuture, derive_target_branch, on_compute_ready, on_sessions_closed, push_binding_key,
 };
@@ -53,10 +53,6 @@ impl FakeHydrateTransfer {
 }
 
 impl ComputeHydrateTransfer for FakeHydrateTransfer {
-    fn remove_repo<'a>(&'a self, _req: RemoveComputeRepoReq) -> RemoveFuture<'a> {
-        Box::pin(async move { Ok(()) })
-    }
-
     fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a> {
         Box::pin(async move {
             if let Some(hook) = self.on_hydrate.lock().unwrap().as_ref() {

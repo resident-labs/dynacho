@@ -13,9 +13,7 @@ use super::push::{
 };
 use super::*;
 use crate::attachments::ComputeExportTransfer;
-use crate::hydrate::{
-    CheckoutBinding, CheckoutBindingState, ComputeHydrateTransfer, NS_PUSH_BINDING, push_binding_key,
-};
+use crate::hydrate::{CheckoutBinding, CheckoutBindingState, NS_PUSH_BINDING, push_binding_key};
 use crate::push::NS_PUSH_INFLIGHT;
 
 pub(super) fn count_ns(kv: &Mutex<BTreeMap<(String, String), Value>>, ns: &str) -> usize {
@@ -168,7 +166,6 @@ struct ChildOpsHarness {
     kernel: Kernel,
     stubs: Arc<KernelStubServices>,
     transfer: Arc<FakePushTransfer>,
-    hydrate: Arc<FakeKernelHydrate>,
     room_id: String,
     root_id: String,
     child_id: String,
@@ -200,11 +197,10 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
     let kernel = Kernel::new();
     let stubs = Arc::new(KernelStubServices::default());
     let transfer = Arc::new(FakePushTransfer::default());
-    let hydrate = Arc::new(FakeKernelHydrate::default());
     let rooms = Arc::new(
         crate::DynaRoomsNativePlugin::new()
             .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)
-            .with_compute_hydrate(Arc::clone(&hydrate) as Arc<dyn ComputeHydrateTransfer>)
+            .with_compute_hydrate(Arc::new(FakeKernelHydrate))
             .with_github_tool_defs(stock_github_defs()),
     );
     for plugin in [
@@ -220,7 +216,6 @@ async fn boot_child_ops_harness() -> ChildOpsHarness {
         kernel,
         stubs,
         transfer,
-        hydrate,
         room_id,
         root_id,
         child_id,
@@ -871,84 +866,4 @@ async fn real_ops_foreign_record_with_colon_room_id_refuses_even_beside_local_re
         }
     }
     assert!(h.stubs.github_calls.lock().unwrap().is_empty());
-}
-
-fn empty_export(h: &ChildOpsHarness) {
-    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], Vec::new()));
-}
-
-#[tokio::test]
-async fn real_ops_root_checks_out_closed_worker_branch_edits_and_pushes() {
-    let h = boot_child_ops_harness().await;
-    push_worker_branch_then_close(&h).await;
-    empty_export(&h);
-    queue_worker_tip(&h);
-    let checkout = invoke_tool_on(
-        &h,
-        &h.root_id,
-        dyna_room::tools::CHECKOUT_TOOL,
-        json!({ "repo": "acme/demo", "branch": "worker" }),
-    )
-    .await;
-    assert!(checkout.ok && checkout.output.contains("checked_out"), "{checkout:?}");
-    assert_eq!(*h.hydrate.removed.lock().unwrap(), vec!["acme/demo".to_owned()]);
-    let calls_before = h.stubs.github_calls.lock().unwrap().len();
-    for _ in 0..2 {
-        h.transfer.queue_export(make_export(
-            SHA_TREE_1,
-            SHA_TREE_2,
-            Some(SHA_HEAD_2),
-            &["fix: root continues worker"],
-            vec![file_entry("src/fix.rs", "100644", b"root-fix")],
-        ));
-        queue_worker_tip(&h);
-    }
-    let pushed = invoke_tool_on(
-        &h,
-        &h.root_id,
-        dyna_room::tools::PUSH_TOOL,
-        json!({ "repo": "acme/demo", "branch": "worker" }),
-    )
-    .await;
-    assert!(pushed.ok && pushed.output.contains("\"pushed\""), "{pushed:?}");
-    let calls = h.stubs.github_calls.lock().unwrap();
-    assert_eq!(calls.len(), calls_before + 1);
-    assert_eq!(calls[calls_before]["branch"], "worker");
-    assert_eq!(calls[calls_before]["parent_sha"], SHA_PARENT_2);
-}
-
-#[tokio::test]
-async fn real_ops_checkout_refused_for_dirty_workspace_sibling_and_other_room() {
-    let h = boot_child_ops_harness().await;
-    push_worker_branch_then_close(&h).await;
-    let args = json!({ "repo": "acme/demo", "branch": "worker" });
-
-    h.transfer.queue_export(make_export(
-        SHA_TREE_0,
-        SHA_TREE_1,
-        Some(SHA_HEAD_1),
-        &["wip"],
-        vec![file_entry("w.rs", "100644", b"w")],
-    ));
-    queue_worker_tip(&h);
-    let dirty = invoke_tool_on(&h, &h.root_id, dyna_room::tools::CHECKOUT_TOOL, args.clone()).await;
-    assert!(!dirty.ok && dirty.summary.contains("workspace_dirty"), "{dirty:?}");
-
-    let sibling = start_named_worker(&h.kernel, &h.room_id, "worker-sibling").await;
-    emit_compute_ready(&h.kernel, &sibling.session.id).await;
-    empty_export(&h);
-    queue_worker_tip(&h);
-    let denied = invoke_tool_on(&h, &sibling.session.id, dyna_room::tools::CHECKOUT_TOOL, args.clone()).await;
-    assert!(!denied.ok && denied.summary.contains("branch_not_allowed"), "{denied:?}");
-
-    let other = create_room_with_id(&h, "other-room").await;
-    let intruder = start_named_worker(&h.kernel, "other-room", "worker").await;
-    emit_compute_ready(&h.kernel, &intruder.session.id).await;
-    for session in [&intruder.session.id, &other.root_session.id] {
-        empty_export(&h);
-        queue_worker_tip(&h);
-        let res = invoke_tool_on(&h, session, dyna_room::tools::CHECKOUT_TOOL, args.clone()).await;
-        assert!(!res.ok && res.summary.contains("branch_not_allowed"), "{res:?}");
-    }
-    assert!(h.hydrate.removed.lock().unwrap().is_empty());
 }

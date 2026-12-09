@@ -203,26 +203,6 @@ pub(crate) async fn sweep_session_branch_states<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn has_any_inflight<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    repo: &str,
-) -> Result<bool, HostError> {
-    let legacy_key = push_binding_key(session_id, repo);
-    if store::get_kv::<_, Value>(host, NS_PUSH_INFLIGHT, &legacy_key)
-        .await?
-        .is_some()
-    {
-        return Ok(true);
-    }
-    let req = KvListReq {
-        namespace: NS_PUSH_INFLIGHT.to_owned(),
-        prefix: format!("{legacy_key}:"),
-    };
-    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
-    Ok(!res.entries.is_empty())
-}
-
 pub(crate) async fn has_inflight_for_branch_or_legacy<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -262,7 +242,7 @@ async fn branch_recorded_in_other_room<H: Host + ?Sized>(
     }))
 }
 
-pub(crate) async fn caller_may_push_branch<H: Host + ?Sized>(
+async fn caller_may_push_branch<H: Host + ?Sized>(
     host: &H,
     (room_id, caller): (&str, &str),
     binding_branch: &str,

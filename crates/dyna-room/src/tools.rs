@@ -9,7 +9,6 @@ pub struct ToolSpec {
 
 pub const HISTORY_TOOL: &str = "history";
 pub const PUSH_TOOL: &str = "push";
-pub const CHECKOUT_TOOL: &str = "checkout";
 
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
@@ -17,7 +16,6 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         session_tool_spec(),
         history_tool_spec(),
         push_tool_spec(),
-        checkout_tool_spec(),
     ]
 }
 
@@ -32,22 +30,6 @@ fn push_tool_spec() -> ToolSpec {
                 "repo": { "type": "string" },
                 "branch": { "type": "string" },
                 "message": { "type": "string" }
-            },
-            "required": ["repo", "branch"]
-        }),
-    }
-}
-
-fn checkout_tool_spec() -> ToolSpec {
-    ToolSpec {
-        name: CHECKOUT_TOOL,
-        description: "Replace your checkout of a room-authorized repository with the current tip of an existing branch so you can continue it: your own branches, branches of your descendants (including closed ones), or, for the room's root, any branch recorded in the room. Fails if you have unsettled push intents or unpushed workspace changes in that repository, or if the branch is not recorded for you.",
-        parameters: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "repo": { "type": "string" },
-                "branch": { "type": "string" }
             },
             "required": ["repo", "branch"]
         }),

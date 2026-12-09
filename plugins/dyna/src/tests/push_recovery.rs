@@ -175,7 +175,7 @@ async fn run_cold_replacement_auto_case(inflight_state: InFlightState) {
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
             .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
-            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate::default()) as Arc<dyn ComputeHydrateTransfer>)),
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
     );
     let host = ColdRestoreHost {
         push: PushTestHost::new(),
@@ -366,7 +366,7 @@ async fn rehydrate_to_empty_workspace_passes_classify_and_never_commits() {
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
             .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
-            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate::default()) as Arc<dyn ComputeHydrateTransfer>)),
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
     );
     let host = ColdRestoreHost { push: PushTestHost::new() };
     let (room_id, sid) = setup_bound_room(&state, &host.push, "acme/demo", "root").await;
@@ -423,7 +423,7 @@ async fn reset_rehydrates_last_pushed_topic_branch_and_continues_push() {
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
             .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
-            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate::default()) as Arc<dyn ComputeHydrateTransfer>)),
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
     );
     let host = ColdRestoreHost { push: PushTestHost::new() };
     let (room_id, sid) = setup_bound_room(&state, &host.push, "acme/demo", "root").await;
@@ -514,7 +514,7 @@ async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip(
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
             .with_compute_export(Some(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>))
-            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate::default()) as Arc<dyn ComputeHydrateTransfer>)),
+            .with_compute_hydrate(Some(Arc::new(FakeKernelHydrate) as Arc<dyn ComputeHydrateTransfer>)),
     );
     let host = ColdRestoreHost { push: PushTestHost::new() };
     let (room_id, sid_fix) = setup_bound_room(&state, &host.push, "acme/demo", "root").await;
