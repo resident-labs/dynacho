@@ -1,9 +1,7 @@
-use std::collections::HashMap;
-
 use dyna_room::types::Principal;
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::history;
 use crate::host::{Host, HostError};
@@ -16,8 +14,7 @@ const SCAN_PAGES: usize = 8;
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 20;
 const ITEM_TEXT_CAP: usize = 512;
-const NAME_CAP: usize = 128;
-const MAX_MENTIONS: usize = 16;
+const ID_CAP: usize = 128;
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,118 +33,24 @@ pub(crate) struct Request {
     pub offset: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Detail {
-    Full,
-    Minimal,
+fn prefix(text: &str, cap: usize) -> &str {
+    &text[..text.floor_char_boundary(cap.min(text.len()))]
 }
 
-struct Names(HashMap<String, String>);
-
-impl Names {
-    fn principal(&self, principal: &Principal) -> String {
-        match principal {
-            Principal::Owner => "owner".to_owned(),
-            Principal::Engine => "engine".to_owned(),
-            Principal::Service { name } => name.clone(),
-            Principal::Session { session } => self
-                .0
-                .get(session)
-                .cloned()
-                .unwrap_or_else(|| session.clone()),
-        }
-    }
-
-    fn meta(&self, entry: &FeedEntry, detail: Detail) -> Map<String, Value> {
-        let mut cut = entry.post.mentions.len() > MAX_MENTIONS;
-        let mut bound = |text: &str| {
-            let end = text.floor_char_boundary(NAME_CAP.min(text.len()));
-            cut |= end < text.len();
-            text[..end].to_owned()
-        };
-        let id = bound(&entry.id);
-        let mut map = Map::new();
-        map.insert("seq".to_owned(), json!(entry.seq));
-        map.insert("id".to_owned(), json!(id));
-        map.insert("created_at_ms".to_owned(), json!(entry.created_at_ms));
-        if matches!(detail, Detail::Full) {
-            let mentions: Vec<String> = entry
-                .post
-                .mentions
-                .iter()
-                .take(MAX_MENTIONS)
-                .map(|mention| bound(&self.principal(mention)))
-                .collect();
-            let source = entry.post.source.as_ref().map(
-                |src| json!({"room": bound(&src.room_name), "session": bound(&src.session_name)}),
-            );
-            map.insert(
-                "from".to_owned(),
-                json!(bound(&self.principal(&entry.from))),
-            );
-            map.insert("mentions".to_owned(), json!(mentions));
-            map.insert("source".to_owned(), json!(source));
-        } else {
-            cut = true;
-        }
-        if cut {
-            map.insert("meta_truncated".to_owned(), json!(true));
-        }
-        map
-    }
-
-    fn summary(&self, entry: &FeedEntry, detail: Detail) -> Value {
-        let text = entry.post.text.as_str();
-        let end = text.floor_char_boundary(ITEM_TEXT_CAP.min(text.len()));
-        let mut item = self.meta(entry, detail);
-        item.insert("text".to_owned(), json!(&text[..end]));
-        item.insert("truncated".to_owned(), json!(end < text.len()));
-        Value::Object(item)
-    }
-}
-
-#[derive(Clone)]
-struct Window {
-    seq: u64,
-    before: Vec<FeedEntry>,
-    anchor: Option<FeedEntry>,
-    after: Vec<FeedEntry>,
-    prev: Option<u64>,
-    next: Option<u64>,
-}
-
-impl Window {
-    fn render(&self, names: &Names, detail: Detail) -> InvokeToolRes {
-        let items: Vec<Value> = self
-            .before
-            .iter()
-            .chain(&self.anchor)
-            .chain(&self.after)
-            .map(|entry| names.summary(entry, detail))
-            .collect();
-        let body = json!({
-            "items": items, "prev_before_seq": self.prev, "next_after_seq": self.next
-        });
-        ok_tool("room feed page", body.to_string())
-    }
-
-    fn trim(&mut self) -> bool {
-        let total = self.before.len() + self.anchor.iter().len() + self.after.len();
-        if total <= 1 {
-            return false;
-        }
-        if !self.after.is_empty() && self.after.len() >= self.before.len() {
-            self.after.pop();
-            self.next = Some(self.after.last().map_or(self.seq, |entry| entry.seq));
-            return true;
-        }
-        if self.before.is_empty() {
-            return false;
-        }
-        self.before.remove(0);
-        self.prev = Some(self.before.first().map_or(self.seq, |entry| entry.seq));
-        true
-    }
+fn item(entry: &FeedEntry, text: &str) -> Value {
+    let from = match &entry.from {
+        Principal::Owner => "owner",
+        Principal::Engine => "engine",
+        Principal::Service { name } => name,
+        Principal::Session { session } => session,
+    };
+    json!({
+        "seq": entry.seq,
+        "created_at_ms": entry.created_at_ms,
+        "id": prefix(&entry.id, ID_CAP),
+        "from": prefix(from, ID_CAP),
+        "text": text,
+    })
 }
 
 pub(crate) async fn read<H: Host + ?Sized>(
@@ -164,9 +67,8 @@ pub(crate) async fn read<H: Host + ?Sized>(
             format!("limit must be between 1 and {MAX_LIMIT}"),
         ));
     }
-    let names = room_names(host, room_id).await?;
     if matches!(req.mode, Mode::Seq) {
-        return exact(host, room_id, &names, &req).await;
+        return exact(host, room_id, &req).await;
     }
     if req.offset != 0 {
         return Err(HostError::new(
@@ -175,70 +77,82 @@ pub(crate) async fn read<H: Host + ?Sized>(
         ));
     }
     let limit = req.limit.unwrap_or(DEFAULT_LIMIT);
-    let window = window(host, room_id, &req, limit).await?;
-    for detail in [Detail::Full, Detail::Minimal] {
-        if let Some(response) = fit(window.clone(), &names, detail)? {
-            return Ok(response);
-        }
-    }
-    Err(HostError::new(
-        "history_size",
-        "history response exceeds the byte limit",
-    ))
-}
-
-fn fit(
-    mut window: Window,
-    names: &Names,
-    detail: Detail,
-) -> Result<Option<InvokeToolRes>, HostError> {
-    loop {
-        let response = window.render(names, detail);
-        if history::fits(&response)? {
-            return Ok(Some(response));
-        }
-        if !window.trim() {
-            return Ok(None);
-        }
-    }
-}
-
-async fn window<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    req: &Request,
-    limit: usize,
-) -> Result<Window, HostError> {
-    let seq = req.seq;
-    let mut window = Window {
-        seq,
-        before: Vec::new(),
-        anchor: None,
-        after: Vec::new(),
-        prev: None,
-        next: None,
-    };
     let (want_before, want_after) = match req.mode {
         Mode::Before => (limit, 0),
         Mode::After => (0, limit),
         _ => (limit / 2, limit - limit / 2 - 1),
     };
-    if matches!(req.mode, Mode::Around) {
-        window.anchor = entry_at(host, room_id, seq).await?;
+    let seq = req.seq;
+    let anchor = if matches!(req.mode, Mode::Around) {
+        entry_at(host, room_id, seq).await?
+    } else {
+        None
+    };
+    let (before, prev) = if matches!(req.mode, Mode::After) {
+        (Vec::new(), None)
+    } else {
+        scan_before(host, room_id, seq, want_before).await?
+    };
+    let (after, next) = if matches!(req.mode, Mode::Before) {
+        (Vec::new(), None)
+    } else {
+        scan_after(host, room_id, seq, want_after).await?
+    };
+    admit(seq, anchor.as_ref(), (&before, prev), (&after, next))
+}
+
+fn admit(
+    seq: u64,
+    anchor: Option<&FeedEntry>,
+    (before, prev): (&[FeedEntry], Option<u64>),
+    (after, next): (&[FeedEntry], Option<u64>),
+) -> Result<InvokeToolRes, HostError> {
+    let render = |left: usize, right: usize| {
+        let items: Vec<_> = before[left..]
+            .iter()
+            .chain(anchor)
+            .chain(&after[..right])
+            .map(|entry| item(entry, prefix(&entry.post.text, ITEM_TEXT_CAP)))
+            .collect();
+        let prev = if left == 0 {
+            prev
+        } else {
+            Some(before.get(left).map_or(seq, |entry| entry.seq))
+        };
+        let next = if right == after.len() {
+            next
+        } else {
+            Some(right.checked_sub(1).map_or(seq, |i| after[i].seq))
+        };
+        let body = json!({"items": items, "prev_before_seq": prev, "next_after_seq": next});
+        ok_tool("room feed page", body.to_string())
+    };
+    let (mut left, mut right) = (before.len(), 0);
+    let mut response = render(left, right);
+    while left > 0 || right < after.len() {
+        let take_before = match (left.checked_sub(1), after.get(right)) {
+            (Some(i), Some(entry)) => seq - before[i].seq <= entry.seq - seq,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let (l, r) = if take_before {
+            (left - 1, right)
+        } else {
+            (left, right + 1)
+        };
+        let candidate = render(l, r);
+        if !history::fits(&candidate)? {
+            break;
+        }
+        (left, right) = (l, r);
+        response = candidate;
     }
-    if !matches!(req.mode, Mode::After) {
-        (window.before, window.prev) = scan_before(host, room_id, seq, want_before).await?;
-    }
-    if !matches!(req.mode, Mode::Before) {
-        (window.after, window.next) = scan_after(host, room_id, seq, want_after).await?;
-    }
-    Ok(window)
+    Ok(response)
 }
 
 async fn exact<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    names: &Names,
     req: &Request,
 ) -> Result<InvokeToolRes, HostError> {
     let Some(entry) = entry_at(host, room_id, req.seq).await? else {
@@ -247,36 +161,16 @@ async fn exact<H: Host + ?Sized>(
             "no visible room feed post at that sequence",
         ));
     };
-    let page = |detail| {
-        history::paged_text(
-            &entry.post.text,
-            req.offset,
-            "room feed post",
-            |chunk, next| {
-                let mut item = names.meta(&entry, detail);
-                item.insert("text".to_owned(), json!(chunk));
-                item.insert("next_offset".to_owned(), json!(next));
-                Value::Object(item)
-            },
-        )
-    };
-    match page(Detail::Full) {
-        Err(error) if error.code == "history_size" => page(Detail::Minimal),
-        other => other,
-    }
-}
-
-async fn room_names<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<Names, HostError> {
-    let tree = store::get_stored_tree(host, room_id).await?;
-    Ok(Names(
-        tree.map(|tree| {
-            tree.sessions
-                .into_values()
-                .map(|session| (session.id, session.name))
-                .collect()
-        })
-        .unwrap_or_default(),
-    ))
+    history::paged_text(
+        &entry.post.text,
+        req.offset,
+        "room feed post",
+        |chunk, next| {
+            let mut item = item(&entry, chunk);
+            item["next_offset"] = json!(next);
+            item
+        },
+    )
 }
 
 async fn entry_at<H: Host + ?Sized>(
@@ -334,13 +228,19 @@ async fn backward_start<H: Host + ?Sized>(
         return Ok(anchor);
     }
     let mut high = anchor - 1;
-    if !store::read_feed(host, room_id, high, Some(1)).await?.is_empty() {
+    if !store::read_feed(host, room_id, high, Some(1))
+        .await?
+        .is_empty()
+    {
         return Ok(anchor);
     }
     let mut low = 0;
     while low < high {
         let mid = low + (high - low) / 2;
-        if store::read_feed(host, room_id, mid, Some(1)).await?.is_empty() {
+        if store::read_feed(host, room_id, mid, Some(1))
+            .await?
+            .is_empty()
+        {
             high = mid;
         } else {
             low = mid + 1;

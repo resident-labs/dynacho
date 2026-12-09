@@ -109,21 +109,16 @@ async fn registered_native_definition_advertises_history_contract() {
     assert_eq!(native_def.parameters["additionalProperties"], false);
     assert_eq!(
         native_def.parameters["required"],
-        json!([
-            "action",
-            "after_seq",
-            "seq",
-            "offset",
-            "source",
-            "mode",
-            "limit"
-        ])
+        json!(["action", "after_seq", "seq", "offset"])
     );
     let properties = &native_def.parameters["properties"];
     assert_eq!(properties["action"]["enum"], json!(["list", "read"]));
     for field in ["after_seq", "seq", "offset"] {
         assert_eq!(properties[field]["type"], json!(["integer", "null"]));
     }
+    assert_eq!(properties["source"]["type"], json!(["string", "null"]));
+    assert_eq!(properties["mode"]["type"], json!(["string", "null"]));
+    assert_eq!(properties["limit"]["type"], json!(["integer", "null"]));
     assert!(native_def.description.contains("UTF-8 byte"));
 }
 
@@ -601,7 +596,7 @@ async fn room_feed_items_expose_only_public_fields_in_the_calling_room() {
         item,
         &json!({
             "seq": a, "id": "evt-a", "from": "owner", "created_at_ms": 1700,
-            "mentions": ["engine"], "source": null, "text": "a", "truncated": false
+            "text": "a"
         })
     );
     let exact = native(&kernel, &root, feed_args("seq", b, None))
@@ -611,7 +606,7 @@ async fn room_feed_items_expose_only_public_fields_in_the_calling_room() {
         body(&exact),
         json!({
             "seq": b, "id": "evt-b", "from": "owner", "created_at_ms": 1700,
-            "mentions": ["engine"], "source": null, "text": "b", "next_offset": null
+            "text": "b", "next_offset": null
         })
     );
     let foreign_read = native(&kernel, &foreign, feed_args("seq", a, None))
@@ -704,8 +699,7 @@ async fn room_feed_exact_reads_page_long_text_and_truncate_range_items() {
         .await
         .unwrap();
     let item = &body(&range)["items"][0];
-    assert_eq!(item["truncated"], true);
-    assert!(item["text"].as_str().unwrap().len() <= 512);
+    assert_eq!(item["text"], &text[..text.floor_char_boundary(512)]);
     let mut offset = 0;
     let mut rebuilt = String::new();
     loop {
@@ -802,13 +796,15 @@ async fn room_feed_oversized_metadata_is_bounded_so_every_post_fits_and_pages_ad
         let body = body(&page);
         assert_eq!(body["items"][0]["seq"], seq);
         assert_eq!(body["items"][0]["text"], "big");
-        assert_eq!(body["items"][0]["meta_truncated"], true);
-        assert_eq!(body["items"][0]["mentions"].as_array().unwrap().len(), 16);
+        assert_eq!(body["items"][0]["id"], "i".repeat(128));
+        assert_eq!(body["items"][0]["from"], "owner");
+        assert_eq!(body["items"][0].as_object().unwrap().len(), 5);
     }
     let exact = native(&kernel, &root, feed_args("seq", seq, None)).await.unwrap();
     assert!(serde_json::to_vec(&exact).unwrap().len() <= 8 * 1024);
     assert_eq!(body(&exact)["text"], "big");
-    assert_eq!(body(&exact)["meta_truncated"], true);
+    assert_eq!(body(&exact)["id"], "i".repeat(128));
+    assert_eq!(body(&exact)["from"], "owner");
 }
 
 #[tokio::test]
@@ -839,6 +835,7 @@ async fn room_feed_escaping_heavy_metadata_still_fits_and_pages_advance() {
     assert!(serde_json::to_vec(&page).unwrap().len() <= 8 * 1024);
     assert_eq!(body(&page)["items"][0]["seq"], seq);
     assert_eq!(body(&page)["items"][0]["text"], noisy);
+    assert_eq!(body(&page)["items"][0]["from"], "\u{1}".repeat(128));
     assert_eq!(body(&page)["next_after_seq"], seq);
     let next = native(&kernel, &root, feed_args("after", seq, Some(1))).await.unwrap();
     assert_eq!(texts(&next), ["second"]);
@@ -868,6 +865,29 @@ async fn room_feed_escaping_heavy_metadata_still_fits_and_pages_advance() {
         offset = next as usize;
     }
     assert_eq!(rebuilt, long);
+}
+
+#[tokio::test]
+async fn room_feed_around_admits_the_nearest_post_first_when_bytes_are_limited() {
+    let (kernel, _) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let noisy = "\u{1}".repeat(512);
+    let earlier = public_post(&kernel, &room, &noisy).await;
+    private_post(&kernel, &room, "dm").await;
+    let anchor = public_post(&kernel, &room, &noisy).await;
+    let later = public_post(&kernel, &room, &noisy).await;
+    let page = native(&kernel, &root, feed_args("around", anchor, Some(3)))
+        .await
+        .unwrap();
+    let page = body(&page);
+    assert_eq!(page["items"][0]["seq"], anchor);
+    assert_eq!(page["items"][1]["seq"], later);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["prev_before_seq"], anchor);
+    let before = native(&kernel, &root, feed_args("before", anchor, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(body(&before)["items"][0]["seq"], earlier);
 }
 
 #[tokio::test]
