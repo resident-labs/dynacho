@@ -865,6 +865,7 @@ async fn stalled_completion_error_body_preserves_status() {
     use std::time::Duration;
 
     for (status, code, classification) in [
+        (400, "http_400", ErrorClassification::Fatal),
         (408, "http_408", ErrorClassification::Fatal),
         (413, "context_too_large", ErrorClassification::Fatal),
         (503, "http_503", ErrorClassification::Transient),
@@ -892,6 +893,25 @@ async fn stalled_completion_error_body_preserves_status() {
         ));
         assert_eq!(classify_codex_vendor_error(&err), classification);
     }
+}
+
+#[tokio::test]
+async fn bad_request_with_complete_body_keeps_context_limit_diagnostic() {
+    let transport = QueueTransport::with_response(CodexHttpResponse {
+        status: 400,
+        headers: Vec::new(),
+        body: br#"{"error":{"code":"context_length_exceeded"}}"#.to_vec(),
+    });
+    let adapter = CodexAdapter::new(transport.clone());
+    let err = adapter
+        .complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        VendorError::HttpStatus { status: 400, code, .. } if code == "context_too_large"
+    ));
+    assert_eq!(transport.requests().len(), 1);
 }
 
 #[tokio::test]
