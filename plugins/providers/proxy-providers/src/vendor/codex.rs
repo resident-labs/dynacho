@@ -38,6 +38,7 @@ pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
 const CODEX_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CODEX_TRANSIENT_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +297,7 @@ impl CodexAdapter {
         &self,
         account: &AccountRecord,
         req: CompleteReq,
+        retry_available: &mut bool,
     ) -> Result<CompleteRes, VendorError> {
         let base_url = req
             .config
@@ -321,25 +323,55 @@ impl CodexAdapter {
             .filter(|s| !s.is_empty());
         let mut draft = StreamDraft::new(&self.stream_ctx, session);
         let mut stop = StopWatch::new(self.stream_ctx.get().zip(session));
-        let opening = self.send_with_zstd_fallback(http_req, &raw_body);
-        let Some(resp) = stop.wait(opening, &mut draft).await else {
-            return Ok(codex_stream::stopped_response(&draft));
-        };
-        let resp = resp?;
-        if !(200..300).contains(&resp.status) {
-            let Some(resp) = stop.wait(collect_completion_error(resp), &mut draft).await else {
-                return Ok(codex_stream::stopped_response(&draft));
+        loop {
+            let attempt = self
+                .complete_attempt(
+                    account,
+                    (http_req.clone(), &raw_body),
+                    &mut draft,
+                    &mut stop,
+                )
+                .await;
+            let failure = match attempt {
+                Ok(res) => return Ok(res),
+                Err(failure) => failure,
             };
-            let resp = resp?;
-            return Err(classify_codex_http_error(
+            if !*retry_available || !failure.retry_before_output {
+                return Err(failure.err);
+            }
+            *retry_available = false;
+            let backoff = tokio::time::sleep(CODEX_TRANSIENT_RETRY_BACKOFF);
+            if stop.wait(backoff, &mut draft).await.is_none() || stop.requested().await {
+                return Ok(codex_stream::stopped_response(&draft));
+            }
+        }
+    }
+
+    async fn complete_attempt(
+        &self,
+        account: &AccountRecord,
+        request: (CodexHttpRequest, &[u8]),
+        draft: &mut StreamDraft,
+        stop: &mut StopWatch<'_>,
+    ) -> Result<CompleteRes, codex_stream::StreamFailure> {
+        let opening = self.send_with_zstd_fallback(request.0, request.1);
+        let Some(resp) = stop.wait(opening, draft).await else {
+            return Ok(codex_stream::stopped_response(draft));
+        };
+        let resp = resp.map_err(codex_stream::StreamFailure::from)?;
+        if !(200..300).contains(&resp.status) {
+            let Some(resp) = stop.wait(collect_completion_error(resp), draft).await else {
+                return Ok(codex_stream::stopped_response(draft));
+            };
+            let resp = resp.map_err(codex_stream::StreamFailure::from)?;
+            return Err(classify_codex_http_failure(
                 resp.status,
                 &resp.headers,
                 &resp.body,
-                account,
                 now_unix_secs(),
             ));
         }
-        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft, &mut stop).await
+        codex_stream::read_response(resp, account, now_unix_secs(), draft, stop).await
     }
 
     fn build_complete_http_request(
@@ -514,7 +546,16 @@ impl VendorAdapter for CodexAdapter {
         account: &'a AccountRecord,
         req: CompleteReq,
     ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
-        Box::pin(async move { self.execute_complete(account, req).await })
+        Box::pin(async move { self.execute_complete(account, req, &mut true).await })
+    }
+
+    fn complete_with_retry_budget<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+        req: CompleteReq,
+        retry_available: &'a mut bool,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        Box::pin(async move { self.execute_complete(account, req, retry_available).await })
     }
 
     fn refresh<'a>(
@@ -599,8 +640,21 @@ pub fn classify_codex_http_error(
     _account: &AccountRecord,
     now_secs: i64,
 ) -> VendorError {
+    classify_codex_http_failure(status, headers, body, now_secs).err
+}
+
+fn classify_codex_http_failure(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+    now_secs: i64,
+) -> codex_stream::StreamFailure {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (raw_type, raw_code, raw_message) = extract_error_fields(parsed.as_ref(), body, status);
+    let wire_retry_eligible = (500..=599).contains(&status)
+        && [&raw_type, &raw_code]
+            .iter()
+            .all(|field| matches!(field.as_str(), "" | "server_error" | "internal_server_error"));
     let (status, code) = if status != 401 && is_usage_limit_error(&raw_type) {
         (429, "usage_limit_reached".to_owned())
     } else if status != 401
@@ -618,7 +672,10 @@ pub fn classify_codex_http_error(
         .filter(|_| raw_code.is_empty())
         .and_then(|root| root.get("code"));
     let (code, message) = completion_error_diagnostics(status, code, &raw_message, outer_code);
-    let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
+    let classification = super::codex_error::classify_codex_http_status(status, &code, None);
+    let retry_before_output =
+        wire_retry_eligible && matches!(classification, ErrorClassification::Transient);
+    let retry_after_secs = match classification {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
             .and_then(|v| parse_usage_limit_reset_secs(v, now_secs))
@@ -626,11 +683,14 @@ pub fn classify_codex_http_error(
         ErrorClassification::Cooldown { .. } => parse_retry_after_headers(headers),
         _ => None,
     };
-    VendorError::HttpStatus {
-        status,
-        code,
-        message,
-        retry_after_secs,
+    codex_stream::StreamFailure {
+        err: VendorError::HttpStatus {
+            status,
+            code,
+            message,
+            retry_after_secs,
+        },
+        retry_before_output,
     }
 }
 

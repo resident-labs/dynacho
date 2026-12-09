@@ -26,6 +26,13 @@ impl<'a> StopWatch<'a> {
         Self { target, timer }
     }
 
+    pub(crate) async fn requested(&self) -> bool {
+        match &self.target {
+            Some((ctx, session_id)) => stop_requested(ctx, session_id).await,
+            None => false,
+        }
+    }
+
     pub(crate) async fn wait<F: Future>(
         &mut self,
         io: F,

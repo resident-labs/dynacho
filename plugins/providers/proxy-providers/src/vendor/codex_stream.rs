@@ -8,10 +8,10 @@ use crate::line_buffer::LineBuffer;
 use crate::stop_watch::StopWatch;
 use crate::store::AccountRecord;
 use crate::stream_draft::StreamDraft;
-use crate::vendor::VendorError;
+use crate::vendor::{ErrorClassification, VendorError};
 use crate::vendor::codex::{
     CODEX_STREAM_TRUNCATED_CODE, CodexHttpStreamResponse, classify_codex_http_error,
-    has_string_quota_marker, lower_trimmed_str, non_empty_str,
+    classify_codex_vendor_error, has_string_quota_marker, lower_trimmed_str, non_empty_str,
 };
 
 pub(crate) async fn read_response(
@@ -20,7 +20,7 @@ pub(crate) async fn read_response(
     now_secs: i64,
     draft: &mut StreamDraft,
     stop: &mut StopWatch<'_>,
-) -> Result<CompleteRes, VendorError> {
+) -> Result<CompleteRes, StreamFailure> {
     let CodexHttpStreamResponse {
         headers, mut body, ..
     } = resp;
@@ -31,7 +31,7 @@ pub(crate) async fn read_response(
             draft.finish().await;
             return Ok(stopped_response(draft));
         };
-        let Some(chunk) = next.transpose()? else {
+        let Some(chunk) = next.transpose().map_err(StreamFailure::from)? else {
             break;
         };
         let delta = stream.push_chunk(&chunk)?;
@@ -45,6 +45,21 @@ pub(crate) async fn read_response(
     let res = stream.finish()?;
     draft.finish().await;
     Ok(res)
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamFailure {
+    pub(crate) err: VendorError,
+    pub(crate) retry_before_output: bool,
+}
+
+impl From<VendorError> for StreamFailure {
+    fn from(err: VendorError) -> Self {
+        Self {
+            err,
+            retry_before_output: false,
+        }
+    }
 }
 
 pub(super) fn stopped_response(draft: &StreamDraft) -> CompleteRes {
@@ -79,27 +94,34 @@ impl<'a> CodexSseStream<'a> {
         }
     }
 
-    pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
+    pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, StreamFailure> {
         self.line_buf.push(bytes, None, |line| {
-            push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)
+            push_line(
+                line,
+                &mut self.acc,
+                self.account,
+                self.headers,
+                self.now_secs,
+            )
         })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
     }
 
-    pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
+    pub(super) fn finish(mut self) -> Result<CompleteRes, StreamFailure> {
         let rest = self.line_buf.take_pending(None);
         if !rest.is_empty() {
-            push_line(&rest, &mut self.acc, self.account, self.headers, self.now_secs)?;
+            push_line(
+                &rest,
+                &mut self.acc,
+                self.account,
+                self.headers,
+                self.now_secs,
+            )?;
         }
         if let Some(res) = self.acc.result.take() {
             return Ok(res);
         }
-        if self.acc.saw_terminal {
-            return Err(truncated_stream_error(
-                "upstream stream ended without terminal response payload",
-            ));
-        }
-        Err(missing_terminal_response())
+        Err(missing_terminal_response().into())
     }
 }
 
@@ -109,7 +131,7 @@ fn push_line(
     account: &AccountRecord,
     headers: &[(String, String)],
     now_secs: i64,
-) -> Result<(), VendorError> {
+) -> Result<(), StreamFailure> {
     if acc.result.is_some() {
         return Ok(());
     }
@@ -121,7 +143,7 @@ fn push_line(
     };
     let data = rest.trim();
     if data == "[DONE]" {
-        return Err(missing_terminal_response());
+        return Err(missing_terminal_response().into());
     }
     if data.is_empty() {
         return Ok(());
@@ -143,7 +165,7 @@ struct SseAccumulator {
     output_items_by_index: BTreeMap<usize, Value>,
     output_items_fallback: Vec<Value>,
     saw_output_delta: bool,
-    saw_terminal: bool,
+    output_started: bool,
 }
 
 #[cfg(test)]
@@ -153,8 +175,8 @@ pub(crate) fn parse_codex_sse_response(
     now_secs: i64,
 ) -> Result<CompleteRes, VendorError> {
     let mut stream = CodexSseStream::new(account, &[], now_secs);
-    stream.push_chunk(body)?;
-    stream.finish()
+    stream.push_chunk(body).map_err(|failure| failure.err)?;
+    stream.finish().map_err(|failure| failure.err)
 }
 
 fn process_sse_event(
@@ -163,13 +185,14 @@ fn process_sse_event(
     account: &AccountRecord,
     headers: &[(String, String)],
     now_secs: i64,
-) -> Result<(), VendorError> {
+) -> Result<(), StreamFailure> {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    mark_output_activity(event_type, acc);
     match event_type {
-        "error" | "response.failed" => {
-            Err(classify_sse_terminal_error(event, account, headers, now_secs))
-        }
-        "response.output_text.delta" => handle_output_text_delta(event, acc),
+        "error" | "response.failed" => Err(classify_sse_terminal_error(
+            event, acc, account, headers, now_secs,
+        )),
+        "response.output_text.delta" => Ok(handle_output_text_delta(event, acc)?),
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
             if non_empty_str(event.get("delta")).is_some() {
                 acc.saw_output_delta = true;
@@ -192,25 +215,42 @@ fn process_sse_event(
             handle_output_item_done(event, acc);
             Ok(())
         }
-        "response.cancelled" => Err(cancelled_response()),
+        "response.cancelled" => Err(cancelled_response().into()),
         "response.completed" | "response.done" | "response.incomplete" => {
             let event_type = if event_type == "response.done" {
                 match event.pointer("/response/status").and_then(Value::as_str) {
                     Some("failed") => {
-                        return Err(classify_sse_terminal_error(event, account, headers, now_secs));
+                        return Err(classify_sse_terminal_error(
+                            event, acc, account, headers, now_secs,
+                        ));
                     }
-                    Some("cancelled") => return Err(cancelled_response()),
+                    Some("cancelled") => return Err(cancelled_response().into()),
                     Some("incomplete") => "response.incomplete",
                     _ => event_type,
                 }
             } else {
                 event_type
             };
-            acc.saw_terminal = true;
             acc.result = Some(finalize_terminal_event(event, event_type, acc)?);
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+fn mark_output_activity(event_type: &str, acc: &mut SseAccumulator) {
+    if [
+        "response.output_",
+        "response.reasoning",
+        "response.function_call",
+        "response.content_part",
+        "response.refusal",
+        "response.custom_tool_call",
+    ]
+    .iter()
+    .any(|prefix| event_type.starts_with(prefix))
+    {
+        acc.output_started = true;
     }
 }
 
@@ -586,10 +626,11 @@ fn truncated_stream_error(message: &str) -> VendorError {
 
 fn classify_sse_terminal_error(
     event: &Value,
+    acc: &SseAccumulator,
     account: &AccountRecord,
     headers: &[(String, String)],
     now_secs: i64,
-) -> VendorError {
+) -> StreamFailure {
     let envelope = event
         .get("response")
         .filter(|response| response.get("error").is_some_and(|error| !error.is_null()))
@@ -608,19 +649,70 @@ fn classify_sse_terminal_error(
         }
     }
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
-    classify_codex_http_error(status, headers, &body, account, now_secs)
+    let err = classify_codex_http_error(status, headers, &body, account, now_secs);
+    let retry_before_output = !acc.output_started
+        && is_known_transient_terminal_error(event, envelope, err_obj, status)
+        && classify_codex_vendor_error(&err) == ErrorClassification::Transient
+        && !matches!(&err, VendorError::HttpStatus { code, .. } if code == "context_too_large");
+    StreamFailure {
+        err,
+        retry_before_output,
+    }
+}
+
+fn is_known_transient_terminal_error(
+    event: &Value,
+    envelope: &Value,
+    err_obj: &Value,
+    status: u16,
+) -> bool {
+    if !(500..=599).contains(&status)
+        || terminal_error_statuses(err_obj, envelope, event).any(|other| other != status)
+    {
+        return false;
+    }
+    let signals: Vec<String> = [
+        Some(err_obj),
+        err_obj.get("type").filter(|_| !std::ptr::eq(err_obj, event)),
+        err_obj.get("code"),
+        envelope.get("code"),
+        event.get("code"),
+    ]
+    .into_iter()
+    .map(lower_trimmed_str)
+    .filter(|signal| !signal.is_empty())
+    .collect();
+    if signals.is_empty() {
+        return explicit_terminal_error_status(err_obj, envelope, event).is_some();
+    }
+    signals
+        .iter()
+        .all(|signal| matches!(signal.as_str(), "server_error" | "internal_server_error"))
+}
+
+fn terminal_error_statuses<'a>(
+    err_obj: &'a Value,
+    envelope: &'a Value,
+    event: &'a Value,
+) -> impl Iterator<Item = u16> + 'a {
+    [err_obj, envelope, event].into_iter().flat_map(|source| {
+        ["status_code", "status"].into_iter().filter_map(|key| {
+            source
+                .get(key)
+                .and_then(Value::as_u64)
+                .filter(|code| (400..=599).contains(code))
+                .and_then(|code| u16::try_from(code).ok())
+        })
+    })
+}
+
+fn explicit_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> Option<u16> {
+    terminal_error_statuses(err_obj, envelope, event).next()
 }
 
 fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> u16 {
-    for source in [err_obj, envelope, event] {
-        for key in ["status_code", "status"] {
-            if let Some(code) = source.get(key).and_then(Value::as_u64)
-                && (400..=599).contains(&code)
-                && let Ok(status) = u16::try_from(code)
-            {
-                return status;
-            }
-        }
+    if let Some(status) = explicit_terminal_error_status(err_obj, envelope, event) {
+        return status;
     }
     let err_type = lower_trimmed_str(err_obj.get("type"));
     let err_code = if non_empty_str(envelope.get("code")).is_none()
