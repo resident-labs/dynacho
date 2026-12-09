@@ -17,6 +17,7 @@ use crate::manifest::{TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
 };
+use crate::ops::{PostNoticeReq, post_notice_with_wake};
 use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp;
 use crate::store::{
@@ -96,6 +97,9 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     if !gate_claim(state, host, &claim, &mut direct_steers).await? {
         return Ok(());
     }
+    if !resumed {
+        post_wake_notice(state, host, room_id, session_id).await;
+    }
     let step_budget = prepared.step_budget;
     let deferred_pre_dispatch = prepared.deferred_pre_dispatch;
     let initial = prepared.run(host, session_id).await;
@@ -111,6 +115,31 @@ async fn run_claimed_turn<H: Host + ?Sized>(
         pending.retry_steers = direct_steers;
     }
     turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending).await
+}
+
+async fn post_wake_notice<H: Host + ?Sized>(state: &RoomsState, host: &H, room_id: &str, session_id: &str) {
+    let Ok(Some(tree)) = store::get_stored_tree(host, room_id).await else {
+        return;
+    };
+    let Some(session) = tree.sessions.get(session_id) else {
+        return;
+    };
+    let name = session.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let _ = post_notice_with_wake(
+        state,
+        host,
+        PostNoticeReq {
+            room_id: room_id.to_owned(),
+            target_session_id: None,
+            text: format!("{name} woke."),
+            notice_kind: None,
+            client_id: None,
+            immediate: false,
+            attachments: Vec::new(),
+        },
+        false,
+    )
+    .await;
 }
 
 async fn drive_turn_slices<H: Host + ?Sized>(

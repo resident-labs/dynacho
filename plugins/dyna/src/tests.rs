@@ -1914,3 +1914,4 @@ mod turn_redraw;
 mod waiting_notice;
 mod waiting_owed;
 mod wake_false;
+mod wake_notice;

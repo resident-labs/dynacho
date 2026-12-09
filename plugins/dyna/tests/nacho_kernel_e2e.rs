@@ -1851,6 +1851,13 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
         .await
         .unwrap();
     entered.notified().await;
+    let started: Vec<Value> = call_json(&kernel1, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        started.iter().filter(|e| e["post"]["text"].as_str().is_some_and(|t| t.ends_with(" woke."))).count(),
+        1
+    );
 
     let post_res = invoke_session_tool(&kernel1, &root_id, "post", json!({"text": "hello after restart"}))
         .await
@@ -1875,7 +1882,10 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
         .unwrap();
     let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
     assert_eq!(reply_posts, 1);
-    assert!(!feed.iter().any(|e| e["from"]["kind"] == "engine"));
+    assert_eq!(feed.iter().filter(|e| e["post"]["text"].as_str().is_some_and(|t| t.ends_with(" woke."))).count(), 1);
+    assert!(!feed.iter().any(|e| {
+        e["from"]["kind"] == "engine" && !e["post"]["text"].as_str().is_some_and(|t| t.ends_with(" woke."))
+    }));
 }
 
 #[derive(Default)]
