@@ -677,7 +677,10 @@ fn error_object(root: &Value) -> &Value {
 }
 
 fn explicit_error_code(root: &Value, err: &Value) -> String {
-    lower_trimmed_str(err.get("code").or_else(|| root.get("code")))
+    non_empty_str(err.get("code"))
+        .or_else(|| non_empty_str(root.get("code")))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
 }
 
 fn is_usage_limit_error(marker: &str) -> bool {

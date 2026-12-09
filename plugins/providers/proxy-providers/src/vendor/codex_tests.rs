@@ -818,6 +818,23 @@ fn completion_diagnostics_preserve_recognized_error_classes() {
 }
 
 #[test]
+fn completion_error_code_falls_back_to_the_outer_code_when_nested_code_is_blank() {
+    let account = make_account("{}");
+    for (nested, expected) in [
+        (json!(null), "context_too_large"),
+        (json!("  "), "context_too_large"),
+        (json!("other"), "http_400"),
+    ] {
+        let body = json!({"code": "context_length_exceeded", "error": {"code": nested}});
+        let err = classify_codex_http_error(400, &[], body.to_string().as_bytes(), &account, 0);
+        assert!(
+            matches!(&err, VendorError::HttpStatus { status: 400, code, .. } if code == expected),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn completion_diagnostics_keep_type_only_auth_refresh() {
     let body = br#"{"error":{"type":"invalid_api_key","message":"synthetic-detail"}}"#;
     let err = classify_codex_http_error(403, &[], body, &make_account("{}"), 0);
