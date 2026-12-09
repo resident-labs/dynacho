@@ -60,6 +60,43 @@ async fn confirmed_account_change_posts_one_quiet_notice_without_ids() {
 }
 
 #[tokio::test]
+async fn accepted_prompt_that_ends_in_quota_refusal_posts_no_switch_notice() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    first_turn_on_a(&state, &host, room, sid).await;
+
+    *host.acquire_switch_from.lock().unwrap() = Some("acc-a".into());
+    host.set_now_ms(host.now_ms() + 60_000);
+    post_dm(&state, &host, (room, sid), "Move to another account.").await;
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+    assert!(account_switch::source(&host, sid).await.unwrap().is_some());
+
+    complete_on(&host, sid, "acc-b");
+    host.turn_results
+        .lock()
+        .unwrap()
+        .back_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .phase = LoopPhase::Failed {
+        error: "Model quota exceeded.".to_owned(),
+    };
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+
+    let admitted = crate::handoff_state::read(&host, sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.binding.account, "acc-b");
+    assert!(admitted.delivery == crate::handoff_state::Delivery::Inline);
+    assert!(account_switch::source(&host, sid).await.unwrap().is_none());
+    assert!(switched_notices(&host, room).await.is_empty());
+}
+
+#[tokio::test]
 async fn turns_without_a_confirmed_account_change_post_no_notice() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
