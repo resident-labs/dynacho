@@ -134,6 +134,19 @@ pub struct ProbeComputeRepoRes {
     pub state: ComputeCheckoutProbeState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveComputeRepoReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub service: String,
+    pub repo_subpath: String,
+    pub expected_generation: String,
+    pub expected_workspace_id: String,
+}
+
+pub type RemoveFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), ComputeHydrateError>> + Send + 'a>>;
+
 pub type HydrateFuture<'a> = Pin<
     Box<dyn Future<Output = Result<HydrateComputeRepoRes, ComputeHydrateError>> + Send + 'a>,
 >;
@@ -144,6 +157,7 @@ pub type ProbeFuture<'a> =
 pub trait ComputeHydrateTransfer: Send + Sync {
     fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a>;
     fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a>;
+    fn remove_repo<'a>(&'a self, req: RemoveComputeRepoReq) -> RemoveFuture<'a>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,12 +412,7 @@ async fn hydrate_room_repo<H: Host + ?Sized>(
     }
     let key = push_binding_key(&ready.session_id, repo);
     let existing: Option<CheckoutBinding> = store::get_kv(host, NS_PUSH_BINDING, &key).await?;
-    let transfer = state.compute_hydrate.as_deref().ok_or_else(|| {
-        HostError::new(
-            "compute_unavailable",
-            "workspace repository hydration is not configured on this host",
-        )
-    })?;
+    let transfer = hydrate_transfer(state)?;
     let env = HydrateEnv {
         state,
         transfer,
@@ -970,4 +979,179 @@ fn extract_url_host(url: &str) -> Option<String> {
     };
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() { None } else { Some(host) }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckoutToolReq {
+    pub repo: String,
+    pub branch: String,
+}
+
+async fn authorize_checkout<'a, H: Host + ?Sized>(
+    state: &'a RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    req: &CheckoutToolReq,
+) -> Result<(CheckoutBinding, crate::push_store::LiveComputeSession<'a>), HostError> {
+    let key = push_binding_key(session_id, &req.repo);
+    let Some(binding) = store::get_kv::<_, CheckoutBinding>(host, NS_PUSH_BINDING, &key).await?
+    else {
+        return Err(HostError::new(
+            "checkout_unbound",
+            format!("no host checkout binding for '{}' in this session", req.repo),
+        ));
+    };
+    if !crate::push_store::caller_may_push_branch(
+        host,
+        (room_id, session_id),
+        &binding.branch,
+        (&req.repo, &req.branch),
+    )
+    .await?
+    {
+        return Err(HostError::new(
+            "branch_not_allowed",
+            format!("branch '{}' is not allowed for this session", req.branch),
+        ));
+    }
+    if crate::push_store::has_any_inflight(host, session_id, &req.repo).await? {
+        return Err(HostError::new(
+            "published_unreconciled",
+            "an earlier push intent is still unsettled",
+        ));
+    }
+    let live = crate::push::resolve_live_compute(state, host, session_id).await?;
+    if binding.workspace_id != live.workspace_id {
+        return Err(HostError::new(
+            "checkout_unbound",
+            "host checkout binding did not match the live workspace",
+        ));
+    }
+    if let CheckoutBindingState::Ready {
+        expected_base_tree_sha,
+        last_head_sha,
+        ..
+    } = &binding.state
+    {
+        let exported = crate::push::export_changes(
+            &live,
+            session_id,
+            &binding.repo_subpath,
+            expected_base_tree_sha,
+            last_head_sha.as_deref(),
+        )
+        .await?;
+        if !exported.entries.is_empty() {
+            return Err(HostError::new(
+                "workspace_dirty",
+                "push or discard workspace changes before checking out another branch",
+            ));
+        }
+    }
+    Ok((binding, live))
+}
+
+fn ready_from_live(session_id: &str, live: &crate::push_store::LiveComputeSession<'_>) -> ComputeReady {
+    ComputeReady {
+        session_id: session_id.to_owned(),
+        provider_id: live.provider_id.clone(),
+        service: live.service.clone(),
+        generation: live.generation.clone(),
+        workspace_id: live.workspace_id.clone(),
+    }
+}
+
+fn hydrate_transfer(state: &RoomsState) -> Result<&dyn ComputeHydrateTransfer, HostError> {
+    state.compute_hydrate.as_deref().ok_or_else(|| {
+        HostError::new(
+            "compute_unavailable",
+            "workspace repository hydration is not configured on this host",
+        )
+    })
+}
+
+async fn read_checkout_target<H: Host + ?Sized>(
+    host: &H,
+    binding: &CheckoutBinding,
+    branch: &str,
+) -> Result<PlannedRepo, HostError> {
+    let (owner, name) = parse_repo_owner_name(&binding.repo)?;
+    let tip = read_branch(host, &owner, &name, Some(branch)).await?;
+    let (true, Some(commit_sha), Some(tree_sha)) = (tip.exists, tip.commit_sha, tip.tree_sha)
+    else {
+        return Err(HostError::new(
+            "branch_not_found",
+            format!("branch '{branch}' does not exist in {}", binding.repo),
+        ));
+    };
+    Ok(PlannedRepo {
+        owner,
+        name,
+        branch: binding.branch.clone(),
+        commit_sha,
+        tree_sha,
+    })
+}
+
+pub(crate) async fn checkout_tool<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    (room_id, session_id): (&str, &str),
+    req: CheckoutToolReq,
+) -> Result<serde_json::Value, HostError> {
+    crate::push::validate_repo(&req.repo)?;
+    crate::push::validate_branch(&req.branch)?;
+    crate::push::require_room_repo(host, room_id, &req.repo).await?;
+    let _hold = state
+        .gate(&checkout_gate_key(session_id, &req.repo))
+        .hold_owned()
+        .await;
+    if !session_is_open(host, room_id, session_id).await? {
+        return Err(HostError::new("session_closed", "session is closed"));
+    }
+    let (binding, live) = authorize_checkout(state, host, (room_id, session_id), &req).await?;
+    let plan = read_checkout_target(host, &binding, &req.branch).await?;
+    let ready = ready_from_live(session_id, &live);
+    let transfer = hydrate_transfer(state)?;
+    let key = push_binding_key(session_id, &req.repo);
+    let binding = CheckoutBinding {
+        state: CheckoutBindingState::Hydrating {
+            planned_commit: plan.commit_sha.clone(),
+            planned_tree: plan.tree_sha.clone(),
+        },
+        ..binding
+    };
+    write_binding_if_open(state, host, (room_id, session_id), &key, &binding).await?;
+    crate::push::clear_branch_states(host, &format!("{key}:")).await?;
+    let remove = RemoveComputeRepoReq {
+        session_id: session_id.to_owned(),
+        provider_id: ready.provider_id.clone(),
+        service: ready.service.clone(),
+        repo_subpath: binding.repo_subpath.clone(),
+        expected_generation: ready.generation.clone(),
+        expected_workspace_id: ready.workspace_id.clone(),
+    };
+    transfer.remove_repo(remove).await?;
+    let env = HydrateEnv {
+        state,
+        transfer,
+        ready: &ready,
+        room_id,
+    };
+    let (commit_sha, tree_sha) = (plan.commit_sha.clone(), plan.tree_sha.clone());
+    let exec = HydrateExecution {
+        binding,
+        plan,
+        allow_already_present: false,
+    };
+    execute_hydrate_and_finalize(&env, host, exec).await?;
+    Ok(json!({
+        "ok": true,
+        "status": "checked_out",
+        "repo": req.repo,
+        "branch": req.branch,
+        "commit_sha": commit_sha,
+        "tree_sha": tree_sha,
+    }))
 }

@@ -71,7 +71,7 @@ pub use hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
     ComputeHydrateStatus, ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes,
     HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture,
-    push_binding_key,
+    RemoveComputeRepoReq, RemoveFuture, push_binding_key,
 };
 pub use manifest::{
     TOPIC_GITHUB_CREATED, TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,

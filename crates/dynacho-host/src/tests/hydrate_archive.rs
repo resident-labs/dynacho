@@ -10,7 +10,7 @@ use dyna_jobs::DynaJobsNativePlugin;
 use dyna_rooms::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateError,
     ComputeHydrateStatus, ComputeHydrateTransfer, DynaRoomsNativePlugin, HydrateComputeRepoReq,
-    HydrateComputeRepoRes, HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq,
+    HydrateComputeRepoRes, HydrateFuture, NS_PUSH_BINDING, ProbeComputeRepoReq, RemoveComputeRepoReq, RemoveFuture,
     ProbeComputeRepoRes, ProbeFuture, push_binding_key,
 };
 use nacho_contracts::accounts::AccountCredentialRes;
@@ -159,6 +159,10 @@ struct StubTransfer {
 }
 
 impl ComputeHydrateTransfer for StubTransfer {
+    fn remove_repo<'a>(&'a self, _req: RemoveComputeRepoReq) -> RemoveFuture<'a> {
+        Box::pin(async move { Ok(()) })
+    }
+
     fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a> {
         Box::pin(async move {
             self.hydrate_reqs.lock().unwrap().push(req);

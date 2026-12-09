@@ -14,7 +14,8 @@ use dyna_rooms::{
     ExportWorkspaceChangesReq, ExportWorkspaceChangesRes, ExportWorkspaceFileReq,
     ExportWorkspaceFileRes, ExportedChangeEntry, HydrateComputeRepoReq, HydrateComputeRepoRes,
     HydrateFuture, MarkPublishedFuture, MarkWorkspacePublishedReq, MarkWorkspacePublishedRes,
-    ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, WorkspaceIdentity,
+    ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, RemoveComputeRepoReq, RemoveFuture,
+    WorkspaceIdentity,
     WorkspaceIdentityFuture, WorkspaceIdentityReq,
 };
 use nacho_kernel::{KernelError, PluginInstance};
@@ -470,6 +471,52 @@ impl ComputeHydrateTransfer for CloudflareComputeHydrate {
         })
     }
 
+    fn remove_repo<'a>(&'a self, req: RemoveComputeRepoReq) -> RemoveFuture<'a> {
+        Box::pin(async move {
+            if !self.owns_service(&req.service) {
+                return Err(ComputeHydrateError::new(
+                    "unsupported_provider",
+                    format!(
+                        "compute service '{}' does not support workspace repository removal",
+                        req.service
+                    ),
+                ));
+            }
+            if !is_plain_repo_subpath(&req.repo_subpath) {
+                return Err(ComputeHydrateError::new(
+                    "invalid_repo_subpath",
+                    "repo_subpath must be a relative owner/name path",
+                ));
+            }
+            let open_req = StreamExecOpenReq {
+                session_id: req.session_id,
+                run_id: format!("remove-repo-{}", req.expected_workspace_id),
+                start: StreamExecStart {
+                    command: format!("rm -rf -- '{}'", req.repo_subpath),
+                    cwd: String::new(),
+                    env: BTreeMap::new(),
+                    timeout_ms: Some(60_000),
+                },
+                expected_generation: req.expected_generation,
+            };
+            let mut stream = self
+                .plugin
+                .open_exec_stream(open_req)
+                .await
+                .map_err(kernel_to_hydrate_err)?;
+            while stream.next_event().await.is_some() {}
+            let terminal = stream.terminal();
+            stream.close();
+            match terminal {
+                Some(CfStreamTerminal::Exit { code: 0, .. }) => Ok(()),
+                _ => Err(ComputeHydrateError::new(
+                    "remove_failed",
+                    "removing the repository checkout did not exit cleanly",
+                )),
+            }
+        })
+    }
+
     fn probe_repo<'a>(&'a self, req: ProbeComputeRepoReq) -> ProbeFuture<'a> {
         Box::pin(async move {
             if !self.owns_service(&req.service) {
@@ -513,6 +560,14 @@ impl ComputeHydrateTransfer for CloudflareComputeHydrate {
             })
         })
     }
+}
+
+fn is_plain_repo_subpath(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
 }
 
 fn node_exec_command(script: &str) -> String {

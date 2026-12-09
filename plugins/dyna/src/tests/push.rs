@@ -25,7 +25,7 @@ use crate::attachments::{
 };
 use crate::hydrate::{
     CheckoutBinding, CheckoutBindingState, ComputeCheckoutProbeState, ComputeHydrateStatus,
-    ComputeHydrateTransfer, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
+    ComputeHydrateTransfer, RemoveComputeRepoReq, RemoveFuture, HydrateComputeRepoReq, HydrateComputeRepoRes, HydrateFuture,
     NS_PUSH_BINDING, ProbeComputeRepoReq, ProbeComputeRepoRes, ProbeFuture, push_binding_key,
 };
 use crate::push::PUSH_OP_KIND;
@@ -674,9 +674,18 @@ async fn fail_closed_when_repo_revoked_before_push() {
 }
 
 #[derive(Default)]
-pub(super) struct FakeKernelHydrate;
+pub(super) struct FakeKernelHydrate {
+    pub(super) removed: Mutex<Vec<String>>,
+}
 
 impl ComputeHydrateTransfer for FakeKernelHydrate {
+    fn remove_repo<'a>(&'a self, req: RemoveComputeRepoReq) -> RemoveFuture<'a> {
+        Box::pin(async move {
+            self.removed.lock().unwrap().push(req.repo_subpath);
+            Ok(())
+        })
+    }
+
     fn hydrate_repo<'a>(&'a self, req: HydrateComputeRepoReq) -> HydrateFuture<'a> {
         Box::pin(async move {
             Ok(HydrateComputeRepoRes {
@@ -1026,7 +1035,7 @@ async fn boot_push_kernel() -> (Kernel, Arc<KernelStubServices>, Arc<FakePushTra
     let rooms = Arc::new(
         crate::DynaRoomsNativePlugin::new()
             .with_compute_export(Arc::clone(&transfer) as Arc<dyn ComputeExportTransfer>)
-            .with_compute_hydrate(Arc::new(FakeKernelHydrate)),
+            .with_compute_hydrate(Arc::new(FakeKernelHydrate::default())),
     );
     for plugin in [
         Arc::clone(&stubs) as Arc<dyn PluginInstance>,
