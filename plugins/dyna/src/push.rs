@@ -101,7 +101,7 @@ pub(crate) async fn prepare_push<'a, H: Host + ?Sized>(
             ),
         ));
     }
-    let ready = load_ready_binding_for_branch(host, session_id, &req.repo, &req.branch).await?;
+    let ready = load_ready_binding_for_branch(host, room_id, session_id, &req.repo, &req.branch).await?;
     let base = resolve_branch_push_base(host, room_id, &ready, &req.branch).await?;
     let live = resolve_live_compute(state, host, session_id).await?;
     verify_binding_workspace(&ready, &live.workspace_id)?;
@@ -480,7 +480,7 @@ async fn reserve_inflight_under_room_gate<H: Host + ?Sized>(
     }
     require_room_repo(host, room_id, repo).await?;
     let fresh =
-        load_ready_binding(host, session_id, &prepared.live.workspace_id, repo, branch).await?;
+        load_ready_binding(host, (room_id, session_id), &prepared.live.workspace_id, repo, branch).await?;
     if has_inflight_for_branch_or_legacy(host, session_id, repo, branch).await? {
         return Err(HostError::new(
             "published_unreconciled",
