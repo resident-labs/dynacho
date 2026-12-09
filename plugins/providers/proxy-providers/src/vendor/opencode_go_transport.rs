@@ -194,18 +194,25 @@ fn stream_is_incomplete(protocol: &str, body: &str) -> bool {
 }
 
 #[derive(Default)]
-struct GeminiStreamCheck {
+pub(super) struct GeminiStreamCheck {
     saw_candidate: bool,
     saw_finish: bool,
     bare_start: Option<usize>,
 }
 
 impl GeminiStreamCheck {
-    fn line(&mut self, line: &[u8], offset: usize) -> Result<(), Fault> {
+    pub(super) fn line(&mut self, line: &[u8], offset: usize) -> Result<(), Fault> {
         let line = std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
         let Some(data) = sse_data(line) else {
-            if line.trim_start().starts_with('{') {
-                self.bare_start.get_or_insert(offset);
+            let bare = line.trim_start();
+            if self.bare_start.is_none() && bare.starts_with(['{', '[']) {
+                if bare.starts_with('{')
+                    && serde_json::from_str::<Value>(line)
+                        .is_ok_and(|chunk| json_error_envelope(&chunk))
+                {
+                    return Err(incomplete_stream());
+                }
+                self.bare_start = Some(offset);
             }
             return Ok(());
         };
@@ -233,8 +240,9 @@ impl GeminiStreamCheck {
         Ok(())
     }
 
-    fn finish(&self, body: &[u8]) -> Result<(), Fault> {
+    pub(super) fn finish(&self, body: &[u8]) -> Result<(), Fault> {
         if let Some(start) = self.bare_start
+            && body[start..].trim_ascii_start().starts_with(b"{")
             && starts_with_json_error(&body[start..])
         {
             return Err(incomplete_stream());
