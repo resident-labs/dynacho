@@ -281,7 +281,7 @@ async fn commit_settle<H: Host + ?Sized>(
     else {
         return Ok(None);
     };
-    crate::account_switch::settle_continuation(host, &mut rt.value, req).await;
+    let switched = crate::account_switch::settle_continuation(host, &mut rt.value, req).await;
     let settle_meta = settle_meta(&tree, req);
     let settle_in = build_settle_input(host, &tree, &rt.value, Some(&active), &settle_meta).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
@@ -309,6 +309,9 @@ async fn commit_settle<H: Host + ?Sized>(
     }
     rt.save(host).await?;
     drop(rt);
+    if switched {
+        crate::account_switch::append_switched_notice(host, req, &settle_meta.sess_name).await;
+    }
     let targets = finish_reply_targets(state, host, &batch, targets).await?;
     let parent = tree
         .sessions

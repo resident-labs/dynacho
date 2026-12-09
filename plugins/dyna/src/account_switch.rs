@@ -162,15 +162,48 @@ pub(crate) async fn settle_continuation<H: Host + ?Sized>(
     host: &H,
     runtime: &mut crate::models::SessionRuntime,
     req: &SettleRequest,
-) {
+) -> bool {
     if let Some(source) = &runtime.continuation
         && let Ok(Some(admitted)) = handoff_state::read(host, &req.session_id).await
         && admitted.room_turn_id == req.turn_id
         && admitted.delivery == crate::handoff_state::Delivery::Inline
         && source.settled_on(&admitted.binding)
     {
+        let switched = matches!(source, Continuation::AccountChange { .. });
         runtime.continuation = None;
+        return switched;
     }
+    false
+}
+
+pub(crate) async fn append_switched_notice<H: Host + ?Sized>(
+    host: &H,
+    req: &SettleRequest,
+    name: &str,
+) {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let entry = crate::models::FeedEntry {
+        id: format!("{}_account_switched", req.turn_id),
+        seq: 0,
+        from: dyna_room::types::Principal::Engine,
+        surface: dyna_room::types::Surface::Engine,
+        post: dyna_room::types::PostCreated {
+            text: format!("{name} switched accounts."),
+            home: dyna_room::types::Conversation::Feed,
+            mentions: Vec::new(),
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: host.now_ms(),
+        deliveries: Vec::new(),
+        end_turn: false,
+        notice_kind: None,
+        attachments: Vec::new(),
+    };
+    let _ = crate::store::append_post(host, &req.room_id, &entry).await;
 }
 
 pub(crate) async fn source<H: Host + ?Sized>(

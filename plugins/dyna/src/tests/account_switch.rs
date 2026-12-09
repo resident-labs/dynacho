@@ -8,6 +8,7 @@ use crate::wake::SettleRequest;
 use crate::{account_switch, handoff_prepare, profile::TurnModel};
 
 mod codemode;
+mod notice;
 
 async fn settle_account_switch(cause: TurnCause) -> SessionRuntime {
     let state = RoomsState::new(RoomsConfig::default());
