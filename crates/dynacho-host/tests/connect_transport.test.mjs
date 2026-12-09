@@ -761,3 +761,81 @@ test("uploadFile posts raw file with encoded X-File-Name, X-Scope-Id, and Conten
   assert.equal(headers["Content-Type"], "application/octet-stream");
   assert.equal(calls[0].init?.body, blob);
 });
+
+test("a socket reopen fetches a fresh snapshot without a server frame", async (t) => {
+  FakeWebSocket.instances = [];
+  const pair = await generateDeviceKey();
+  const storage = createMemoryStorage();
+  const fakeTimers = createFakeTimers();
+  const posts = ["p1", "p2"];
+  const snapshots = [];
+  let pending = Promise.resolve();
+
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://box.example.com",
+      pathname: "/",
+      search: "",
+      href: "https://box.example.com/",
+      replace: () => {
+        throw new Error("should not redirect");
+      },
+    },
+    storage,
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    loadDeviceKey: async () => pair,
+    WebSocketImpl: /** @type {typeof WebSocket} */ (/** @type {unknown} */ (FakeWebSocket)),
+    documentImpl: /** @type {any} */ ({
+      visibilityState: "visible",
+      addEventListener() {},
+      removeEventListener() {},
+      createElement: () => ({ setAttribute() {}, textContent: "" }),
+    }),
+    windowImpl: /** @type {any} */ ({ addEventListener() {}, removeEventListener() {} }),
+    navigatorImpl: { onLine: true },
+    setTimer: fakeTimers.setTimer,
+    clearTimer: fakeTimers.clearTimer,
+    setIntervalImpl: fakeTimers.setIntervalImpl,
+    clearIntervalImpl: fakeTimers.clearIntervalImpl,
+    fetchImpl: async (input) => {
+      if (input === "/auth/ws-ticket") return createJsonResponse(200, { ticket: "ws-tkt" });
+      if (input === "/ui") return createJsonResponse(200, { feed: [...posts] });
+      return createJsonResponse(404, {});
+    },
+  });
+
+  const cleanup = transport.subscribe(
+    () => {
+      pending = pending.then(async () => {
+        snapshots.push((await transport.fetchSnapshot()).feed);
+      });
+    },
+    () => {},
+  );
+
+  t.after(cleanup);
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(FakeWebSocket.instances.length, 1);
+  FakeWebSocket.instances[0].open();
+  await pending;
+  assert.deepEqual(snapshots, [["p1", "p2"]]);
+
+  const timersBeforeClose = new Set(fakeTimers.timers.keys());
+  FakeWebSocket.instances[0].close();
+  posts.push("p3-during-disconnect", "p4-during-disconnect");
+  const registered = [...fakeTimers.timers.entries()].filter(([id]) => !timersBeforeClose.has(id));
+  assert.equal(registered.length, 1, "closing the socket registers exactly one new timer");
+  const [retryId, retry] = registered[0];
+  assert.equal(retry.interval, false);
+  fakeTimers.timers.delete(retryId);
+  retry.fn();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(FakeWebSocket.instances.length, 2);
+  assert.equal(snapshots.length, 1, "no refresh before the new socket opens");
+
+  FakeWebSocket.instances[1].open();
+  await pending;
+  assert.equal(snapshots.length, 2);
+  assert.deepEqual(snapshots[1], ["p1", "p2", "p3-during-disconnect", "p4-during-disconnect"]);
+});
