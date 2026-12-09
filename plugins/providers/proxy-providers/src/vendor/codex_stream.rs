@@ -618,6 +618,7 @@ fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Valu
     }
     let err_type = lower_trimmed_str(err_obj.get("type"));
     let err_code = if non_empty_str(envelope.get("code")).is_none()
+        && non_empty_str(event.get("code")).is_none()
         && non_empty_str(Some(err_obj))
             .is_some_and(|code| code.eq_ignore_ascii_case("rate_limit_exceeded"))
     {

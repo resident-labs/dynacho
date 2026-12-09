@@ -542,6 +542,13 @@ fn terminal_string_rate_limit_uses_the_retry_after_header() {
         ),
         (json!({"type": "error", "status_code": 403, "error": "rate_limit_exceeded"}), 403),
         (json!({"type": "error", "code": "other", "error": "rate_limit_exceeded"}), 502),
+        (
+            json!({
+                "type": "response.failed", "code": "model_at_capacity",
+                "response": {"error": "rate_limit_exceeded"},
+            }),
+            502,
+        ),
     ] {
         let mut stream = CodexSseStream::new(&account, &headers, 1_700_000_000);
         let err = stream
