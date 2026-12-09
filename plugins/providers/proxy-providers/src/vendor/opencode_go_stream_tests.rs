@@ -9,9 +9,11 @@ use serde_json::json;
 use tokio::sync::{Notify, oneshot};
 
 use crate::http_client::{DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpStreamResponse};
+use crate::line_buffer::LineBuffer;
 use crate::test_support::{TestHost, complete_req, stream_puts};
 use crate::vendor::opencode_go::OpenCodeGoAdapter;
 use crate::vendor::opencode_go_tests::{FakeHttp, KEY, ROOT, account};
+use crate::vendor::opencode_go_transport::GeminiStreamCheck;
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 
 const OPENAI_SSE: &[&str] = &[
@@ -569,6 +571,35 @@ async fn gemini_stream_keeps_nested_error_objects_in_bare_tool_arguments() {
         serde_json::from_str::<serde_json::Value>(&res.tool_calls[0].arguments).unwrap(),
         json!({"items": [{"error": {"message": "ordinary tool data"}}]})
     );
+}
+
+#[test]
+fn gemini_checker_preserves_array_wrapped_tool_arguments_through_eof() {
+    let raw = concat!(
+        r#"[{"candidates":[{"content":{"parts":[{"functionCall":{"name":"ping","args":{"items":["#,
+        "\n",
+        r#"  {"error":{"message":"ordinary tool data"}}"#,
+        "\n",
+        r#"]}}}]},"finishReason":"STOP"}]}]"#,
+    );
+    let mut check = GeminiStreamCheck::default();
+    let mut lines = LineBuffer::default();
+    let mut body = Vec::new();
+    let mut offset = 0;
+    for chunk in raw.as_bytes().chunks(7) {
+        lines
+            .push(chunk, Some(&mut body), |line| {
+                let result = check.line(line, offset);
+                offset += line.len() + 1;
+                result
+            })
+            .unwrap();
+    }
+    check
+        .line(&lines.take_pending(Some(&mut body)), offset)
+        .unwrap();
+    check.finish(&body).unwrap();
+    assert_eq!(body, raw.as_bytes());
 }
 
 #[tokio::test]
