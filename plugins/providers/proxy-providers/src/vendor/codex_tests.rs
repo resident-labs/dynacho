@@ -1701,3 +1701,15 @@ async fn nested_server_error_frame_with_capacity_text_is_not_replayed() {
     ));
     assert_eq!(reqs.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn conflicting_sse_status_evidence_is_not_replayed() {
+    let body = "data: {\"type\":\"error\",\"status_code\":429,\"error\":{\"status\":503,\"type\":\"server_error\"}}\n\n";
+    let (res, reqs) =
+        complete_with(vec![http_reply(200, body), http_reply(200, RETRY_OK_SSE)]).await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { status: 503, ref code, .. }) if code == "http_503"
+    ));
+    assert_eq!(reqs.len(), 1);
+}

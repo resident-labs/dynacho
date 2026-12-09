@@ -666,7 +666,9 @@ fn is_known_transient_terminal_error(
     err_obj: &Value,
     status: u16,
 ) -> bool {
-    if !(500..=599).contains(&status) {
+    if !(500..=599).contains(&status)
+        || terminal_error_statuses(err_obj, envelope, event).any(|other| other != status)
+    {
         return false;
     }
     let signals: Vec<String> = [
@@ -688,18 +690,24 @@ fn is_known_transient_terminal_error(
         .all(|signal| matches!(signal.as_str(), "server_error" | "internal_server_error"))
 }
 
+fn terminal_error_statuses<'a>(
+    err_obj: &'a Value,
+    envelope: &'a Value,
+    event: &'a Value,
+) -> impl Iterator<Item = u16> + 'a {
+    [err_obj, envelope, event].into_iter().flat_map(|source| {
+        ["status_code", "status"].into_iter().filter_map(|key| {
+            source
+                .get(key)
+                .and_then(Value::as_u64)
+                .filter(|code| (400..=599).contains(code))
+                .and_then(|code| u16::try_from(code).ok())
+        })
+    })
+}
+
 fn explicit_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> Option<u16> {
-    for source in [err_obj, envelope, event] {
-        for key in ["status_code", "status"] {
-            if let Some(code) = source.get(key).and_then(Value::as_u64)
-                && (400..=599).contains(&code)
-                && let Ok(status) = u16::try_from(code)
-            {
-                return Some(status);
-            }
-        }
-    }
-    None
+    terminal_error_statuses(err_obj, envelope, event).next()
 }
 
 fn resolve_terminal_error_status(err_obj: &Value, envelope: &Value, event: &Value) -> u16 {
