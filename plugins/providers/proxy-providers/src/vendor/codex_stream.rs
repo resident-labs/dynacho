@@ -8,10 +8,10 @@ use crate::line_buffer::LineBuffer;
 use crate::stop_watch::StopWatch;
 use crate::store::AccountRecord;
 use crate::stream_draft::StreamDraft;
-use crate::vendor::VendorError;
+use crate::vendor::{ErrorClassification, VendorError};
 use crate::vendor::codex::{
     CODEX_STREAM_TRUNCATED_CODE, CodexHttpStreamResponse, classify_codex_http_error,
-    has_string_quota_marker, lower_trimmed_str, non_empty_str,
+    classify_codex_vendor_error, has_string_quota_marker, lower_trimmed_str, non_empty_str,
 };
 
 pub(crate) async fn read_response(
@@ -649,10 +649,14 @@ fn classify_sse_terminal_error(
         }
     }
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
+    let err = classify_codex_http_error(status, headers, &body, account, now_secs);
+    let retry_before_output = !acc.output_started
+        && is_known_transient_terminal_error(event, envelope, err_obj, status)
+        && classify_codex_vendor_error(&err) == ErrorClassification::Transient
+        && !matches!(&err, VendorError::HttpStatus { code, .. } if code == "context_too_large");
     StreamFailure {
-        err: classify_codex_http_error(status, headers, &body, account, now_secs),
-        retry_before_output: !acc.output_started
-            && is_known_transient_terminal_error(event, envelope, err_obj, status),
+        err,
+        retry_before_output,
     }
 }
 

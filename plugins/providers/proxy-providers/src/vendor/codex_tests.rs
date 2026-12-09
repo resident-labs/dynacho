@@ -1669,3 +1669,35 @@ async fn structured_context_refusal_on_a_5xx_is_not_retried() {
     ));
     assert_eq!(reqs.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn plain_503_mentioning_context_retries_once_and_keeps_its_diagnostic() {
+    let text = "gateway could not load request context";
+    let (res, reqs) =
+        complete_with(vec![http_reply(503, text), http_reply(200, RETRY_OK_SSE)]).await;
+    assert_eq!(res.unwrap().content, "ok");
+    assert_eq!(reqs.len(), 2);
+    let (res, reqs) = complete_with(vec![
+        http_reply(503, text),
+        http_reply(503, text),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { ref code, .. }) if code == "context_too_large"
+    ));
+    assert_eq!(reqs.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nested_server_error_frame_with_capacity_text_is_not_replayed() {
+    let body = "data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"model is at capacity\"}}\n\n";
+    let (res, reqs) =
+        complete_with(vec![http_reply(200, body), http_reply(200, RETRY_OK_SSE)]).await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { status: 429, .. })
+    ));
+    assert_eq!(reqs.len(), 1);
+}

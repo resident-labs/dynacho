@@ -651,6 +651,10 @@ fn classify_codex_http_failure(
 ) -> codex_stream::StreamFailure {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (raw_type, raw_code, raw_message) = extract_error_fields(parsed.as_ref(), body, status);
+    let retry_before_output = (500..=599).contains(&status)
+        && [&raw_type, &raw_code]
+            .iter()
+            .all(|field| matches!(field.as_str(), "" | "server_error" | "internal_server_error"));
     let (status, code) = if status != 401 && is_usage_limit_error(&raw_type) {
         (429, "usage_limit_reached".to_owned())
     } else if status != 401
@@ -668,11 +672,6 @@ fn classify_codex_http_failure(
         .filter(|_| raw_code.is_empty())
         .and_then(|root| root.get("code"));
     let (code, message) = completion_error_diagnostics(status, code, &raw_message, outer_code);
-    let retry_before_output = (500..=599).contains(&status)
-        && [&raw_type, &raw_code]
-            .iter()
-            .all(|field| matches!(field.as_str(), "" | "server_error" | "internal_server_error"))
-        && !matches!(code.as_str(), "auth_unavailable" | "context_too_large");
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
