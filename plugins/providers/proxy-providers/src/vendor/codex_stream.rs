@@ -11,7 +11,7 @@ use crate::stream_draft::StreamDraft;
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
     CODEX_STREAM_TRUNCATED_CODE, CodexHttpStreamResponse, classify_codex_http_error,
-    has_string_quota_marker, lower_trimmed_str, non_empty_str,
+    has_refusal_evidence, has_string_quota_marker, lower_trimmed_str, non_empty_str,
 };
 
 pub(crate) async fn read_response(
@@ -54,6 +54,7 @@ pub(crate) async fn read_response(
 pub(crate) struct StreamFailure {
     pub(crate) err: VendorError,
     pub(crate) before_output: bool,
+    pub(crate) refusal: bool,
 }
 
 impl StreamFailure {
@@ -61,6 +62,7 @@ impl StreamFailure {
         Self {
             err,
             before_output: false,
+            refusal: false,
         }
     }
 }
@@ -124,6 +126,7 @@ impl<'a> CodexSseStream<'a> {
         StreamFailure {
             err,
             before_output: !self.has_output_activity(),
+            refusal: matches!(self.acc.refusal, RefusalEvidence::Found),
         }
     }
 
@@ -187,6 +190,13 @@ enum OutputActivity {
 }
 
 #[derive(Default)]
+enum RefusalEvidence {
+    #[default]
+    None,
+    Found,
+}
+
+#[derive(Default)]
 struct SseAccumulator {
     text_parts: Vec<String>,
     chunk_text: String,
@@ -199,6 +209,7 @@ struct SseAccumulator {
     output_items_fallback: Vec<Value>,
     saw_output_delta: bool,
     output_activity: OutputActivity,
+    refusal: RefusalEvidence,
     saw_terminal: bool,
 }
 
@@ -224,7 +235,7 @@ fn process_sse_event(
     mark_output_activity(event_type, acc);
     match event_type {
         "error" | "response.failed" => Err(classify_sse_terminal_error(
-            event, account, headers, now_secs,
+            event, acc, account, headers, now_secs,
         )),
         "response.output_text.delta" => handle_output_text_delta(event, acc),
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
@@ -255,7 +266,7 @@ fn process_sse_event(
                 match event.pointer("/response/status").and_then(Value::as_str) {
                     Some("failed") => {
                         return Err(classify_sse_terminal_error(
-                            event, account, headers, now_secs,
+                            event, acc, account, headers, now_secs,
                         ));
                     }
                     Some("cancelled") => return Err(cancelled_response()),
@@ -661,6 +672,7 @@ fn truncated_stream_error(message: &str) -> VendorError {
 
 fn classify_sse_terminal_error(
     event: &Value,
+    acc: &mut SseAccumulator,
     account: &AccountRecord,
     headers: &[(String, String)],
     now_secs: i64,
@@ -683,6 +695,9 @@ fn classify_sse_terminal_error(
         }
     }
     let body = serde_json::to_vec(&wrapped).unwrap_or_default();
+    if has_refusal_evidence(status, &body, event.get("code")) {
+        acc.refusal = RefusalEvidence::Found;
+    }
     classify_codex_http_error(status, headers, &body, account, now_secs)
 }
 

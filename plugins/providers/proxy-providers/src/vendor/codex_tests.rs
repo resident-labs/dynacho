@@ -1575,3 +1575,41 @@ async fn transient_retry_keeps_stream_truncation_fatal() {
     ));
     assert_eq!(reqs.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn sse_capacity_and_quota_refusals_are_not_replayed() {
+    let events = [
+        json!({"type": "error", "code": "other", "error": "rate_limit_exceeded"}),
+        json!({
+            "type": "response.failed", "code": "model_at_capacity",
+            "response": {"error": "rate_limit_exceeded"},
+        }),
+    ];
+    for event in events {
+        let body = format!("data: {event}\n\n");
+        let (res, reqs) =
+            complete_with(vec![http_reply(200, &body), http_reply(200, RETRY_OK_SSE)]).await;
+        assert!(matches!(
+            res,
+            Err(VendorError::HttpStatus { status: 502, ref code, .. }) if code == "http_502"
+        ));
+        assert_eq!(reqs.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_just_before_the_retry_resend_does_not_send_a_retry() {
+    let host = crate::test_support::TestHost::new().await;
+    let transport =
+        MockTransport::with_responses(vec![http_reply(502, "{}"), http_reply(200, RETRY_OK_SSE)]);
+    let adapter = CodexAdapter::new(transport.clone()).with_stream_context(host.capture_context());
+    let account = make_account("{}");
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert_eq!(transport.take_requests().len(), 1);
+        host.storage.seed("loop_cancel", "sess-42", json!(true));
+    };
+    let (result, ()) = tokio::join!(adapter.complete(&account, sample_req()), stop);
+    assert!(result.unwrap().content.is_empty());
+    assert_eq!(transport.take_requests().len(), 1);
+}

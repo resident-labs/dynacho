@@ -270,6 +270,27 @@ fn is_transient_server_error(err: &VendorError) -> bool {
     )
 }
 
+pub(super) fn has_refusal_evidence(status: u16, body: &[u8], outer_code: Option<&Value>) -> bool {
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let (err_type, err_code, message) = extract_error_fields(parsed.as_ref(), body, status);
+    [err_type, err_code, message, lower_trimmed_str(outer_code)]
+        .iter()
+        .map(|field| field.to_ascii_lowercase())
+        .any(|field| {
+            [
+                "rate_limit",
+                "rate limit",
+                "usage_limit",
+                "usage limit",
+                "quota",
+                "capacity",
+                "insufficient_balance",
+            ]
+            .iter()
+            .any(|marker| field.contains(marker))
+        })
+}
+
 struct PreparedCodexBody<'a> {
     url: &'a str,
     payload: &'a Value,
@@ -349,13 +370,14 @@ impl CodexAdapter {
             };
             if !*retry_available
                 || !failure.before_output
+                || failure.refusal
                 || !is_transient_server_error(&failure.err)
             {
                 return Err(failure.err);
             }
             *retry_available = false;
             let backoff = tokio::time::sleep(CODEX_TRANSIENT_RETRY_BACKOFF);
-            if stop.wait(backoff, &mut draft).await.is_none() {
+            if stop.wait(backoff, &mut draft).await.is_none() || stop.requested().await {
                 return Ok(codex_stream::stopped_response(&draft));
             }
         }
@@ -378,6 +400,7 @@ impl CodexAdapter {
                 return Ok(codex_stream::stopped_response(draft));
             };
             let resp = resp.map_err(codex_stream::StreamFailure::not_retryable)?;
+            let refusal = has_refusal_evidence(resp.status, &resp.body, None);
             return Err(codex_stream::StreamFailure {
                 err: classify_codex_http_error(
                     resp.status,
@@ -387,6 +410,7 @@ impl CodexAdapter {
                     now_unix_secs(),
                 ),
                 before_output: true,
+                refusal,
             });
         }
         codex_stream::read_response(resp, account, now_unix_secs(), draft, stop).await
