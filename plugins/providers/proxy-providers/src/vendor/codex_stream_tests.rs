@@ -866,6 +866,7 @@ async fn stalled_completion_error_body_preserves_status() {
 
     for (status, code, classification) in [
         (400, "http_400", ErrorClassification::Fatal),
+        (403, "http_403", ErrorClassification::Fatal),
         (408, "http_408", ErrorClassification::Fatal),
         (413, "context_too_large", ErrorClassification::Fatal),
         (503, "http_503", ErrorClassification::Transient),

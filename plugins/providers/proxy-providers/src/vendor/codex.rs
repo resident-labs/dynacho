@@ -573,9 +573,6 @@ async fn collect_completion_error(
     mut resp: CodexHttpStreamResponse,
 ) -> Result<CodexHttpResponse, VendorError> {
     let status = resp.status;
-    if !matches!(status, 400..=402 | 408 | 413 | 429 | 500..=599) {
-        return resp.collect().await;
-    }
     let headers = std::mem::take(&mut resp.headers);
     let body = match tokio::time::timeout(CODEX_ERROR_BODY_TIMEOUT, resp.collect()).await {
         Ok(Ok(read)) => read.body,
