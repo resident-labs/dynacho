@@ -114,6 +114,18 @@ async fn handle_gate<H: Host + ?Sized>(
         }
         return Ok(None);
     }
+    if ctx.spec.kind == "session.start"
+        && payload.arguments["branch"].is_string()
+        && !payload.arguments["repo"].is_string()
+    {
+        return Ok(Some(halt_payload(
+            payload,
+            tool_err(
+                "repo_required",
+                "specify repo when a branch handoff requires approval".to_owned(),
+            ),
+        )));
+    }
     match consume_or_request_locked(host, gate, ctx).await? {
         GateOutcome::Consumed(consumed) => {
             emit_consumed(host, &consumed).await;

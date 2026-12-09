@@ -168,12 +168,16 @@ pub(crate) async fn transfer_branch<H: Host + ?Sized>(
     session_id: &str,
     repo: &str,
     branch: &str,
-) -> Result<(), HostError> {
+) -> Result<Value, HostError> {
     let key = room_branch_key(room_id, repo, branch);
+    let previous = store::get_kv(host, NS_PUSH_OWNED_BRANCH, &key)
+        .await?
+        .ok_or_else(|| HostError::new("branch_not_recorded", "no handoff record in this room"))?;
     let record = OwnedBranchRecord {
         session_id: Some(session_id.to_owned()),
     };
-    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &record).await
+    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &record).await?;
+    Ok(previous)
 }
 
 pub(crate) async fn last_pushed_branch<H: Host + ?Sized>(

@@ -11,7 +11,7 @@ use dyna_room::types::{
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::fold::{Session, load_session, standing};
@@ -22,6 +22,7 @@ use crate::models::{
     SetSessionPausedReq, SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
 use crate::ops::{load_meta, load_tree, post_notice, resolve_session_id};
+use crate::push_store::{NS_PUSH_LAST_BRANCH, NS_PUSH_OWNED_BRANCH, room_branch_key};
 use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
@@ -190,69 +191,162 @@ async fn commit_start<H: Host + ?Sized>(
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
     let handoff = validate_handoff(host, caller, req, &meta).await?;
-    let sess_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
-    runtime_route::bind_session_runtime(
-        host,
-        session_id,
-        sess_runtime.as_deref(),
-        meta.runtime.as_deref(),
-    )
-    .await?;
-    let now = host.now_ms();
-    let record = build_session_record(session_id, parent_id.clone(), req, handler, now);
+    let record = build_session_record(session_id, parent_id.clone(), req, handler, host.now_ms());
     tree.sessions.insert(session_id.to_owned(), record.clone());
     let depth = tree.tree().depth(session_id);
-    let mut runtime = SessionRuntime {
-        last_activity_ms: now,
-        box_changed_ms: now,
-        ..Default::default()
-    };
-    let brief_text = render_session_started(&req.goal, &req.done_when, &req.brief);
-    let should_wake = if !brief_text.is_empty() && !record.has_handler() {
-        let brief = StartBrief {
+    let start = ChildStart {
+        child: &record,
+        parent_id: &parent_id,
+        meta: &meta,
+        tree: &mut tree,
+        brief: StartBrief {
             event_id: brief_event_id,
             session_id,
             caller,
-            text: brief_text,
-        };
-        let seq = enqueue_start_brief(host, &req.room_id, brief).await?;
-        runtime.watermark = seq.saturating_sub(1);
-        !meta.paused
-    } else {
-        false
+            text: render_session_started(&req.goal, &req.done_when, &req.brief),
+        },
     };
-    session_meta::create_child(host, session_id, &req.name, &parent_id).await?;
-    put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
-    put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
-    if let Some((repo, branch)) = handoff {
-        crate::push_store::set_handoff_tip(host, session_id, repo, branch).await?;
-    }
-    put_tree(host, &req.room_id, &tree).await?;
-    if let Some(target) = handoff {
-        complete_handoff(host, &record, &parent_id, &mut tree, target).await?;
-    }
-    Ok((StartSessionRes { session: record, depth }, should_wake))
+    let wake = if let Some(target) = handoff {
+        start.handoff(host, target).await?
+    } else {
+        start.ordinary(host).await?
+    };
+    Ok((
+        StartSessionRes {
+            session: record,
+            depth,
+        },
+        wake,
+    ))
 }
 
-async fn complete_handoff<H: Host + ?Sized>(
-    host: &H,
-    child: &SessionRecord,
-    parent_id: &str,
-    tree: &mut RoomTree,
-    (repo, branch): (&str, &str),
-) -> Result<(), HostError> {
-    let result = async {
-        resp::hold_child(host, parent_id, &child.id, &child.name).await?;
-        crate::push_store::transfer_branch(host, &child.room_id, &child.id, repo, branch).await
+struct ChildStart<'a> {
+    child: &'a SessionRecord,
+    parent_id: &'a str,
+    meta: &'a RoomMeta,
+    tree: &'a mut RoomTree,
+    brief: StartBrief<'a>,
+}
+
+impl ChildStart<'_> {
+    fn has_brief(&self) -> bool {
+        !self.brief.text.is_empty() && !self.child.has_handler()
     }
-    .await;
-    if let Err(error) = result {
-        tree.sessions.remove(&child.id);
-        put_tree(host, &child.room_id, tree).await?;
-        resp::release_child(host, parent_id, &child.id).await?;
-        return Err(error);
+
+    async fn bind_runtime<H: Host + ?Sized>(&self, host: &H) -> Result<(), HostError> {
+        runtime_route::bind_session_runtime(
+            host,
+            &self.child.id,
+            self.child.runtime.as_deref(),
+            self.meta.runtime.as_deref(),
+        )
+        .await
     }
-    Ok(())
+
+    async fn save_child<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        watermark: u64,
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        session_meta::create_child(host, id, &self.child.name, self.parent_id).await?;
+        let runtime = SessionRuntime {
+            last_activity_ms: self.child.created_at_ms,
+            box_changed_ms: self.child.created_at_ms,
+            watermark,
+            ..Default::default()
+        };
+        put_kv(host, NS_SESS, &sess_key(id), &runtime).await?;
+        put_kv(host, NS_INDEX, &sess_room_key(id), &self.meta.id).await
+    }
+
+    async fn ordinary<H: Host + ?Sized>(&self, host: &H) -> Result<bool, HostError> {
+        self.bind_runtime(host).await?;
+        let watermark = if self.has_brief() {
+            enqueue_start_brief(host, &self.meta.id, &self.brief)
+                .await?
+                .saturating_sub(1)
+        } else {
+            0
+        };
+        self.save_child(host, watermark).await?;
+        put_tree(host, &self.meta.id, self.tree).await?;
+        Ok(self.has_brief() && !self.meta.paused)
+    }
+
+    async fn handoff<H: Host + ?Sized>(
+        mut self,
+        host: &H,
+        target: (&str, &str),
+    ) -> Result<bool, HostError> {
+        let (repo, branch) = target;
+        let previous =
+            crate::push_store::transfer_branch(host, &self.meta.id, &self.child.id, repo, branch)
+                .await?;
+        let mut published = false;
+        if let Err(error) = self.publish_handoff(host, target, &mut published).await {
+            self.rollback_handoff(host, target, previous, published)
+                .await?;
+            return Err(error);
+        }
+        Ok(self.has_brief() && !self.meta.paused)
+    }
+
+    async fn publish_handoff<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        (repo, branch): (&str, &str),
+        published: &mut bool,
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        let watermark = store::feed_head(host, &self.meta.id)
+            .await?
+            .unwrap_or_default();
+        self.save_child(host, watermark).await?;
+        crate::push_store::set_handoff_tip(host, id, repo, branch).await?;
+        resp::hold_child(host, self.parent_id, id, &self.child.name).await?;
+        self.bind_runtime(host).await?;
+        put_tree(host, &self.meta.id, self.tree).await?;
+        *published = true;
+        if self.has_brief() {
+            enqueue_start_brief(host, &self.meta.id, &self.brief).await?;
+        }
+        Ok(())
+    }
+
+    async fn rollback_handoff<H: Host + ?Sized>(
+        &mut self,
+        host: &H,
+        (repo, branch): (&str, &str),
+        previous: Value,
+        published: bool,
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        let room_id = &self.meta.id;
+        self.tree.sessions.remove(id);
+        let owner_key = room_branch_key(room_id, repo, branch);
+        let hint_key = crate::hydrate::push_binding_key(id, repo);
+        let cleanup = [
+            put_kv(host, NS_PUSH_OWNED_BRANCH, &owner_key, &previous).await,
+            if published {
+                put_tree(host, room_id, self.tree).await
+            } else {
+                Ok(())
+            },
+            resp::release_child(host, self.parent_id, id).await,
+            store::del_kv(host, NS_PUSH_LAST_BRANCH, &hint_key).await,
+            store::del_kv(host, NS_INDEX, &sess_room_key(id)).await,
+            store::del_kv(host, NS_SESS, &sess_key(id)).await,
+            call_void(
+                host,
+                services::SESSION,
+                "delete_session",
+                &json!({ "id": id }),
+            )
+            .await,
+        ];
+        cleanup.into_iter().collect()
+    }
 }
 
 fn resolve_parent(
@@ -316,7 +410,7 @@ struct StartBrief<'a> {
 async fn enqueue_start_brief<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    brief: StartBrief<'_>,
+    brief: &StartBrief<'_>,
 ) -> Result<u64, HostError> {
     let reply = ReplyChannel {
         kind: ReplyKind::Final,
@@ -330,7 +424,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         from: brief.caller.clone(),
         surface: Surface::Session,
         post: PostCreated {
-            text: brief.text,
+            text: brief.text.clone(),
             home: Conversation::Feed,
             mentions: vec![Principal::session(brief.session_id.to_owned())],
             context: String::new(),

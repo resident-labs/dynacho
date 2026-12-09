@@ -729,8 +729,8 @@ pub(super) async fn emit_compute_ready_in(
 pub(super) struct KernelStubServices {
     pub(super) kv: Mutex<BTreeMap<(String, String), Value>>,
     pub(super) fail_put_ns: Mutex<Option<String>>,
-    logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
-    sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
+    pub(super) logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+    pub(super) sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
     pub(super) read_branch_replies: Mutex<VecDeque<Value>>,
     pub(super) remember_commits: Mutex<bool>,
@@ -846,6 +846,12 @@ impl KernelStubServices {
                 };
                 self.sessions.lock().unwrap().insert(req.id, meta.clone());
                 serde_json::to_value(meta).unwrap()
+            }
+            "delete_session" => {
+                let req: nacho_contracts::session::DeleteSessionReq =
+                    serde_json::from_value(val).unwrap();
+                self.sessions.lock().unwrap().remove(&req.id);
+                Value::Null
             }
             "list_sessions" => {
                 let sessions = self.sessions.lock().unwrap().values().cloned().collect();

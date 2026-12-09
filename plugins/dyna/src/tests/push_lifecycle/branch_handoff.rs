@@ -1,5 +1,3 @@
-use base64::Engine as _;
-
 use super::*;
 use crate::push_store::{NS_PUSH_OWNED_BRANCH, room_branch_key};
 use crate::tests::push::{SHA_PARENT_3, emit_compute_ready_in};
@@ -167,13 +165,46 @@ async fn missing_remote_tip_refused_at_start_and_at_fresh_hydrate() {
     assert!(binding(&h, &sid, REPO).is_none());
 }
 
+fn child_state(h: &ChildOpsHarness) -> Value {
+    let kv = h.stubs.kv.lock().unwrap();
+    let logs = h.stubs.logs.lock().unwrap();
+    let rows: Vec<_> = kv
+        .iter()
+        .filter(|((ns, key), _)| {
+            ns == store::NS_TREE
+                || ns == store::NS_SESS
+                || ns == crate::push_store::NS_PUSH_LAST_BRANCH
+                || (ns == store::NS_INDEX && key.starts_with("sess_room:"))
+        })
+        .collect();
+    json!({
+        "room_rows": rows,
+        "sessions": *h.stubs.sessions.lock().unwrap(),
+        "feed": logs.get(&store::feed_stream(&h.room_id)),
+    })
+}
+
 #[tokio::test]
-async fn failed_start_does_not_transfer_the_record() {
+async fn failed_start_restores_the_exact_prior_record_and_discards_child_state() {
     let h = closed_worker().await;
+    let key = (
+        NS_PUSH_OWNED_BRANCH.to_owned(),
+        room_branch_key(&h.room_id, REPO, "worker"),
+    );
+    let original = json!({ "legacy_field": "preserved" });
+    h.stubs
+        .kv
+        .lock()
+        .unwrap()
+        .insert(key.clone(), original.clone());
+    let before = child_state(&h);
     *h.stubs.fail_put_ns.lock().unwrap() = Some(store::NS_TREE.to_owned());
-    let failed = invoke_tool_on(&h, &h.root_id, "session", start_args()).await;
+    let mut args = start_args();
+    args["brief"] = json!("do not enqueue me");
+    let failed = invoke_tool_on(&h, &h.root_id, "session", args).await;
     assert!(!failed.ok, "{failed:?}");
-    assert_eq!(owner(&h), h.child_id);
+    assert_eq!(h.stubs.kv.lock().unwrap()[&key], original);
+    assert_eq!(child_state(&h), before);
 }
 
 #[tokio::test]
@@ -231,10 +262,7 @@ async fn owner_selects_registered_repo_in_multi_repo_room() {
     }
 }
 
-#[tokio::test]
-async fn denying_gated_handoff_preserves_the_current_owner() {
-    let h = closed_worker().await;
-    let sid = start_continuation(&h).await;
+async fn require_start_approval(h: &ChildOpsHarness) {
     h.kernel
         .call_service(
             SERVICE,
@@ -246,9 +274,17 @@ async fn denying_gated_handoff_preserves_the_current_owner() {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn denying_gated_handoff_preserves_the_current_owner() {
+    let h = closed_worker().await;
+    let sid = start_continuation(&h).await;
+    require_start_approval(&h).await;
     let sessions = count_ns(&h.stubs.kv, store::NS_SESS);
     let mut args = start_args();
     args["name"] = json!("next");
+    args["repo"] = json!(REPO);
     let pending = invoke_tool_on(&h, &sid, "session", args).await;
     let body: Value = serde_json::from_str(&pending.output).unwrap();
     assert_eq!(body["status"], "requested");
@@ -270,11 +306,54 @@ async fn denying_gated_handoff_preserves_the_current_owner() {
 #[tokio::test]
 async fn transfer_write_failure_keeps_the_name_available_and_owner_unchanged() {
     let h = closed_worker().await;
+    let before = child_state(&h);
+    let mut args = start_args();
+    args["brief"] = json!("should not reach the room");
     *h.stubs.fail_put_ns.lock().unwrap() = Some(NS_PUSH_OWNED_BRANCH.to_owned());
-    let failed = invoke_tool_on(&h, &h.root_id, "session", start_args()).await;
+    let failed = invoke_tool_on(&h, &h.root_id, "session", args).await;
     assert!(!failed.ok, "{failed:?}");
     assert_eq!(owner(&h), h.child_id);
+    assert_eq!(child_state(&h), before);
     *h.stubs.fail_put_ns.lock().unwrap() = None;
     let sid = start_continuation(&h).await;
     assert_eq!(owner(&h), sid);
+}
+
+#[tokio::test]
+async fn delegated_handoff_requires_then_executes_the_explicit_repo() {
+    let h = closed_worker().await;
+    require_start_approval(&h).await;
+    let sid = start_continuation(&h).await;
+    let mut args = start_args();
+    args["name"] = json!("next");
+    let ops_before = list_ops(&h).await.operations.len();
+    let refused = invoke_tool_on(&h, &sid, "session", args.clone()).await;
+    assert!(
+        !refused.ok && refused.summary.contains("repo_required"),
+        "{refused:?}"
+    );
+    assert_eq!(list_ops(&h).await.operations.len(), ops_before);
+    assert_eq!(owner(&h), sid);
+    args["repo"] = json!(REPO);
+    let pending = invoke_tool_on(&h, &sid, "session", args.clone()).await;
+    let body: Value = serde_json::from_str(&pending.output).unwrap();
+    assert_eq!(body["status"], "requested");
+    allow_op_as_root(&h, body["op_id"].as_str().unwrap()).await;
+    h.kernel
+        .call_service(
+            SERVICE,
+            "register_repo",
+            Payload::json(&json!({
+                "room_id": h.room_id, "repo": "acme/second"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let started = invoke_tool_on(&h, &sid, "session", args).await;
+    assert!(started.ok, "{started:?}");
+    let child = serde_json::from_str::<StartSessionRes>(&started.output)
+        .unwrap()
+        .session;
+    assert_eq!(owner(&h), child.id);
 }
