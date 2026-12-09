@@ -205,6 +205,9 @@ impl GeminiStreamCheck {
         let line = std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
         let Some(data) = sse_data(line) else {
             if line.trim_start().starts_with('{') {
+                if starts_with_json_error(line.as_bytes()) {
+                    return Err(incomplete_stream());
+                }
                 self.bare_start.get_or_insert(offset);
             }
             return Ok(());
