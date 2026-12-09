@@ -1,8 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nacho_contracts::session::{GetSessionReq, GetSessionRes, SessionKind, SessionMeta};
 use dyna_machines_contracts::TOPIC_BOX_LIFECYCLE;
+use nacho_contracts::session::{GetSessionReq, GetSessionRes, SessionKind, SessionMeta};
 use nacho_contracts::topics;
+
+use crate::activity::Activity;
+use crate::compute;
 
 use super::*;
 
@@ -318,4 +321,67 @@ async fn successful_remote_stop_without_a_committed_record_does_not_log_stopped(
     assert_stop_mode(&host, &gate, "sleep_all", 1).await;
     host.session_log.assert_rows(&[]);
     assert!(lifecycle(&host).is_empty());
+}
+
+#[tokio::test]
+async fn unconfirmed_restart_is_an_error_without_started_log_or_notice() {
+    let (host, gate, name) = configured().await;
+    host.mock_incus_instance(&name, "Running");
+    ensure(&host, &gate, SID).await;
+    host.mock_incus_instance(&name, "Stopped");
+    state_wait(&host, json!({ "status_code": 103, "err": "" }));
+    let req = json!({ "session_id": SID });
+    let result = api::dispatch(&host, &gate, SERVICE, METHOD_SANDBOX_ENSURE, req).await;
+    assert_eq!(result.unwrap_err().code, "incus_operation_unconfirmed");
+    host.session_log.assert_rows(&["Preparing box"]);
+    assert!(lifecycle(&host).is_empty());
+}
+
+#[tokio::test]
+async fn unconfirmed_stop_stays_awake_without_log_or_notice() {
+    for mode in ["sleep_compute", "sleep_all", "idle"] {
+        let (host, gate, name) = configured().await;
+        host.mock_incus_instance(&name, "Running");
+        ensure(&host, &gate, SID).await;
+        *host.now_ms.lock().unwrap() = 400_000;
+        state_wait(&host, json!({ "status_code": 103, "err": "" }));
+        assert_stop_mode(&host, &gate, mode, 0).await;
+        assert!(api::load_instance(&host, SID).await.unwrap().unwrap().awake);
+        host.session_log.assert_rows(&[]);
+        assert!(lifecycle(&host).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn overlapping_stops_from_one_stale_read_commit_and_notify_once() {
+    let (host, gate, name) = configured().await;
+    host.mock_incus_instance(&name, "Running");
+    ensure(&host, &gate, SID).await;
+    state_wait(&host, json!({ "status_code": 200, "err": "" }));
+    let stale = api::load_instance(&host, SID).await.unwrap().unwrap();
+    let mut other_generation = stale.clone();
+    other_generation.created_at = NEXT_CREATION.to_owned();
+
+    let skipped =
+        compute::stop_awake(&host, &gate, &other_generation, Activity::Stopped, false);
+    assert!(skipped.await.is_none());
+    assert!(api::load_instance(&host, SID).await.unwrap().unwrap().awake);
+    let (first, second) = (
+        compute::stop_awake(&host, &gate, &stale, Activity::Stopped, false),
+        compute::stop_awake(&host, &gate, &stale, Activity::StoppedIdle, false),
+    );
+    let (first, second) = tokio::join!(first, second);
+    assert!(first.is_some_and(|saved| saved.is_ok()));
+    assert!(second.is_none());
+    assert!(!api::load_instance(&host, SID).await.unwrap().unwrap().awake);
+    host.session_log.assert_rows(&["Box stopped"]);
+    assert_eq!(lifecycle(&host), [change("stopped")]);
+    let stops = host
+        .http_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| call.method == "PUT")
+        .count();
+    assert_eq!(stops, 1);
 }

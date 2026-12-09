@@ -43,9 +43,13 @@ pub(crate) async fn ensure<H: Host>(
     gate: &Gate,
     session_id: &str,
 ) -> Result<(IncusRuntimeConfig, InstanceRecord), HostError> {
-    let _hold = gate.hold().await;
-    let config = load_config(host).await?;
-    let record = ensure_workspace(host, &config, session_id).await?;
+    let (config, record, started) = {
+        let _hold = gate.hold().await;
+        let config = load_config(host).await?;
+        let (record, started) = ensure_workspace(host, &config, session_id).await?;
+        (config, record, started)
+    };
+    activity::publish_start(host, session_id, started).await;
     Ok((config, record))
 }
 
@@ -53,7 +57,7 @@ async fn ensure_workspace<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
     session_id: &str,
-) -> Result<InstanceRecord, HostError> {
+) -> Result<(InstanceRecord, bool), HostError> {
     let key = ready_key(session_id);
     let saved: Option<ReadyInstance> = store::get(host, NAMESPACE, &key).await?;
     let name = instance_name_for_session(session_id);
@@ -67,11 +71,12 @@ async fn ensure_workspace<H: Host>(
     if saved.is_some() {
         store::delete(host, NAMESPACE, &key).await?;
     }
-    let record = prepare_unready_workspace(host, config, session_id, name, remote).await?;
+    let (record, started) =
+        prepare_unready_workspace(host, config, session_id, name, remote).await?;
     if saved.is_some_and(|old| !old.matches(&record.instance_name, &record.created_at)) {
         activity::append(host, session_id, Activity::Replaced).await;
     }
-    Ok(record)
+    Ok((record, started))
 }
 
 async fn reuse_prepared<H: Host>(
@@ -80,7 +85,7 @@ async fn reuse_prepared<H: Host>(
     session_id: &str,
     proof: &ReadyInstance,
     instance: &IncusInstance,
-) -> Result<InstanceRecord, HostError> {
+) -> Result<(InstanceRecord, bool), HostError> {
     let started = needs_start(instance);
     if started {
         activity::append(host, session_id, Activity::Preparing).await;
@@ -88,7 +93,7 @@ async fn reuse_prepared<H: Host>(
     }
     let record = record_activity(host, config, session_id, proof).await?;
     activity::record_start(host, session_id, started).await;
-    Ok(record)
+    Ok((record, started))
 }
 
 pub(crate) async fn forget<H: Host>(host: &H, session_id: &str) -> Result<(), HostError> {
@@ -112,7 +117,7 @@ async fn prepare_unready_workspace<H: Host>(
     session_id: &str,
     name: String,
     remote: Option<IncusInstance>,
-) -> Result<InstanceRecord, HostError> {
+) -> Result<(InstanceRecord, bool), HostError> {
     let started = remote.as_ref().is_none_or(needs_start);
     if started {
         activity::append(host, session_id, Activity::Preparing).await;
@@ -130,7 +135,7 @@ async fn prepare_unready_workspace<H: Host>(
         }
     };
     activity::record_start(host, session_id, started).await;
-    Ok(record)
+    Ok((record, started))
 }
 
 async fn create_and_prepare<H: Host>(

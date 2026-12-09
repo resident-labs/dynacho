@@ -14,9 +14,14 @@ pub(crate) async fn record_start<H: Host>(host: &H, session_id: &str, started: b
     }
 }
 
+pub(crate) async fn publish_start<H: Host>(host: &H, session_id: &str, started: bool) {
+    if started {
+        publish(host, session_id, &Activity::Started).await;
+    }
+}
+
 #[cfg(feature = "native")]
 pub(crate) async fn append<H: Host>(host: &H, session_id: &str, activity: Activity) {
-    use dyna_machines_contracts::{BoxLifecycle, BoxLifecycleEvent, TOPIC_BOX_LIFECYCLE};
     use nacho_contracts::services::SESSION;
     use nacho_contracts::session::{AppendEventReq, GetSessionReq, GetSessionRes};
     use serde_json::json;
@@ -43,6 +48,12 @@ pub(crate) async fn append<H: Host>(host: &H, session_id: &str, activity: Activi
         payload: json!({ "text": text }),
     };
     let _ = call_void(host, SESSION, "append_event", &req).await;
+}
+
+#[cfg(feature = "native")]
+pub(crate) async fn publish<H: Host>(host: &H, session_id: &str, activity: &Activity) {
+    use dyna_machines_contracts::{BoxLifecycle, BoxLifecycleEvent, TOPIC_BOX_LIFECYCLE};
+
     let change = match activity {
         Activity::Started => BoxLifecycle::Started,
         Activity::Stopped | Activity::StoppedIdle => BoxLifecycle::Stopped,
@@ -59,3 +70,6 @@ pub(crate) async fn append<H: Host>(host: &H, session_id: &str, activity: Activi
 
 #[cfg(not(feature = "native"))]
 pub(crate) async fn append<H: Host>(_host: &H, _session_id: &str, _activity: Activity) {}
+
+#[cfg(not(feature = "native"))]
+pub(crate) async fn publish<H: Host>(_host: &H, _session_id: &str, _activity: &Activity) {}

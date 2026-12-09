@@ -1,9 +1,9 @@
 use nacho_contracts::services;
 use serde_json::json;
 
-use crate::activity::{self, Activity};
-use crate::api::{InstanceRecord, load_config, save_instance};
-use crate::client;
+use crate::activity::Activity;
+use crate::api::{InstanceRecord, load_config};
+use crate::compute::stop_awake;
 use crate::host::{Gate, Host};
 use crate::manifest::{
     ID, INSTANCE_KEY_PREFIX, NAMESPACE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP,
@@ -58,18 +58,14 @@ pub(crate) async fn sweep_idle<H: Host>(host: &H, gate: &Gate) -> u32 {
     let now = host.now_ms();
     let threshold_ms = config.idle_stop_secs.saturating_mul(1000);
     let mut stopped = 0u32;
-    for (_, mut record) in records {
+    for (_, record) in records {
         if !record.awake || now.saturating_sub(record.last_active_ms) < threshold_ms {
             continue;
         }
-        if client::stop_instance(host, &config, &record.instance_name)
+        if stop_awake(host, gate, &record, Activity::StoppedIdle, false)
             .await
-            .is_ok()
+            .is_some()
         {
-            record.awake = false;
-            if save_instance(host, gate, &record).await.is_ok() {
-                activity::append(host, &record.session_id, Activity::StoppedIdle).await;
-            }
             stopped = stopped.saturating_add(1);
             host.log(
                 "info",

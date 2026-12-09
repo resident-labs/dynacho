@@ -243,6 +243,7 @@ pub(crate) async fn create_snapshot<H: Host>(
     Ok(())
 }
 
+pub(crate) const ERR_OPERATION_UNCONFIRMED: &str = "incus_operation_unconfirmed";
 pub(crate) const ERR_INSTANCE_UNAVAILABLE: &str = "incus_instance_unavailable";
 
 pub(crate) async fn exec_command<H: Host>(
@@ -386,8 +387,8 @@ async fn set_instance_state<H: Host>(
         "timeout": 30,
         "force": false,
     });
-    let _ = send_incus_json(host, config, "PUT", &path, Some(&body)).await?;
-    Ok(())
+    let env = send_incus_envelope(host, config, "PUT", &path, Some(&body)).await?;
+    confirm_instance_operation(host, config, env, action).await
 }
 
 fn build_instance_limits(config: &IncusRuntimeConfig) -> BTreeMap<String, String> {
@@ -560,7 +561,7 @@ async fn confirm_instance_operation<H: Host>(
         Ok(())
     } else {
         Err(HostError::new(
-            "incus_operation_unconfirmed",
+            ERR_OPERATION_UNCONFIRMED,
             format!("Incus did not confirm instance {action}"),
         ))
     }

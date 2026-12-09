@@ -9,7 +9,6 @@ use serde_json::Value;
 use crate::activity::{self, Activity};
 use crate::api::{
     IncusRuntimeConfig, InstanceRecord, emit_updated, instance_key, load_config, load_instance,
-    save_instance,
 };
 use crate::client;
 use crate::host::{Gate, Host, HostError, encode};
@@ -51,22 +50,52 @@ pub(crate) async fn status<H: Host>(
     })
 }
 
+pub(crate) async fn stop_awake<H: Host>(
+    host: &H,
+    gate: &Gate,
+    observed: &InstanceRecord,
+    activity: Activity,
+    settle_on_failure: bool,
+) -> Option<Result<(), HostError>> {
+    let (stopped, saved) = {
+        let _hold = gate.hold().await;
+        let config = load_config(host).await.ok()?;
+        let mut record = load_instance(host, &observed.session_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|current| {
+                current.awake
+                    && current.instance_name == observed.instance_name
+                    && current.created_at == observed.created_at
+            })?;
+        let stopped = match client::stop_instance(host, &config, &record.instance_name).await {
+            Ok(()) => true,
+            Err(err) if settle_on_failure && err.code != client::ERR_OPERATION_UNCONFIRMED => false,
+            Err(_) => return None,
+        };
+        record.awake = false;
+        let saved = store::put(host, NAMESPACE, &instance_key(&record.session_id), &record).await;
+        (stopped, saved)
+    };
+    if stopped && saved.is_ok() {
+        activity::publish(host, &observed.session_id, &activity).await;
+        activity::append(host, &observed.session_id, activity).await;
+    }
+    Some(saved)
+}
+
 pub(crate) async fn sleep<H: Host>(
     host: &H,
     gate: &Gate,
     req: ComputeSessionReq,
 ) -> Result<Value, HostError> {
     let config = load_config(host).await?;
-    if let Some(mut record) = load_instance(host, &req.session_id).await? {
-        let stopped = client::stop_instance(host, &config, &record.instance_name)
-            .await
-            .is_ok();
-        let was_awake = record.awake;
-        record.awake = false;
-        save_instance(host, gate, &record).await?;
-        if stopped && was_awake {
-            activity::append(host, &req.session_id, Activity::Stopped).await;
-        }
+    if let Some(record) = load_instance(host, &req.session_id).await?
+        && let Some(Err(err)) =
+            stop_awake(host, gate, &record, Activity::Stopped, true).await
+    {
+        return Err(err);
     }
     emit_updated(host).await?;
     encode(&ComputeStatus {
@@ -82,22 +111,15 @@ pub(crate) async fn sleep<H: Host>(
 }
 
 pub(crate) async fn sleep_all<H: Host>(host: &H, gate: &Gate) -> Result<u32, HostError> {
-    let config = load_config(host).await?;
     let records: Vec<(String, InstanceRecord)> =
         store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX).await?;
     let mut stopped = 0u32;
-    for (_, mut record) in records {
-        if !record.awake {
-            continue;
-        }
-        if client::stop_instance(host, &config, &record.instance_name)
-            .await
-            .is_ok()
+    for (_, record) in records {
+        if record.awake
+            && stop_awake(host, gate, &record, Activity::Stopped, false)
+                .await
+                .is_some()
         {
-            record.awake = false;
-            if save_instance(host, gate, &record).await.is_ok() {
-                activity::append(host, &record.session_id, Activity::Stopped).await;
-            }
             stopped = stopped.saturating_add(1);
         }
     }
