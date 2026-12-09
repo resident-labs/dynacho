@@ -3,9 +3,11 @@ use serde_json::json;
 
 use super::super::{SESSION, call};
 use super::{
-    Arc, HEADER, LoopPhase, MockPromptProvider, NEW, Ordering, apply_update, boot, close,
+    Arc, HEADER, LoopPhase, MockPromptProvider, OLD, Ordering, apply_update, boot, close,
     create_session, run_turn,
 };
+
+const REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
 
 #[tokio::test]
 async fn compacted_history_keeps_the_rebuilt_prompt_without_its_old_updates() {
@@ -24,6 +26,7 @@ async fn compacted_history_keeps_the_rebuilt_prompt_without_its_old_updates() {
     let changed = run_turn(&kernel, "recent change", None).await;
     assert!(matches!(changed.phase, LoopPhase::Completed { .. }));
 
+    provider.changed.store(false, Ordering::Relaxed);
     let compact: CompactRes = call(
         &kernel,
         services::LOOP,
@@ -34,7 +37,7 @@ async fn compacted_history_keeps_the_rebuilt_prompt_without_its_old_updates() {
     assert!(compact.compacted);
     let next = run_turn(&kernel, "after compaction", None).await;
     assert!(matches!(next.phase, LoopPhase::Completed { .. }));
-    provider.changed.store(false, Ordering::Relaxed);
+    provider.changed.store(true, Ordering::Relaxed);
     let updated = run_turn(&kernel, "first change after compaction", None).await;
     assert!(matches!(updated.phase, LoopPhase::Completed { .. }));
     close(kernel).await;
@@ -52,16 +55,8 @@ async fn compacted_history_keeps_the_rebuilt_prompt_without_its_old_updates() {
     );
     assert!(summary.messages[1].content.contains(&oversized));
     assert_eq!(next.messages[0].role, "system");
-    assert_eq!(
-        next.messages[0].content,
-        format!("{NEW}\n\nFirst\n\nSecond\n\nThird")
-    );
-    assert!(
-        next.messages
-            .iter()
-            .all(|msg| !msg.content.starts_with(HEADER)),
-        "the compacted conversation retained a patch for the old system prompt"
-    );
+    assert_eq!(next.messages[0].content, format!("{OLD}\n\nFirst\n\nThird"));
+    assert_no_updates(next);
     assert_eq!(updated.messages[0].content, next.messages[0].content);
     assert_replays_one_update(updated, &expected);
 }
@@ -71,6 +66,7 @@ async fn capture_fresh_prompt() -> String {
         controlled_sections: true,
         ..Default::default()
     });
+    fresh_provider.changed.store(true, Ordering::Relaxed);
     let fresh_kernel = boot(None, &fresh_provider).await;
     create_session(&fresh_kernel).await;
     let fresh = run_turn(&fresh_kernel, "capture the current prompt", None).await;
@@ -81,12 +77,23 @@ async fn capture_fresh_prompt() -> String {
         panic!("expected one fresh request");
     };
     assert_eq!(request.messages[0].role, "system");
+    assert_no_updates(request);
     request.messages[0].content.clone()
+}
+
+fn assert_no_updates(request: &CompleteReq) {
+    assert!(
+        request.messages.iter().all(|message| {
+            !message.content.starts_with(HEADER) && !message.content.starts_with(REPLACEMENT_HEADER)
+        }),
+        "unexpected prompt update"
+    );
 }
 
 fn assert_replays_one_update(updated: &CompleteReq, expected: &str) {
     assert_eq!(updated.messages[0].role, "system");
     let mut updates = updated.messages.iter().filter_map(|message| {
+        assert!(!message.content.starts_with(REPLACEMENT_HEADER));
         let patch = message.content.strip_prefix(HEADER)?;
         assert_eq!(message.role, "user");
         Some(patch)
