@@ -335,6 +335,34 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
 }
 
 #[tokio::test]
+async fn completed_compaction_reaches_the_room_feed_without_exposing_the_summary() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let (kernel, _) = mount_rooms_kernel(Arc::clone(&llm), Arc::default()).await.unwrap();
+    let (room, session) = create_room_ids(&kernel).await.unwrap();
+    let compact = || async {
+        call_json::<nacho_contracts::agent::CompactRes>(
+            &kernel, services::LOOP, "compact", json!({"session_id": session}),
+        ).await.unwrap()
+    };
+    for prompt in ["early turn", &"oversized earlier turn ".repeat(3_200), "recent turn"] {
+        llm.push("mock answer", Vec::new());
+        let turn: TurnRes = call_json(&kernel, services::LOOP, "run_turn", json!({
+            "session_id": session, "prompt": prompt, "model_config": mock_model_config(),
+        })).await.unwrap();
+        assert!(matches!(turn.phase, LoopPhase::Completed { .. }));
+    }
+    llm.push("synthetic private summary", Vec::new());
+    assert!(compact().await.compacted);
+    assert!(!compact().await.compacted);
+    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": room}))
+        .await.unwrap();
+    let notices: Vec<_> = feed.iter().filter(|entry| entry["from"]["kind"] == "engine").collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["post"]["text"], "root compacted its context.");
+    assert!(notices[0].get("deliveries").is_none());
+}
+
+#[tokio::test]
 async fn e2e_standalone_durable_loop_without_dyna_rooms() {
     let llm = Arc::new(MockLlmPlugin::default());
     llm.push("standalone ok", Vec::new());
