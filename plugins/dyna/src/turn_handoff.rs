@@ -28,7 +28,6 @@ pub(crate) enum WakeAction {
         step_budget: Option<u32>,
     },
 }
-
 pub(crate) struct PreparedTurn {
     pub step_budget: Option<u32>,
     pub deferred_pre_dispatch: bool,
@@ -162,7 +161,7 @@ async fn execute_run_turn<H: Host + ?Sized>(
 ) -> Result<TurnRes, HostError> {
     let assignment = crate::runtime_route::resolve_session_assignment(host, &req.session_id).await?;
     req.expected_runtime_id = Some(assignment.runtime_id);
-    call_json(host, services::RUNTIMES, "run_turn", &req).await
+    call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", &req).await
 }
 
 async fn verify_parked_staged_turn<H: Host + ?Sized>(
