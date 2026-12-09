@@ -376,6 +376,31 @@ async fn handle_list_models_keeps_valid_rows_when_some_catalog_rows_are_malforme
 }
 
 #[tokio::test]
+async fn handle_list_models_keeps_live_models_with_nonstring_display_names() {
+    let transport = FakeCodexTransport::new(vec![codex_resp(
+        200,
+        json!({ "models": [
+            { "slug": "live-model", "display_name": { "en": "Live Model" } },
+            { "id": "hidden", "visibility": "hide", "display_name": false },
+            { "id": 9, "display_name": false }
+        ] }),
+    )]);
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(CodexAdapter::new(transport))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
+
+    assert_eq!(
+        invoke_list_models(&plugin, "openai").await.models,
+        [ModelOption {
+            id: "live-model".to_owned(),
+            label: None,
+        }]
+    );
+}
+
+#[tokio::test]
 async fn handle_list_models_keeps_the_first_visible_row_per_id() {
     let transport = FakeCodexTransport::new(vec![codex_resp(
         200,

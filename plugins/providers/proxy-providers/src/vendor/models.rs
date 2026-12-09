@@ -34,7 +34,7 @@ struct CodexModelEntry {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
-    display_name: Option<String>,
+    display_name: Option<serde_json::Value>,
     #[serde(default)]
     visibility: Option<serde_json::Value>,
 }
@@ -140,7 +140,9 @@ fn usable_models(field: Option<serde_json::Value>) -> Vec<ModelOption> {
             if !seen.insert(id.clone()) {
                 return None;
             }
-            let label = non_empty_trimmed(entry.display_name.as_deref());
+            let label = non_empty_trimmed(
+                entry.display_name.as_ref().and_then(serde_json::Value::as_str),
+            );
             Some(ModelOption { id, label })
         })
         .collect()
