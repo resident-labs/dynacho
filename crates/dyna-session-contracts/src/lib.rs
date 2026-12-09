@@ -17,6 +17,7 @@ pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
 pub const TOPIC_BOXED_TOOL_EXCLUSIONS: &str = "dyna.jobs.boxed_tool_exclusions";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
 pub const TOPIC_COMPUTE_READY: &str = "dyna.compute.ready";
+pub const TOPIC_PROMPT_UPDATED: &str = "dyna.prompt.updated";
 pub const EVENT_BOXED_SUBCALL: &str = "boxed_subcall";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +46,11 @@ pub struct ComputeReady {
     pub service: String,
     pub generation: String,
     pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptUpdated {
+    pub session_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

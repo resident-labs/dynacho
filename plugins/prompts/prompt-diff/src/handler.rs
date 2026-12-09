@@ -1,3 +1,4 @@
+use dyna_session_contracts::{PromptUpdated, TOPIC_PROMPT_UPDATED};
 use nacho_contracts::agent::{
     PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
 };
@@ -30,8 +31,11 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
         return encode(&payload);
     }
     let update = next_update(host, &payload.session_id, payload.turn_id, payload.step).await;
-    if let Some(update) = update {
+    if let Some((update, fresh)) = update {
         payload.messages.push(hidden(update));
+        if fresh {
+            signal_update(host, &payload.session_id).await;
+        }
     }
     encode(&payload)
 }
@@ -41,10 +45,10 @@ async fn next_update<H: Host + ?Sized>(
     session_id: &str,
     turn_id: u64,
     step: u32,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let last = store::load_last(host, session_id).await.ok().flatten();
     if let Some(last) = last.filter(|last| last.turn_id == turn_id && last.step == step) {
-        return Some(last.update);
+        return Some((last.update, false));
     }
     let current = probe_prompt(host, session_id).await.ok()?;
     let stored = store::load_baseline(host, session_id).await.ok()?;
@@ -67,7 +71,16 @@ async fn next_update<H: Host + ?Sized>(
     if let Some(answer) = answer {
         let _ = store::save_last(host, session_id, &answer).await;
     }
-    update
+    update.map(|update| (update, true))
+}
+
+async fn signal_update<H: Host + ?Sized>(host: &H, session_id: &str) {
+    let Ok(event) = encode(&PromptUpdated {
+        session_id: session_id.to_owned(),
+    }) else {
+        return;
+    };
+    let _ = host.emit_intercept(TOPIC_PROMPT_UPDATED, event).await;
 }
 
 fn hidden(content: String) -> PreModelMessage {

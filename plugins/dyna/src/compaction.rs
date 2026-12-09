@@ -1,4 +1,5 @@
 use dyna_room::types::SessionState;
+use dyna_session_contracts::PromptUpdated;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -19,7 +20,26 @@ pub(crate) async fn on_post_compact<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let event: PostCompactEvent = serde_json::from_value(data)
         .map_err(|err| HostError::new("invalid_event", err.to_string()))?;
-    let Some(room_id) = get_session_room(host, &event.session_id).await? else {
+    post_session_notice(state, host, &event.session_id, "compacted its context.").await
+}
+
+pub(crate) async fn on_prompt_updated<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    data: Value,
+) -> Result<(), HostError> {
+    let event: PromptUpdated = serde_json::from_value(data)
+        .map_err(|err| HostError::new("invalid_event", err.to_string()))?;
+    post_session_notice(state, host, &event.session_id, "received a prompt update.").await
+}
+
+async fn post_session_notice<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    session_id: &str,
+    line: &str,
+) -> Result<(), HostError> {
+    let Some(room_id) = get_session_room(host, session_id).await? else {
         return Ok(());
     };
     let Some(tree) = get_stored_tree(host, &room_id).await? else {
@@ -27,7 +47,7 @@ pub(crate) async fn on_post_compact<H: Host + ?Sized>(
     };
     let Some(session) = tree
         .sessions
-        .get(&event.session_id)
+        .get(session_id)
         .filter(|session| session.state == SessionState::Open)
     else {
         return Ok(());
@@ -43,7 +63,7 @@ pub(crate) async fn on_post_compact<H: Host + ?Sized>(
         PostNoticeReq {
             room_id,
             target_session_id: None,
-            text: format!("{name} compacted its context."),
+            text: format!("{name} {line}"),
             notice_kind: None,
             client_id: None,
             immediate: false,

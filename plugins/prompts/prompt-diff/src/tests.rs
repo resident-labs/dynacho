@@ -1,10 +1,12 @@
 mod base_and_steps;
 mod property_roundtrip;
+mod update_signal;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use dyna_session_contracts::TOPIC_PROMPT_UPDATED;
 use nacho_contracts::agent::{
     PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
 };
@@ -28,6 +30,7 @@ struct FakeHost {
     emits: AtomicUsize,
     probes: AtomicUsize,
     reject_writes: AtomicBool,
+    signals: Mutex<Vec<Value>>,
 }
 
 impl FakeHost {
@@ -105,6 +108,10 @@ impl Host for FakeHost {
         data: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
         Box::pin(async move {
+            if topic == TOPIC_PROMPT_UPDATED {
+                self.signals.lock().unwrap().push(data);
+                return Ok(Value::Null);
+            }
             if topic != TOPIC_SYSTEM_PROMPT {
                 return Err(HostError::new("unknown_topic", topic));
             }
