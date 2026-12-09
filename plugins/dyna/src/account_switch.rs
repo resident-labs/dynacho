@@ -177,33 +177,27 @@ pub(crate) async fn settle_continuation<H: Host + ?Sized>(
 }
 
 pub(crate) async fn append_switched_notice<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     req: &SettleRequest,
     name: &str,
 ) {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let entry = crate::models::FeedEntry {
-        id: format!("{}_account_switched", req.turn_id),
-        seq: 0,
-        from: dyna_room::types::Principal::Engine,
-        surface: dyna_room::types::Surface::Engine,
-        post: dyna_room::types::PostCreated {
+    let _ = crate::ops::post_notice_with_wake(
+        state,
+        host,
+        crate::ops::PostNoticeReq {
+            room_id: req.room_id.clone(),
+            target_session_id: None,
             text: format!("{name} switched accounts."),
-            home: dyna_room::types::Conversation::Feed,
-            mentions: Vec::new(),
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
+            notice_kind: None,
+            client_id: Some(format!("{}_account_switched", req.turn_id)),
+            immediate: false,
             attachments: Vec::new(),
         },
-        created_at_ms: host.now_ms(),
-        deliveries: Vec::new(),
-        end_turn: false,
-        notice_kind: None,
-        attachments: Vec::new(),
-    };
-    let _ = crate::store::append_post(host, &req.room_id, &entry).await;
+        false,
+    )
+    .await;
 }
 
 pub(crate) async fn source<H: Host + ?Sized>(

@@ -310,7 +310,8 @@ async fn commit_settle<H: Host + ?Sized>(
     rt.save(host).await?;
     drop(rt);
     if switched && req.outcome == TurnOutcome::Completed {
-        crate::account_switch::append_switched_notice(host, req, &settle_meta.sess_name).await;
+        crate::account_switch::append_switched_notice(state, host, req, &settle_meta.sess_name)
+            .await;
     }
     let targets = finish_reply_targets(state, host, &batch, targets).await?;
     let parent = tree
