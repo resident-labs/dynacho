@@ -1,7 +1,7 @@
 use dyna_room::types::{Principal, Surface};
 
 use super::*;
-use crate::compaction::on_post_compact;
+use crate::compaction::{on_post_compact, on_prompt_updated};
 
 async fn engine_notices(host: &FakeHost, room: &str) -> Vec<crate::models::FeedEntry> {
     store::read_feed(host, room, 0, None)
@@ -87,4 +87,36 @@ async fn unknown_closed_or_malformed_compaction_events_post_nothing() {
         .await
         .unwrap();
     assert_eq!(engine_notices(&host, room).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_prompt_update_posts_one_generic_quiet_notice_without_wakes() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    host.wakes.lock().unwrap().clear();
+
+    on_prompt_updated(&state, &host, json!({ "session_id": sid, "diff": "secret" }))
+        .await
+        .unwrap();
+    on_prompt_updated(&state, &host, json!({ "session_id": "missing" }))
+        .await
+        .unwrap();
+    assert!(on_prompt_updated(&state, &host, json!({})).await.is_err());
+
+    let notices: Vec<_> = store::read_feed(&host, room, 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.from == Principal::Engine && entry.post.text.ends_with("prompt update."))
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].post.text,
+        format!("{} received a prompt update.", created.root_session.name)
+    );
+    assert!(notices[0].deliveries.is_empty() && !notices[0].end_turn);
+    assert!(notices[0].post.mentions.is_empty());
+    assert!(host.wakes.lock().unwrap().is_empty());
 }

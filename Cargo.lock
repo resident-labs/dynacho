@@ -1248,6 +1248,7 @@ dependencies = [
 name = "dyna-prompt-diff"
 version = "0.1.0"
 dependencies = [
+ "dyna-session-contracts",
  "nacho-contracts",
  "nacho-kernel",
  "nacho-sdk",
