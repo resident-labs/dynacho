@@ -162,15 +162,42 @@ pub(crate) async fn settle_continuation<H: Host + ?Sized>(
     host: &H,
     runtime: &mut crate::models::SessionRuntime,
     req: &SettleRequest,
-) {
+) -> bool {
     if let Some(source) = &runtime.continuation
         && let Ok(Some(admitted)) = handoff_state::read(host, &req.session_id).await
         && admitted.room_turn_id == req.turn_id
         && admitted.delivery == crate::handoff_state::Delivery::Inline
         && source.settled_on(&admitted.binding)
     {
+        let switched = matches!(source, Continuation::AccountChange { .. });
         runtime.continuation = None;
+        return switched;
     }
+    false
+}
+
+pub(crate) async fn append_switched_notice<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: &SettleRequest,
+    name: &str,
+) {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let _ = crate::ops::post_notice_with_wake(
+        state,
+        host,
+        crate::ops::PostNoticeReq {
+            room_id: req.room_id.clone(),
+            target_session_id: None,
+            text: format!("{name} switched accounts."),
+            notice_kind: None,
+            client_id: Some(format!("{}_account_switched", req.turn_id)),
+            immediate: false,
+            attachments: Vec::new(),
+        },
+        false,
+    )
+    .await;
 }
 
 pub(crate) async fn source<H: Host + ?Sized>(
