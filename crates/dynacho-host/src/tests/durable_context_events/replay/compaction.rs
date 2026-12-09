@@ -56,6 +56,7 @@ async fn compacted_history_keeps_the_rebuilt_prompt_without_its_old_updates() {
     assert!(summary.messages[1].content.contains(&oversized));
     assert_eq!(next.messages[0].role, "system");
     assert_eq!(next.messages[0].content, format!("{OLD}\n\nFirst\n\nThird"));
+    assert_retained_history(next);
     assert_no_updates(next);
     assert_eq!(updated.messages[0].content, next.messages[0].content);
     assert_replays_one_update(updated, &expected);
@@ -79,6 +80,23 @@ async fn capture_fresh_prompt() -> String {
     assert_eq!(request.messages[0].role, "system");
     assert_no_updates(request);
     request.messages[0].content.clone()
+}
+
+fn assert_retained_history(next: &CompleteReq) {
+    assert!(
+        next.messages.iter().any(|message| {
+            message.role == "user"
+                && message.content
+                    == "[Conversation compacted: summary of earlier turns]\n\nmock answer"
+        }),
+        "missing retained compaction summary"
+    );
+    assert!(
+        next.messages
+            .iter()
+            .any(|message| { message.role == "user" && message.content == "recent change" }),
+        "missing retained recent turn"
+    );
 }
 
 fn assert_no_updates(request: &CompleteReq) {
