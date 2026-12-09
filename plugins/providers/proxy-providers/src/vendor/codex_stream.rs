@@ -20,7 +20,7 @@ pub(crate) async fn read_response(
     now_secs: i64,
     draft: &mut StreamDraft,
     stop: &mut StopWatch<'_>,
-) -> Result<CompleteRes, VendorError> {
+) -> Result<CompleteRes, StreamFailure> {
     let CodexHttpStreamResponse {
         headers, mut body, ..
     } = resp;
@@ -31,10 +31,13 @@ pub(crate) async fn read_response(
             draft.finish().await;
             return Ok(stopped_response(draft));
         };
-        let Some(chunk) = next.transpose()? else {
+        let Some(chunk) = next.transpose().map_err(StreamFailure::not_retryable)? else {
             break;
         };
-        let delta = stream.push_chunk(&chunk)?;
+        let delta = match stream.push_chunk(&chunk) {
+            Ok(delta) => delta,
+            Err(err) => return Err(stream.failure(err)),
+        };
         draft.push(&delta);
         draft.tick().await;
         if stream.acc.result.is_some() {
@@ -45,6 +48,21 @@ pub(crate) async fn read_response(
     let res = stream.finish()?;
     draft.finish().await;
     Ok(res)
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamFailure {
+    pub(crate) err: VendorError,
+    pub(crate) before_output: bool,
+}
+
+impl StreamFailure {
+    pub(super) fn not_retryable(err: VendorError) -> Self {
+        Self {
+            err,
+            before_output: false,
+        }
+    }
 }
 
 pub(super) fn stopped_response(draft: &StreamDraft) -> CompleteRes {
@@ -81,25 +99,55 @@ impl<'a> CodexSseStream<'a> {
 
     pub(crate) fn push_chunk(&mut self, bytes: &[u8]) -> Result<String, VendorError> {
         self.line_buf.push(bytes, None, |line| {
-            push_line(line, &mut self.acc, self.account, self.headers, self.now_secs)
+            push_line(
+                line,
+                &mut self.acc,
+                self.account,
+                self.headers,
+                self.now_secs,
+            )
         })?;
         Ok(std::mem::take(&mut self.acc.chunk_text))
     }
 
-    pub(crate) fn finish(mut self) -> Result<CompleteRes, VendorError> {
+    fn has_output_activity(&self) -> bool {
+        matches!(self.acc.output_activity, OutputActivity::Started)
+            || self.acc.saw_output_delta
+            || self.acc.saw_terminal
+            || self.acc.result.is_some()
+            || !self.acc.text_parts.is_empty()
+            || !self.acc.chunk_text.is_empty()
+            || !self.acc.tool_calls_by_index.is_empty()
+    }
+
+    fn failure(&self, err: VendorError) -> StreamFailure {
+        StreamFailure {
+            err,
+            before_output: !self.has_output_activity(),
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<CompleteRes, StreamFailure> {
         let rest = self.line_buf.take_pending(None);
         if !rest.is_empty() {
-            push_line(&rest, &mut self.acc, self.account, self.headers, self.now_secs)?;
+            push_line(
+                &rest,
+                &mut self.acc,
+                self.account,
+                self.headers,
+                self.now_secs,
+            )
+            .map_err(|err| self.failure(err))?;
         }
         if let Some(res) = self.acc.result.take() {
             return Ok(res);
         }
         if self.acc.saw_terminal {
-            return Err(truncated_stream_error(
+            return Err(StreamFailure::not_retryable(truncated_stream_error(
                 "upstream stream ended without terminal response payload",
-            ));
+            )));
         }
-        Err(missing_terminal_response())
+        Err(StreamFailure::not_retryable(missing_terminal_response()))
     }
 }
 
@@ -132,6 +180,13 @@ fn push_line(
 }
 
 #[derive(Default)]
+enum OutputActivity {
+    #[default]
+    None,
+    Started,
+}
+
+#[derive(Default)]
 struct SseAccumulator {
     text_parts: Vec<String>,
     chunk_text: String,
@@ -143,6 +198,7 @@ struct SseAccumulator {
     output_items_by_index: BTreeMap<usize, Value>,
     output_items_fallback: Vec<Value>,
     saw_output_delta: bool,
+    output_activity: OutputActivity,
     saw_terminal: bool,
 }
 
@@ -154,7 +210,7 @@ pub(crate) fn parse_codex_sse_response(
 ) -> Result<CompleteRes, VendorError> {
     let mut stream = CodexSseStream::new(account, &[], now_secs);
     stream.push_chunk(body)?;
-    stream.finish()
+    stream.finish().map_err(|failure| failure.err)
 }
 
 fn process_sse_event(
@@ -165,10 +221,11 @@ fn process_sse_event(
     now_secs: i64,
 ) -> Result<(), VendorError> {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    mark_output_activity(event_type, acc);
     match event_type {
-        "error" | "response.failed" => {
-            Err(classify_sse_terminal_error(event, account, headers, now_secs))
-        }
+        "error" | "response.failed" => Err(classify_sse_terminal_error(
+            event, account, headers, now_secs,
+        )),
         "response.output_text.delta" => handle_output_text_delta(event, acc),
         "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
             if non_empty_str(event.get("delta")).is_some() {
@@ -197,7 +254,9 @@ fn process_sse_event(
             let event_type = if event_type == "response.done" {
                 match event.pointer("/response/status").and_then(Value::as_str) {
                     Some("failed") => {
-                        return Err(classify_sse_terminal_error(event, account, headers, now_secs));
+                        return Err(classify_sse_terminal_error(
+                            event, account, headers, now_secs,
+                        ));
                     }
                     Some("cancelled") => return Err(cancelled_response()),
                     Some("incomplete") => "response.incomplete",
@@ -211,6 +270,22 @@ fn process_sse_event(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+fn mark_output_activity(event_type: &str, acc: &mut SseAccumulator) {
+    if [
+        "response.output_",
+        "response.reasoning",
+        "response.function_call",
+        "response.content_part",
+        "response.refusal",
+        "response.custom_tool_call",
+    ]
+    .iter()
+    .any(|prefix| event_type.starts_with(prefix))
+    {
+        acc.output_activity = OutputActivity::Started;
     }
 }
 

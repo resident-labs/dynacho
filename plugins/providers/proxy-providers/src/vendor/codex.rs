@@ -38,6 +38,7 @@ pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
 const CODEX_ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CODEX_TRANSIENT_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 const CODEX_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +259,17 @@ pub struct CodexAdapter {
     stream_ctx: ContextCell,
 }
 
+fn is_transient_server_error(err: &VendorError) -> bool {
+    matches!(
+        err,
+        VendorError::HttpStatus {
+            status: status @ 500..=599,
+            code,
+            ..
+        } if code == &format!("http_{status}")
+    )
+}
+
 struct PreparedCodexBody<'a> {
     url: &'a str,
     payload: &'a Value,
@@ -296,6 +308,7 @@ impl CodexAdapter {
         &self,
         account: &AccountRecord,
         req: CompleteReq,
+        retry_available: &mut bool,
     ) -> Result<CompleteRes, VendorError> {
         let base_url = req
             .config
@@ -321,25 +334,62 @@ impl CodexAdapter {
             .filter(|s| !s.is_empty());
         let mut draft = StreamDraft::new(&self.stream_ctx, session);
         let mut stop = StopWatch::new(self.stream_ctx.get().zip(session));
-        let opening = self.send_with_zstd_fallback(http_req, &raw_body);
-        let Some(resp) = stop.wait(opening, &mut draft).await else {
-            return Ok(codex_stream::stopped_response(&draft));
-        };
-        let resp = resp?;
-        if !(200..300).contains(&resp.status) {
-            let Some(resp) = stop.wait(collect_completion_error(resp), &mut draft).await else {
-                return Ok(codex_stream::stopped_response(&draft));
+        loop {
+            let attempt = self
+                .complete_attempt(
+                    account,
+                    (http_req.clone(), &raw_body),
+                    &mut draft,
+                    &mut stop,
+                )
+                .await;
+            let failure = match attempt {
+                Ok(res) => return Ok(res),
+                Err(failure) => failure,
             };
-            let resp = resp?;
-            return Err(classify_codex_http_error(
-                resp.status,
-                &resp.headers,
-                &resp.body,
-                account,
-                now_unix_secs(),
-            ));
+            if !*retry_available
+                || !failure.before_output
+                || !is_transient_server_error(&failure.err)
+            {
+                return Err(failure.err);
+            }
+            *retry_available = false;
+            let backoff = tokio::time::sleep(CODEX_TRANSIENT_RETRY_BACKOFF);
+            if stop.wait(backoff, &mut draft).await.is_none() {
+                return Ok(codex_stream::stopped_response(&draft));
+            }
         }
-        codex_stream::read_response(resp, account, now_unix_secs(), &mut draft, &mut stop).await
+    }
+
+    async fn complete_attempt(
+        &self,
+        account: &AccountRecord,
+        request: (CodexHttpRequest, &[u8]),
+        draft: &mut StreamDraft,
+        stop: &mut StopWatch<'_>,
+    ) -> Result<CompleteRes, codex_stream::StreamFailure> {
+        let opening = self.send_with_zstd_fallback(request.0, request.1);
+        let Some(resp) = stop.wait(opening, draft).await else {
+            return Ok(codex_stream::stopped_response(draft));
+        };
+        let resp = resp.map_err(codex_stream::StreamFailure::not_retryable)?;
+        if !(200..300).contains(&resp.status) {
+            let Some(resp) = stop.wait(collect_completion_error(resp), draft).await else {
+                return Ok(codex_stream::stopped_response(draft));
+            };
+            let resp = resp.map_err(codex_stream::StreamFailure::not_retryable)?;
+            return Err(codex_stream::StreamFailure {
+                err: classify_codex_http_error(
+                    resp.status,
+                    &resp.headers,
+                    &resp.body,
+                    account,
+                    now_unix_secs(),
+                ),
+                before_output: true,
+            });
+        }
+        codex_stream::read_response(resp, account, now_unix_secs(), draft, stop).await
     }
 
     fn build_complete_http_request(
@@ -514,7 +564,16 @@ impl VendorAdapter for CodexAdapter {
         account: &'a AccountRecord,
         req: CompleteReq,
     ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
-        Box::pin(async move { self.execute_complete(account, req).await })
+        Box::pin(async move { self.execute_complete(account, req, &mut true).await })
+    }
+
+    fn complete_with_retry_budget<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+        req: CompleteReq,
+        retry_available: &'a mut bool,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        Box::pin(async move { self.execute_complete(account, req, retry_available).await })
     }
 
     fn refresh<'a>(

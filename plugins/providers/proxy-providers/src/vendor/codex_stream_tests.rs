@@ -134,7 +134,7 @@ fn feed(
         }
         start = cut;
     }
-    (deltas, stream.finish())
+    (deltas, stream.finish().map_err(|failure| failure.err))
 }
 
 #[test]
@@ -663,7 +663,7 @@ async fn read_response_rejects_done_without_terminal_payload_before_eof() {
     .expect("the done marker ends the read before EOF")
     .unwrap_err();
     assert!(matches!(
-        err,
+        err.err,
         VendorError::HttpStatus { status: 502, code, .. } if code == "stream_truncated"
     ));
 }
@@ -916,13 +916,14 @@ async fn stalled_completion_error_body_preserves_status() {
         }));
         let started = tokio::time::Instant::now();
         let err = tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(5),
             adapter.complete(&account(), complete_req("openai", "gpt-5.4-codex", "sid")),
         )
         .await
         .unwrap_or_else(|_| panic!("HTTP {status} was not classified before the outer deadline"))
         .unwrap_err();
-        assert_eq!(started.elapsed(), Duration::from_secs(2));
+        let expected_ms = if status == 503 { 4_500 } else { 2_000 };
+        assert_eq!(started.elapsed(), Duration::from_millis(expected_ms));
         assert!(matches!(
             &err,
             VendorError::HttpStatus { status: got, code: got_code, .. }

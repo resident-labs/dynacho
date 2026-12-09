@@ -163,6 +163,15 @@ pub trait VendorAdapter: Send + Sync {
         req: CompleteReq,
     ) -> BoxFuture<'a, Result<CompleteRes, VendorError>>;
 
+    fn complete_with_retry_budget<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+        req: CompleteReq,
+        _retry_available: &'a mut bool,
+    ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        self.complete(account, req)
+    }
+
     fn refresh<'a>(
         &'a self,
         account: &'a AccountRecord,

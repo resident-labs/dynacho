@@ -1384,3 +1384,194 @@ fn codex_request_emits_tool_result_images_as_input_image_parts() {
     assert_eq!(parts[1]["image_url"], format!("data:image/png;base64,{PNG_1X1_B64}"));
     assert_eq!(input[2]["output"], "plain text");
 }
+
+const RETRY_OK_SSE: &str = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n";
+const EARLY_ERROR_SSE: &str = "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"boom\"}}\n\n";
+
+fn http_reply(status: u16, body: &str) -> Result<CodexHttpResponse, VendorError> {
+    Ok(CodexHttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+    })
+}
+
+async fn complete_with(
+    replies: Vec<Result<CodexHttpResponse, VendorError>>,
+) -> (
+    Result<nacho_contracts::llm::CompleteRes, VendorError>,
+    Vec<CodexHttpRequest>,
+) {
+    let transport = MockTransport::with_responses(replies);
+    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_7"}"#);
+    let res = adapter.complete(&account, sample_req()).await;
+    (res, transport.take_requests())
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_http_5xx_retries_once_after_backoff_with_same_identity() {
+    let started = tokio::time::Instant::now();
+    let (res, reqs) =
+        complete_with(vec![http_reply(502, "{}"), http_reply(200, RETRY_OK_SSE)]).await;
+    assert_eq!(res.unwrap().content, "ok");
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert_eq!(reqs.len(), 2);
+    for req in &reqs {
+        assert_eq!(req.header("Chatgpt-Account-Id"), Some("acct_7"));
+        assert_eq!(req.header("Session-Id"), Some("sess-42"));
+        assert_eq!(req.header("Authorization"), reqs[0].header("Authorization"));
+    }
+    assert_eq!(reqs[0].body, reqs[1].body);
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_retry_is_capped_at_one_extra_attempt() {
+    let (res, reqs) = complete_with(vec![
+        http_reply(502, "{}"),
+        http_reply(503, "{}"),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { status: 503, ref code, .. }) if code == "http_503"
+    ));
+    assert_eq!(reqs.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_retry_budget_survives_auth_refresh() {
+    use nacho_kernel::{Payload, PluginInstance};
+
+    let host = crate::test_support::TestHost::new().await;
+    let transport = MockTransport::with_responses(vec![
+        http_reply(502, "{}"),
+        http_reply(401, "{}"),
+        http_reply(200, r#"{"access_token":"renewed","expires_in":3600}"#),
+        http_reply(503, "{}"),
+        http_reply(200, RETRY_OK_SSE),
+    ]);
+    let adapter = Arc::new(CodexAdapter::new(transport.clone()));
+    let plugin = host.plugin(vec![adapter]).await;
+    crate::test_support::seed_account(&host, plugin.store(), "codex", Vendor::Codex, "a@test")
+        .await;
+    let mut req = sample_req();
+    req.config.provider = "openai".to_owned();
+    req.config.account_id = Some("codex".to_owned());
+    let err = plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            "complete",
+            Payload::json(&req).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("http_503"), "{err}");
+    let reqs = transport.take_requests();
+    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs[3].header("Authorization"), Some("Bearer renewed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_during_transient_backoff_does_not_send_a_retry() {
+    let host = crate::test_support::TestHost::new().await;
+    let transport =
+        MockTransport::with_responses(vec![http_reply(502, "{}"), http_reply(200, RETRY_OK_SSE)]);
+    let adapter = CodexAdapter::new(transport.clone()).with_stream_context(host.capture_context());
+    let account = make_account("{}");
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(transport.take_requests().len(), 1);
+        host.storage.seed("loop_cancel", "sess-42", json!(true));
+    };
+    let (result, ()) = tokio::join!(adapter.complete(&account, sample_req()), stop);
+    assert!(result.unwrap().content.is_empty());
+    assert_eq!(transport.take_requests().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_sse_terminal_error_retries_once_then_succeeds() {
+    let (res, reqs) = complete_with(vec![
+        http_reply(200, EARLY_ERROR_SSE),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert_eq!(res.unwrap().content, "ok");
+    assert_eq!(reqs.len(), 2);
+    let (res, reqs) = complete_with(vec![
+        http_reply(200, EARLY_ERROR_SSE),
+        http_reply(200, EARLY_ERROR_SSE),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { status: 502, .. })
+    ));
+    assert_eq!(reqs.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sse_terminal_error_after_output_activity_is_not_replayed() {
+    let error =
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"boom\"}}\n\n";
+    let bodies = [
+        format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"item_id\":\"m\",\"delta\":\"hi\"}}\n\n{error}"
+        ),
+        format!(
+            "data: {{\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"hm\"}}\n\n{error}"
+        ),
+        format!(
+            "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}}}\n\n{error}"
+        ),
+        format!(
+            "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"type\":\"reasoning\"}}}}\n\n{error}"
+        ),
+    ];
+    for body in bodies {
+        let (res, reqs) =
+            complete_with(vec![http_reply(200, &body), http_reply(200, RETRY_OK_SSE)]).await;
+        assert!(matches!(
+            res,
+            Err(VendorError::HttpStatus { status: 502, .. })
+        ));
+        assert_eq!(reqs.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_transient_failures_are_not_retried() {
+    let capacity = r#"{"error":{"code":"model_at_capacity","message":"model is at capacity"}}"#;
+    let quota = r#"{"error":{"type":"usage_limit_reached"}}"#;
+    let cases = [
+        http_reply(400, "{}"),
+        http_reply(401, "{}"),
+        http_reply(413, "{}"),
+        http_reply(429, "{}"),
+        http_reply(503, capacity),
+        http_reply(500, quota),
+        http_reply(200, "data: {\"type\":\"response.created\"}\n\n"),
+        Err(VendorError::Network("reset".to_owned())),
+    ];
+    for first in cases {
+        let (res, reqs) = complete_with(vec![first, http_reply(200, RETRY_OK_SSE)]).await;
+        assert!(res.is_err());
+        assert_eq!(reqs.len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn transient_retry_keeps_stream_truncation_fatal() {
+    let (res, reqs) = complete_with(vec![
+        http_reply(200, "data: {\"type\":\"response.cancelled\"}\n\n"),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { ref code, .. }) if code == CODEX_STREAM_TRUNCATED_CODE
+    ));
+    assert_eq!(reqs.len(), 1);
+}

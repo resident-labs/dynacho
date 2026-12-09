@@ -92,7 +92,11 @@ impl DynaModelPoolPlugin {
             } else {
                 account.clone()
             };
-        match adapter.complete(&active, req.clone()).await {
+        let mut retry_available = true;
+        match adapter
+            .complete_with_retry_budget(&active, req.clone(), &mut retry_available)
+            .await
+        {
             Ok(res) => Ok(res),
             Err(err)
                 if matches!(
@@ -113,14 +117,11 @@ impl DynaModelPoolPlugin {
                         }
                         _ => CompleteFailure::Cooldown(err),
                     })?;
-                match adapter.complete(&refreshed, req).await {
-                    Err(retry_err)
-                        if matches!(
-                            adapter.classify_error(&retry_err),
-                            ErrorClassification::Unauthorized
-                                | ErrorClassification::Quarantine { .. }
-                        ) =>
-                    {
+                match adapter
+                    .complete_with_retry_budget(&refreshed, req, &mut retry_available)
+                    .await
+                {
+                    Err(retry_err) if is_auth_refusal(adapter.classify_error(&retry_err)) => {
                         Err(CompleteFailure::Cooldown(retry_err))
                     }
                     other => other.map_err(CompleteFailure::Vendor),
@@ -129,6 +130,13 @@ impl DynaModelPoolPlugin {
             Err(err) => Err(CompleteFailure::Vendor(err)),
         }
     }
+}
+
+fn is_auth_refusal(classification: ErrorClassification) -> bool {
+    matches!(
+        classification,
+        ErrorClassification::Unauthorized | ErrorClassification::Quarantine { .. }
+    )
 }
 
 fn refresh_refusal_failure(state: AccountState, reason: String) -> CompleteFailure {
