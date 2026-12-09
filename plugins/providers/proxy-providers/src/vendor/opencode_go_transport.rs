@@ -179,7 +179,8 @@ fn stream_response(
         headers,
         body,
     })?;
-    if (protocol == llm::openai::PROTOCOL && has_bare_json_error(&response.body))
+    if (matches!(protocol, llm::openai::PROTOCOL | llm::anthropic::PROVIDER)
+        && has_bare_json_error(&response.body))
         || (check_end && stream_is_incomplete(protocol, &response.body))
     {
         return Err(incomplete_stream());
