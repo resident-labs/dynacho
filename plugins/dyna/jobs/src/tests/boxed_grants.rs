@@ -1010,3 +1010,30 @@ async fn concurrent_prune_during_pending_background_count_never_false_counts() {
     let (count, ()) = tokio::join!(count_task, prune_task);
     assert_eq!(count.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn first_boxed_background_key_posts_one_quiet_scope_notice() {
+    let (_state, host) = rig();
+    seed_boxed_row(&host, "bgfeed", "private description");
+    for _ in 0..2 {
+        assert!(
+            crate::store::begin_boxed_background(host.as_ref(), "bgfeed")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        host.feed_notices(),
+        [json!({
+            "session_id": "",
+            "scope_id": "room-of-s1",
+            "text": "Job bgfeed moved to the background",
+            "kind": "job",
+            "wake": false,
+            "immediate": false,
+            "dedupe_key": "job-background:bgfeed",
+        })]
+    );
+    assert!(host.notices().is_empty());
+}

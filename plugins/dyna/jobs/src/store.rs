@@ -256,25 +256,29 @@ pub(crate) async fn begin_background(
     host: &dyn Host,
     id: &str,
 ) -> Result<Option<JobState>, HostError> {
-    let _hold = host.gate().hold().await;
-    let Some(mut job) = get_job(host, id).await? else {
-        return Ok(None);
+    let (job, moved, waited) = {
+        let _hold = host.gate().hold().await;
+        let Some(mut job) = get_job(host, id).await? else {
+            return Ok(None);
+        };
+        if !job.state.in_flight() {
+            return Ok(None);
+        }
+        let moved = !job.wake_on_completion;
+        if moved {
+            job.wake_on_completion = true;
+            put_job(host, &job).await?;
+            crate::activity::append(host, &job, crate::activity::background_text(&job)).await;
+        }
+        let waited = host
+            .job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
+            .await;
+        (job, moved, waited)
     };
-    if !job.state.in_flight() {
-        return Ok(None);
+    if moved {
+        crate::activity::notify_background(host, &job).await;
     }
-    if !job.wake_on_completion {
-        job.wake_on_completion = true;
-        put_job(host, &job).await?;
-        crate::activity::append(
-            host,
-            &job,
-            format!("Job {} moved to the background", job.id),
-        )
-        .await;
-    }
-    host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
-        .await?;
+    waited?;
     Ok(Some(job.state))
 }
 
@@ -341,12 +345,8 @@ pub(crate) async fn begin_boxed_background(
         }
     };
     if wrote {
-        crate::activity::append(
-            host,
-            &job,
-            format!("Job {} moved to the background", job.id),
-        )
-        .await;
+        crate::activity::append(host, &job, crate::activity::background_text(&job)).await;
+        crate::activity::notify_background(host, &job).await;
     }
     Ok(Some(job.state))
 }

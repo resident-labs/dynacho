@@ -128,3 +128,56 @@ async fn append_errors_neither_retry_activity_nor_change_background_delivery() {
         [event("s2", format!("Job {id} moved to the background"))]
     );
 }
+
+fn background_feed(id: &str) -> Value {
+    json!({
+        "session_id": "",
+        "scope_id": "room-of-s2",
+        "text": format!("Job {id} moved to the background"),
+        "kind": "job",
+        "wake": false,
+        "immediate": false,
+        "dedupe_key": format!("job-background:{id}"),
+    })
+}
+
+#[tokio::test]
+async fn background_transition_posts_one_quiet_scope_notice_without_private_data() {
+    let (state, host) = rig();
+    let res = tool(
+        (&state, &host),
+        "s2",
+        "run_command",
+        json!({"command": "private command", "description": "private description"}),
+    )
+    .await;
+    let id = host.started()[0].clone();
+    assert!(res.ok);
+    assert_eq!(host.feed_notices(), [background_feed(&id)]);
+    assert!(host.notices().is_empty());
+    assert!(!host.feed_notices()[0].to_string().contains("private"));
+
+    let again = crate::store::begin_background(host.as_ref(), &id).await.unwrap();
+    assert!(again.is_some());
+    assert_eq!(host.feed_notices().len(), 1);
+    assert_eq!(host.activity_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn feed_notice_errors_neither_fail_the_job_nor_retry() {
+    let (state, host) = rig();
+    host.fail_feed(1);
+    let res = tool(
+        (&state, &host),
+        "s2",
+        "run_command",
+        json!({"command": "make", "description": "build"}),
+    )
+    .await;
+    let id = host.started()[0].clone();
+    assert!(res.ok);
+    assert_eq!(host.row(&id)["background"], true);
+    assert!(host.feed_notices().is_empty());
+    crate::store::begin_background(host.as_ref(), &id).await.unwrap();
+    assert!(host.feed_notices().is_empty());
+}

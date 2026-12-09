@@ -192,7 +192,9 @@ struct MockState {
     sandbox_launch_stdout: Option<fn(String) -> String>,
     sandbox_launch_fault: Option<SandboxLaunchFault>,
     notices: Vec<Value>,
+    feed_notices: Vec<Value>,
     fail_notices: usize,
+    fail_feed: usize,
     kv_put_error: Option<&'static str>,
     kv_delete_error: Option<&'static str>,
     activity_calls: Vec<Value>,
@@ -286,7 +288,9 @@ impl MockHost {
                 sandbox_launch_stdout: None,
                 sandbox_launch_fault: None,
                 notices: Vec::new(),
+                feed_notices: Vec::new(),
                 fail_notices: 0,
+                fail_feed: 0,
                 kv_put_error: None,
                 kv_delete_error: None,
                 activity_calls: Vec::new(),
@@ -516,6 +520,10 @@ impl MockHost {
         self.state.lock().unwrap().kv_delete_error = error;
     }
 
+    pub(crate) fn fail_feed(&self, count: usize) {
+        self.state.lock().unwrap().fail_feed = count;
+    }
+
     pub(crate) fn fail_notices(&self, count: usize) {
         self.state.lock().unwrap().fail_notices = count;
     }
@@ -585,6 +593,10 @@ impl MockHost {
 
     pub(crate) fn notices(&self) -> Vec<Value> {
         self.state.lock().unwrap().notices.clone()
+    }
+
+    pub(crate) fn feed_notices(&self) -> Vec<Value> {
+        self.state.lock().unwrap().feed_notices.clone()
     }
 
     pub(crate) fn activity_calls(&self) -> Vec<Value> {
@@ -822,6 +834,18 @@ impl MockHost {
 
     fn notice(&self, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
+        if input["session_id"].as_str().unwrap_or("").is_empty() {
+            if s.fail_feed > 0 {
+                s.fail_feed -= 1;
+                return Err(HostError::new("unavailable", "rooms is down"));
+            }
+            s.feed_notices.push(input);
+            return Ok(serde_json::to_value(DeliverRes {
+                delivered: true,
+                woke: false,
+            })
+            .unwrap());
+        }
         if s.fail_notices > 0 {
             s.fail_notices -= 1;
             return Err(HostError::new("unavailable", "rooms is down"));
@@ -1029,6 +1053,7 @@ impl MockHost {
                 let session_id = input["session_id"].as_str().unwrap().to_owned();
                 encode(&SessionTreeNode {
                     active: !s.closed_sessions.contains(&session_id),
+                    scope_id: format!("room-of-{session_id}"),
                     session_id,
                     ..SessionTreeNode::default()
                 })
