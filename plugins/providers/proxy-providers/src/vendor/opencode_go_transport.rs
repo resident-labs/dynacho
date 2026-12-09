@@ -204,11 +204,13 @@ impl GeminiStreamCheck {
     fn line(&mut self, line: &[u8], offset: usize) -> Result<(), Fault> {
         let line = std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
         let Some(data) = sse_data(line) else {
-            if line.trim_start().starts_with('{') {
-                if starts_with_json_error(line.as_bytes()) {
+            if self.bare_start.is_none() && line.trim_start().starts_with('{') {
+                if serde_json::from_str::<Value>(line)
+                    .is_ok_and(|chunk| json_error_envelope(&chunk))
+                {
                     return Err(incomplete_stream());
                 }
-                self.bare_start.get_or_insert(offset);
+                self.bare_start = Some(offset);
             }
             return Ok(());
         };

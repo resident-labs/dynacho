@@ -554,6 +554,24 @@ async fn gemini_stream_reports_a_bare_error_without_waiting_for_eof() {
 }
 
 #[tokio::test]
+async fn gemini_stream_keeps_nested_error_objects_in_bare_tool_arguments() {
+    let body = concat!(
+        r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"ping","args":{"items":["#,
+        "\n",
+        r#"  {"error":{"message":"ordinary tool data"}}"#,
+        "\n",
+        r#"]}}}]},"finishReason":"STOP"}]}"#,
+    );
+    let res = complete_gemini_stream(body).await.unwrap();
+    assert_eq!(res.tool_calls.len(), 1);
+    assert_eq!(res.tool_calls[0].name, "ping");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&res.tool_calls[0].arguments).unwrap(),
+        json!({"items": [{"error": {"message": "ordinary tool data"}}]})
+    );
+}
+
+#[tokio::test]
 async fn gemini_stream_rejects_a_bare_json_error_after_sse_output() {
     let completed = r#"data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"STOP"}]}"#;
     let error = json!({"error": {"code": 503, "message": "private-detail", "status": "UNAVAILABLE"}});
