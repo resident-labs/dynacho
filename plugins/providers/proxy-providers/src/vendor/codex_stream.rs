@@ -192,12 +192,14 @@ fn process_sse_event(
             handle_output_item_done(event, acc);
             Ok(())
         }
+        "response.cancelled" => Err(cancelled_response()),
         "response.completed" | "response.done" | "response.incomplete" => {
             let event_type = if event_type == "response.done" {
                 match event.pointer("/response/status").and_then(Value::as_str) {
                     Some("failed") => {
                         return Err(classify_sse_terminal_error(event, account, headers, now_secs));
                     }
+                    Some("cancelled") => return Err(cancelled_response()),
                     Some("incomplete") => "response.incomplete",
                     _ => event_type,
                 }
@@ -563,6 +565,10 @@ fn resolve_tool_index(event: &Value, acc: &SseAccumulator) -> usize {
         return idx;
     }
     acc.tool_calls_by_index.len()
+}
+
+fn cancelled_response() -> VendorError {
+    truncated_stream_error("upstream cancelled the response")
 }
 
 fn missing_terminal_response() -> VendorError {
