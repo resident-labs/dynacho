@@ -46,7 +46,10 @@ pub(crate) struct BranchPushState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct OwnedBranchRecord {}
+pub(crate) struct OwnedBranchRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LastPushedBranch {
@@ -101,7 +104,13 @@ pub(crate) async fn record_owned_branch<H: Host + ?Sized>(
     branch: &str,
 ) -> Result<(), HostError> {
     let key = room_branch_key(room_id, repo, branch);
-    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &OwnedBranchRecord {}).await?;
+    let existing: Option<OwnedBranchRecord> = store::get_kv(host, NS_PUSH_OWNED_BRANCH, &key).await?;
+    if existing.is_none() {
+        let record = OwnedBranchRecord {
+            session_id: Some(session_id.to_owned()),
+        };
+        store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &record).await?;
+    }
     let last_key = push_binding_key(session_id, repo);
     let last = LastPushedBranch {
         branch: branch.to_owned(),
@@ -213,8 +222,69 @@ pub(crate) async fn has_inflight_for_branch_or_legacy<H: Host + ?Sized>(
         .is_some())
 }
 
+async fn branch_recorded_in_other_room<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostError> {
+    let req = KvListReq {
+        namespace: NS_PUSH_OWNED_BRANCH.to_owned(),
+        prefix: String::new(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let suffix = format!(":{}:{branch}", repo.to_ascii_lowercase());
+    Ok(res.entries.iter().any(|entry| {
+        entry
+            .key
+            .strip_suffix(&suffix)
+            .is_some_and(|room| room != room_id)
+    }))
+}
+
+async fn caller_may_push_branch<H: Host + ?Sized>(
+    host: &H,
+    (room_id, caller): (&str, &str),
+    binding_branch: &str,
+    (repo, branch): (&str, &str),
+) -> Result<bool, HostError> {
+    if branch_recorded_in_other_room(host, room_id, repo, branch).await? {
+        return Ok(false);
+    }
+    let key = room_branch_key(room_id, repo, branch);
+    let Some(record) =
+        store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &key).await?
+    else {
+        return Ok(is_allowed_push_branch(binding_branch, branch));
+    };
+    let root = crate::ops::load_meta(host, room_id).await?.root_session_id;
+    let owner = record.session_id.unwrap_or_else(|| root.clone());
+    if owner == caller {
+        return Ok(true);
+    }
+    let Some(tree) = store::get_tree(host, room_id).await? else {
+        return Ok(false);
+    };
+    if !tree.sessions.contains_key(&owner) {
+        return Ok(false);
+    }
+    if root == caller {
+        return Ok(true);
+    }
+    let mut cursor = tree.sessions.get(&owner).and_then(|sess| sess.parent.clone());
+    for _ in 0..=tree.sessions.len() {
+        match cursor {
+            Some(id) if id == caller => return Ok(true),
+            Some(id) => cursor = tree.sessions.get(&id).and_then(|sess| sess.parent.clone()),
+            None => break,
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn load_ready_binding_for_branch<H: Host + ?Sized>(
     host: &H,
+    room_id: &str,
     session_id: &str,
     repo: &str,
     branch: &str,
@@ -253,7 +323,14 @@ pub(crate) async fn load_ready_binding_for_branch<H: Host + ?Sized>(
             ),
         ));
     }
-    if !is_allowed_push_branch(&binding.branch, branch) {
+    if !caller_may_push_branch(
+        host,
+        (room_id, session_id),
+        &binding.branch,
+        (repo, branch),
+    )
+    .await?
+    {
         return Err(HostError::new(
             "branch_not_allowed",
             format!(
@@ -288,12 +365,12 @@ pub(crate) fn verify_binding_workspace(
 
 pub(crate) async fn load_ready_binding<H: Host + ?Sized>(
     host: &H,
-    session_id: &str,
+    (room_id, session_id): (&str, &str),
     workspace_id: &str,
     repo: &str,
     branch: &str,
 ) -> Result<ReadyBinding, HostError> {
-    let ready = load_ready_binding_for_branch(host, session_id, repo, branch).await?;
+    let ready = load_ready_binding_for_branch(host, room_id, session_id, repo, branch).await?;
     verify_binding_workspace(&ready, workspace_id)?;
     Ok(ready)
 }

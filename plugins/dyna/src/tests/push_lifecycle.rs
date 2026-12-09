@@ -559,3 +559,311 @@ async fn real_ops_child_github_writes_requested_approved_retry_and_merge_refused
     assert!(!merge_refused.ok && merge_refused.summary.contains("forbidden"), "{merge_refused:?}");
     assert_eq!(list_ops(&h).await.operations.len(), ops_before_merge);
 }
+
+async fn push_worker_branch_then_close(h: &ChildOpsHarness) {
+    for _ in 0..4 {
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_1,
+            Some(SHA_HEAD_1),
+            &["feat: child"],
+            vec![file_entry("src/app.rs", "100644", b"child")],
+        ));
+    }
+    let args = json!({ "repo": "acme/demo", "branch": "worker" });
+    let first = invoke_tool_on(h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    let op_id = serde_json::from_str::<Value>(&first.output).unwrap()["op_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    allow_op_as_root(h, &op_id).await;
+    let pushed = invoke_tool_on(h, &h.child_id, dyna_room::tools::PUSH_TOOL, args).await;
+    assert!(pushed.output.contains("\"pushed\""), "{pushed:?}");
+    h.kernel
+        .call_service(
+            SERVICE,
+            "owner_close_session",
+            Payload::json(&json!({ "room_id": h.room_id, "session_id": h.child_id })).unwrap(),
+        )
+        .await
+        .unwrap();
+    h.transfer.export_replies.lock().unwrap().clear();
+}
+
+fn queue_worker_tip(h: &ChildOpsHarness) {
+    h.stubs.read_branch_replies.lock().unwrap().push_back(json!({
+        "exists": true,
+        "branch": "worker",
+        "commit_sha": SHA_PARENT_2,
+        "tree_sha": SHA_TREE_1,
+        "parents": [SHA_PARENT_1],
+    }));
+}
+
+#[tokio::test]
+async fn real_ops_root_pushes_recorded_branch_of_closed_worker() {
+    let h = boot_child_ops_harness().await;
+    push_worker_branch_then_close(&h).await;
+    let calls_before = h.stubs.github_calls.lock().unwrap().len();
+    for _ in 0..2 {
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_2,
+            Some(SHA_HEAD_2),
+            &["fix: root follow-up"],
+            vec![file_entry("src/fix.rs", "100644", b"root-fix")],
+        ));
+    }
+    let res = invoke_tool_on(
+        &h,
+        &h.root_id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "worker" }),
+    )
+    .await;
+    assert!(res.ok && res.output.contains("\"pushed\""), "{res:?}");
+    {
+        let calls = h.stubs.github_calls.lock().unwrap();
+        assert_eq!(calls.len(), calls_before + 1);
+        assert_eq!(calls[calls_before]["branch"], "worker");
+        assert_eq!(calls[calls_before]["parent_sha"], SHA_PARENT_1);
+    }
+    assert_eq!(list_ops(&h).await.operations.len(), 1);
+}
+
+#[tokio::test]
+async fn real_ops_root_cannot_push_unrecorded_branch_and_tip_mismatch_is_refused() {
+    let h = boot_child_ops_harness().await;
+    push_worker_branch_then_close(&h).await;
+    let calls_before = h.stubs.github_calls.lock().unwrap().len();
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["fix: nope"],
+        vec![file_entry("x.rs", "100644", b"x")],
+    ));
+    let unrecorded = invoke_tool_on(
+        &h,
+        &h.root_id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "someone-else" }),
+    )
+    .await;
+    assert!(!unrecorded.ok && unrecorded.summary.contains("branch_not_allowed"), "{unrecorded:?}");
+
+    queue_worker_tip(&h);
+    let stale_base = invoke_tool_on(
+        &h,
+        &h.root_id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "worker" }),
+    )
+    .await;
+    assert!(!stale_base.ok && stale_base.summary.contains("push_conflict"), "{stale_base:?}");
+    assert_eq!(h.stubs.github_calls.lock().unwrap().len(), calls_before);
+}
+
+#[tokio::test]
+async fn real_ops_sibling_cannot_push_recorded_branch_of_closed_worker() {
+    let h = boot_child_ops_harness().await;
+    push_worker_branch_then_close(&h).await;
+    let kernel = &h.kernel;
+    let sibling: StartSessionRes = kernel
+        .call_service(
+            SERVICE,
+            "owner_start_session",
+            Payload::json(&json!({
+                "room_id": h.room_id,
+                "name": "worker-sibling",
+                "profile": "neon",
+                "goal": "work",
+                "done_when": "done",
+                "brief": "brief"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    emit_compute_ready(kernel, &sibling.session.id).await;
+    let calls_before = h.stubs.github_calls.lock().unwrap().len();
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_2,
+        Some(SHA_HEAD_2),
+        &["fix: sibling"],
+        vec![file_entry("s.rs", "100644", b"s")],
+    ));
+    let res = invoke_tool_on(
+        &h,
+        &sibling.session.id,
+        dyna_room::tools::PUSH_TOOL,
+        json!({ "repo": "acme/demo", "branch": "worker" }),
+    )
+    .await;
+    assert!(!res.ok && res.summary.contains("branch_not_allowed"), "{res:?}");
+    assert!(list_ops(&h).await.operations.iter().all(|op| !op.summary.contains("worker-sibling")));
+    assert_eq!(h.stubs.github_calls.lock().unwrap().len(), calls_before);
+}
+
+async fn start_named_worker(kernel: &Kernel, room_id: &str, name: &str) -> StartSessionRes {
+    kernel
+        .call_service(
+            SERVICE,
+            "owner_start_session",
+            Payload::json(&json!({
+                "room_id": room_id,
+                "name": name,
+                "profile": "neon",
+                "goal": "work",
+                "done_when": "done",
+                "brief": "brief"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn real_ops_branch_recorded_in_another_room_is_refused() {
+    let h = boot_child_ops_harness().await;
+    push_worker_branch_then_close(&h).await;
+    let other: CreateRoomRes = h
+        .kernel
+        .call_service(
+            SERVICE,
+            "create_room",
+            Payload::json(&json!({ "name": "other", "root_profile": "neon" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    h.kernel
+        .call_service(
+            SERVICE,
+            "register_repo",
+            Payload::json(&json!({ "room_id": other.room.id, "repo": "acme/demo" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    emit_compute_ready(&h.kernel, &other.root_session.id).await;
+    let intruder = start_named_worker(&h.kernel, &other.room.id, "worker").await;
+    emit_compute_ready(&h.kernel, &intruder.session.id).await;
+    let calls_before = h.stubs.github_calls.lock().unwrap().len();
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_2,
+        Some(SHA_HEAD_2),
+        &["fix: other room"],
+        vec![file_entry("o.rs", "100644", b"o")],
+    ));
+    for session in [&intruder.session.id, &other.root_session.id] {
+        let res = invoke_tool_on(
+            &h,
+            session,
+            dyna_room::tools::PUSH_TOOL,
+            json!({ "repo": "acme/demo", "branch": "worker" }),
+        )
+        .await;
+        assert!(!res.ok && res.summary.contains("branch_not_allowed"), "{res:?}");
+    }
+    assert_eq!(h.stubs.github_calls.lock().unwrap().len(), calls_before);
+    assert_eq!(list_ops(&h).await.operations.len(), 1);
+}
+
+#[tokio::test]
+async fn real_ops_legacy_room_only_record_belongs_to_root() {
+    let h = boot_child_ops_harness().await;
+    h.stubs.kv.lock().unwrap().insert(
+        (
+            crate::push_store::NS_PUSH_OWNED_BRANCH.to_owned(),
+            crate::push_store::room_branch_key(&h.room_id, "acme/demo", "worker-legacy"),
+        ),
+        json!({}),
+    );
+    for _ in 0..2 {
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_2,
+            Some(SHA_HEAD_2),
+            &["fix: legacy"],
+            vec![file_entry("l.rs", "100644", b"l")],
+        ));
+    }
+    let args = json!({ "repo": "acme/demo", "branch": "worker-legacy" });
+    let child = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+    assert!(!child.ok && child.summary.contains("branch_not_allowed"), "{child:?}");
+    let root = invoke_tool_on(&h, &h.root_id, dyna_room::tools::PUSH_TOOL, args).await;
+    assert!(root.ok && root.output.contains("\"pushed\""), "{root:?}");
+}
+
+async fn create_room_with_id(h: &ChildOpsHarness, id: &str) -> CreateRoomRes {
+    let created: CreateRoomRes = h
+        .kernel
+        .call_service(
+            SERVICE,
+            "create_room",
+            Payload::json(&json!({ "id": id, "name": id, "root_profile": "neon" })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    h.kernel
+        .call_service(
+            SERVICE,
+            "register_repo",
+            Payload::json(&json!({ "room_id": id, "repo": "acme/demo" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    emit_compute_ready(&h.kernel, &created.root_session.id).await;
+    created
+}
+
+#[tokio::test]
+async fn real_ops_foreign_record_with_colon_room_id_refuses_even_beside_local_record() {
+    let h = boot_child_ops_harness().await;
+    let dest = create_room_with_id(&h, "team").await;
+    let worker = start_named_worker(&h.kernel, "team", "worker-x").await;
+    emit_compute_ready(&h.kernel, &worker.session.id).await;
+    let owned_ns = crate::push_store::NS_PUSH_OWNED_BRANCH.to_owned();
+    h.stubs.kv.lock().unwrap().insert(
+        (
+            owned_ns.clone(),
+            crate::push_store::room_branch_key("team:a", "acme/demo", "worker-x"),
+        ),
+        json!({ "session_id": "ses_foreign" }),
+    );
+    let args = json!({ "repo": "acme/demo", "branch": "worker-x" });
+    for round in 0..2 {
+        if round == 1 {
+            h.stubs.kv.lock().unwrap().insert(
+                (
+                    owned_ns.clone(),
+                    crate::push_store::room_branch_key("team", "acme/demo", "worker-x"),
+                ),
+                json!({ "session_id": worker.session.id }),
+            );
+        }
+        h.transfer.queue_export(make_export(
+            SHA_TREE_0,
+            SHA_TREE_2,
+            Some(SHA_HEAD_2),
+            &["fix: foreign"],
+            vec![file_entry("f.rs", "100644", b"f")],
+        ));
+        for session in [&worker.session.id, &dest.root_session.id] {
+            let res =
+                invoke_tool_on(&h, session, dyna_room::tools::PUSH_TOOL, args.clone()).await;
+            assert!(!res.ok && res.summary.contains("branch_not_allowed"), "{round} {res:?}");
+        }
+    }
+    assert!(h.stubs.github_calls.lock().unwrap().is_empty());
+}

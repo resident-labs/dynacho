@@ -44,7 +44,7 @@ pub(super) const SHA_HEAD_2: &str = "ffffffffffffffffffffffffffffffffffffffff";
 pub(super) struct FakePushTransfer {
     pub(super) identity: Mutex<WorkspaceIdentity>,
     pub(super) export_calls: Mutex<Vec<ExportWorkspaceChangesReq>>,
-    export_replies: Mutex<VecDeque<Result<ExportWorkspaceChangesRes, ComputeExportError>>>,
+    pub(super) export_replies: Mutex<VecDeque<Result<ExportWorkspaceChangesRes, ComputeExportError>>>,
     pub(super) mark_calls: Mutex<Vec<MarkWorkspacePublishedReq>>,
     mark_replies: Mutex<VecDeque<Result<MarkWorkspacePublishedRes, ComputeExportError>>>,
     timeline: Mutex<Vec<String>>,
