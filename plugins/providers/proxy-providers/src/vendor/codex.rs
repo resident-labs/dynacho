@@ -259,38 +259,6 @@ pub struct CodexAdapter {
     stream_ctx: ContextCell,
 }
 
-fn is_transient_server_error(err: &VendorError) -> bool {
-    matches!(
-        err,
-        VendorError::HttpStatus {
-            status: status @ 500..=599,
-            code,
-            ..
-        } if code == &format!("http_{status}")
-    )
-}
-
-fn has_refusal_evidence(status: u16, body: &[u8]) -> bool {
-    let parsed = serde_json::from_slice::<Value>(body).ok();
-    let (err_type, err_code, message) = extract_error_fields(parsed.as_ref(), body, status);
-    [err_type, err_code, message]
-        .iter()
-        .map(|field| field.to_ascii_lowercase())
-        .any(|field| {
-            [
-                "rate_limit",
-                "rate limit",
-                "usage_limit",
-                "usage limit",
-                "quota",
-                "capacity",
-                "insufficient_balance",
-            ]
-            .iter()
-            .any(|marker| field.contains(marker))
-        })
-}
-
 struct PreparedCodexBody<'a> {
     url: &'a str,
     payload: &'a Value,
@@ -368,11 +336,7 @@ impl CodexAdapter {
                 Ok(res) => return Ok(res),
                 Err(failure) => failure,
             };
-            if !*retry_available
-                || !failure.before_output
-                || !failure.transient
-                || !is_transient_server_error(&failure.err)
-            {
+            if !*retry_available || !failure.retry_before_output {
                 return Err(failure.err);
             }
             *retry_available = false;
@@ -394,24 +358,18 @@ impl CodexAdapter {
         let Some(resp) = stop.wait(opening, draft).await else {
             return Ok(codex_stream::stopped_response(draft));
         };
-        let resp = resp.map_err(codex_stream::StreamFailure::not_retryable)?;
+        let resp = resp.map_err(codex_stream::StreamFailure::from)?;
         if !(200..300).contains(&resp.status) {
             let Some(resp) = stop.wait(collect_completion_error(resp), draft).await else {
                 return Ok(codex_stream::stopped_response(draft));
             };
-            let resp = resp.map_err(codex_stream::StreamFailure::not_retryable)?;
-            let transient = !has_refusal_evidence(resp.status, &resp.body);
-            return Err(codex_stream::StreamFailure {
-                err: classify_codex_http_error(
-                    resp.status,
-                    &resp.headers,
-                    &resp.body,
-                    account,
-                    now_unix_secs(),
-                ),
-                before_output: true,
-                transient,
-            });
+            let resp = resp.map_err(codex_stream::StreamFailure::from)?;
+            return Err(classify_codex_http_failure(
+                resp.status,
+                &resp.headers,
+                &resp.body,
+                now_unix_secs(),
+            ));
         }
         codex_stream::read_response(resp, account, now_unix_secs(), draft, stop).await
     }
@@ -682,6 +640,15 @@ pub fn classify_codex_http_error(
     _account: &AccountRecord,
     now_secs: i64,
 ) -> VendorError {
+    classify_codex_http_failure(status, headers, body, now_secs).err
+}
+
+fn classify_codex_http_failure(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+    now_secs: i64,
+) -> codex_stream::StreamFailure {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let (raw_type, raw_code, raw_message) = extract_error_fields(parsed.as_ref(), body, status);
     let (status, code) = if status != 401 && is_usage_limit_error(&raw_type) {
@@ -701,6 +668,11 @@ pub fn classify_codex_http_error(
         .filter(|_| raw_code.is_empty())
         .and_then(|root| root.get("code"));
     let (code, message) = completion_error_diagnostics(status, code, &raw_message, outer_code);
+    let retry_before_output = (500..=599).contains(&status)
+        && [&raw_type, &raw_code]
+            .iter()
+            .all(|field| matches!(field.as_str(), "" | "server_error" | "internal_server_error"))
+        && !matches!(code.as_str(), "auth_unavailable" | "context_too_large");
     let retry_after_secs = match super::codex_error::classify_codex_http_status(status, &code, None) {
         ErrorClassification::QuotaRefusal { .. } => parsed
             .as_ref()
@@ -709,11 +681,14 @@ pub fn classify_codex_http_error(
         ErrorClassification::Cooldown { .. } => parse_retry_after_headers(headers),
         _ => None,
     };
-    VendorError::HttpStatus {
-        status,
-        code,
-        message,
-        retry_after_secs,
+    codex_stream::StreamFailure {
+        err: VendorError::HttpStatus {
+            status,
+            code,
+            message,
+            retry_after_secs,
+        },
+        retry_before_output,
     }
 }
 

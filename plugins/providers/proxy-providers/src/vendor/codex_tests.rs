@@ -1637,3 +1637,35 @@ async fn sse_nontransient_or_unrecognized_terminal_errors_are_not_replayed() {
         assert_eq!(reqs.len(), 1, "{event}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn flat_sse_server_error_frame_retries_once_then_succeeds() {
+    let flat = "data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"boom\"}\n\n";
+    let (res, reqs) =
+        complete_with(vec![http_reply(200, flat), http_reply(200, RETRY_OK_SSE)]).await;
+    assert_eq!(res.unwrap().content, "ok");
+    assert_eq!(reqs.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quota_service_text_on_a_real_503_recovers_on_retry() {
+    let (res, reqs) = complete_with(vec![
+        http_reply(503, "quota service temporarily unavailable"),
+        http_reply(200, RETRY_OK_SSE),
+    ])
+    .await;
+    assert_eq!(res.unwrap().content, "ok");
+    assert_eq!(reqs.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn structured_context_refusal_on_a_5xx_is_not_retried() {
+    let context = r#"{"error":{"code":"context_length_exceeded","message":"too long"}}"#;
+    let (res, reqs) =
+        complete_with(vec![http_reply(500, context), http_reply(200, RETRY_OK_SSE)]).await;
+    assert!(matches!(
+        res,
+        Err(VendorError::HttpStatus { ref code, .. }) if code == "context_too_large"
+    ));
+    assert_eq!(reqs.len(), 1);
+}

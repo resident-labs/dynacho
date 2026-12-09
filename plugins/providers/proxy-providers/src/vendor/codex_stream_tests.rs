@@ -130,7 +130,7 @@ fn feed(
         match stream.push_chunk(&bytes[start..cut]) {
             Ok(delta) if !delta.is_empty() => deltas.push(delta),
             Ok(_) => {}
-            Err(err) => return (deltas, Err(err)),
+            Err(failure) => return (deltas, Err(failure.err)),
         }
         start = cut;
     }
@@ -589,7 +589,8 @@ fn terminal_string_rate_limit_uses_the_retry_after_header() {
         let mut stream = CodexSseStream::new(&account, &headers, 1_700_000_000);
         let err = stream
             .push_chunk(format!("data: {event}\n\n").as_bytes())
-            .unwrap_err();
+            .unwrap_err()
+            .err;
         assert!(
             matches!(&err, VendorError::HttpStatus { status, .. } if *status == expected),
             "{err}"
