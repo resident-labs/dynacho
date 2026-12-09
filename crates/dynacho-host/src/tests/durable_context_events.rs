@@ -335,10 +335,10 @@ fn assert_restarted_model_prompts(requests: &[CompleteReq]) {
     };
     let baseline = &resumed.messages[0];
     let expected = &fresh.messages[0];
-    assert_eq!(baseline.role, "system");
     assert_eq!(expected.role, "system");
     assert!(expected.content.starts_with(NEW));
     for request in [resumed, unchanged] {
+        assert_eq!(request.messages[0].role, "system");
         assert_eq!(request.messages[0].content, baseline.content);
         let mut patches = request.messages.iter().filter_map(|msg| {
             assert!(!msg.content.starts_with(REPLACEMENT));
