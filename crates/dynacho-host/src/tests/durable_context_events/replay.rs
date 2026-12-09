@@ -4,7 +4,7 @@ use super::{Arc, MockPromptProvider, NEW, OLD, Ordering, boot, close, create_ses
 
 mod compaction;
 
-const HEADER: &str = "[System context updated]\n";
+pub(super) const HEADER: &str = "[System context updated]\n";
 
 pub(super) fn set_sections(prompt: &mut SystemPromptPayload, changed: bool) {
     prompt
