@@ -290,6 +290,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 topics::UI_UPDATED => {
                     if let Ok(value) = data.parse_json() {
                         crate::closed_turn::cancel_starting_turn(&host, &value).await;
+                        wake::on_turn_started(&state, &host, &value).await;
                     }
                 }
                 _ => {
