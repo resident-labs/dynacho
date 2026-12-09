@@ -1659,6 +1659,20 @@ async fn quota_service_text_on_a_real_503_recovers_on_retry() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn structured_server_error_503_with_capacity_text_cools_down_without_retry() {
+    let body = r#"{"error":{"type":"server_error","message":"model is at capacity"}}"#;
+    let (res, reqs) =
+        complete_with(vec![http_reply(503, body), http_reply(200, RETRY_OK_SSE)]).await;
+    let err = res.unwrap_err();
+    assert!(matches!(err, VendorError::HttpStatus { status: 429, .. }));
+    assert!(matches!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Cooldown { model_scoped: true, .. }
+    ));
+    assert_eq!(reqs.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn structured_context_refusal_on_a_5xx_is_not_retried() {
     let context = r#"{"error":{"code":"context_length_exceeded","message":"too long"}}"#;
     let (res, reqs) =
