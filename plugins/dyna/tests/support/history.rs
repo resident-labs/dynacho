@@ -871,6 +871,30 @@ async fn room_feed_escaping_heavy_metadata_still_fits_and_pages_advance() {
 }
 
 #[tokio::test]
+async fn room_feed_backward_reads_stay_bounded_without_a_head_hint() {
+    let (kernel, storage) = history_kernel().await;
+    let (room, root) = create_room_ids(&kernel).await.unwrap();
+    let first = public_post(&kernel, &room, "first").await;
+    for _ in 0..1_024 {
+        private_post(&kernel, &room, "dm").await;
+    }
+    let last = public_post(&kernel, &room, "last").await;
+
+    for (anchor, expected, max_reads) in [(first + 1, "first", 2), (u64::MAX, "last", 66)] {
+        let reads = storage.log_reads.load(Ordering::Relaxed);
+        let page = native(&kernel, &root, feed_args("before", anchor, Some(1)))
+            .await
+            .unwrap();
+        assert_eq!(texts(&page), [expected]);
+        let reads = storage.log_reads.load(Ordering::Relaxed) - reads;
+        assert!(reads <= max_reads, "anchor {anchor}: {reads} reads, max {max_reads}");
+        if anchor == u64::MAX {
+            assert_eq!(body(&page)["items"][0]["seq"], last);
+        }
+    }
+}
+
+#[tokio::test]
 async fn room_feed_backward_anchor_far_beyond_the_tail_is_clamped_to_the_raw_head() {
     let (kernel, _) = history_kernel().await;
     let (room, root) = create_room_ids(&kernel).await.unwrap();

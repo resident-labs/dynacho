@@ -308,7 +308,7 @@ async fn read_range<H: Host + ?Sized>(
 ) -> Result<Vec<FeedEntry>, HostError> {
     let mut out = Vec::new();
     let mut after = lower.saturating_sub(1);
-    loop {
+    while after < upper.saturating_sub(1) {
         let page = store::read_feed(host, room_id, after, Some(PAGE)).await?;
         let count = page.len();
         for entry in page {
@@ -319,9 +319,34 @@ async fn read_range<H: Host + ?Sized>(
             out.push(entry);
         }
         if count < PAGE {
-            return Ok(out);
+            break;
         }
     }
+    Ok(out)
+}
+
+async fn backward_start<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    anchor: u64,
+) -> Result<u64, HostError> {
+    if anchor <= 1 {
+        return Ok(anchor);
+    }
+    let mut high = anchor - 1;
+    if !store::read_feed(host, room_id, high, Some(1)).await?.is_empty() {
+        return Ok(anchor);
+    }
+    let mut low = 0;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if store::read_feed(host, room_id, mid, Some(1)).await?.is_empty() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    Ok(low + 1)
 }
 
 async fn scan_before<H: Host + ?Sized>(
@@ -330,10 +355,10 @@ async fn scan_before<H: Host + ?Sized>(
     anchor: u64,
     want: usize,
 ) -> Result<(Vec<FeedEntry>, Option<u64>), HostError> {
-    let head = store::read_feed_tail(host, room_id, 0, false)
-        .await?
-        .head_seq;
-    let mut upper = anchor.min(head.saturating_add(1));
+    if want == 0 {
+        return Ok((Vec::new(), (anchor > 1).then_some(anchor)));
+    }
+    let mut upper = backward_start(host, room_id, anchor).await?;
     let mut found: Vec<FeedEntry> = Vec::new();
     let mut windows = 0;
     while upper > 1 && found.len() < want && windows < SCAN_PAGES {

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use dyna_goals::SERVICE as SERVICE_GOALS;
 use dyna_ops::SERVICE as SERVICE_OPS;
@@ -30,6 +30,7 @@ pub struct MemoryStoragePlugin {
     pub kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
     pub logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     pub fail_log_read: AtomicBool,
+    pub log_reads: AtomicUsize,
 }
 
 impl MemoryStoragePlugin {
@@ -99,6 +100,7 @@ impl MemoryStoragePlugin {
     }
 
     pub fn log_read(&self, input: Payload) -> Result<Payload, KernelError> {
+        self.log_reads.fetch_add(1, Ordering::Relaxed);
         if self.fail_log_read.load(Ordering::Relaxed) {
             return Err(KernelError::plugin("log_read_failed", "test storage unavailable"));
         }
