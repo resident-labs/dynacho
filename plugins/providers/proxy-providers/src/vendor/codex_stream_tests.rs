@@ -345,6 +345,24 @@ fn response_done_rejects_empty_incomplete_reply() {
 }
 
 #[test]
+fn upstream_cancellation_does_not_report_partial_text_as_success() {
+    for event_type in ["response.done", "response.cancelled"] {
+        let terminal = json!({"type": event_type, "response": {"status": "cancelled"}});
+        let delta = r#"data: {"type":"response.output_text.delta","delta":"partial"}"#;
+        let raw = format!("{delta}\n\ndata: {terminal}\n\n");
+        let (deltas, result) = feed(&raw, &[delta.len() + 2]);
+        assert_eq!(deltas, ["partial"]);
+        let err = result.unwrap_err();
+        assert!(matches!(
+            &err,
+            VendorError::HttpStatus { status: 502, code, message, .. }
+                if code == "stream_truncated" && message == "upstream cancelled the response"
+        ));
+        assert_eq!(classify_codex_vendor_error(&err), ErrorClassification::Fatal);
+    }
+}
+
+#[test]
 fn response_done_preserves_explicit_failure() {
     let failed = concat!(
         "data: {\"type\":\"response.done\",\"response\":{\"status\":\"failed\",",
