@@ -1322,6 +1322,7 @@ dependencies = [
  "dyna-accounts-contracts",
  "dyna-goals",
  "dyna-handoff",
+ "dyna-machines-contracts",
  "dyna-ops",
  "dyna-responsibilities",
  "dyna-room",
@@ -1381,6 +1382,7 @@ name = "dyna-runtime-incus"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "dyna-machines-contracts",
  "dyna-ui-nodes",
  "getrandom 0.3.4",
  "nacho-contracts",

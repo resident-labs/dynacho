@@ -1890,6 +1890,7 @@ mod client_id;
 mod close_races;
 mod close_wake;
 mod commands;
+mod box_lifecycle;
 mod compaction;
 mod dm_home;
 mod escalate_replies;

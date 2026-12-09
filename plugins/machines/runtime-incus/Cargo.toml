@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64 = { workspace = true }
+dyna-machines-contracts = { workspace = true, optional = true }
 dyna-ui-nodes = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
@@ -26,7 +27,7 @@ sandbox-file-page = { workspace = true }
 
 [features]
 default = []
-native = ["dep:nacho-kernel", "dep:sandbox-file-page", "dep:tokio"]
+native = ["dep:dyna-machines-contracts", "dep:nacho-kernel", "dep:sandbox-file-page", "dep:tokio"]
 
 [lints]
 workspace = true

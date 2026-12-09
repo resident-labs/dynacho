@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MACHINES_SERVICE: &str = "service.machines";
 pub const TOPIC_MACHINES_UPDATED: &str = "machines.updated";
+pub const TOPIC_BOX_LIFECYCLE: &str = "dyna.machines.box_lifecycle";
 
 pub const METHOD_ENROLL: &str = "enroll";
 pub const METHOD_LIST: &str = "list";
@@ -174,4 +175,17 @@ pub struct ExecShellRes {
     pub stderr: String,
     pub truncated: bool,
     pub status: ExecStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxLifecycle {
+    Started,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxLifecycleEvent {
+    pub session_id: String,
+    pub change: BoxLifecycle,
 }

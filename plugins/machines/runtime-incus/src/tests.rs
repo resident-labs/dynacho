@@ -59,7 +59,7 @@ struct FakeHost {
     http_replies: Mutex<Vec<HttpFixture>>,
     registered: Mutex<Vec<RegisterRuntimeReq>>,
     session_log: activity::SessionLog,
-    emitted: Mutex<Vec<String>>,
+    emitted: Mutex<Vec<(String, Value)>>,
     logs: Mutex<Vec<(String, String)>>,
     reject_put: Mutex<Option<String>>,
     now_ms: Mutex<u64>,
@@ -240,8 +240,8 @@ impl Host for FakeHost {
         Box::pin(async move { res })
     }
 
-    fn emit<'a>(&'a self, topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
-        self.emitted.lock().unwrap().push(topic.to_owned());
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.emitted.lock().unwrap().push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
     }
 

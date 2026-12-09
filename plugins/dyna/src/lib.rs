@@ -8,6 +8,7 @@ mod attachments;
 mod claim;
 mod closed_turn;
 mod commands;
+mod box_lifecycle;
 mod compaction;
 mod feed_history;
 mod fold;

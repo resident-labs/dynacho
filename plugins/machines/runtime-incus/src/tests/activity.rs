@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nacho_contracts::session::{GetSessionReq, GetSessionRes, SessionKind, SessionMeta};
+use dyna_machines_contracts::TOPIC_BOX_LIFECYCLE;
 use nacho_contracts::topics;
 
 use super::*;
@@ -62,6 +63,20 @@ impl SessionLog {
     }
 }
 
+fn lifecycle(host: &FakeHost) -> Vec<Value> {
+    host.emitted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(topic, _)| topic == TOPIC_BOX_LIFECYCLE)
+        .map(|(_, data)| data.clone())
+        .collect()
+}
+
+fn change(change: &str) -> Value {
+    json!({ "session_id": SID, "change": change })
+}
+
 async fn configured() -> (FakeHost, Gate, String) {
     let host = FakeHost::default();
     host.session_log.mounted.store(true, Ordering::Relaxed);
@@ -121,7 +136,8 @@ async fn creation_logs_started_after_prepare_but_warm_calls_are_quiet() {
     dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, req).await;
     host.session_log
         .assert_rows(&["Preparing box", "Box started"]);
-    assert_eq!(*host.emitted.lock().unwrap(), [topics::UI_UPDATED]);
+    assert!(host.emitted.lock().unwrap().iter().any(|(t, _)| t == topics::UI_UPDATED));
+    assert_eq!(lifecycle(&host), [change("started")]);
 }
 
 #[tokio::test]
@@ -165,6 +181,7 @@ async fn restarting_a_prepared_box_logs_preparing_and_started() {
     assert!(ensure(&host, &gate, SID).await.ready);
     host.session_log
         .assert_rows(&["Preparing box", "Box started"]);
+    assert_eq!(lifecycle(&host), [change("started")]);
 }
 
 #[tokio::test]
@@ -185,6 +202,7 @@ async fn operation_failure_or_failed_readiness_write_does_not_log_started() {
     assert_eq!(result.unwrap_err().code, "test_write_failed");
     host.session_log
         .assert_rows(&["Preparing box", "Preparing box"]);
+    assert!(lifecycle(&host).is_empty());
 }
 
 #[tokio::test]
@@ -227,6 +245,7 @@ async fn failed_appends_are_not_retried_and_do_not_change_ensure_or_sleep() {
     manual_stop(&host, &gate).await;
     host.session_log
         .assert_rows(&["Preparing box", "Box started", "Box stopped"]);
+    assert_eq!(lifecycle(&host), [change("started"), change("stopped")]);
 }
 
 async fn manual_stop(host: &FakeHost, gate: &Gate) {
@@ -253,6 +272,7 @@ async fn manual_bulk_and_idle_stops_log_once() {
             "Box stopped"
         };
         host.session_log.assert_rows(&[label]);
+        assert_eq!(lifecycle(&host), [change("stopped")]);
     }
 }
 
@@ -276,6 +296,7 @@ async fn failed_manual_stop_preserves_the_sleep_result_without_logging() {
     manual_stop(&host, &gate).await;
     assert!(!api::load_instance(&host, SID).await.unwrap().unwrap().awake);
     host.session_log.assert_rows(&[]);
+    assert!(lifecycle(&host).is_empty());
 }
 
 #[tokio::test]
@@ -296,4 +317,5 @@ async fn successful_remote_stop_without_a_committed_record_does_not_log_stopped(
     assert_eq!(result.unwrap_err().code, "test_write_failed");
     assert_stop_mode(&host, &gate, "sleep_all", 1).await;
     host.session_log.assert_rows(&[]);
+    assert!(lifecycle(&host).is_empty());
 }
