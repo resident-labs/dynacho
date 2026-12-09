@@ -204,9 +204,11 @@ impl GeminiStreamCheck {
     fn line(&mut self, line: &[u8], offset: usize) -> Result<(), Fault> {
         let line = std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
         let Some(data) = sse_data(line) else {
-            if self.bare_start.is_none() && line.trim_start().starts_with('{') {
-                if serde_json::from_str::<Value>(line)
-                    .is_ok_and(|chunk| json_error_envelope(&chunk))
+            let bare = line.trim_start();
+            if self.bare_start.is_none() && bare.starts_with(['{', '[']) {
+                if bare.starts_with('{')
+                    && serde_json::from_str::<Value>(line)
+                        .is_ok_and(|chunk| json_error_envelope(&chunk))
                 {
                     return Err(incomplete_stream());
                 }
@@ -240,6 +242,7 @@ impl GeminiStreamCheck {
 
     fn finish(&self, body: &[u8]) -> Result<(), Fault> {
         if let Some(start) = self.bare_start
+            && body[start..].trim_ascii_start().starts_with(b"{")
             && starts_with_json_error(&body[start..])
         {
             return Err(incomplete_stream());
@@ -430,4 +433,38 @@ pub(super) fn codec_to_vendor_err(fault: Fault) -> VendorError {
         _ => "OpenCode Go returned an unreadable completion",
     };
     VendorError::Network(message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GeminiStreamCheck, LineBuffer};
+
+    #[test]
+    fn gemini_checker_preserves_array_wrapped_tool_arguments_through_eof() {
+        let raw = concat!(
+            r#"[{"candidates":[{"content":{"parts":[{"functionCall":{"name":"ping","args":{"items":["#,
+            "\n",
+            r#"  {"error":{"message":"ordinary tool data"}}"#,
+            "\n",
+            r#"]}}}]},"finishReason":"STOP"}]}]"#,
+        );
+        let mut check = GeminiStreamCheck::default();
+        let mut lines = LineBuffer::default();
+        let mut body = Vec::new();
+        let mut offset = 0;
+        for chunk in raw.as_bytes().chunks(7) {
+            lines
+                .push(chunk, Some(&mut body), |line| {
+                    let result = check.line(line, offset);
+                    offset += line.len() + 1;
+                    result
+                })
+                .unwrap();
+        }
+        check
+            .line(&lines.take_pending(Some(&mut body)), offset)
+            .unwrap();
+        check.finish(&body).unwrap();
+        assert_eq!(body, raw.as_bytes());
+    }
 }
