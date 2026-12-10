@@ -374,16 +374,18 @@ async fn failed_final_transfer_leaves_the_old_owner_and_a_closable_briefed_child
 #[tokio::test]
 async fn delegated_handoff_requires_then_executes_the_explicit_repo() {
     let h = closed_worker().await;
-    require_start_approval(&h).await;
     let sid = start_continuation(&h).await;
+    require_start_approval(&h).await;
     let mut args = start_args();
     args["name"] = json!("next");
     let ops_before = list_ops(&h).await.operations.len();
-    let refused = invoke_tool_on(&h, &sid, "session", args.clone()).await;
-    assert!(
-        !refused.ok && refused.summary.contains("repo_required"),
-        "{refused:?}"
-    );
+    for caller in [&h.root_id, &sid] {
+        let refused = invoke_tool_on(&h, caller, "session", args.clone()).await;
+        assert!(
+            !refused.ok && refused.summary.contains("repo_required"),
+            "{refused:?}"
+        );
+    }
     assert_eq!(list_ops(&h).await.operations.len(), ops_before);
     assert_eq!(owner(&h), sid);
     args["repo"] = json!(REPO);

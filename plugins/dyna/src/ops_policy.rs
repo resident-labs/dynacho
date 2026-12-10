@@ -103,6 +103,12 @@ async fn classify_session_start<H: Host + ?Sized>(
 ) -> Result<Option<GateSpec>, HostError> {
     let req = tools::start_req(room_id, args)?;
     let meta = ops::load_meta(host, room_id).await?;
+    if meta.approval_required && req.branch.is_some() && req.repo.is_none() {
+        return Err(HostError::new(
+            "repo_required",
+            "specify repo for a branch handoff in an approval-required room",
+        ));
+    }
     let (parent_id, repo) = ops_sessions::validate_start_session(host, caller, &req, &meta).await?;
     if !meta.approval_required {
         return Ok(None);
