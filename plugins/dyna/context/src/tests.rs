@@ -172,6 +172,7 @@ fn a_session_with_children_gets_the_lead_role() {
     assert!(base.contains("# Your role: lead"));
     assert!(base.contains("**A result** is the child's final text"));
     assert!(base.contains("**Goals.**"));
+    assert!(base.contains("session close"));
     assert!(base.contains("If a direct owner input changes your task, tell your parent."));
     assert!(base.contains(
         "You are build-lead, session ses_lead, in room dyna (ID room_1). Your parent is root."
@@ -215,7 +216,6 @@ fn the_base_names_only_tools_dynacho_registers() {
     }
     for tool in [
         "session start",
-        "session close",
         "post with end_turn",
         "op grant",
         "Open PRs with pr",

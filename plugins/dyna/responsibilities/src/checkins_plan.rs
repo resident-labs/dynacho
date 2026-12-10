@@ -217,7 +217,7 @@ fn build_escalation_notices(
 fn format_checkin_notice(holds_count: usize, idle_ms: i64) -> String {
     let noun = if holds_count == 1 { "hold" } else { "holds" };
     format!(
-        "Check-in: {holds_count} open {noun} with no progress for {}. Continue work, report progress, or release finished holds.",
+        "Check-in: {holds_count} open {noun} with no progress for {}.",
         round_duration(idle_ms)
     )
 }

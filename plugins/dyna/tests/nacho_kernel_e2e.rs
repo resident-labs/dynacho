@@ -1821,7 +1821,7 @@ async fn e2e_restart_mid_turn_redelivers_once_with_restart_notice() {
     let reqs = llm2.recorded();
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].messages.iter().any(|m| m.content.contains("say hi")));
-    assert!(reqs[0].messages.iter().any(|m| m.content.contains("Continue your open work until done or blocked")));
+    assert!(reqs[0].messages.iter().any(|m| m.content.contains("The original input was not submitted again")));
     let owner_posts = feed.iter().filter(|e| e["from"]["kind"] == "owner").count();
     let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
     assert_eq!((owner_posts, reply_posts), (1, 1));

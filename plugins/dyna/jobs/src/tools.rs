@@ -5,20 +5,25 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manage::job_tool;
-use crate::manifest::{ID, JOB, RUN_COMMAND, SERVICE};
+use crate::manifest::{FOREGROUND_MS, ID, JOB, MAX_RUNNING, RUN_COMMAND, SERVICE, TIMEOUT_CAP_MS};
 use crate::poll::{cancel_timers, reconcile};
 use crate::run::run_command;
 use crate::state::JobsState;
 
-const RUN_DESCRIPTION: &str = "Run a shell command in the session's sandbox and return its output. Always provide a concise human-readable description. The command waits up to 30 seconds, or until the owner or a session above you messages you. Then it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to 7200000); a background job stopped by its timeout also wakes you.";
-
 const JOB_DESCRIPTION: &str = "Manage commands that moved to the background. status shows one job (id) or all of this session's jobs with their state, running time and the end of their output; output reads the next page of new output (up to 8 KiB of text); call it again if the reply says more output is available; cancel stops a job; if the room is waiting for it, you receive a cancellation result once it stops. It starts nothing: use run_command for that.";
+
+fn run_description() -> String {
+    format!(
+        "Run a shell command in the session's sandbox and return its output. Provide a concise human-readable description. The command waits up to {} seconds, or until the owner or a session above you messages you. Then it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. At most {MAX_RUNNING} jobs run at once per session. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to {TIMEOUT_CAP_MS}); a background job stopped by its timeout also wakes you.",
+        FOREGROUND_MS / 1000
+    )
+}
 
 fn tool_defs() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: RUN_COMMAND.to_owned(),
-            description: RUN_DESCRIPTION.to_owned(),
+            description: run_description(),
             parameters: json!({
                 "type": "object",
                 "properties": {

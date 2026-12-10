@@ -541,7 +541,7 @@ async fn build_settle_input<H: Host + ?Sized>(
 }
 
 const INTERRUPTED_OUTCOME: &str = "Turn interrupted. Its outcome could not be confirmed. The original input was not submitted again.";
-const RESTART_NOTICE_TEXT: &str = "Your previous turn was interrupted. Its outcome could not be confirmed. The original input was not submitted again. Continue your open work until done or blocked.";
+const RESTART_NOTICE_TEXT: &str = "Your previous turn was interrupted. Its outcome could not be confirmed. The original input was not submitted again.";
 
 pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     state: &RoomsState,

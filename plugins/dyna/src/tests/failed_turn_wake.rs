@@ -151,7 +151,7 @@ async fn a_turn_that_only_started_a_child_recovers_as_unposted() {
 
     assert_eq!(recovered, 1);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
-    assert!(feed.iter().any(|e| e.from == Principal::Engine && e.post.text.contains("Continue your open work")));
+    assert!(feed.iter().any(|e| e.from == Principal::Engine && e.post.text.contains("The original input was not submitted again")));
 }
 
 #[tokio::test]

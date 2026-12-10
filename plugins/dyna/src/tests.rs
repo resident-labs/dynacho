@@ -1397,7 +1397,7 @@ async fn startup_reconciliation_recovers_orphaned_working_turn_and_rewakes_pendi
     assert!(load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value.active_turn.is_none());
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.post.text.contains("turn failed")));
-    assert!(feed.iter().any(|e| e.post.text.contains("Continue your open work until done or blocked")));
+    assert!(feed.iter().any(|e| e.post.text.contains("The original input was not submitted again")));
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(wakes.iter().any(|(_, sid)| sid == &worker.session.id));
     assert!(wakes.iter().any(|(_, sid)| sid == &lead.session.id));
@@ -1793,7 +1793,7 @@ async fn reconcile_startup_recovers_unposted_orphan_without_replaying_and_wakes(
 
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.post.text.contains("turn failed")));
-    assert!(feed.iter().any(|e| e.from == Principal::Engine && e.post.text.contains("Continue your open work until done or blocked")));
+    assert!(feed.iter().any(|e| e.from == Principal::Engine && e.post.text.contains("The original input was not submitted again")));
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(wakes, vec![(room_id.clone(), root_id.clone())]);
 }
