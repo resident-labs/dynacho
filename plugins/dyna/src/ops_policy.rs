@@ -3,7 +3,6 @@ use nacho_kernel::{InterceptOutcome, KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::RoomsState;
 use crate::github_tools::{
     CommentIssueArgs, CreateIssueArgs, CreatePrArgs, MergePrArgs, OP_COMMENT_ISSUE,
     OP_CREATE_ISSUE, OP_CREATE_PR, OP_MERGE_PR, canonical_repo, require_root_session,
@@ -13,10 +12,7 @@ use crate::host::{Host, HostError, decode};
 use crate::ops::{self, CloseSessionReq, MoveSessionReq};
 use crate::ops_sessions;
 use crate::profile::{self, SetProfileReq};
-use crate::push::{
-    PUSH_OP_KIND, PushToolReq, count_entries, prepare_push, require_room_repo,
-    resolve_commit_message, summarize_paths, validate_exported_entries,
-};
+use crate::push::require_room_repo;
 use crate::tools::{self, SessionToolArgs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +36,6 @@ struct GateSpec {
 }
 
 pub(crate) async fn classify<H: Host + ?Sized>(
-    state: &RoomsState,
     host: &H,
     data: Payload,
 ) -> Result<InterceptOutcome, KernelError> {
@@ -60,11 +55,6 @@ pub(crate) async fn classify<H: Host + ?Sized>(
         },
         "github_merge_pr" => match classify_merge_pr(host, &payload).await {
             Ok(spec) => halt_gate(payload, spec),
-            Err(err) => halt_refuse(payload, &err.code, err.message),
-        },
-        dyna_room::tools::PUSH_TOOL => match classify_push(state, host, &payload).await {
-            Ok(Some(spec)) => halt_gate(payload, spec),
-            Ok(None) => Ok(InterceptOutcome::Pass(data)),
             Err(err) => halt_refuse(payload, &err.code, err.message),
         },
         "session" => match classify_session(host, &payload).await {
@@ -353,64 +343,6 @@ async fn classify_merge_pr<H: Host + ?Sized>(
         }),
         snapshot: None,
     })
-}
-
-async fn classify_push<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    payload: &ClassifyPayload,
-) -> Result<Option<GateSpec>, HostError> {
-    let req: PushToolReq = decode(payload.arguments.clone())?;
-    let prepared = prepare_push(state, host, &payload.room_id, &payload.session_id, &req).await?;
-    if prepared.exported.entries.is_empty() {
-        return Ok(None);
-    }
-    validate_exported_entries(&prepared.exported.entries)?;
-    let (file_count, delete_count) = count_entries(&prepared.exported.entries);
-    let path_summary = summarize_paths(&prepared.exported.entries);
-    let short_tree = &prepared.exported.snapshot_tree_sha[..12];
-    let commit_message =
-        resolve_commit_message(req.message.as_deref(), &prepared.exported.commit_subjects);
-    let mut body = format!("{file_count} file(s), {delete_count} deletion(s), tree {short_tree}");
-    if path_summary.omitted > 0 {
-        body.push_str(&format!(", +{} more omitted", path_summary.omitted));
-    }
-    body.push_str(". Approval covers the workspace as of the retry.");
-    let mut details = json!({
-        "repo": prepared.ready.binding.repo,
-        "branch": req.branch,
-        "create_branch": prepared.base.create_branch,
-        "parent_sha": prepared.base.parent_sha,
-        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
-        "paths": path_summary.paths,
-        "message": commit_message,
-    });
-    if !path_summary.deleted.is_empty()
-        && let Some(map) = details.as_object_mut()
-    {
-        map.insert("deleted".to_owned(), json!(path_summary.deleted));
-    }
-    let snapshot = json!({
-        "repo": prepared.ready.binding.repo,
-        "branch": req.branch,
-        "create_branch": prepared.base.create_branch,
-        "parent_sha": prepared.base.parent_sha,
-        "base_tree_sha": prepared.base.base_tree_sha,
-        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
-        "message": commit_message,
-    })
-    .to_string();
-    Ok(Some(GateSpec {
-        kind: PUSH_OP_KIND,
-        summary: format!(
-            "push {short_tree} ({file_count} file(s), {delete_count} deletion(s)) to {}:{}",
-            prepared.ready.binding.repo, req.branch
-        ),
-        card_title: format!("Push to {} ({})", prepared.ready.binding.repo, req.branch),
-        card_body: body,
-        card_details: details,
-        snapshot: Some(snapshot),
-    }))
 }
 
 fn halt_gate(mut payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOutcome, KernelError> {

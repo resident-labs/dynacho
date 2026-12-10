@@ -210,7 +210,7 @@ async fn every_profile_change_by_a_session_is_classified_as_session_set_profile(
         "arguments": {"action": "set_profile", "session": "lead", "profile": "haiku"},
     }))
     .unwrap();
-    let outcome = crate::ops_policy::classify(&state, &host, payload)
+    let outcome = crate::ops_policy::classify(&host, payload)
         .await
         .unwrap();
     let nacho_kernel::InterceptOutcome::Halt(halted) = outcome else {
@@ -230,7 +230,7 @@ async fn every_profile_change_by_a_session_is_classified_as_session_set_profile(
         "arguments": {"action": "set_profile", "session": &created.root_session.id, "profile": "haiku"},
     }))
     .unwrap();
-    let denied = crate::ops_policy::classify(&state, &host, denied_payload)
+    let denied = crate::ops_policy::classify(&host, denied_payload)
         .await
         .unwrap();
     let nacho_kernel::InterceptOutcome::Halt(denied_halted) = denied else {
@@ -246,7 +246,7 @@ async fn every_profile_change_by_a_session_is_classified_as_session_set_profile(
         "arguments": {"action": "set_profile", "session": &lead.session.id, "profile": "haiku"},
     }))
     .unwrap();
-    let own = crate::ops_policy::classify(&state, &host, own_payload)
+    let own = crate::ops_policy::classify(&host, own_payload)
         .await
         .unwrap();
     let nacho_kernel::InterceptOutcome::Halt(own_halted) = own else {

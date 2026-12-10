@@ -4,6 +4,7 @@ use nacho_contracts::llm::ToolDef;
 use serde::{Deserialize, Serialize};
 
 mod acp;
+pub mod ops;
 mod profiles;
 pub use acp::*;
 pub use profiles::*;
