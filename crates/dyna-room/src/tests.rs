@@ -442,7 +442,7 @@ fn render_box_update_outside_sanitization_and_posts() {
     let turn = Responsibility { kind: ResponsibilityKind::Turn, id: "turn_a".to_owned() };
     assert_eq!(box_update_notice(std::slice::from_ref(&turn)), "");
     assert!(box_update_notice(&[turn, job]).contains("job_7f3b and your open turn end"));
-    assert!(with_continue("Restarted.", true).contains("Your goal is still open."));
+    assert!(with_continue("Restarted.", true).contains("Continue the work you were doing until the goal is done or you are blocked."));
     assert_eq!(with_continue("Restarted.", false), "Restarted.");
     assert_eq!(render_session_started("g", "d", "b"), "Goal: g\n\nDone when: d\n\nb");
 

@@ -45,7 +45,7 @@ async fn a_slow_command_moves_to_the_background_after_30_seconds() {
     assert_eq!(
         res.output,
         format!(
-            "[job {id}] moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session where delivery is possible."
+            "[job {id}] moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
         )
     );
     let row = host.row(&id);

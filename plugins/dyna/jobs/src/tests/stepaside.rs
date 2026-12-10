@@ -8,7 +8,7 @@ fn args() -> serde_json::Value {
 
 fn text(who: &str, id: &str) -> String {
     format!(
-        "[job {id}] {who} sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session where delivery is possible."
+        "[job {id}] {who} sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
     )
 }
 
