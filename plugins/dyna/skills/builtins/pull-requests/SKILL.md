@@ -7,7 +7,7 @@ Room pull requests use `push` to publish commits and the room-gated `github_*` t
 
 ## Push and open a PR
 
-Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional `message`); the host exports your changes, checks whether the remote branch exists, and commits them through GitHub without placing credentials in the sandbox. Target either your session's base branch (`<session>`, or `dyna/<session-id>` if the session name is not a valid non-default branch name) or a topic branch `<session>-<topic>`. A topic branch can only be continued by the session that created it; to push to an existing topic created elsewhere, pick a new `<session>-<topic>` name.
+Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional `message`); the host exports your changes, checks whether the remote branch exists, and commits them through GitHub without placing credentials in the sandbox. Target either your session's base branch (`<session>`, or `dyna/<session-id>` if the session name is not a valid non-default branch name) or a topic branch `<session>-<topic>`. Ownership follows session ID, so a same-name replacement session cannot push to an existing branch. To continue an existing same-room branch, a supervisor starts a fresh session with `session` start and `branch` (plus `repo` if approval is required or the room has several repositories); push from that session after it hydrates. Otherwise pick a new `<session>-<topic>` name.
 
 Then open the PR with `github_create_pr` (passing `owner`, `repo`, `title`, `head`, and optional `base`, `body`, `draft`):
 
