@@ -835,7 +835,7 @@ fn background_response(
         (
             "Launching in the background",
             format!(
-                "{prefix}launching in the background. its result is delivered to this session when it finishes or fails to start, if it is still open."
+                "{prefix}launching in the background. its result is delivered to this session when it finishes or fails to start, where delivery is possible."
             ),
         )
     } else {
@@ -845,7 +845,7 @@ fn background_response(
         (
             "Moved to the background",
             format!(
-                "{prefix}moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session if it is still open."
+                "{prefix}moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session where delivery is possible."
             ),
         )
     };

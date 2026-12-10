@@ -45,7 +45,7 @@ async fn a_slow_command_moves_to_the_background_after_30_seconds() {
     assert_eq!(
         res.output,
         format!(
-            "[job {id}] moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session if it is still open."
+            "[job {id}] moved to the background, where it keeps running. job output reads its new output, and its completion is delivered to this session where delivery is possible."
         )
     );
     let row = host.row(&id);

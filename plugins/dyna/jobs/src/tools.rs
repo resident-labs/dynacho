@@ -14,7 +14,7 @@ const JOB_DESCRIPTION: &str = "Manage commands that moved to the background. sta
 
 fn run_description() -> String {
     format!(
-        "Run a shell command in the session's sandbox and return its output. Provide a concise human-readable description. The command waits up to {} seconds, or until the owner or a session above you messages you. Then it keeps running as a job; when it ends, Dyna delivers its result to the session if it is still open. At most {MAX_RUNNING} active jobs per session. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to {TIMEOUT_CAP_MS}); a background job stopped by its timeout also wakes you.",
+        "Run a shell command in the session's sandbox and return its output. Provide a concise human-readable description. The command waits up to {} seconds, or until the owner or a session above you messages you. Then it keeps running as a job; when it ends, Dyna delivers its result to the session where delivery is possible. At most {MAX_RUNNING} active jobs per session. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to {TIMEOUT_CAP_MS}); a background job stopped by its timeout also wakes you.",
         FOREGROUND_MS / 1000
     )
 }

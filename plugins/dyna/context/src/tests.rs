@@ -232,7 +232,7 @@ fn a_session_at_the_depth_limit_is_told_not_to_start_children() {
     set_max_depth(&host, 2);
     assert!(
         base_for(&host, "ses_leaf")
-            .ends_with("This session is at the configured depth guidance (2/2): starting child sessions is discouraged. This is guidance, not a hard runtime cap.")
+            .ends_with("This session is at the depth limit (2/2): do not start child sessions. Session start does not enforce this.")
     );
     assert!(!base_for(&host, "ses_lead").contains("depth limit"));
 }

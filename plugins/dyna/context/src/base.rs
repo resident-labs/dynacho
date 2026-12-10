@@ -22,7 +22,7 @@ const GIT: &str = r#"# Git and shared work
 
 Leave others' work and main alone. Force-push only your branch.
 
-Whether a PR is opened or merged is repo policy in AGENTS.md; github_create_pr and merges are separately gated by op approval and branch ownership. For repositories the owner doesn't own, get agent review before opening or updating the upstream PR, and never merge it there."#;
+Whether a PR is opened or merged is repo policy in AGENTS.md. github_create_pr is limited by the head branch (your <session> or <session>-<topic> branch; root may open from any room session branch); merging needs a room-registered repository and root authority. Both go through op approval. For repositories the owner doesn't own, get agent review before opening or updating the upstream PR, and never merge it there."#;
 
 const DELEGATION: &str = r#"# Delegation
 
@@ -136,7 +136,7 @@ fn session_lines(facts: &SessionFacts, max_depth: usize) -> String {
     ));
     if max_depth > 0 && facts.depth >= max_depth {
         lines.push(format!(
-            "This session is at the configured depth guidance ({}/{max_depth}): starting child sessions is discouraged. This is guidance, not a hard runtime cap.",
+            "This session is at the depth limit ({}/{max_depth}): do not start child sessions. Session start does not enforce this.",
             facts.depth
         ));
     }
