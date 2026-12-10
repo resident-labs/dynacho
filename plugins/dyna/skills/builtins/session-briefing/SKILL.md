@@ -5,12 +5,9 @@ description: Use when delegating work to a child session, or handing off a pushe
 
 Sessions form a tree under root, and a new child sees only its brief, `AGENTS.md`, and its tools.
 
-## Choose an existing session or start one
+## Starting a child or reusing a session
 
-If an open session in your subtree already owns
-that area, send the new task to it with `post` instead of starting a duplicate.
-
-Otherwise start a child:
+`session` with `{"action": "list"}` shows the open sessions. A post that mentions an open session in your subtree sends it new work; `session` `start` creates a new child:
 
 ```json
 {
@@ -23,16 +20,13 @@ Otherwise start a child:
 }
 ```
 
-- Always populate at least one of `goal`, `done_when`, or `brief`; leaving all three empty creates
-  an idle session that will not wake until mentioned in `post`.
-- Include the repo, base ref/SHA, file scope, out-of-scope items, artifact or branch target, and
-  report length so the child does not re-explore or overshoot.
+- A child started with `goal`, `done_when` and `brief` all empty is idle and does not wake until it is mentioned in `post`.
+- A brief can carry the repo, base ref/SHA, file scope, what is out of scope, the artifact or branch target, and the report length.
 
-## Hand off
+## Handing off
 
-Push to a branch named `<your-session-name>` or `<your-session-name>-<topic>`, then mention the next holder with `post`, naming `owner/repo`, branch and commit SHA. You can only mention your parent, siblings, or descendants; route anything outside your subtree through your parent.
+A branch is named `<your-session-name>` or `<your-session-name>-<topic>`. A post mentions the next holder with `owner/repo`, branch and commit SHA. You can only mention your parent, siblings, or descendants; anything outside your subtree goes through your parent.
 
-## Clean up
+## Closing
 
-Close descendants whose job has ended with `session` `close`; closing a `busy` session or one holding active responsibilities waits for
-approval unless you hold authority. If a child looks stuck instead of done, read `stuck-session`.
+`session` `close` ends a descendant. Closing is free when the session has no active work (not `busy`, no active responsibilities) and the room does not require approval. In an approval-required room, or for a busy session or one holding active responsibilities, it waits for approval unless you hold authority. The `stuck-session` skill covers a child that looks stuck.

@@ -27,13 +27,12 @@ Then open the PR with `github_create_pr` (passing `owner`, `repo`, `title`, `hea
 - **Where approvals show:** GitHub reads (`github_list_prs`, `github_read_pr`, `github_list_issues`, `github_read_issue`, `github_get_file`, `github_whoami`) run without asking. Writes (`push`, `github_create_pr`, `github_create_issue`, `github_comment_issue`) go through `op`: the room's root runs its own without asking, while other sessions receive a pending `op_id` receipt (`await tools.waitForRequest(op_id)` in `code_exec`) that climbs to the first open ancestor with authority (typically the room's root) to answer via `op decide allow|deny|forward`. When a gated GitHub write or `push` returns a pending request, re-call the tool with the same arguments after approval. Only a request that root forwards reaches the owner under **Details > Requests**.
 - **Wakes:** When `github_create_pr` or `github_create_issue` succeeds, `dyna.subscriptions` automatically creates a session-scoped watch for that PR or issue and wakes you when it is updated (title, draft, head, head SHA, or labels), merged, or closed.
 
-## Verify checks on the current head
+## Reading PR state
 
-1. Call `github_read_pr` (`owner`, `repo`, `number`) to inspect the current `head_sha`, `mergeable`, diff stats, and `check_runs`.
-2. Call `github_list_prs` (`owner`, `repo`, optional `state`, `page`, `per_page`) to list open or closed PRs in a room repository.
-3. Note that `github_read_pr` returns PR metadata and `check_runs`, not reviews or comments.
+- `github_read_pr` (`owner`, `repo`, `number`) returns PR metadata: the current `head_sha`, `mergeable`, diff stats, and `check_runs`. It does not return reviews or comments.
+- `github_list_prs` (`owner`, `repo`, optional `state`, `page`, `per_page`) lists open or closed PRs in a room repository.
 
-## Record reviews and respect merge policy
+## Reviews and merge policy
 
 - **Comments:** Use `github_comment_issue` (`owner`, `repo`, `number`, `body`) to post comments on PRs or issues (subject to `op` approval for non-root sessions). Sessions act as the host's GitHub account, so do not attempt self-approval; record an agent review comment as required by `AGENTS.md`.
 - **Merge gating:** `github_merge_pr` (`owner`, `repo`, `number`, optional `method`) is root-only via `op`; non-root callers are refused. Never merge a PR in a repository the owner does not own.

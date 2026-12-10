@@ -150,6 +150,8 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
         "Inputs that arrive within a minute of a turn's end are batched into the next turn, except owner posts."
     ));
     assert!(base.contains("Posts without mentions go to the room feed"));
+    assert!(base.contains("sends only a waiting notice when it ends the turn"));
+    assert!(base.contains("except for an input a system notice says has no automatic reply"));
     assert!(!base.contains("**A result**"));
     assert!(!base.contains("**Goals.**"));
     assert!(base.ends_with(
@@ -218,7 +220,7 @@ fn the_base_names_only_tools_dynacho_registers() {
         "session start",
         "post with end_turn",
         "op grant",
-        "Open PRs with pr",
+        "github_create_pr",
     ] {
         assert!(base.contains(tool), "{tool}");
     }

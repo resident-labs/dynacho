@@ -119,7 +119,7 @@ fn parity_box_update_all_cases_and_cross_room_outside() {
     assert!(box_update_notice(std::slice::from_ref(&term)).contains("your open terminal ends"));
     assert!(box_update_notice(&[job.clone(), other.clone(), goal]).contains("job_7f3b and job_9c1d end"));
     assert!(box_update_notice(&[turn, job, other, term]).contains("job_7f3b, job_9c1d, your open terminal and your open turn end"));
-    assert!(with_continue("Your box restarted on the current version.", true).contains("Continue the work"));
+    assert!(with_continue("Your box restarted on the current version.", true).contains("Your goal is still open."));
 
     let cross = PostCreated {
         text: "from other".to_owned(), home: Conversation::Feed, mentions: Vec::new(),

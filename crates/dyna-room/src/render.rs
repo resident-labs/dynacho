@@ -56,7 +56,7 @@ pub fn with_continue(facts: &str, open_goal: bool) -> String {
         return facts.to_owned();
     }
     format!(
-        "{facts} Continue the work you were doing until the goal is done or you are blocked."
+        "{facts} Your goal is still open."
     )
 }
 
