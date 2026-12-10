@@ -140,6 +140,13 @@ fn set_max_depth(host: &FakeHost, max_depth: usize) {
 }
 
 #[test]
+fn the_base_states_writing_and_compaction_guidance() {
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
+    assert!(base.contains("reread originals before quoting"));
+    assert!(base.contains("Lead with the outcome and failures"));
+}
+
+#[test]
 fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
     let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
     assert!(base.starts_with("You are a Dyna agent"));
@@ -152,8 +159,6 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
     assert!(base.contains("Posts without mentions go to the room feed"));
     assert!(base.contains("a waiting notice can stand in for it, and an explicit post with end_turn takes precedence"));
     assert!(base.contains("except for an input a system notice says has no automatic reply"));
-    assert!(base.contains("reread originals before quoting"));
-    assert!(base.contains("Lead with the outcome and failures"));
     assert!(!base.contains("**A result**"));
     assert!(!base.contains("**Goals.**"));
     assert!(base.ends_with(
