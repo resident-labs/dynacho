@@ -1,4 +1,5 @@
 use dyna_room::types::Principal;
+use dyna_session_contracts::ops::{PreparedToolGate, ToolGateOutcome};
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::tools::{InvokeToolRes, PreInvokePayload};
 use serde_json::json;
@@ -57,7 +58,10 @@ pub(crate) async fn handle_pre_invoke<H: Host + ?Sized>(
             Ok(Some(halt_payload(payload, tool_err(&refuse.code, refuse.message))))
         }
         Some(ClassifyDecision::Gate(spec)) => {
-            handle_gate(host, gate, payload, &room_id, spec).await
+            match handle_gate(host, gate, &payload, &room_id, spec).await? {
+                ToolGateOutcome::Allow => Ok(None),
+                ToolGateOutcome::Halt(res) => Ok(Some(halt_payload(payload, res))),
+            }
         }
     }
 }
@@ -91,18 +95,41 @@ async fn lookup_active_room<H: Host + ?Sized>(
     Ok(Some(node.scope_id))
 }
 
+/// A trusted tool owner supplies the gate for its own prepared effect. Unlike the
+/// optional pre-invoke hook, an absent or inactive room session cannot pass.
+pub(crate) async fn gate_prepared<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    request: PreparedToolGate,
+) -> Result<ToolGateOutcome, HostError> {
+    let scope = lookup_active_room(host, &request.session_id).await?;
+    if scope.as_deref() != Some(request.room_id.as_str()) {
+        return Err(HostError::new(
+            "session_not_found",
+            "no active session in this room",
+        ));
+    }
+    let payload = PreInvokePayload {
+        session_id: request.session_id,
+        tool_name: request.tool_name,
+        arguments: request.arguments,
+        result: None,
+    };
+    handle_gate(host, gate, &payload, &request.room_id, request.gate).await
+}
+
 async fn handle_gate<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    payload: PreInvokePayload,
+    payload: &PreInvokePayload,
     room_id: &str,
     spec: ClassifyGateSpec,
-) -> Result<Option<PreInvokePayload>, HostError> {
+) -> Result<ToolGateOutcome, HostError> {
     let actor = Principal::session(&payload.session_id);
     let view = load_room_view(host, room_id).await?;
     let ctx = GateContext {
         room_id,
-        payload: &payload,
+        payload,
         actor,
         spec,
         args_sha256: canonical_json_sha256(&payload.arguments),
@@ -112,12 +139,12 @@ async fn handle_gate<H: Host + ?Sized>(
         for consumed in consume_matching_approved_locked(host, gate, &ctx).await? {
             emit_consumed(host, &consumed).await;
         }
-        return Ok(None);
+        return Ok(ToolGateOutcome::Allow);
     }
     match consume_or_request_locked(host, gate, ctx).await? {
         GateOutcome::Consumed(consumed) => {
             emit_consumed(host, &consumed).await;
-            Ok(None)
+            Ok(ToolGateOutcome::Allow)
         }
         GateOutcome::Pending { op, deduplicated } => {
             let decider = if deduplicated {
@@ -132,7 +159,7 @@ async fn handle_gate<H: Host + ?Sized>(
             };
             let waiting_on = describe(view.snap.as_ref(), &decider);
             let res = requested_res(&op, &waiting_on);
-            Ok(Some(halt_payload(payload, res)))
+            Ok(ToolGateOutcome::Halt(res))
         }
     }
 }

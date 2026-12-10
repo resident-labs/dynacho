@@ -320,7 +320,7 @@ async fn allow_op_as_root(h: &ChildOpsHarness, op_id: &str) {
 #[tokio::test]
 async fn real_ops_child_push_requested_approved_retry_succeeds() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..4 {
+    for _ in 0..3 {
         h.transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,
@@ -329,6 +329,12 @@ async fn real_ops_child_push_requested_approved_retry_succeeds() {
             vec![file_entry("src/app.rs", "100644", b"approved-child-bytes")],
         ));
     }
+    // If dispatch exports again after redeeming the one-shot, it would get
+    // this newer worktree, not the bytes whose approval it just consumed.
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &[],
+        vec![file_entry("src/app.rs", "100644", b"later edits")],
+    ));
     let args = json!({ "repo": "acme/demo", "branch": "worker" });
     let first = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args.clone()).await;
     assert!(first.ok, "{} {}", first.summary, first.output);
@@ -355,6 +361,7 @@ async fn real_ops_child_push_requested_approved_retry_succeeds() {
         h.stubs.github_calls.lock().unwrap()[0]["files"][0]["content"],
         STANDARD.encode(b"approved-child-bytes")
     );
+    assert_eq!(h.transfer.export_calls.lock().unwrap().len(), 3);
     assert_eq!(count_ns(&h.stubs.kv, NS_PUSH_INFLIGHT), 0);
 }
 
@@ -365,7 +372,7 @@ async fn real_ops_child_push_workspace_edit_after_approval_opens_new_request() {
         SHA_TREE_0,
         SHA_TREE_1,
         Some(SHA_HEAD_1),
-        &["feat: v1"],
+        &["feat: same subject"],
         vec![file_entry("a.txt", "100644", b"v1")],
     ));
     let args = json!({ "repo": "acme/demo", "branch": "worker" });
@@ -380,7 +387,7 @@ async fn real_ops_child_push_workspace_edit_after_approval_opens_new_request() {
         SHA_TREE_0,
         SHA_TREE_2,
         Some(SHA_HEAD_2),
-        &["feat: v2"],
+        &["feat: same subject"],
         vec![file_entry("a.txt", "100644", b"v2")],
     ));
     let after_edit = invoke_tool_on(&h, &h.child_id, dyna_room::tools::PUSH_TOOL, args).await;
@@ -450,15 +457,11 @@ async fn real_ops_child_push_changed_subject_or_create_branch_opens_new_request(
 #[tokio::test]
 async fn real_ops_child_push_empty_delta_passes_with_no_op() {
     let h = boot_child_ops_harness().await;
-    for _ in 0..2 {
-        h.transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_0,
-            Some(SHA_HEAD_0),
-            &[],
-            Vec::new(),
-        ));
-    }
+    h.transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], Vec::new()));
+    h.transfer.queue_export(make_export(
+        SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &[],
+        vec![file_entry("new.txt", "100644", b"later edits")],
+    ));
     let res = invoke_tool_on(
         &h,
         &h.child_id,
@@ -469,6 +472,7 @@ async fn real_ops_child_push_empty_delta_passes_with_no_op() {
     assert!(res.ok, "{} {}", res.summary, res.output);
     let body: Value = serde_json::from_str(&res.output).unwrap();
     assert_eq!(body["status"], "nothing_to_push");
+    assert_eq!(h.transfer.export_calls.lock().unwrap().len(), 1);
     assert!(list_ops(&h).await.operations.is_empty());
     assert!(h.stubs.github_calls.lock().unwrap().is_empty());
 }
@@ -561,7 +565,7 @@ async fn real_ops_child_github_writes_requested_approved_retry_and_merge_refused
 }
 
 async fn push_worker_branch_then_close(h: &ChildOpsHarness) {
-    for _ in 0..4 {
+    for _ in 0..2 {
         h.transfer.queue_export(make_export(
             SHA_TREE_0,
             SHA_TREE_1,

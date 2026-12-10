@@ -2,7 +2,7 @@ use nacho_contracts::services;
 
 pub const ID: &str = "dyna.ops";
 pub const VERSION: &str = "0.1.0";
-pub const SERVICE: &str = "service.dyna_ops";
+pub use dyna_session_contracts::ops::SERVICE;
 pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 
 pub const TOPIC_OPS_CLASSIFY: &str = "dyna.ops.classify";

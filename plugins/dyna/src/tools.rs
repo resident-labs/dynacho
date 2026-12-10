@@ -107,14 +107,9 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             crate::history::read(host, (target.room_id, target.session_id), arguments).await
         }
         dyna_room::tools::PUSH_TOOL => {
-            run_push_tool(
-                state,
-                host,
-                target.room_id,
-                target.session_id,
-                decode(arguments)?,
-            )
-            .await
+            Ok(crate::push::push_tool(state, host, target.room_id, target.session_id, arguments)
+                .await
+                .unwrap_or_else(|err| err_tool(&err.code, &err.message)))
         }
         other if crate::github_tools::is_github_tool(other) => Ok(
             crate::github_tools::invoke_tool(host, target.room_id, target.session_id, other, arguments)
@@ -124,25 +119,6 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
             "unknown_tool",
             format!("unsupported tool '{other}'"),
         )),
-    }
-}
-
-async fn run_push_tool<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    req: crate::push::PushToolReq,
-) -> Result<InvokeToolRes, HostError> {
-    match crate::push::push_tool(state, host, room_id, session_id, req).await {
-        Ok(res) => {
-            let summary = match res.get("status").and_then(Value::as_str) {
-                Some("nothing_to_push") => "nothing to push",
-                _ => "push completed",
-            };
-            Ok(ok_tool(summary, res.to_string()))
-        }
-        Err(err) => Ok(err_tool(&err.code, &err.message)),
     }
 }
 

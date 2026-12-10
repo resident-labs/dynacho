@@ -71,6 +71,9 @@ async fn dispatch_method<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
+        dyna_session_contracts::ops::METHOD_GATE_PREPARED => {
+            encode(&crate::pre_invoke::gate_prepared(host, gate, decode(input)?).await?)
+        }
         "op_submit" => encode(&handle_op_submit(host, gate, decode(input)?).await?),
         "op_decide" => encode(&handle_op_decide(host, gate, decode(input)?).await?),
         "op_withdraw" => encode(&handle_op_withdraw(host, gate, decode(input)?).await?),

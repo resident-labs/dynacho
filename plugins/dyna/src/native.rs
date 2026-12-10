@@ -361,7 +361,7 @@ async fn dispatch_mounted_intercept(
         return Ok(InterceptOutcome::Pass(data));
     }
     if topic == TOPIC_OPS_CLASSIFY {
-        return crate::ops_policy::classify(state, host, data).await;
+        return crate::ops_policy::classify(host, data).await;
     }
     if topic == topics::AGENT_PRE_TURN {
         let mut payload: PreTurnPayload = data.parse_json()?;

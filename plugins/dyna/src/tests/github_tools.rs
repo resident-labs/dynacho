@@ -228,7 +228,6 @@ async fn invoke_gh(
 }
 
 async fn classify_tool(
-    state: &RoomsState,
     host: &GithubToolTestHost,
     ids: (&str, &str),
     tool_name: &str,
@@ -241,7 +240,7 @@ async fn classify_tool(
         "arguments": arguments,
     }))
     .unwrap();
-    crate::ops_policy::classify(state, host, payload).await.unwrap()
+    crate::ops_policy::classify(host, payload).await.unwrap()
 }
 
 #[test]
@@ -297,7 +296,6 @@ async fn reads_are_free_for_room_repos_and_refused_outside_room() {
     let (room_id, _root_id, worker_id) = setup_room_with_worker(&state, &host).await;
 
     let read_classify = classify_tool(
-        &state,
         &host,
         (&room_id, &worker_id),
         "github_list_prs",
@@ -409,7 +407,6 @@ async fn merge_pr_is_root_only_in_classify_and_execution() {
     let (room_id, root_id, worker_id) = setup_room_with_worker(&state, &host).await;
 
     let InterceptOutcome::Halt(refused_payload) = classify_tool(
-        &state,
         &host,
         (&room_id, &worker_id),
         "github_merge_pr",
@@ -433,7 +430,6 @@ async fn merge_pr_is_root_only_in_classify_and_execution() {
     assert!(!non_root.ok && non_root.output.contains("only the room's root"));
 
     let InterceptOutcome::Halt(root_gate_payload) = classify_tool(
-        &state,
         &host,
         (&room_id, &root_id),
         "github_merge_pr",
@@ -540,7 +536,7 @@ async fn classify_cards_include_full_multiline_bodies_and_long_comments() {
 
     for (tool, expected_kind, args, expected_body) in cases {
         let InterceptOutcome::Halt(raw) =
-            classify_tool(&state, &host, (&room_id, &worker_id), tool, args).await
+            classify_tool(&host, (&room_id, &worker_id), tool, args).await
         else {
             panic!("expected gate for {tool}");
         };

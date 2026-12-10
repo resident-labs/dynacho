@@ -1,4 +1,8 @@
 use dyna_room::repo::split_repo;
+use dyna_session_contracts::ops::{
+    self as ops_contract, ClassifyGateSpec, OpCard, OpClass, PreparedToolGate, ToolGateOutcome,
+};
+use nacho_contracts::tools::InvokeToolRes;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvListReq, KvListRes};
 use serde::{Deserialize, Serialize};
@@ -36,25 +40,25 @@ enum IntentOutcome {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PushToolReq {
-    pub repo: String,
-    pub branch: String,
+struct PushToolReq {
+    repo: String,
+    branch: String,
     #[serde(default)]
-    pub message: Option<String>,
+    message: Option<String>,
 }
 
-pub(crate) struct BranchPushBase {
-    pub parent_sha: String,
-    pub base_tree_sha: String,
-    pub last_head_sha: Option<String>,
-    pub create_branch: bool,
+struct BranchPushBase {
+    parent_sha: String,
+    base_tree_sha: String,
+    last_head_sha: Option<String>,
+    create_branch: bool,
 }
 
-pub(crate) struct PreparedPush<'a> {
-    pub ready: ReadyBinding,
-    pub base: BranchPushBase,
-    pub live: LiveComputeSession<'a>,
-    pub exported: ExportWorkspaceChangesRes,
+struct PreparedPush<'a> {
+    ready: ReadyBinding,
+    base: BranchPushBase,
+    live: LiveComputeSession<'a>,
+    exported: ExportWorkspaceChangesRes,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,7 +86,7 @@ struct PushSuccessRes {
     gc_pin_warning: Option<String>,
 }
 
-pub(crate) async fn prepare_push<'a, H: Host + ?Sized>(
+async fn prepare_push<'a, H: Host + ?Sized>(
     state: &'a RoomsState,
     host: &H,
     room_id: &str,
@@ -121,29 +125,97 @@ pub(crate) async fn prepare_push<'a, H: Host + ?Sized>(
     })
 }
 
+fn push_gate_spec(
+    prepared: &PreparedPush<'_>,
+    branch: &str,
+    commit_message: &str,
+) -> ClassifyGateSpec {
+    let (file_count, delete_count) = count_entries(&prepared.exported.entries);
+    let path_summary = summarize_paths(&prepared.exported.entries);
+    let short_tree = &prepared.exported.snapshot_tree_sha[..12];
+    let mut body = format!("{file_count} file(s), {delete_count} deletion(s), tree {short_tree}");
+    if path_summary.omitted > 0 {
+        body.push_str(&format!(", +{} more omitted", path_summary.omitted));
+    }
+    body.push_str(". Approval covers the workspace as of the retry.");
+    let mut details = json!({
+        "repo": prepared.ready.binding.repo,
+        "branch": branch,
+        "create_branch": prepared.base.create_branch,
+        "parent_sha": prepared.base.parent_sha,
+        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
+        "paths": path_summary.paths,
+        "message": commit_message,
+    });
+    if !path_summary.deleted.is_empty()
+        && let Some(map) = details.as_object_mut()
+    {
+        map.insert("deleted".to_owned(), json!(path_summary.deleted));
+    }
+    let snapshot = json!({
+        "repo": prepared.ready.binding.repo,
+        "branch": branch,
+        "create_branch": prepared.base.create_branch,
+        "parent_sha": prepared.base.parent_sha,
+        "base_tree_sha": prepared.base.base_tree_sha,
+        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
+        "message": commit_message,
+    })
+    .to_string();
+    ClassifyGateSpec {
+        kind: PUSH_OP_KIND.to_owned(),
+        class: OpClass::Delegated,
+        summary: format!(
+            "push {short_tree} ({file_count} file(s), {delete_count} deletion(s)) to {}:{branch}",
+            prepared.ready.binding.repo
+        ),
+        card: Some(OpCard {
+            title: format!("Push to {} ({branch})", prepared.ready.binding.repo),
+            body,
+            details,
+        }),
+        snapshot: Some(snapshot),
+    }
+}
+
 pub(crate) async fn push_tool<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     room_id: &str,
     session_id: &str,
-    req: PushToolReq,
-) -> Result<Value, HostError> {
+    arguments: Value,
+) -> Result<InvokeToolRes, HostError> {
+    let req: PushToolReq = decode(arguments.clone())?;
     validate_repo(&req.repo)?;
     validate_branch(&req.branch)?;
     let gate_key = checkout_gate_key(session_id, &req.repo);
     let _hold = state.gate(&gate_key).hold_owned().await;
     let prepared = prepare_push(state, host, room_id, session_id, &req).await?;
     if prepared.exported.entries.is_empty() {
-        return Ok(json!({
+        let output = json!({
             "ok": true,
             "status": "nothing_to_push",
             "repo": prepared.ready.binding.repo,
             "branch": req.branch,
-        }));
+        });
+        return Ok(crate::tools::ok_tool("nothing to push", output.to_string()));
     }
     validate_exported_entries(&prepared.exported.entries)?;
     let commit_message =
         resolve_commit_message(req.message.as_deref(), &prepared.exported.commit_subjects);
+    // Ops may call back into room/session services. Hold only the checkout gate,
+    // not the room gate, and do not reserve an intent unless Ops explicitly allows.
+    let gate = PreparedToolGate {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+        tool_name: dyna_room::tools::PUSH_TOOL.to_owned(),
+        arguments,
+        gate: push_gate_spec(&prepared, &req.branch, &commit_message),
+    };
+    match call_json(host, ops_contract::SERVICE, ops_contract::METHOD_GATE_PREPARED, &gate).await? {
+        ToolGateOutcome::Halt(result) => return Ok(result),
+        ToolGateOutcome::Allow => {}
+    }
     let payload = build_commit_payload(&prepared, &req.branch, &commit_message)?;
     let branch_key = push_branch_key(session_id, &prepared.ready.binding.repo, &req.branch);
     let mut inflight = reserve_inflight_under_room_gate(
@@ -162,7 +234,9 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
         Err(err) => return Err(err),
     };
     persist_verified_receipt(host, &branch_key, &mut inflight, &receipt.commit_sha).await?;
-    finish_verified_publish(state, host, &branch_key, (&inflight, &receipt.commit_sha)).await
+    let output =
+        finish_verified_publish(state, host, &branch_key, (&inflight, &receipt.commit_sha)).await?;
+    Ok(crate::tools::ok_tool("push completed", output.to_string()))
 }
 
 pub(crate) async fn reconcile_retained_intents<H: Host + ?Sized>(

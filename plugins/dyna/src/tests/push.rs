@@ -12,7 +12,7 @@ use nacho_contracts::compute::{
 use nacho_contracts::github::{GithubAuthMode, GithubStatusRes};
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_kernel::{
-    BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
+    BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance,
 };
 use nacho_tools_core::ToolsCoreNativePlugin;
 
@@ -130,6 +130,8 @@ impl ComputeExportTransfer for FakePushTransfer {
 
 pub(super) struct PushTestHost {
     pub(super) inner: FakeHost,
+    gate_calls: Mutex<Vec<Value>>,
+    gate_reply: Mutex<Result<Value, HostError>>,
     pin: Mutex<Option<ComputePin>>,
     compute_state: Mutex<ComputeState>,
     pub(super) github_calls: Mutex<Vec<Value>>,
@@ -145,6 +147,8 @@ impl PushTestHost {
     pub(super) fn new() -> Self {
         Self {
             inner: FakeHost::default(),
+            gate_calls: Mutex::default(),
+            gate_reply: Mutex::new(Ok(json!("allow"))),
             pin: Mutex::new(Some(ComputePin {
                 session_id: String::new(),
                 provider_id: "cf-container".to_owned(),
@@ -239,6 +243,10 @@ impl Host for PushTestHost {
                 }
                 (services::COMPUTE, "get_session_compute" | "status") => {
                     self.handle_compute(method, input)
+                }
+                (dyna_session_contracts::ops::SERVICE, dyna_session_contracts::ops::METHOD_GATE_PREPARED) => {
+                    self.gate_calls.lock().unwrap().push(input);
+                    self.gate_reply.lock().unwrap().clone()
                 }
                 (services::GITHUB, "commit_files") => {
                     self.timeline.lock().unwrap().push("commit_files".to_owned());
@@ -454,16 +462,11 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 }
 
 #[tokio::test]
-async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
+async fn prepared_gate_binds_snapshot_to_tree_and_fails_closed_without_explicit_allow() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
-    let req = json!({
-        "room_id": room_id,
-        "session_id": sid,
-        "tool_name": dyna_room::tools::PUSH_TOOL,
-        "arguments": { "repo": "acme/demo", "branch": "main" },
-    });
-
+    let args = json!({ "repo": "acme/demo", "branch": "main" });
+    *host.gate_reply.lock().unwrap() = Ok(Value::Null);
     transfer.queue_export(make_export(
         SHA_TREE_0,
         SHA_TREE_1,
@@ -471,15 +474,11 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
         &["fix: approved tree"],
         vec![file_entry("src/lib.rs", "100644", b"approved-version")],
     ));
-    let InterceptOutcome::Halt(raw) =
-        crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
-            .await
-            .unwrap()
-    else {
-        panic!("expected gate for non-empty push");
-    };
-    let val: Value = raw.parse_json().unwrap();
-    let gate = &val["decision"]["gate"];
+    let res = invoke_push(&state, &host, &room_id, &sid, args.clone()).await;
+    assert!(!res.ok);
+    let gate_call = host.gate_calls.lock().unwrap()[0].clone();
+    assert_eq!(gate_call["arguments"], args);
+    let gate = &gate_call["gate"];
     assert_eq!(gate["kind"], PUSH_OP_KIND);
     assert_eq!(gate["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
     assert!(gate["card"]["body"].as_str().unwrap().contains("Approval covers the workspace as of the retry."));
@@ -495,10 +494,15 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     assert!(host.github_calls.lock().unwrap().is_empty());
 
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], vec![]));
-    let pass = crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
-        .await
-        .unwrap();
-    assert!(matches!(pass, InterceptOutcome::Pass(_)));
+    *host.gate_reply.lock().unwrap() = Err(HostError::new("service_not_found", "ops unavailable"));
+    let empty = invoke_push(&state, &host, &room_id, &sid, args.clone()).await;
+    assert!(empty.ok && empty.summary == "nothing to push");
+    assert_eq!(host.gate_calls.lock().unwrap().len(), 1);
+    transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], vec![file_entry("a", "100644", b"x")]));
+    let unavailable = invoke_push(&state, &host, &room_id, &sid, args).await;
+    assert!(!unavailable.ok && unavailable.summary.contains("service_not_found"));
+    assert!(host.github_calls.lock().unwrap().is_empty());
+    assert_eq!(super::push_lifecycle::count_ns(&host.inner.kv, crate::push::NS_PUSH_INFLIGHT), 0);
 }
 
 #[tokio::test]
@@ -627,25 +631,6 @@ async fn fail_closed_when_repo_revoked_before_push() {
     )
     .await
     .unwrap();
-    let InterceptOutcome::Halt(refused_raw) = crate::ops_policy::classify(
-        &state,
-        &host,
-        Payload::json(&json!({
-            "room_id": room_id,
-            "session_id": sid,
-            "tool_name": dyna_room::tools::PUSH_TOOL,
-            "arguments": { "repo": "acme/demo", "branch": "main" },
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("expected refuse after repo unregister");
-    };
-    let refused: Value = refused_raw.parse_json().unwrap();
-    assert_eq!(refused["decision"]["refuse"]["code"], "repo_not_authorized");
-
     let revoked = invoke_push(
         &state,
         &host,
@@ -1130,15 +1115,13 @@ async fn real_tools_invoke_uses_caller_session_identity_and_dyna_ops() {
     assert!(!spoofed.ok);
     assert!(stubs.github_calls.lock().unwrap().is_empty());
 
-    for _ in 0..2 {
-        transfer.queue_export(make_export(
-            SHA_TREE_0,
-            SHA_TREE_1,
-            Some(SHA_HEAD_1),
-            &["feat: via service.tools"],
-            vec![file_entry("hello.txt", "100644", b"world")],
-        ));
-    }
+    transfer.queue_export(make_export(
+        SHA_TREE_0,
+        SHA_TREE_1,
+        Some(SHA_HEAD_1),
+        &["feat: via service.tools"],
+        vec![file_entry("hello.txt", "100644", b"world")],
+    ));
     let ok_res: InvokeToolRes = kernel
         .call_service(
             services::TOOLS,
@@ -1187,24 +1170,11 @@ async fn push_card_caps_paths_at_twenty_literal_names_and_notes_omission_in_body
         .collect();
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, None, &[], entries));
 
-    let InterceptOutcome::Halt(raw) = crate::ops_policy::classify(
-        &state,
-        &host,
-        Payload::json(&json!({
-            "room_id": room_id,
-            "session_id": sid,
-            "tool_name": dyna_room::tools::PUSH_TOOL,
-            "arguments": { "repo": "acme/demo", "branch": "main" },
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap()
-    else {
-        panic!("expected gate for push");
-    };
-    let val: Value = raw.parse_json().unwrap();
-    let card = &val["decision"]["gate"]["card"];
+    *host.gate_reply.lock().unwrap() = Ok(Value::Null);
+    let res = invoke_push(&state, &host, &room_id, &sid, json!({ "repo": "acme/demo", "branch": "main" })).await;
+    assert!(!res.ok);
+    let gate_call = host.gate_calls.lock().unwrap()[0].clone();
+    let card = &gate_call["gate"]["card"];
     let paths = card["details"]["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 20);
     assert!(paths.iter().all(|p| !p.as_str().unwrap().contains("more")));
@@ -1329,8 +1299,8 @@ async fn push_refuses_invalid_git_branch_refs_and_unknown_create_branch_field() 
         json!({ "repo": "acme/demo", "branch": "main", "create_branch": true }),
     )
     .await
-    .unwrap_err();
-    assert_eq!(unknown_field.code, "deserialize");
+    .unwrap();
+    assert!(!unknown_field.ok && unknown_field.summary.contains("deserialize"));
     assert!(transfer.export_calls.lock().unwrap().is_empty());
     assert!(host.github_calls.lock().unwrap().is_empty());
     assert!(crate::push_store::validate_branch("feat/a#b%c").is_ok());

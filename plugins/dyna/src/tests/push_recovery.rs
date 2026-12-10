@@ -2,7 +2,6 @@ use dyna_session_contracts::ComputeReady;
 use nacho_contracts::accounts::AccountCredentialRes;
 use nacho_contracts::github::{GithubAuthMode, GithubStatusRes};
 use nacho_contracts::services;
-use nacho_kernel::{InterceptOutcome, Payload};
 use serde_json::{Value, json};
 
 use super::push::{
@@ -17,7 +16,7 @@ use crate::hydrate::{
     CheckoutBinding, ComputeHydrateTransfer, NS_PUSH_BINDING, on_compute_ready, on_sessions_closed,
     push_binding_key,
 };
-use crate::push::{NS_PUSH_INFLIGHT, PushToolReq};
+use crate::push::NS_PUSH_INFLIGHT;
 use crate::push_store::{InFlightState, PushInFlight};
 
 fn sample_inflight(room_id: &str, sid: &str, branch: &str, state: InFlightState) -> PushInFlight {
@@ -265,11 +264,7 @@ async fn close_vs_intent_reservation_is_serialized_under_room_gate() {
             host_task.as_ref(),
             &room_task,
             &sid_task,
-            PushToolReq {
-                repo: "acme/demo".to_owned(),
-                branch: "main".to_owned(),
-                message: Some("race".to_owned()),
-            },
+            json!({ "repo": "acme/demo", "branch": "main", "message": "race" }),
         )
         .await
     });
@@ -361,7 +356,7 @@ async fn failed_closed_binding_delete_retains_inflight_until_next_tick() {
 }
 
 #[tokio::test]
-async fn rehydrate_to_empty_workspace_passes_classify_and_never_commits() {
+async fn rehydrate_to_empty_workspace_returns_without_publishing() {
     let transfer = Arc::new(FakePushTransfer::default());
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
@@ -385,34 +380,20 @@ async fn rehydrate_to_empty_workspace_passes_classify_and_never_commits() {
         workspace_id: "ws-2".to_owned(),
     };
     host.push.set_pin_generation("gen-2");
-    for _ in 0..2 {
-        let mut empty = make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], Vec::new());
-        empty.generation = "gen-2".to_owned();
-        empty.workspace_id = "ws-2".to_owned();
-        transfer.queue_export(empty);
-    }
-    let classify_res = crate::ops_policy::classify(
-        &state,
-        &host,
-        Payload::json(&json!({
-            "room_id": room_id, "session_id": sid,
-            "tool_name": dyna_room::tools::PUSH_TOOL,
-            "arguments": { "repo": "acme/demo", "branch": "root" },
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(classify_res, InterceptOutcome::Pass(_)));
+    let mut empty = make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], Vec::new());
+    empty.generation = "gen-2".to_owned();
+    empty.workspace_id = "ws-2".to_owned();
+    transfer.queue_export(empty);
     let res = crate::push::push_tool(
         &state,
         &host,
         &room_id,
         &sid,
-        PushToolReq { repo: "acme/demo".to_owned(), branch: "root".to_owned(), message: None },
+        json!({ "repo": "acme/demo", "branch": "root" }),
     )
     .await
     .unwrap();
+    let res: Value = serde_json::from_str(&res.output).unwrap();
     assert_eq!(res["status"], "nothing_to_push");
     assert!(host.push.github_calls.lock().unwrap().is_empty());
 }
@@ -430,8 +411,9 @@ async fn reset_rehydrates_last_pushed_topic_branch_and_continues_push() {
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: part 1"], vec![file_entry("a.txt", "100644", b"one\n")]));
     host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root-topic", "parents": [] }));
     host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-topic".to_owned(), message: None };
+    let req = json!({ "repo": "acme/demo", "branch": "root-topic" });
     let first = crate::push::push_tool(&state, &host, &room_id, &sid, req.clone()).await.unwrap();
+    let first: Value = serde_json::from_str(&first.output).unwrap();
     assert_eq!(first["commit_sha"], SHA_PARENT_2);
 
     host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "main", "commit_sha": SHA_PARENT_1, "tree_sha": SHA_TREE_0, "parents": [] }));
@@ -456,6 +438,7 @@ async fn reset_rehydrates_last_pushed_topic_branch_and_continues_push() {
     host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "root-topic", "commit_sha": SHA_PARENT_2, "tree_sha": SHA_TREE_1, "parents": [SHA_PARENT_1] }));
     host.push.queue_commit_ok(SHA_PARENT_3, SHA_TREE_2, SHA_PARENT_2);
     let second = crate::push::push_tool(&state, &host, &room_id, &sid, req).await.unwrap();
+    let second: Value = serde_json::from_str(&second.output).unwrap();
     assert_eq!(second["commit_sha"], SHA_PARENT_3);
     assert_eq!(second["parent_sha"], SHA_PARENT_2);
     let calls = host.push.github_calls.lock().unwrap();
@@ -499,7 +482,7 @@ async fn concurrent_push_from_second_session_conflicts_before_commit() {
         &host,
         &room_id,
         &sid_b,
-        PushToolReq { repo: "acme/demo".to_owned(), branch: "root-shared".to_owned(), message: None },
+        json!({ "repo": "acme/demo", "branch": "root-shared" }),
     )
     .await
     .unwrap_err();
@@ -538,8 +521,9 @@ async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip(
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: part 1"], vec![file_entry("a.txt", "100644", b"one\n")]));
     host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root-parser", "parents": [] }));
     host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-parser".to_owned(), message: None };
+    let req = json!({ "repo": "acme/demo", "branch": "root-parser" });
     let first = crate::push::push_tool(&state, &host, &room_id, &sid_fix, req.clone()).await.unwrap();
+    let first: Value = serde_json::from_str(&first.output).unwrap();
     assert_eq!(first["commit_sha"], SHA_PARENT_2);
 
     crate::push::record_owned_branch(&host, &room_id, &sid_parser, "acme/demo", "root-parser")
@@ -569,5 +553,6 @@ async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip(
     host.push.queue_read_branch_ok(json!({ "exists": true, "branch": "root-parser", "commit_sha": SHA_PARENT_3, "tree_sha": SHA_TREE_2, "parents": [SHA_PARENT_2] }));
     host.push.queue_commit_ok(SHA_PARENT_1, SHA_TREE_0, SHA_PARENT_3);
     let third = crate::push::push_tool(&state, &host, &room_id, &sid_fix, req).await.unwrap();
+    let third: Value = serde_json::from_str(&third.output).unwrap();
     assert_eq!(third["parent_sha"], SHA_PARENT_3);
 }
