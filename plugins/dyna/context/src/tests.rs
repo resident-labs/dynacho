@@ -150,7 +150,7 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
         "Inputs that arrive within a minute of a turn's end are batched into the next turn, except owner posts."
     ));
     assert!(base.contains("Posts without mentions go to the room feed"));
-    assert!(base.contains("sends only a waiting notice when it ends the turn"));
+    assert!(base.contains("a waiting notice can stand in for it, and an explicit post with end_turn takes precedence"));
     assert!(base.contains("except for an input a system notice says has no automatic reply"));
     assert!(!base.contains("**A result**"));
     assert!(!base.contains("**Goals.**"));
@@ -232,7 +232,7 @@ fn a_session_at_the_depth_limit_is_told_not_to_start_children() {
     set_max_depth(&host, 2);
     assert!(
         base_for(&host, "ses_leaf")
-            .ends_with("This session is at the depth limit (2/2): do not start child sessions.")
+            .ends_with("This session is at the configured depth guidance (2/2): starting child sessions is discouraged. This is guidance, not a hard runtime cap.")
     );
     assert!(!base_for(&host, "ses_lead").contains("depth limit"));
 }

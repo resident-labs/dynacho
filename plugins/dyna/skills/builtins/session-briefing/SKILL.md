@@ -29,4 +29,4 @@ A branch is named `<your-session-name>` or `<your-session-name>-<topic>`. A post
 
 ## Closing
 
-`session` `close` ends a descendant. Closing is free when the session has no active work (not `busy`, no active responsibilities) and the room does not require approval. In an approval-required room, or for a busy session or one holding active responsibilities, it waits for approval unless you hold authority. The `stuck-session` skill covers a child that looks stuck.
+`session` `close` applies to descendants in your subtree. It needs no approval when the closed sessions have no active work (not `busy`, no active responsibilities) and the room does not require approval. In an approval-required room, or when a closed descendant is busy or holds active responsibilities, it waits for approval unless you hold authority. The `stuck-session` skill covers a child that looks stuck.
