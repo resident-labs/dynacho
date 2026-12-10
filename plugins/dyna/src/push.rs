@@ -398,7 +398,7 @@ fn branch_diverged_error(branch: &str, remote: Option<&str>, base: &str) -> Host
     HostError::new(
         "push_conflict",
         format!(
-            "branch '{branch}' is at {remote}, while this checkout is based on {base}; to continue '{branch}', ask a supervisor to start a fresh session from it with session start branch (include repo if approval is required or the room has several repositories) and push from that session after it hydrates, or push your change to a new branch"
+            "branch '{branch}' is at {remote}, while this checkout is based on {base}; if '{branch}' is a branch recorded in this room, its owner or an authorized ancestor can start a fresh session on it with session start branch (include repo in approval-required or multi-repo rooms); the handoff transfers ownership and hydrates from the remote, so reapply pending edits there. Otherwise push to a new unused topic under your own bound branch"
         ),
     )
 }
