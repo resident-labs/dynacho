@@ -56,7 +56,7 @@ pub fn with_continue(facts: &str, open_goal: bool) -> String {
         return facts.to_owned();
     }
     format!(
-        "{facts} Continue the work you were doing: check `git status` and your goal, reinstall anything you need, and keep going until the goal is done or you are blocked. Don't end your turn just to report progress."
+        "{facts} Continue the work you were doing until the goal is done or you are blocked."
     )
 }
 

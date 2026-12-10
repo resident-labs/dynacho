@@ -9,7 +9,7 @@ Room pull requests use `push` to publish commits and the room-gated `github_*` t
 
 Publish changes from your bound remote checkout with the `push` tool (`repo`, `branch`, optional `message`); the host exports your changes, checks whether the remote branch exists, and commits them through GitHub without placing credentials in the sandbox. Target either your session's base branch (`<session>`, or `dyna/<session-id>` if the session name is not a valid non-default branch name) or a topic branch `<session>-<topic>`. The current owner or an authorized ancestor can push a recorded branch directly when the bound checkout passes the tip and base checks; reusing a session name does not transfer recorded ownership. If the push conflicts on a recorded same-room branch, its owner or an authorized ancestor can start a fresh session on it with `session` start and `branch` (plus `repo` if approval is required or the room has several repositories); the handoff transfers ownership and hydrates from the remote, so reapply pending edits there. Otherwise use a new unused `<session>-<topic>` name. Updating an existing PR only needs `push`; for a new PR on a handed-off branch, ask root to open it if the head matches a room session branch, otherwise use an eligible topic.
 
-Then open the PR with `github_create_pr` (passing `owner`, `repo`, `title`, `head`, and optional `base`, `body`, `draft`):
+When a PR is wanted (that is repository policy in `AGENTS.md`), open it with `github_create_pr` (passing `owner`, `repo`, `title`, `head`, and optional `base`, `body`, `draft`):
 
 ```json
 {
@@ -27,13 +27,12 @@ Then open the PR with `github_create_pr` (passing `owner`, `repo`, `title`, `hea
 - **Where approvals show:** GitHub reads (`github_list_prs`, `github_read_pr`, `github_list_issues`, `github_read_issue`, `github_get_file`, `github_whoami`) run without asking. Writes (`push`, `github_create_pr`, `github_create_issue`, `github_comment_issue`) go through `op`: the room's root runs its own without asking, while other sessions receive a pending `op_id` receipt (`await tools.waitForRequest(op_id)` in `code_exec`) that climbs to the first open ancestor with authority (typically the room's root) to answer via `op decide allow|deny|forward`. When a gated GitHub write or `push` returns a pending request, re-call the tool with the same arguments after approval. Only a request that root forwards reaches the owner under **Details > Requests**.
 - **Wakes:** When `github_create_pr` or `github_create_issue` succeeds, `dyna.subscriptions` automatically creates a session-scoped watch for that PR or issue and wakes you when it is updated (title, draft, head, head SHA, or labels), merged, or closed.
 
-## Verify checks on the current head
+## Reading PR state
 
-1. Call `github_read_pr` (`owner`, `repo`, `number`) to inspect the current `head_sha`, `mergeable`, diff stats, and `check_runs`.
-2. Call `github_list_prs` (`owner`, `repo`, optional `state`, `page`, `per_page`) to list open or closed PRs in a room repository.
-3. Note that `github_read_pr` returns PR metadata and `check_runs`, not reviews or comments.
+- `github_read_pr` (`owner`, `repo`, `number`) returns PR metadata: the current `head_sha`, `mergeable`, diff stats, and `check_runs`. It does not return reviews or comments.
+- `github_list_prs` (`owner`, `repo`, optional `state`, `page`, `per_page`) lists open or closed PRs in a room repository.
 
-## Record reviews and respect merge policy
+## Reviews and merge policy
 
 - **Comments:** Use `github_comment_issue` (`owner`, `repo`, `number`, `body`) to post comments on PRs or issues (subject to `op` approval for non-root sessions). Sessions act as the host's GitHub account, so do not attempt self-approval; record an agent review comment as required by `AGENTS.md`.
 - **Merge gating:** `github_merge_pr` (`owner`, `repo`, `number`, optional `method`) is root-only via `op`; non-root callers are refused. Never merge a PR in a repository the owner does not own.

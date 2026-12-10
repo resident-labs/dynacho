@@ -140,6 +140,13 @@ fn set_max_depth(host: &FakeHost, max_depth: usize) {
 }
 
 #[test]
+fn the_base_states_writing_and_compaction_guidance() {
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
+    assert!(base.contains("reread originals before quoting"));
+    assert!(base.contains("Lead with the outcome and failures"));
+}
+
+#[test]
 fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
     let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
     assert!(base.starts_with("You are a Dyna agent"));
@@ -150,6 +157,8 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
         "Inputs that arrive within a minute of a turn's end are batched into the next turn, except owner posts."
     ));
     assert!(base.contains("Posts without mentions go to the room feed"));
+    assert!(base.contains("a waiting notice can stand in for it, and an explicit post with end_turn takes precedence"));
+    assert!(base.contains("except for an input a system notice says has no automatic reply"));
     assert!(!base.contains("**A result**"));
     assert!(!base.contains("**Goals.**"));
     assert!(base.ends_with(
@@ -172,6 +181,7 @@ fn a_session_with_children_gets_the_lead_role() {
     assert!(base.contains("# Your role: lead"));
     assert!(base.contains("**A result** is the child's final text"));
     assert!(base.contains("**Goals.**"));
+    assert!(base.contains("session close"));
     assert!(base.contains("If a direct owner input changes your task, tell your parent."));
     assert!(base.contains(
         "You are build-lead, session ses_lead, in room dyna (ID room_1). Your parent is root."
@@ -215,10 +225,9 @@ fn the_base_names_only_tools_dynacho_registers() {
     }
     for tool in [
         "session start",
-        "session close",
         "post with end_turn",
         "op grant",
-        "Open PRs with pr",
+        "github_create_pr",
     ] {
         assert!(base.contains(tool), "{tool}");
     }
@@ -230,7 +239,7 @@ fn a_session_at_the_depth_limit_is_told_not_to_start_children() {
     set_max_depth(&host, 2);
     assert!(
         base_for(&host, "ses_leaf")
-            .ends_with("This session is at the depth limit (2/2): do not start child sessions.")
+            .ends_with("This session is at the depth limit (2/2): do not start child sessions. Session start does not enforce this.")
     );
     assert!(!base_for(&host, "ses_lead").contains("depth limit"));
 }
