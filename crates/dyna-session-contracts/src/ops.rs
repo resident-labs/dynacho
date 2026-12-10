@@ -1,5 +1,3 @@
-//! Execution-time decision for a tool owner holding its prepared effect. This is a
-//! trusted host service call, never a model tool or a session link action.
 use nacho_contracts::tools::InvokeToolRes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

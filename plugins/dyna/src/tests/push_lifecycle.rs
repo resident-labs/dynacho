@@ -329,8 +329,6 @@ async fn real_ops_child_push_requested_approved_retry_succeeds() {
             vec![file_entry("src/app.rs", "100644", b"approved-child-bytes")],
         ));
     }
-    // If dispatch exports again after redeeming the one-shot, it would get
-    // this newer worktree, not the bytes whose approval it just consumed.
     h.transfer.queue_export(make_export(
         SHA_TREE_0, SHA_TREE_2, Some(SHA_HEAD_2), &[],
         vec![file_entry("src/app.rs", "100644", b"later edits")],

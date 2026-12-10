@@ -95,8 +95,6 @@ async fn lookup_active_room<H: Host + ?Sized>(
     Ok(Some(node.scope_id))
 }
 
-/// A trusted tool owner supplies the gate for its own prepared effect. Unlike the
-/// optional pre-invoke hook, an absent or inactive room session cannot pass.
 pub(crate) async fn gate_prepared<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,

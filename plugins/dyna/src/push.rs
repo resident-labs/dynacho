@@ -137,7 +137,7 @@ fn push_gate_spec(
     if path_summary.omitted > 0 {
         body.push_str(&format!(", +{} more omitted", path_summary.omitted));
     }
-    body.push_str(". Approval covers the workspace as of the retry.");
+    body.push_str(". To use this approval, retry with the snapshot shown here.");
     let mut details = json!({
         "repo": prepared.ready.binding.repo,
         "branch": branch,
@@ -203,8 +203,6 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     validate_exported_entries(&prepared.exported.entries)?;
     let commit_message =
         resolve_commit_message(req.message.as_deref(), &prepared.exported.commit_subjects);
-    // Ops may call back into room/session services. Hold only the checkout gate,
-    // not the room gate, and do not reserve an intent unless Ops explicitly allows.
     let gate = PreparedToolGate {
         room_id: room_id.to_owned(),
         session_id: session_id.to_owned(),

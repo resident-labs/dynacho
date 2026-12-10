@@ -481,7 +481,7 @@ async fn prepared_gate_binds_snapshot_to_tree_and_fails_closed_without_explicit_
     let gate = &gate_call["gate"];
     assert_eq!(gate["kind"], PUSH_OP_KIND);
     assert_eq!(gate["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
-    assert!(gate["card"]["body"].as_str().unwrap().contains("Approval covers the workspace as of the retry."));
+    assert!(gate["card"]["body"].as_str().unwrap().contains("To use this approval, retry with the snapshot shown here."));
     let snapshot: Value = serde_json::from_str(gate["snapshot"].as_str().unwrap()).unwrap();
     assert_eq!(
         snapshot,
