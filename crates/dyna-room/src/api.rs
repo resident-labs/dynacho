@@ -221,6 +221,10 @@ impl From<Delivery> for EntryDelivery {
 pub struct StartSessionReq {
     pub room_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     #[serde(default)]
     pub parent: Option<String>,
     #[serde(default)]

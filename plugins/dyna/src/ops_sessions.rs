@@ -18,10 +18,11 @@ use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
-    EntryDelivery, FeedEntry, PostNoticeReq, RoomTree, SessionRecord, SessionRuntime,
+    EntryDelivery, FeedEntry, PostNoticeReq, RoomMeta, RoomTree, SessionRecord, SessionRuntime,
     SetSessionPausedReq, SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
 use crate::ops::{load_meta, load_tree, post_notice, resolve_session_id};
+use crate::push_store::NS_PUSH_LAST_BRANCH;
 use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
@@ -45,17 +46,84 @@ pub(crate) struct MoveSessionRes {
     pub depth: usize,
 }
 
+fn handoff_repo<'a>(meta: &'a RoomMeta, requested: Option<&str>) -> Result<&'a str, HostError> {
+    let repo = match (requested, meta.repos.as_slice()) {
+        (Some(repo), repos) => repos.iter().find(|r| r.repo.eq_ignore_ascii_case(repo)),
+        (None, [repo]) => Some(repo),
+        (None, []) => None,
+        (None, _) => {
+            return Err(HostError::new(
+                "repo_required",
+                "specify repo for a branch handoff in a multi-repository room",
+            ));
+        }
+    };
+    repo.map(|r| r.repo.as_str()).ok_or_else(|| {
+        HostError::new(
+            "repo_not_authorized",
+            "branch handoff requires a repository registered in this room",
+        )
+    })
+}
+
+async fn validate_handoff<'a, H: Host + ?Sized>(
+    host: &H,
+    caller: &Principal,
+    req: &'a StartSessionReq,
+    meta: &'a RoomMeta,
+) -> Result<Option<(&'a str, &'a str)>, HostError> {
+    let Some(branch) = req.branch.as_deref() else {
+        return if req.repo.is_some() {
+            Err(HostError::new(
+                "invalid_args",
+                "session.start repo requires branch",
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    crate::push_store::validate_branch(branch)?;
+    let repo = handoff_repo(meta, req.repo.as_deref())?;
+    let starter = match caller {
+        Principal::Owner => &meta.root_session_id,
+        Principal::Session { session } => {
+            crate::api::verify_open_session(host, &meta.id, session).await?;
+            session
+        }
+        _ => {
+            return Err(HostError::new(
+                "forbidden",
+                "branch handoff requires a session or owner",
+            ));
+        }
+    };
+    if !crate::push_store::caller_may_push_branch(host, (&meta.id, starter), None, (repo, branch))
+        .await?
+    {
+        return Err(HostError::new(
+            "branch_not_allowed",
+            format!("starter cannot hand off {repo}:{branch}"),
+        ));
+    }
+    let (owner, name) = dyna_room::repo::split_repo(repo)
+        .ok_or_else(|| HostError::new("invalid_repo", format!("invalid repository '{repo}'")))?;
+    crate::hydrate::read_required_branch(host, owner, name, branch).await?;
+    Ok(Some((repo, branch)))
+}
+
 pub(crate) async fn validate_start_session<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     req: &StartSessionReq,
-) -> Result<SessionId, HostError> {
+    meta: &RoomMeta,
+) -> Result<(SessionId, Option<String>), HostError> {
     crate::profile::check_start_profile(host, req).await?;
     let _ = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let tree = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
-    Ok(parent_id)
+    let handoff = validate_handoff(host, caller, req, meta).await?;
+    Ok((parent_id, handoff.map(|(repo, _)| repo.to_owned())))
 }
 
 pub(crate) async fn start_session<H: Host + ?Sized>(
@@ -71,7 +139,9 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     let brief_event_id = generate_id("evt")?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
     let (res, should_wake) = commit_start(state, host, &caller, &req, start_ids).await?;
-    if let Some(parent_id) = res.session.parent.as_deref() {
+    if req.branch.is_none()
+        && let Some(parent_id) = res.session.parent.as_deref()
+    {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
     if should_wake {
@@ -120,42 +190,150 @@ async fn commit_start<H: Host + ?Sized>(
     let mut tree = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
-    let sess_runtime = runtime_route::normalize_runtime(req.runtime.as_deref());
-    runtime_route::bind_session_runtime(
-        host,
-        session_id,
-        sess_runtime.as_deref(),
-        meta.runtime.as_deref(),
-    )
-    .await?;
-    let now = host.now_ms();
-    let record = build_session_record(session_id, parent_id.clone(), req, handler, now);
+    let handoff = validate_handoff(host, caller, req, &meta).await?;
+    let record = build_session_record(session_id, parent_id.clone(), req, handler, host.now_ms());
     tree.sessions.insert(session_id.to_owned(), record.clone());
     let depth = tree.tree().depth(session_id);
-    let mut runtime = SessionRuntime {
-        last_activity_ms: now,
-        box_changed_ms: now,
-        ..Default::default()
-    };
-    let brief_text = render_session_started(&req.goal, &req.done_when, &req.brief);
-    let should_wake = if !brief_text.is_empty() && !record.has_handler() {
-        let brief = StartBrief {
+    let start = ChildStart {
+        child: &record,
+        parent_id: &parent_id,
+        meta: &meta,
+        tree: &tree,
+        brief: StartBrief {
             event_id: brief_event_id,
             session_id,
             caller,
-            text: brief_text,
-        };
-        let seq = enqueue_start_brief(host, &req.room_id, brief).await?;
-        runtime.watermark = seq.saturating_sub(1);
-        !meta.paused
-    } else {
-        false
+            text: render_session_started(&req.goal, &req.done_when, &req.brief),
+        },
     };
-    session_meta::create_child(host, session_id, &req.name, &parent_id).await?;
-    put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
-    put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
-    put_tree(host, &req.room_id, &tree).await?;
-    Ok((StartSessionRes { session: record, depth }, should_wake))
+    let wake = if let Some(target) = handoff {
+        start.handoff(host, target).await?
+    } else {
+        start.ordinary(host).await?
+    };
+    Ok((
+        StartSessionRes {
+            session: record,
+            depth,
+        },
+        wake,
+    ))
+}
+
+struct ChildStart<'a> {
+    child: &'a SessionRecord,
+    parent_id: &'a str,
+    meta: &'a RoomMeta,
+    tree: &'a RoomTree,
+    brief: StartBrief<'a>,
+}
+
+impl ChildStart<'_> {
+    fn has_brief(&self) -> bool {
+        !self.brief.text.is_empty() && !self.child.has_handler()
+    }
+
+    async fn bind_runtime<H: Host + ?Sized>(&self, host: &H) -> Result<(), HostError> {
+        runtime_route::bind_session_runtime(
+            host,
+            &self.child.id,
+            self.child.runtime.as_deref(),
+            self.meta.runtime.as_deref(),
+        )
+        .await
+    }
+
+    async fn save_child<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        watermark: u64,
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        session_meta::create_child(host, id, &self.child.name, self.parent_id).await?;
+        let runtime = SessionRuntime {
+            last_activity_ms: self.child.created_at_ms,
+            box_changed_ms: self.child.created_at_ms,
+            watermark,
+            ..Default::default()
+        };
+        put_kv(host, NS_SESS, &sess_key(id), &runtime).await?;
+        put_kv(host, NS_INDEX, &sess_room_key(id), &self.meta.id).await
+    }
+
+    async fn ordinary<H: Host + ?Sized>(&self, host: &H) -> Result<bool, HostError> {
+        self.bind_runtime(host).await?;
+        let watermark = if self.has_brief() {
+            enqueue_start_brief(host, &self.meta.id, &self.brief)
+                .await?
+                .saturating_sub(1)
+        } else {
+            0
+        };
+        self.save_child(host, watermark).await?;
+        put_tree(host, &self.meta.id, self.tree).await?;
+        Ok(self.has_brief() && !self.meta.paused)
+    }
+
+    async fn handoff<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        target: (&str, &str),
+    ) -> Result<bool, HostError> {
+        let (repo, branch) = target;
+        if let Err(error) = self.publish_handoff(host, target).await {
+            self.discard_unpublished_child(host, repo).await?;
+            return Err(error);
+        }
+        if self.has_brief() {
+            enqueue_start_brief(host, &self.meta.id, &self.brief).await?;
+        }
+        crate::push_store::transfer_branch(host, &self.meta.id, &self.child.id, repo, branch)
+            .await
+            .map_err(|err| HostError::new(err.code, format!(
+                "session '{}' was created, but ownership of {repo}:{branch} did not transfer: {}. Close the session before retrying its name",
+                self.child.name, err.message
+            )))?;
+        Ok(self.has_brief() && !self.meta.paused)
+    }
+
+    async fn publish_handoff<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        (repo, branch): (&str, &str),
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        let watermark = store::feed_head(host, &self.meta.id)
+            .await?
+            .unwrap_or_default();
+        self.save_child(host, watermark).await?;
+        crate::push_store::set_handoff_tip(host, id, repo, branch).await?;
+        resp::hold_child(host, self.parent_id, id, &self.child.name).await?;
+        self.bind_runtime(host).await?;
+        put_tree(host, &self.meta.id, self.tree).await
+    }
+
+    async fn discard_unpublished_child<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        repo: &str,
+    ) -> Result<(), HostError> {
+        let id = &self.child.id;
+        let hint_key = crate::hydrate::push_binding_key(id, repo);
+        let cleanup = [
+            resp::release_child(host, self.parent_id, id).await,
+            store::del_kv(host, NS_PUSH_LAST_BRANCH, &hint_key).await,
+            store::del_kv(host, NS_INDEX, &sess_room_key(id)).await,
+            store::del_kv(host, NS_SESS, &sess_key(id)).await,
+            call_void(
+                host,
+                services::SESSION,
+                "delete_session",
+                &json!({ "id": id }),
+            )
+            .await,
+        ];
+        cleanup.into_iter().collect()
+    }
 }
 
 fn resolve_parent(
@@ -219,7 +397,7 @@ struct StartBrief<'a> {
 async fn enqueue_start_brief<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    brief: StartBrief<'_>,
+    brief: &StartBrief<'_>,
 ) -> Result<u64, HostError> {
     let reply = ReplyChannel {
         kind: ReplyKind::Final,
@@ -233,7 +411,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         from: brief.caller.clone(),
         surface: Surface::Session,
         post: PostCreated {
-            text: brief.text,
+            text: brief.text.clone(),
             home: Conversation::Feed,
             mentions: vec![Principal::session(brief.session_id.to_owned())],
             context: String::new(),

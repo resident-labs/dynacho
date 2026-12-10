@@ -54,6 +54,8 @@ pub(crate) struct OwnedBranchRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LastPushedBranch {
     pub branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +116,7 @@ pub(crate) async fn record_owned_branch<H: Host + ?Sized>(
     let last_key = push_binding_key(session_id, repo);
     let last = LastPushedBranch {
         branch: branch.to_owned(),
+        required: false,
     };
     store::put_kv(host, NS_PUSH_LAST_BRANCH, &last_key, &last).await
 }
@@ -140,17 +143,49 @@ pub(crate) async fn is_room_owned_branch<H: Host + ?Sized>(
     )
 }
 
+pub(crate) async fn set_handoff_tip<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(), HostError> {
+    let hint = LastPushedBranch {
+        branch: branch.to_owned(),
+        required: true,
+    };
+    store::put_kv(
+        host,
+        NS_PUSH_LAST_BRANCH,
+        &push_binding_key(session_id, repo),
+        &hint,
+    )
+    .await
+}
+
+pub(crate) async fn transfer_branch<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<(), HostError> {
+    let key = room_branch_key(room_id, repo, branch);
+    store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &key)
+        .await?
+        .ok_or_else(|| HostError::new("branch_not_recorded", "no handoff record in this room"))?;
+    let record = OwnedBranchRecord {
+        session_id: Some(session_id.to_owned()),
+    };
+    store::put_kv(host, NS_PUSH_OWNED_BRANCH, &key, &record).await
+}
+
 pub(crate) async fn last_pushed_branch<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     repo: &str,
-) -> Result<Option<String>, HostError> {
+) -> Result<Option<LastPushedBranch>, HostError> {
     let key = push_binding_key(session_id, repo);
-    Ok(
-        store::get_kv::<_, LastPushedBranch>(host, NS_PUSH_LAST_BRANCH, &key)
-            .await?
-            .map(|rec| rec.branch),
-    )
+    store::get_kv(host, NS_PUSH_LAST_BRANCH, &key).await
 }
 
 pub(crate) fn is_allowed_push_branch(base: &str, branch: &str) -> bool {
@@ -242,10 +277,10 @@ async fn branch_recorded_in_other_room<H: Host + ?Sized>(
     }))
 }
 
-async fn caller_may_push_branch<H: Host + ?Sized>(
+pub(crate) async fn caller_may_push_branch<H: Host + ?Sized>(
     host: &H,
     (room_id, caller): (&str, &str),
-    binding_branch: &str,
+    binding_branch: Option<&str>,
     (repo, branch): (&str, &str),
 ) -> Result<bool, HostError> {
     if branch_recorded_in_other_room(host, room_id, repo, branch).await? {
@@ -255,7 +290,14 @@ async fn caller_may_push_branch<H: Host + ?Sized>(
     let Some(record) =
         store::get_kv::<_, OwnedBranchRecord>(host, NS_PUSH_OWNED_BRANCH, &key).await?
     else {
-        return Ok(is_allowed_push_branch(binding_branch, branch));
+        return binding_branch
+            .map(|base| is_allowed_push_branch(base, branch))
+            .ok_or_else(|| {
+                HostError::new(
+                    "branch_not_recorded",
+                    format!("no handoff record for {repo}:{branch} in this room"),
+                )
+            });
     };
     let root = crate::ops::load_meta(host, room_id).await?.root_session_id;
     let owner = record.session_id.unwrap_or_else(|| root.clone());
@@ -326,7 +368,7 @@ pub(crate) async fn load_ready_binding_for_branch<H: Host + ?Sized>(
     if !caller_may_push_branch(
         host,
         (room_id, session_id),
-        &binding.branch,
+        Some(&binding.branch),
         (repo, branch),
     )
     .await?

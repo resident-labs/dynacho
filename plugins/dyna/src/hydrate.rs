@@ -841,12 +841,15 @@ async fn pick_hydrate_tip<H: Host + ?Sized>(
     target_branch: &str,
     default_tip: ReadBranchRes,
 ) -> Result<ReadBranchRes, HostError> {
-    if let Some(last_branch) = crate::push::last_pushed_branch(host, session_id, repo).await?
-        && last_branch != target_branch
-    {
-        let last_tip = read_branch(host, owner, name, Some(&last_branch)).await?;
-        if last_tip.exists {
-            return Ok(last_tip);
+    if let Some(last) = crate::push::last_pushed_branch(host, session_id, repo).await? {
+        if last.required {
+            return read_required_branch(host, owner, name, &last.branch).await;
+        }
+        if last.branch != target_branch {
+            let tip = read_branch(host, owner, name, Some(&last.branch)).await?;
+            if tip.exists {
+                return Ok(tip);
+            }
         }
     }
     let target_tip = read_branch(host, owner, name, Some(target_branch)).await?;
@@ -893,6 +896,28 @@ async fn resolve_planned_repo<H: Host + ?Sized>(
         commit_sha,
         tree_sha,
     })
+}
+
+pub(crate) async fn read_required_branch<H: Host + ?Sized>(
+    host: &H,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<ReadBranchRes, HostError> {
+    let tip = read_branch(host, owner, repo, Some(branch)).await?;
+    if !tip.exists {
+        return Err(HostError::new(
+            "branch_not_found",
+            format!("branch '{branch}' does not exist in {owner}/{repo}"),
+        ));
+    }
+    if tip.branch != branch || tip.commit_sha.is_none() || tip.tree_sha.is_none() {
+        return Err(HostError::new(
+            "missing_branch_tip",
+            format!("could not resolve tip of {owner}/{repo}:{branch}"),
+        ));
+    }
+    Ok(tip)
 }
 
 pub(crate) async fn read_branch<H: Host + ?Sized>(

@@ -703,26 +703,37 @@ impl ComputeHydrateTransfer for FakeKernelHydrate {
 }
 
 pub(super) async fn emit_compute_ready(kernel: &Kernel, session_id: &str) {
+    emit_compute_ready_in(kernel, session_id, "ws-1")
+        .await
+        .unwrap();
+}
+
+pub(super) async fn emit_compute_ready_in(
+    kernel: &Kernel,
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<(), KernelError> {
     let ready = ComputeReady {
         session_id: session_id.to_owned(),
         provider_id: "cf-container".to_owned(),
         service: "service.compute.cf".to_owned(),
         generation: "gen-1".to_owned(),
-        workspace_id: "ws-1".to_owned(),
+        workspace_id: workspace_id.to_owned(),
     };
     kernel
         .emit(TOPIC_COMPUTE_READY, Payload::json(&ready).unwrap())
-        .await
-        .unwrap();
+        .await?;
+    Ok(())
 }
 
 pub(super) struct KernelStubServices {
     pub(super) kv: Mutex<BTreeMap<(String, String), Value>>,
     pub(super) fail_put_ns: Mutex<Option<String>>,
-    logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
-    sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
+    pub(super) logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+    pub(super) sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     pub(super) github_calls: Mutex<Vec<Value>>,
     pub(super) read_branch_replies: Mutex<VecDeque<Value>>,
+    pub(super) remember_commits: Mutex<bool>,
 }
 
 impl Default for KernelStubServices {
@@ -734,7 +745,16 @@ impl Default for KernelStubServices {
             sessions: Mutex::new(BTreeMap::new()),
             github_calls: Mutex::new(Vec::new()),
             read_branch_replies: Mutex::new(VecDeque::new()),
+            remember_commits: Mutex::default(),
         }
+    }
+}
+
+fn kernel_commit_sha(request: &Value) -> &'static str {
+    if request["parent_sha"] == SHA_PARENT_2 {
+        SHA_PARENT_3
+    } else {
+        SHA_PARENT_2
     }
 }
 
@@ -827,6 +847,12 @@ impl KernelStubServices {
                 self.sessions.lock().unwrap().insert(req.id, meta.clone());
                 serde_json::to_value(meta).unwrap()
             }
+            "delete_session" => {
+                let req: nacho_contracts::session::DeleteSessionReq =
+                    serde_json::from_value(val).unwrap();
+                self.sessions.lock().unwrap().remove(&req.id);
+                Value::Null
+            }
             "list_sessions" => {
                 let sessions = self.sessions.lock().unwrap().values().cloned().collect();
                 serde_json::to_value(nacho_contracts::session::ListSessionsRes { sessions })
@@ -867,6 +893,23 @@ impl KernelStubServices {
             _ => Value::Null,
         }
     }
+    fn remembered_tip(&self, req: &Value) -> Option<Value> {
+        if !*self.remember_commits.lock().unwrap() {
+            return None;
+        }
+        let calls = self.github_calls.lock().unwrap();
+        let commit = calls.iter().rev().find(|c| {
+            c["branch"].is_string()
+                && c["owner"] == req["owner"]
+                && c["repo"] == req["repo"]
+                && c["branch"] == req["branch"]
+        })?;
+        Some(
+            json!({ "exists": true, "branch": req["branch"], "commit_sha": kernel_commit_sha(commit),
+            "tree_sha": commit["expected_tree_sha"], "parents": [commit["parent_sha"]] }),
+        )
+    }
+
     fn handle_github(&self, method: &str, val: Value) -> Value {
         match method {
             "status" => serde_json::to_value(GithubStatusRes {
@@ -889,6 +932,9 @@ impl KernelStubServices {
                 if let Some(reply) = self.read_branch_replies.lock().unwrap().pop_front() {
                     return reply;
                 }
+                if let Some(tip) = self.remembered_tip(&val) {
+                    return tip;
+                }
                 match val.get("branch").and_then(Value::as_str) {
                     None | Some("main") => json!({
                         "exists": true,
@@ -909,7 +955,7 @@ impl KernelStubServices {
             "commit_files" => {
                 self.github_calls.lock().unwrap().push(val.clone());
                 json!({
-                    "commit_sha": SHA_PARENT_2,
+                    "commit_sha": kernel_commit_sha(&val),
                     "tree_sha": val["expected_tree_sha"],
                     "parent_sha": val["parent_sha"],
                 })
