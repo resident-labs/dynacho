@@ -27,6 +27,7 @@ struct FakeHost {
     nodes: Mutex<Option<Vec<SessionTreeNode>>>,
     deliveries: Mutex<Vec<DeliverReq>>,
     now: AtomicI64,
+    inbox_replies: Mutex<BTreeMap<String, Result<Value, HostError>>>,
 }
 
 impl FakeHost {
@@ -68,6 +69,9 @@ impl FakeHost {
             }
             (SESSION_INBOX, METHOD_DELIVER) => {
                 let req: DeliverReq = decode(input)?;
+                if let Some(reply) = self.inbox_replies.lock().unwrap().get(&req.session_id) {
+                    return reply.clone();
+                }
                 let woke = req.wake;
                 self.deliveries
                     .lock()
@@ -208,12 +212,16 @@ fn pure_checkin_rate_limit_escalation_grouping_stalest_first_and_root_feed() {
     let at_esc = checkins_plan::plan_room(&sessions, now + cfg.escalate_ms, &cfg);
     assert_eq!(at_esc.escalations.len(), 2);
     assert_eq!(at_esc.escalations[0].target, EscalationTarget::OwnerFeed);
-    assert_eq!(at_esc.escalations[0].sessions, vec!["root"]);
+    assert_eq!(at_esc.escalations[0].sessions.len(), 1);
+    assert_eq!(at_esc.escalations[0].sessions[0].0, "root");
     assert_eq!(
         at_esc.escalations[1].target,
         EscalationTarget::Parent("root".to_owned())
     );
-    assert_eq!(at_esc.escalations[1].sessions, vec!["older", "newer"]);
+    let children = &at_esc.escalations[1].sessions;
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0].0, "older");
+    assert_eq!(children[1].0, "newer");
 }
 
 #[test]
@@ -222,19 +230,34 @@ fn pure_recovery_resets_state_on_progress_or_cleared_holds() {
     let now = 50_000_000i64;
     let mut s = snap("worker", Some("root"), false, Some(now - 5_000));
     s.state = CheckinState {
-        told_count: 1,
+        told_count: 2,
         last_checkin_ms: now - 100_000,
-        last_escalated_ms: 0,
+        last_escalated_ms: now - 50_000,
+        escalation_delivered: true,
         last_progress_seen_ms: now - cfg.stall_ms - 100_000,
     };
-    let p = checkins_plan::plan_room(&[s], now, &cfg);
-    assert!(p.checkins.is_empty() && p.escalations.is_empty());
-    assert_eq!(p.state_updates.get("worker"), Some(&CheckinState::default()));
-
     let mut cleared = snap("worker", Some("root"), false, None);
-    cleared.state.told_count = 2;
+    cleared.state = s.state.clone();
+    let p = checkins_plan::plan_room(std::slice::from_ref(&s), now, &cfg);
+    assert!(p.checkins.is_empty() && p.escalations.is_empty());
+    assert_eq!(
+        p.state_updates.get("worker"),
+        Some(&CheckinState::default())
+    );
+
+    s.state = p.state_updates["worker"].clone();
+    let later = now + cfg.stall_ms;
+    let checkin = checkins_plan::plan_room(std::slice::from_ref(&s), later, &cfg);
+    assert_eq!(checkin.checkins.len(), 1);
+    s.state = checkin.state_updates["worker"].clone();
+    let restalled = checkins_plan::plan_room(&[s], later + cfg.escalate_ms, &cfg);
+    assert_eq!(restalled.escalations.len(), 1);
+
     let p2 = checkins_plan::plan_room(&[cleared], now, &cfg);
-    assert_eq!(p2.state_updates.get("worker"), Some(&CheckinState::default()));
+    assert_eq!(
+        p2.state_updates.get("worker"),
+        Some(&CheckinState::default())
+    );
 }
 
 fn dispatch_tick(cfg: &CheckinsConfig, host: &FakeHost, input: Value) -> Result<Value, HostError> {
@@ -317,4 +340,115 @@ fn tick_filters_scope_delivers_via_inbox_and_persists_state() {
     )
     .unwrap();
     assert_eq!(status.state.told_count, 1);
+}
+
+#[test]
+fn tick_retries_only_unacknowledged_owner_feed_escalations() {
+    let cfg = CheckinsConfig::default();
+    let host = FakeHost::default();
+    *host.nodes.lock().unwrap() = Some(vec![tree_node("a", "room"), tree_node("b", "room")]);
+    host.seed_hold("a", "h1", 1);
+    host.seed_hold("b", "h2", 1);
+    let start = cfg.stall_ms + 1;
+    let tick = |now| {
+        host.now.store(now, Ordering::SeqCst);
+        decode::<CheckinTickRes>(dispatch_tick(&cfg, &host, json!({})).unwrap()).unwrap()
+    };
+    assert_eq!(tick(start).checkins_sent, 2);
+    host.deliveries.lock().unwrap().clear();
+    host.inbox_replies.lock().unwrap().insert(
+        "b".to_owned(),
+        encode(&DeliverRes {
+            delivered: false,
+            woke: false,
+        }),
+    );
+    let due = start + cfg.escalate_ms;
+    assert_eq!(tick(due).escalations_sent, 1);
+    host.inbox_replies.lock().unwrap().clear();
+    assert_eq!(tick(due + 1).escalations_sent, 1);
+    assert_eq!(
+        tick(due + 50 * cfg.escalate_ms),
+        CheckinTickRes {
+            checkins_sent: 0,
+            escalations_sent: 0,
+        }
+    );
+    let delivered = host.deliveries.lock().unwrap();
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[0].session_id, "a");
+    assert_eq!(delivered[1].session_id, "b");
+    assert!(delivered.iter().all(|notice| !notice.wake));
+}
+
+#[test]
+fn tick_retries_grouped_parent_escalation_after_inbox_failures() {
+    let cfg = CheckinsConfig::default();
+    let host = FakeHost::default();
+    let mut children = vec![tree_node("a", "room"), tree_node("b", "room")];
+    for child in &mut children {
+        child.parent_id = Some("parent".to_owned());
+        host.seed_hold(&child.session_id, &child.session_id, 1);
+    }
+    *host.nodes.lock().unwrap() = Some(children);
+    let tick = |now| {
+        host.now.store(now, Ordering::SeqCst);
+        dispatch_tick(&cfg, &host, json!({})).and_then(decode::<CheckinTickRes>)
+    };
+    let start = cfg.stall_ms + 1;
+    assert_eq!(tick(start).unwrap().checkins_sent, 2);
+    let fail = |code| {
+        host.inbox_replies.lock().unwrap().insert(
+            "parent".to_owned(),
+            Err(HostError::new(code, "failed to deliver notice")),
+        );
+    };
+    let due = start + cfg.escalate_ms;
+    fail("service_not_found");
+    assert_eq!(tick(due).unwrap().escalations_sent, 0);
+    fail("inbox_unavailable");
+    assert_eq!(tick(due + 1).unwrap_err().code, "inbox_unavailable");
+    host.inbox_replies.lock().unwrap().clear();
+    assert_eq!(tick(due + 2).unwrap().escalations_sent, 1);
+    assert_eq!(
+        tick(due + 50 * cfg.escalate_ms).unwrap().escalations_sent,
+        0
+    );
+    let delivered = host.deliveries.lock().unwrap();
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(delivered[2].session_id, "parent");
+    assert!(delivered[2].wake);
+    assert!(delivered[2].text.contains("- a:"));
+    assert!(delivered[2].text.contains("- b:"));
+}
+
+#[test]
+fn tick_confirms_a_legacy_escalation_once_after_its_retry_interval() {
+    let cfg = CheckinsConfig::default();
+    let host = FakeHost::default();
+    *host.nodes.lock().unwrap() = Some(vec![tree_node("worker", "room")]);
+    host.seed_hold("worker", "task", 1);
+    let checkin = cfg.stall_ms + 1;
+    let attempted = checkin + cfg.escalate_ms;
+    host.kv.lock().unwrap().insert(
+        (
+            crate::store::NS_CHECKINS_SESS.to_owned(),
+            "sess:worker".to_owned(),
+        ),
+        json!({
+            "told_count": 2,
+            "last_checkin_ms": checkin,
+            "last_escalated_ms": attempted,
+            "last_progress_seen_ms": 1,
+        }),
+    );
+    let tick = |now| {
+        host.now.store(now, Ordering::SeqCst);
+        decode::<CheckinTickRes>(dispatch_tick(&cfg, &host, json!({})).unwrap()).unwrap()
+    };
+    let due = attempted + cfg.escalate_ms;
+    assert_eq!(tick(due - 1).escalations_sent, 0);
+    assert_eq!(tick(due).escalations_sent, 1);
+    assert_eq!(tick(due + 50 * cfg.escalate_ms).escalations_sent, 0);
+    assert_eq!(host.deliveries.lock().unwrap().len(), 1);
 }

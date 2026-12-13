@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
 use dyna_session_contracts::{
-    DeliverReq, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX,
-    SESSION_TREE, SessionTreeNode,
+    DeliverReq, DeliverRes, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
-use crate::checkins_plan::{self, EscalationTarget, SessionSnapshot};
+use crate::checkins_plan::{self, EscalationNotice, EscalationTarget, SessionSnapshot};
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{CHECKINS_TICK_TIMER_ID, ID, TOPIC_CHECKINS_TICK};
 use crate::models::{
@@ -77,7 +77,9 @@ async fn tick_scope<H: Host + ?Sized>(
 ) -> Result<(u32, u32), HostError> {
     let snapshots = build_snapshots(host, nodes).await?;
     let plan = checkins_plan::plan_room(&snapshots, host.now_ms(), cfg);
-    store::save_checkin_states(host, &plan.state_updates).await?;
+    for (sid, state) in &plan.state_updates {
+        store::save_checkin_state(host, sid, state).await?;
+    }
     let mut checkins = 0u32;
     for notice in &plan.checkins {
         deliver_notice(host, &notice.session_id, &notice.text, true).await?;
@@ -85,19 +87,38 @@ async fn tick_scope<H: Host + ?Sized>(
     }
     let mut escalations = 0u32;
     for esc in &plan.escalations {
-        match &esc.target {
-            EscalationTarget::Parent(pid) => {
-                deliver_notice(host, pid, &esc.text, true).await?;
-            }
-            EscalationTarget::OwnerFeed => {
-                for sid in &esc.sessions {
-                    deliver_notice(host, sid, &esc.text, false).await?;
-                }
-            }
+        if deliver_escalation(host, esc).await? {
+            escalations = escalations.saturating_add(1);
         }
-        escalations = escalations.saturating_add(1);
     }
     Ok((checkins, escalations))
+}
+
+async fn deliver_escalation<H: Host + ?Sized>(
+    host: &H,
+    esc: &EscalationNotice,
+) -> Result<bool, HostError> {
+    match &esc.target {
+        EscalationTarget::Parent(pid) => {
+            if !deliver_notice(host, pid, &esc.text, true).await? {
+                return Ok(false);
+            }
+            for (sid, state) in &esc.sessions {
+                store::save_checkin_state(host, sid, state).await?;
+            }
+            Ok(true)
+        }
+        EscalationTarget::OwnerFeed => {
+            let mut delivered = false;
+            for (sid, state) in &esc.sessions {
+                if deliver_notice(host, sid, &esc.text, false).await? {
+                    store::save_checkin_state(host, sid, state).await?;
+                    delivered = true;
+                }
+            }
+            Ok(delivered)
+        }
+    }
 }
 
 async fn build_snapshots<H: Host + ?Sized>(
@@ -143,7 +164,7 @@ async fn deliver_notice<H: Host + ?Sized>(
     session_id: &str,
     text: &str,
     wake: bool,
-) -> Result<(), HostError> {
+) -> Result<bool, HostError> {
     let req = DeliverReq {
         session_id: session_id.to_owned(),
         text: text.to_owned(),
@@ -151,9 +172,9 @@ async fn deliver_notice<H: Host + ?Sized>(
         wake,
         ..DeliverReq::default()
     };
-    match host.call(SESSION_INBOX, METHOD_DELIVER, encode(&req)?).await {
-        Ok(_) => Ok(()),
-        Err(err) if is_service_not_found(&err) => Ok(()),
+    match call_json::<_, _, DeliverRes>(host, SESSION_INBOX, METHOD_DELIVER, &req).await {
+        Ok(res) => Ok(res.delivered),
+        Err(err) if is_service_not_found(&err) => Ok(false),
         Err(err) => Err(err),
     }
 }

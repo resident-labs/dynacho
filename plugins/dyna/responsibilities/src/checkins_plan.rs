@@ -29,7 +29,7 @@ pub(crate) struct CheckinNotice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EscalationNotice {
     pub target: EscalationTarget,
-    pub sessions: Vec<String>,
+    pub sessions: Vec<(String, CheckinState)>,
     pub text: String,
 }
 
@@ -41,6 +41,7 @@ pub(crate) struct RoomPlan {
 }
 
 struct EscalatedChild {
+    next_state: CheckinState,
     id: String,
     name: String,
     idle_ms: i64,
@@ -164,17 +165,14 @@ fn evaluate_stalled(
                 told_count: 1,
                 last_checkin_ms: now_ms,
                 last_escalated_ms: s.state.last_escalated_ms,
+                escalation_delivered: false,
                 last_progress_seen_ms: latest,
             },
         );
         return;
     }
-    if now_ms.saturating_sub(s.state.last_checkin_ms) < cfg.escalate_ms {
-        return;
-    }
-    if s.state.last_escalated_ms > 0
-        && now_ms.saturating_sub(s.state.last_escalated_ms) < cfg.escalate_ms
-    {
+    let last_notice_ms = s.state.last_checkin_ms.max(s.state.last_escalated_ms);
+    if s.state.escalation_delivered || now_ms.saturating_sub(last_notice_ms) < cfg.escalate_ms {
         return;
     }
     let target = match &s.parent {
@@ -186,16 +184,14 @@ fn evaluate_stalled(
         name: s.name.clone(),
         idle_ms,
         holds_count: s.holds_count,
-    });
-    eval.plan.state_updates.insert(
-        s.id.clone(),
-        CheckinState {
+        next_state: CheckinState {
             told_count: s.state.told_count.saturating_add(1),
             last_checkin_ms: s.state.last_checkin_ms,
             last_escalated_ms: now_ms,
+            escalation_delivered: true,
             last_progress_seen_ms: latest,
         },
-    );
+    });
 }
 
 fn build_escalation_notices(
@@ -204,8 +200,8 @@ fn build_escalation_notices(
 ) {
     for (target, mut children) in groups {
         children.sort_by(|a, b| b.idle_ms.cmp(&a.idle_ms).then_with(|| a.id.cmp(&b.id)));
-        let sessions = children.iter().map(|c| c.id.clone()).collect();
         let text = format_escalation_notice(&children);
+        let sessions = children.into_iter().map(|c| (c.id, c.next_state)).collect();
         out.push(EscalationNotice {
             target,
             sessions,

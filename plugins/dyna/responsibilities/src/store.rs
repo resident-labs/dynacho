@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::Value;
@@ -102,17 +100,16 @@ pub(crate) async fn get_checkin_state<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn save_checkin_states<H: Host + ?Sized>(
+pub(crate) async fn save_checkin_state<H: Host + ?Sized>(
     host: &H,
-    updates: &BTreeMap<String, CheckinState>,
+    session_id: &str,
+    state: &CheckinState,
 ) -> Result<(), HostError> {
-    for (session_id, next_state) in updates {
-        let req = KvPutReq {
-            namespace: NS_CHECKINS_SESS.to_owned(),
-            key: checkin_sess_key(session_id),
-            value: encode(next_state)?,
-        };
-        call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
-    }
+    let req = KvPutReq {
+        namespace: NS_CHECKINS_SESS.to_owned(),
+        key: checkin_sess_key(session_id),
+        value: encode(state)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
     Ok(())
 }
