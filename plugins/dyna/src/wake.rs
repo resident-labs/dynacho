@@ -486,13 +486,14 @@ async fn load_turn_posts<H: Host + ?Sized>(
     let Some(active) = active else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let entries = store::read_feed(host, room_id, active.start_feed_seq, None).await?;
     let mut posts = Vec::new();
     let mut ended = Vec::new();
-    for entry in entries.into_iter().filter(|e| {
-        e.from.session_id() == Some(session_id)
-            && !matches!(e.surface, Surface::Session | Surface::Engine)
-    }) {
+    store::scan_feed(host, room_id, active.start_feed_seq, u64::MAX, |entry| {
+        if entry.from.session_id() != Some(session_id)
+            || matches!(entry.surface, Surface::Session | Surface::Engine)
+        {
+            return;
+        }
         if entry.end_turn {
             ended.push(entry.id.clone());
         }
@@ -502,7 +503,7 @@ async fn load_turn_posts<H: Host + ?Sized>(
             from: entry.from,
             post: entry.post,
         });
-    }
+    }).await?;
     Ok((posts, ended))
 }
 

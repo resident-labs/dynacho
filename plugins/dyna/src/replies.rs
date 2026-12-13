@@ -136,8 +136,14 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         return Ok(Vec::new());
     }
     let router = ReplyRouter::new(batch);
-    let feed = store::read_feed(host, batch.room_id, batch.after_seq, None).await?;
-    let by_id: HashMap<&str, &FeedEntry> = feed.iter().map(|e| (e.id.as_str(), e)).collect();
+    let ended: HashSet<_> = batch.ended_posts.iter().collect();
+    let mut by_id = HashMap::new();
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |entry| {
+        if ended.contains(&entry.id) {
+            by_id.insert(entry.id.clone(), entry);
+        }
+    })
+    .await?;
     let mut targets = Vec::new();
     for reply in batch.replies {
         let Some(target_id) = reply.reply.target.as_ref().and_then(Principal::session_id) else {
@@ -146,7 +152,7 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         let routed = router.route(target_id);
         let delivered_id = routed.0.as_str();
         let Some(entry) = (target_id != batch.from_session && delivered_id != batch.from_session)
-            .then(|| by_id.get(reply.posted.as_str()).copied())
+            .then(|| by_id.get(&reply.posted))
             .flatten()
         else {
             continue;
@@ -215,12 +221,12 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
         deliveries.push(delivery);
     }
     let id = format!("{}_wait", batch.reply_seed);
-    let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-    if !written.contains(&id) {
+    let mut written = false;
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |e| {
+        written |= e.id == id;
+    })
+    .await?;
+    if !written {
         let entry = FeedEntry {
             id,
             seq: 0,
@@ -309,12 +315,14 @@ async fn deliver_final_replies<H: Host + ?Sized>(
         return Ok(targets);
     }
     let router = ReplyRouter::new(batch);
-    let written: HashMap<String, u64> =
-        store::read_feed(host, batch.room_id, batch.after_seq, None)
-            .await?
-            .into_iter()
-            .map(|e| (e.id, e.seq))
-            .collect();
+    let mut written = HashMap::new();
+    let prefix = format!("{}_", batch.reply_seed);
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |entry| {
+        if entry.id.starts_with(&prefix) {
+            written.insert(entry.id, entry.seq);
+        }
+    })
+    .await?;
     for (idx, reply) in batch.replies.iter().enumerate() {
         let Some(entry) = reply_entry(batch, reply, &router, idx, host.now_ms()) else {
             continue;
