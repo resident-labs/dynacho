@@ -77,7 +77,7 @@ async fn append_dms<H: Host>(host: &H, room_id: &str, session_id: &str, count: u
 pub(super) struct SpyHost {
     pub(super) inner: FakeHost,
     storage_calls: Mutex<usize>,
-    log_reads: Mutex<Vec<u64>>,
+    pub(super) log_reads: Mutex<Vec<u64>>,
     max_page: Mutex<Option<usize>>,
     stalled_cursor: Mutex<bool>,
 }

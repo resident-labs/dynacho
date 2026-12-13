@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError};
 use crate::ops::load_tree;
-use crate::pending::pending_entries;
+use crate::pending::visit_pending;
 use crate::store::get_session_room;
 
 #[derive(Debug, Deserialize)]
@@ -58,8 +58,12 @@ pub(crate) async fn interrupt_pending<H: Host + ?Sized>(
     let Some(room_id) = get_session_room(host, session_id).await? else {
         return Ok(InterruptRes { from: None });
     };
-    let entries = pending_entries(host, &room_id, session_id, true).await?;
     let room = load_tree(host, &room_id).await?;
-    let from = entries.iter().find_map(|e| sender_of(&room, session_id, e));
+    let mut from = None;
+    visit_pending(host, &room_id, session_id, true, |entry| {
+        from = sender_of(&room, session_id, &entry);
+        from.is_some()
+    })
+    .await?;
     Ok(InterruptRes { from })
 }

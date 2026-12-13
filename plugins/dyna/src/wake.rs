@@ -787,11 +787,15 @@ async fn append_restart_notice<H: Host + ?Sized>(
     orphan: &Orphan<'_>,
 ) -> Result<(), HostError> {
     let id = format!("{}_restart", orphan.active.turn_id);
-    let seen = store::read_feed(host, orphan.room_id, orphan.active.start_feed_seq, None)
-        .await?
-        .iter()
-        .any(|e| e.id == id);
-    if seen {
+    if store::feed_any(
+        host,
+        orphan.room_id,
+        orphan.active.start_feed_seq,
+        u64::MAX,
+        |entry| entry.id == id,
+    )
+    .await?
+    {
         return Ok(());
     }
     let entry = FeedEntry {

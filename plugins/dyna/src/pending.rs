@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use dyna_room::api::OwnerPendingReq;
 use dyna_room::settle::NoticeKind;
 use dyna_room::types::{Conversation, DeliveryState, Principal, Surface};
@@ -8,44 +6,54 @@ use crate::host::{Host, HostError};
 use crate::models::{FeedEntry, SessionRuntime};
 use crate::store::{self, NS_SESS, get_kv, sess_key};
 
-pub(crate) async fn pending_entries<H: Host + ?Sized>(
+pub(crate) async fn visit_pending<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
     wake_only: bool,
-) -> Result<Vec<FeedEntry>, HostError> {
+    mut stop: impl FnMut(FeedEntry) -> bool,
+) -> Result<(), HostError> {
     let rt = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id))
         .await?
         .unwrap_or_default();
-    let pending: HashSet<u64> = rt
-        .open_deliveries
-        .iter()
-        .filter(|d| d.state == DeliveryState::Pending && (!wake_only || d.wake))
-        .map(|d| d.seq)
-        .collect();
-    let after = pending
-        .iter()
-        .min()
-        .map_or(rt.watermark, |seq| rt.watermark.min(seq.saturating_sub(1)));
-    let feed = store::read_feed(host, room_id, after, None).await?;
-    Ok(feed
-        .into_iter()
-        .filter(|e| {
-            pending.contains(&e.seq)
-                || (e.seq > rt.watermark
-                    && e.deliveries
-                        .iter()
-                        .any(|d| d.to.session_id() == Some(session_id) && (!wake_only || d.wake)))
-        })
-        .collect())
+    let mut folded = rt.open_deliveries;
+    folded.retain(|d| d.state == DeliveryState::Pending && (!wake_only || d.wake));
+    folded.sort_unstable_by_key(|d| d.seq);
+    if let (Some(first), Some(last)) = (folded.first(), folded.last())
+        && store::feed_any(
+            host,
+            room_id,
+            first.seq.saturating_sub(1),
+            last.seq,
+            |entry| folded.binary_search_by_key(&entry.seq, |d| d.seq).is_ok() && stop(entry),
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    store::feed_any(host, room_id, rt.watermark, u64::MAX, |entry| {
+        entry
+            .deliveries
+            .iter()
+            .any(|d| d.to.session_id() == Some(session_id) && (!wake_only || d.wake))
+            && stop(entry)
+    })
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn owner_pending<H: Host + ?Sized>(
     host: &H,
     req: OwnerPendingReq,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let mut entries = pending_entries(host, &req.room_id, &req.session_id, false).await?;
-    entries.retain(|e| e.from == Principal::Owner);
+    let mut entries = Vec::new();
+    visit_pending(host, &req.room_id, &req.session_id, false, |entry| {
+        if entry.from == Principal::Owner {
+            entries.push(entry);
+        }
+        false
+    })
+    .await?;
     Ok(entries)
 }
 
