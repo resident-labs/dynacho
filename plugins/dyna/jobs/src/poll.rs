@@ -20,7 +20,7 @@ use crate::store::{
     has_terminal, has_wake_key, list_jobs, persist_stream_tail, read_terminal, update,
     write_terminal_once, write_wake_key,
 };
-use crate::text::{format_duration, tail_lossy};
+use crate::text::{format_duration, job_status, tail_lossy};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
     let req = json!({
@@ -68,14 +68,16 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 fn notice_head(job: &Job, lasted: &str) -> String {
-    match (job.state, job.cause.as_deref(), job.exit_code) {
-        (state, _, _) if job.stop_note.is_some() => format!(
+    if let Some(note) = job.stop_note {
+        return format!(
             "job {} {}: {}. {}",
             job.id,
-            state.name(),
+            job_status(job, lasted),
             job.label(),
-            job.stop_note.map_or("", StopNote::message),
-        ),
+            note.message(),
+        );
+    }
+    match (job.state, job.cause.as_deref(), job.exit_code) {
         (_, Some("not_submitted"), _) => {
             format!(
                 "job {} did not start: the command was not submitted to the sandbox",

@@ -11,7 +11,7 @@ use crate::store::{
     Job, JobKind, JobState, delete_job, get_job, has_background_key, list_jobs, put_job,
     session_jobs, update,
 };
-use crate::text::{clip, format_duration, output_page, tail_lossy};
+use crate::text::{clip, format_duration, job_status, output_page, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
 const LEGACY_LOST_NOTE: &str = "This job predates sandbox-only execution; no host process was probed or signalled, so it may still be running.";
@@ -61,11 +61,7 @@ pub(crate) async fn job_tool(
 async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
     let now = job.ended_ms.unwrap_or_else(|| host.now_ms());
     let lasted = format_duration(now - job.started_ms);
-    let how = match (job.state, job.exit_code) {
-        (JobState::Running, _) => format!("running for {lasted}"),
-        (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
-        (state, None) => format!("{}, {lasted}", state.name()),
-    };
+    let how = job_status(job, &lasted);
     if job.is_legacy_local() {
         let detail = if job.state == JobState::Lost {
             LEGACY_LOST_NOTE

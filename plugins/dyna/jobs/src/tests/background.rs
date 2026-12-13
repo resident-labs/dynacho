@@ -18,6 +18,18 @@ async fn poll(host: &Arc<MockHost>, id: &str) {
     on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
 }
 
+async fn status(state: &JobsState, host: &Arc<MockHost>, id: &str) -> String {
+    let result = tool(
+        (state, host),
+        "s1",
+        "job",
+        json!({"action": "status", "id": id}),
+    )
+    .await;
+    assert!(result.ok);
+    result.output
+}
+
 async fn poll_closed_job_to_completion(host: &Arc<MockHost>, id: &str, remaining: usize) {
     assert_eq!(host.row(id)["state"], "stopping");
     poll(host, id).await;
@@ -69,6 +81,10 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
         "{text}"
     );
     assert!(text.contains("built\n"));
+    assert_eq!(
+        status(&state, &host, &id).await,
+        format!("job {id} done, exit 0, 32s: make all\nbuilt\n")
+    );
     assert!(host.space_probe_cwds().is_empty());
     assert!(text.ends_with(&format!("full output: /tmp/dyna-jobs/{id}/out")));
     assert_eq!(host.row(&id)["state"], "done");
@@ -136,8 +152,39 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
     assert!(notices[0]["text"].as_str().unwrap().starts_with(&format!(
-        "job {id} stopped by its timeout after 1m 1s: wait"
+        "job {id} stopped by its timeout after 1m 1s: wait\n"
     )));
+    assert_eq!(
+        status(&state, &host, &id).await,
+        format!("job {id} timed out after 1m 1s: sleep 900\n")
+    );
+}
+
+const FINAL_PROBE_NOTE: &str = "The job process group was already gone or could not be verified; no signal was sent by the final probe.";
+
+#[tokio::test]
+async fn a_timeout_with_an_unverified_group_preserves_the_cause_and_elapsed_time() {
+    let (state, host) = rig();
+    let args = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 120_000 });
+    tool((&state, &host), "s1", "run_command", args).await;
+    let id = host.started()[0].clone();
+    host.advance(92_870);
+    poll(&host, &id).await;
+    host.mark_group_reused(&id);
+    poll(&host, &id).await;
+    assert!(host.kills().is_empty());
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!(
+                "job {id} timed out after 2m 2s: wait. {FINAL_PROBE_NOTE}\n"
+            ))
+    );
+    assert_eq!(
+        status(&state, &host, &id).await,
+        format!("job {id} timed out after 2m 2s: sleep 900\n{FINAL_PROBE_NOTE}\n")
+    );
 }
 
 async fn cancel_after_invalid_exit(record: &str) -> (Arc<MockHost>, String) {
@@ -195,16 +242,14 @@ async fn cancellation_settles_without_waiting_on_a_reused_group() {
         host.notices()[0]["text"]
             .as_str()
             .unwrap()
-            .contains("could not be verified")
+            .starts_with(&format!(
+                "job {id} cancellation requested, 30s elapsed: build it. {FINAL_PROBE_NOTE}\n"
+            ))
     );
-    let status = tool(
-        (&state, &host),
-        "s1",
-        "job",
-        json!({"action": "status", "id": id}),
-    )
-    .await;
-    assert!(status.output.contains("could not be verified"));
+    assert_eq!(
+        status(&state, &host, &id).await,
+        format!("job {id} cancellation requested, 30s elapsed: make all\n{FINAL_PROBE_NOTE}\n")
+    );
 }
 
 #[tokio::test]
