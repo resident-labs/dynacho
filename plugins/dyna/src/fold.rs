@@ -99,6 +99,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
                         meant_for: d.meant_for.clone(),
                         why: d.why.clone(),
                         steered: false,
+                        attachment_claimed: Default::default(),
                     });
                 }
             }

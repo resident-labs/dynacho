@@ -630,9 +630,11 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     if let Some(mut rt) = found
         && (rt.active_turn.is_some()
             || !rt.open_deliveries.is_empty()
-            || !rt.replies_owed.is_empty())
+            || !rt.replies_owed.is_empty()
+            || !rt.delivery_files.is_empty())
     {
         rt.active_turn = None;
+        rt.delivery_files = Default::default();
         rt.open_deliveries.clear();
         rt.replies_owed.clear();
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;

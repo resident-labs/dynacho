@@ -4,6 +4,7 @@ mod account_switch;
 mod acp_admission;
 mod activity;
 mod api;
+mod attachment_delivery;
 mod attachments;
 mod claim;
 mod closed_turn;
@@ -61,6 +62,9 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+pub use attachment_delivery::{
+    AttachmentBatch, AttachmentImport, AttachmentImportResult, AttachmentTransfer,
+};
 pub use attachments::{
     ComputeExportError, ComputeExportTransfer, ExportChangesFuture, ExportFuture,
     ExportWorkspaceChangesReq, ExportWorkspaceChangesRes, ExportWorkspaceFileReq,

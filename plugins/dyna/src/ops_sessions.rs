@@ -451,6 +451,7 @@ pub(crate) async fn close_session<H: Host + ?Sized>(
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
+        state.drop_gate(&crate::attachment_delivery::stage_key(id));
     }
     let _ = host
         .emit(
@@ -638,6 +639,7 @@ fn close_runtime_session(
     );
     rt.active_turn = None;
     rt.replies_owed.clear();
+    rt.delivery_files = Default::default();
     (dropped.dropped_count, dropped.notify)
 }
 

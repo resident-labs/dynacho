@@ -62,7 +62,7 @@ async fn deliver<H: Host + ?Sized>(
             steered: true,
             take_queued,
         };
-        let claimed = claim_pending_steers(host, &mut rt.value, &claim).await?;
+        let claimed = claim_pending_steers(host, &mut rt.value, &claim, state.attachment_transfer.is_some()).await?;
         (posts, jobs) = (claimed.posts, claimed.jobs);
         append.extend(claimed.items.into_iter().map(steer_message));
     }

@@ -35,6 +35,7 @@ struct MountedState {
 
 pub struct DynaRoomsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
+    attachment_transfer: Option<Arc<dyn crate::AttachmentTransfer>>,
     compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
     github_tool_defs: Vec<ToolDef>,
@@ -44,10 +45,53 @@ impl DynaRoomsNativePlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
+            attachment_transfer: None,
             compute_export: None,
             compute_hydrate: None,
             github_tool_defs: Vec::new(),
         }
+    }
+
+    pub fn with_attachment_transfer(mut self, transfer: Arc<dyn crate::AttachmentTransfer>) -> Self {
+        self.attachment_transfer = Some(transfer);
+        self
+    }
+
+    fn attachment_host(&self) -> Result<ContextHost, KernelError> {
+        let (ctx, state) = self.mounted_pair()?;
+        Ok(ContextHost { ctx, state })
+    }
+
+    pub async fn offer_attachment_path(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<String>, KernelError> {
+        let host = self.attachment_host()?;
+        crate::attachment_delivery::offer(&host.state, &host, session_id, id)
+            .await
+            .map_err(kernel_error)
+    }
+
+    pub async fn pending_attachment_batch(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::AttachmentBatch>, KernelError> {
+        let host = self.attachment_host()?;
+        crate::attachment_delivery::snapshot(&host.state, &host, session_id)
+            .await
+            .map_err(kernel_error)
+    }
+
+    pub async fn stage_attachment_batch(
+        &self,
+        batch: crate::AttachmentBatch,
+        admitted: &ComputeReady,
+    ) -> Result<(), KernelError> {
+        let host = self.attachment_host()?;
+        crate::attachment_delivery::stage(&host.state, &host, batch, admitted)
+            .await
+            .map_err(kernel_error)
     }
 
     pub fn with_compute_export(mut self, transfer: Arc<dyn ComputeExportTransfer>) -> Self {
@@ -179,6 +223,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_PROMPT_UPDATED)?;
             let state = Arc::new(
                 RoomsState::new(cfg)
+                    .with_attachment_transfer(self.attachment_transfer.clone())
                     .with_compute_export(self.compute_export.clone())
                     .with_compute_hydrate(self.compute_hydrate.clone()),
             );

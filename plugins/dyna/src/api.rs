@@ -28,6 +28,7 @@ use crate::tools::{self, ToolTarget};
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
+    pub attachment_transfer: Option<Arc<dyn crate::AttachmentTransfer>>,
     pub compute_export: Option<Arc<dyn ComputeExportTransfer>>,
     pub compute_hydrate: Option<Arc<dyn ComputeHydrateTransfer>>,
     pub timers: crate::timers::RoomsTimers,
@@ -38,11 +39,20 @@ impl RoomsState {
     pub(crate) fn new(config: RoomsConfig) -> Self {
         Self {
             config,
+            attachment_transfer: None,
             compute_export: None,
             compute_hydrate: None,
             timers: Default::default(),
             gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn with_attachment_transfer(
+        mut self,
+        transfer: Option<Arc<dyn crate::AttachmentTransfer>>,
+    ) -> Self {
+        self.attachment_transfer = transfer;
+        self
     }
 
     pub(crate) fn with_compute_export(

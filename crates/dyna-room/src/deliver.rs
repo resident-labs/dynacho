@@ -96,6 +96,7 @@ impl Tree {
                 meant_for: None,
                 why: String::new(),
                 steered: false,
+                attachment_claimed: Default::default(),
             });
         }
         out

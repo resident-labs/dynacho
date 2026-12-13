@@ -18,6 +18,7 @@ fn taken(seq: u64, reply: ReplyChannel) -> Delivery {
         meant_for: None,
         why: String::new(),
         steered: false,
+        attachment_claimed: Default::default(),
     }
 }
 

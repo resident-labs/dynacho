@@ -219,6 +219,7 @@ async fn give_pending_wake(
         meant_for: None,
         why: String::new(),
         steered: false,
+        attachment_claimed: Default::default(),
     });
     rt.save(host).await.unwrap();
 }

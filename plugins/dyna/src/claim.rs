@@ -133,6 +133,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     host: &H,
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
+    retain_files: bool,
 ) -> Result<ClaimedInputs, HostError> {
     let mut items = if claim.take_queued { std::mem::take(&mut rt.queued_steers) } else { Vec::new() };
     let (mut posts, mut jobs) = (Vec::new(), Vec::new());
@@ -155,6 +156,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     }
     let carried = rt.replies_owed.iter().any(|r| r.kind == ReplyKind::Final);
     let inherited = inherited_reply(host, rt, claim, carried).await?;
+    let mut file_posts = Vec::new();
     for delivery in &mut rt.open_deliveries {
         if !claim.takes(delivery) {
             continue;
@@ -164,32 +166,50 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
             record_job_release(&mut rt.pending_job_releases, &mut jobs, entry);
-            let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
-            if claim.may_inherit(delivery, carried)
-                && let Some(reply) = &inherited
-            {
-                frame.reply.clone_from(reply);
+            let reply = inherited.as_deref().filter(|_| claim.may_inherit(delivery, carried));
+            let (item, post) = delivery_item(host, claim, entry, delivery, reply).await;
+            if retain_files && !item.attachments.is_empty() && delivery.attachment_claimed.claim_once() {
+                file_posts.push((delivery.seq, items.len()));
             }
-            let (prompt, body_start, body_end) = render_input_with_body_span(&frame, &entry.post);
-            items.push(SteerItem {
-                prompt,
-                images: Vec::new(),
-                attachments: crate::attachments::claimed_refs(host, claim.room_id, claim.viewer, entry).await,
-                origin: Some(ClaimedOrigin {
-                    origin: entry_origin(claim.tree, entry),
-                    surface: delivery.surface,
-                    body_start,
-                    body_end,
-                }),
-            });
-            posts.push(ClaimedPost {
-                sender: frame.sender,
-                surface: delivery.surface,
-                wake: delivery.wake,
-            });
+            items.push(item);
+            posts.push(post);
         }
     }
+    rt.delivery_files.retain_claims(
+        file_posts.into_iter().map(|(seq, i)| (seq, items[i].attachments.as_slice())),
+    );
     Ok(ClaimedInputs { items, posts, jobs })
+}
+
+async fn delivery_item<H: Host + ?Sized>(
+    host: &H,
+    claim: &Claim<'_>,
+    entry: &FeedEntry,
+    delivery: &Delivery,
+    inherited: Option<&str>,
+) -> (SteerItem, ClaimedPost) {
+    let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
+    if let Some(reply) = inherited {
+        frame.reply = reply.to_owned();
+    }
+    let (prompt, body_start, body_end) = render_input_with_body_span(&frame, &entry.post);
+    let item = SteerItem {
+        prompt,
+        images: Vec::new(),
+        attachments: crate::attachments::claimed_refs(host, claim.room_id, claim.viewer, entry).await,
+        origin: Some(ClaimedOrigin {
+            origin: entry_origin(claim.tree, entry),
+            surface: delivery.surface,
+            body_start,
+            body_end,
+        }),
+    };
+    let post = ClaimedPost {
+        sender: frame.sender,
+        surface: delivery.surface,
+        wake: delivery.wake,
+    };
+    (item, post)
 }
 
 fn record_job_release(pending: &mut Vec<String>, claimed: &mut Vec<String>, entry: &FeedEntry) {
@@ -366,6 +386,7 @@ async fn commit_admission<H: Host + ?Sized>(
     };
     let cleared = quota_wait::update(host, ids, previous.as_ref(), None).await?;
     let start = FreshStart {
+        retain_files: state.attachment_transfer.is_some(),
         room,
         model,
         step_budget: sess.step_budget.filter(|&n| n > 0),
@@ -395,6 +416,7 @@ async fn try_unpark_turn<H: Host + ?Sized>(
 }
 
 struct FreshStart {
+    retain_files: bool,
     room: tokio::sync::OwnedMutexGuard<()>,
     model: Result<Box<crate::profile::TurnModel>, HostError>,
     step_budget: Option<u32>,
@@ -418,7 +440,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     };
     let direct_steers = rt.value.queued_steers.clone();
     let ClaimedInputs { items, posts, jobs } =
-        claim_pending_steers(host, &mut rt.value, &claim).await?;
+        claim_pending_steers(host, &mut rt.value, &claim, start.retain_files).await?;
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),

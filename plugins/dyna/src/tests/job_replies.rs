@@ -96,6 +96,7 @@ async fn claim_result(
             steered: false,
             take_queued: true,
         },
+        false,
     )
     .await
     .unwrap();
