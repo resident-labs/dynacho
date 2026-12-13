@@ -151,8 +151,15 @@ impl PluginInstance for MemoryStoragePlugin {
 }
 
 #[derive(Default)]
+pub struct CompletionGate {
+    pub entered: Notify,
+    pub release: Notify,
+}
+
+#[derive(Default)]
 pub struct MockLlmPlugin {
     pub responses: Mutex<VecDeque<CompleteRes>>,
+    pub next_gate: Mutex<Option<Arc<CompletionGate>>>,
     pub requests: Mutex<Vec<CompleteReq>>,
 }
 
@@ -209,6 +216,11 @@ impl PluginInstance for MockLlmPlugin {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(req);
+            let gate = self.next_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
             let res = self
                 .responses
                 .lock()

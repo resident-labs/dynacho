@@ -9,6 +9,7 @@ pub(super) fn set_context<const N: usize>(host: &FakeHost, messages: [(&str, boo
     *host.pre_model_messages.lock().unwrap() = messages
         .into_iter()
         .map(|(content, visible)| PreModelMessage {
+            continuation: Default::default(),
             content: content.to_owned(),
             visible,
             expire_on_compact: false,

@@ -85,6 +85,7 @@ async fn signal_update<H: Host + ?Sized>(host: &H, session_id: &str) {
 
 fn hidden(content: String) -> PreModelMessage {
     PreModelMessage {
+        continuation: Default::default(),
         content,
         images: Vec::new(),
         attachments: Vec::new(),

@@ -10,7 +10,7 @@ dyna-accounts-contracts = { workspace = true }
 futures-util = { workspace = true }
 getrandom = { workspace = true }
 httpdate = "1.0.3"
-llm = { git = "https://github.com/resident-labs/nacho.git", rev = "f5d8281377e3a8da0aac1592f0719bd28bc3bbbf" }
+llm = { git = "https://github.com/resident-labs/nacho.git", rev = "26bc462f836df56a8762027bc77646aaf72a97db" }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }

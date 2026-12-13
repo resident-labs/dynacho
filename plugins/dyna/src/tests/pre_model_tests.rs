@@ -1,4 +1,5 @@
 use super::*;
+use nacho_contracts::agent::PreModelContinuation;
 
 async fn worker_host() -> (RoomsState, FakeHost, String, String) {
     let state = RoomsState::new(RoomsConfig::default());
@@ -81,6 +82,8 @@ async fn local_hook_claims_steers_once_and_replays_them_for_the_same_step() {
         .await
         .unwrap();
     assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.messages[0].continuation, PreModelContinuation::ContextOnly);
+    assert_eq!(first.messages[1].continuation, PreModelContinuation::FollowUp);
     assert_eq!(
         first.messages[1].content,
         "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nchange direction"
@@ -90,6 +93,7 @@ async fn local_hook_claims_steers_once_and_replays_them_for_the_same_step() {
         .unwrap();
     assert_eq!(replay.messages, first.messages);
     let rt = runtime(&state, &host, &room_id, &sid).await;
+    assert_eq!(rt.pre_model_cache.unwrap().append, replay.messages);
     assert_eq!(rt.open_deliveries[0].state, DeliveryState::Taken);
     let next = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
         .await
