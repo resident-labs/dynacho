@@ -41,6 +41,8 @@ pub(crate) struct PushToolReq {
     pub branch: String,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub expected_snapshot: Option<String>,
 }
 
 pub(crate) struct BranchPushBase {
@@ -55,6 +57,41 @@ pub(crate) struct PreparedPush<'a> {
     pub base: BranchPushBase,
     pub live: LiveComputeSession<'a>,
     pub exported: ExportWorkspaceChangesRes,
+}
+
+impl PreparedPush<'_> {
+    pub(crate) fn checked_snapshot(
+        &self,
+        req: &PushToolReq,
+        message: &str,
+    ) -> Result<String, HostError> {
+        let snapshot = json!({
+            "repo": self.ready.binding.repo,
+            "branch": req.branch,
+            "create_branch": self.base.create_branch,
+            "parent_sha": self.base.parent_sha,
+            "base_tree_sha": self.base.base_tree_sha,
+            "snapshot_tree_sha": self.exported.snapshot_tree_sha,
+            "message": message,
+        })
+        .to_string();
+        if req.expected_snapshot.as_ref().is_some_and(|expected| expected != &snapshot) {
+            return Err(HostError::new(
+                "push_snapshot_changed",
+                "The push snapshot changed. Check the workspace before requesting another snapshot.",
+            ));
+        }
+        Ok(snapshot)
+    }
+
+    pub(crate) fn nothing_to_push(&self, branch: &str) -> Value {
+        json!({
+            "ok": true,
+            "status": "nothing_to_push",
+            "repo": self.ready.binding.repo,
+            "branch": branch,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,16 +171,14 @@ pub(crate) async fn push_tool<H: Host + ?Sized>(
     let _hold = state.gate(&gate_key).hold_owned().await;
     let prepared = prepare_push(state, host, room_id, session_id, &req).await?;
     if prepared.exported.entries.is_empty() {
-        return Ok(json!({
-            "ok": true,
-            "status": "nothing_to_push",
-            "repo": prepared.ready.binding.repo,
-            "branch": req.branch,
-        }));
+        return Ok(prepared.nothing_to_push(&req.branch));
     }
     validate_exported_entries(&prepared.exported.entries)?;
     let commit_message =
         resolve_commit_message(req.message.as_deref(), &prepared.exported.commit_subjects);
+    if req.expected_snapshot.is_some() {
+        prepared.checked_snapshot(&req, &commit_message)?;
+    }
     let payload = build_commit_payload(&prepared, &req.branch, &commit_message)?;
     let branch_key = push_branch_key(session_id, &prepared.ready.binding.repo, &req.branch);
     let mut inflight = reserve_inflight_under_room_gate(

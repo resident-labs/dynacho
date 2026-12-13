@@ -53,6 +53,7 @@ pub(crate) async fn handle_pre_invoke<H: Host + ?Sized>(
     let classified: ClassifyPayload = decode(raw)?;
     match classified.decision {
         None => Ok(None),
+        Some(ClassifyDecision::Complete(result)) => Ok(Some(halt_payload(payload, *result))),
         Some(ClassifyDecision::Refuse(refuse)) => {
             Ok(Some(halt_payload(payload, tool_err(&refuse.code, refuse.message))))
         }
@@ -113,6 +114,9 @@ async fn handle_gate<H: Host + ?Sized>(
             emit_consumed(host, &consumed).await;
         }
         return Ok(None);
+    }
+    if let Some(result) = ctx.spec.approval_precondition {
+        return Ok(Some(halt_payload(payload, *result)));
     }
     match consume_or_request_locked(host, gate, ctx).await? {
         GateOutcome::Consumed(consumed) => {

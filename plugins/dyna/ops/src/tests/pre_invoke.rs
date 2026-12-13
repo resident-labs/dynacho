@@ -15,6 +15,14 @@ use crate::models::{
 use crate::pre_invoke::handle_pre_invoke;
 
 fn set_gate_classifier(host: &FakeHost, snapshot: Option<&str>) {
+    set_classifier_with_precondition(host, snapshot, None);
+}
+
+fn set_classifier_with_precondition(
+    host: &FakeHost,
+    snapshot: Option<&str>,
+    precondition: Option<Box<nacho_contracts::tools::InvokeToolRes>>,
+) {
     let snap = snapshot.map(str::to_owned);
     host.set_classifier(Box::new(move |topic, data| {
         assert_eq!(topic, TOPIC_OPS_CLASSIFY);
@@ -23,6 +31,7 @@ fn set_gate_classifier(host: &FakeHost, snapshot: Option<&str>) {
             return encode(&payload);
         }
         payload.decision = Some(ClassifyDecision::Gate(ClassifyGateSpec {
+            approval_precondition: precondition.clone(),
             kind: "machine.exec.mch_1".to_owned(),
             class: OpClass::Delegated,
             summary: "hostexec ovh (mch_1)".to_owned(),
@@ -170,6 +179,23 @@ fn pre_invoke_pending_approve_wake_and_one_shot_consume() {
 
     let third = invoke_pre(&host, "worker", "hostexec", args).expect("one-shot grant must not repeat");
     assert_ne!(requested_op_id(third).0, op_id);
+}
+
+#[test]
+fn unmet_precondition_returns_before_consuming_a_matching_one_shot() {
+    let host = FakeHost::default();
+    let args = json!({ "peer": "peer-1" });
+    set_gate_classifier(&host, Some("peer-1"));
+    let pending = invoke_pre(&host, "worker", "hostexec", args.clone()).unwrap();
+    let id = requested_op_id(pending).0;
+    allow_as_root(&host, &id);
+    let result = decode(json!({ "ok": true, "summary": "retry", "output": "choose a peer" })).unwrap();
+    set_classifier_with_precondition(&host, Some("peer-1"), Some(result));
+    let reply = invoke_pre(&host, "worker", "hostexec", args).unwrap().result.unwrap();
+    assert_eq!(reply.summary, "retry");
+    let ops = list_all_ops(&host);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].state, OpState::Approved);
 }
 
 #[test]

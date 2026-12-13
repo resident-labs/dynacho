@@ -63,8 +63,7 @@ pub(crate) async fn classify<H: Host + ?Sized>(
             Err(err) => halt_refuse(payload, &err.code, err.message),
         },
         dyna_room::tools::PUSH_TOOL => match classify_push(state, host, &payload).await {
-            Ok(Some(spec)) => halt_gate(payload, spec),
-            Ok(None) => Ok(InterceptOutcome::Pass(data)),
+            Ok(decision) => halt_decision(payload, decision),
             Err(err) => halt_refuse(payload, &err.code, err.message),
         },
         "session" => match classify_session(host, &payload).await {
@@ -359,11 +358,12 @@ async fn classify_push<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     payload: &ClassifyPayload,
-) -> Result<Option<GateSpec>, HostError> {
+) -> Result<Value, HostError> {
     let req: PushToolReq = decode(payload.arguments.clone())?;
     let prepared = prepare_push(state, host, &payload.room_id, &payload.session_id, &req).await?;
     if prepared.exported.entries.is_empty() {
-        return Ok(None);
+        let output = prepared.nothing_to_push(&req.branch);
+        return Ok(json!({ "complete": tools::ok_tool("nothing to push", output.to_string()) }));
     }
     validate_exported_entries(&prepared.exported.entries)?;
     let (file_count, delete_count) = count_entries(&prepared.exported.entries);
@@ -375,7 +375,7 @@ async fn classify_push<H: Host + ?Sized>(
     if path_summary.omitted > 0 {
         body.push_str(&format!(", +{} more omitted", path_summary.omitted));
     }
-    body.push_str(". Approval covers the workspace as of the retry.");
+    body.push_str(". To use this approval, retry with the snapshot shown here.");
     let mut details = json!({
         "repo": prepared.ready.binding.repo,
         "branch": req.branch,
@@ -390,17 +390,8 @@ async fn classify_push<H: Host + ?Sized>(
     {
         map.insert("deleted".to_owned(), json!(path_summary.deleted));
     }
-    let snapshot = json!({
-        "repo": prepared.ready.binding.repo,
-        "branch": req.branch,
-        "create_branch": prepared.base.create_branch,
-        "parent_sha": prepared.base.parent_sha,
-        "base_tree_sha": prepared.base.base_tree_sha,
-        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
-        "message": commit_message,
-    })
-    .to_string();
-    Ok(Some(GateSpec {
+    let snapshot = prepared.checked_snapshot(&req, &commit_message)?;
+    let mut gate = gate_json(GateSpec {
         kind: PUSH_OP_KIND,
         summary: format!(
             "push {short_tree} ({file_count} file(s), {delete_count} deletion(s)) to {}:{}",
@@ -409,11 +400,29 @@ async fn classify_push<H: Host + ?Sized>(
         card_title: format!("Push to {} ({})", prepared.ready.binding.repo, req.branch),
         card_body: body,
         card_details: details,
-        snapshot: Some(snapshot),
-    }))
+        snapshot: Some(snapshot.clone()),
+    });
+    if req.expected_snapshot.is_none() {
+        gate["approval_precondition"] = snapshot_retry(&payload.arguments, snapshot);
+    }
+    Ok(json!({ "gate": gate }))
 }
 
-fn halt_gate(mut payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOutcome, KernelError> {
+fn snapshot_retry(arguments: &Value, snapshot: String) -> Value {
+    let mut retry = arguments.clone();
+    retry["expected_snapshot"] = json!(snapshot);
+    let output = json!({ "status": "snapshot_required", "retry_arguments": retry });
+    json!(tools::ok_tool(
+        "retry push with the supplied snapshot to request approval",
+        output.to_string(),
+    ))
+}
+
+fn halt_gate(payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOutcome, KernelError> {
+    halt_decision(payload, json!({ "gate": gate_json(spec) }))
+}
+
+fn gate_json(spec: GateSpec) -> Value {
     let mut gate = json!({
         "kind": spec.kind,
         "class": "delegated",
@@ -429,20 +438,23 @@ fn halt_gate(mut payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOu
     {
         map.insert("snapshot".to_owned(), json!(snapshot));
     }
-    payload.decision = Some(json!({ "gate": gate }));
+    gate
+}
+
+fn halt_decision(mut payload: ClassifyPayload, decision: Value) -> Result<InterceptOutcome, KernelError> {
+    payload.decision = Some(decision);
     Ok(InterceptOutcome::Halt(Payload::json(&payload)?))
 }
 
 fn halt_refuse(
-    mut payload: ClassifyPayload,
+    payload: ClassifyPayload,
     code: &str,
     message: String,
 ) -> Result<InterceptOutcome, KernelError> {
-    payload.decision = Some(json!({
+    halt_decision(payload, json!({
         "refuse": {
             "code": code,
             "message": message,
         }
-    }));
-    Ok(InterceptOutcome::Halt(Payload::json(&payload)?))
+    }))
 }

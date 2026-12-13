@@ -269,6 +269,7 @@ async fn close_vs_intent_reservation_is_serialized_under_room_gate() {
                 repo: "acme/demo".to_owned(),
                 branch: "main".to_owned(),
                 message: Some("race".to_owned()),
+                expected_snapshot: None,
             },
         )
         .await
@@ -361,7 +362,7 @@ async fn failed_closed_binding_delete_retains_inflight_until_next_tick() {
 }
 
 #[tokio::test]
-async fn rehydrate_to_empty_workspace_passes_classify_and_never_commits() {
+async fn rehydrate_to_empty_workspace_returns_nothing_to_push_and_never_commits() {
     let transfer = Arc::new(FakePushTransfer::default());
     let state = Arc::new(
         RoomsState::new(RoomsConfig::default())
@@ -403,13 +404,17 @@ async fn rehydrate_to_empty_workspace_passes_classify_and_never_commits() {
     )
     .await
     .unwrap();
-    assert!(matches!(classify_res, InterceptOutcome::Pass(_)));
+    let InterceptOutcome::Halt(raw) = classify_res else {
+        panic!("expected no-op result");
+    };
+    let val: Value = raw.parse_json().unwrap();
+    assert_eq!(val["decision"]["complete"]["summary"], "nothing to push");
     let res = crate::push::push_tool(
         &state,
         &host,
         &room_id,
         &sid,
-        PushToolReq { repo: "acme/demo".to_owned(), branch: "root".to_owned(), message: None },
+        PushToolReq { repo: "acme/demo".to_owned(), branch: "root".to_owned(), message: None, expected_snapshot: None },
     )
     .await
     .unwrap();
@@ -430,7 +435,7 @@ async fn reset_rehydrates_last_pushed_topic_branch_and_continues_push() {
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: part 1"], vec![file_entry("a.txt", "100644", b"one\n")]));
     host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root-topic", "parents": [] }));
     host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-topic".to_owned(), message: None };
+    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-topic".to_owned(), message: None, expected_snapshot: None };
     let first = crate::push::push_tool(&state, &host, &room_id, &sid, req.clone()).await.unwrap();
     assert_eq!(first["commit_sha"], SHA_PARENT_2);
 
@@ -499,7 +504,7 @@ async fn concurrent_push_from_second_session_conflicts_before_commit() {
         &host,
         &room_id,
         &sid_b,
-        PushToolReq { repo: "acme/demo".to_owned(), branch: "root-shared".to_owned(), message: None },
+        PushToolReq { repo: "acme/demo".to_owned(), branch: "root-shared".to_owned(), message: None, expected_snapshot: None },
     )
     .await
     .unwrap_err();
@@ -538,7 +543,7 @@ async fn two_session_handoff_then_first_session_reset_hydrates_latest_topic_tip(
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_1, Some(SHA_HEAD_1), &["feat: part 1"], vec![file_entry("a.txt", "100644", b"one\n")]));
     host.push.queue_read_branch_ok(json!({ "exists": false, "branch": "root-parser", "parents": [] }));
     host.push.queue_commit_ok(SHA_PARENT_2, SHA_TREE_1, SHA_PARENT_1);
-    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-parser".to_owned(), message: None };
+    let req = PushToolReq { repo: "acme/demo".to_owned(), branch: "root-parser".to_owned(), message: None, expected_snapshot: None };
     let first = crate::push::push_tool(&state, &host, &room_id, &sid_fix, req.clone()).await.unwrap();
     assert_eq!(first["commit_sha"], SHA_PARENT_2);
 

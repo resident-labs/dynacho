@@ -454,7 +454,7 @@ async fn multi_push_sequence_preserves_modes_and_advances_checkpoints() {
 }
 
 #[tokio::test]
-async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
+async fn classify_push_binds_snapshot_to_tree_and_completes_empty_delta() {
     let (state, transfer, host) = state_and_host();
     let (room_id, sid) = setup_bound_room(&state, &host, "acme/demo", "main").await;
     let req = json!({
@@ -482,7 +482,7 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     let gate = &val["decision"]["gate"];
     assert_eq!(gate["kind"], PUSH_OP_KIND);
     assert_eq!(gate["card"]["details"]["snapshot_tree_sha"], SHA_TREE_1);
-    assert!(gate["card"]["body"].as_str().unwrap().contains("Approval covers the workspace as of the retry."));
+    assert!(gate["card"]["body"].as_str().unwrap().contains("To use this approval, retry with the snapshot shown here."));
     let snapshot: Value = serde_json::from_str(gate["snapshot"].as_str().unwrap()).unwrap();
     assert_eq!(
         snapshot,
@@ -495,10 +495,14 @@ async fn classify_push_binds_snapshot_to_tree_and_passes_empty_delta() {
     assert!(host.github_calls.lock().unwrap().is_empty());
 
     transfer.queue_export(make_export(SHA_TREE_0, SHA_TREE_0, Some(SHA_HEAD_0), &[], vec![]));
-    let pass = crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
+    let empty = crate::ops_policy::classify(&state, &host, Payload::json(&req).unwrap())
         .await
         .unwrap();
-    assert!(matches!(pass, InterceptOutcome::Pass(_)));
+    let InterceptOutcome::Halt(raw) = empty else {
+        panic!("expected no-op result");
+    };
+    let val: Value = raw.parse_json().unwrap();
+    assert_eq!(val["decision"]["complete"]["summary"], "nothing to push");
 }
 
 #[tokio::test]
