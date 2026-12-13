@@ -52,6 +52,31 @@ async fn local_replay_of_same_step_returns_identical_append() {
 }
 
 #[tokio::test]
+async fn legacy_cache_replays_text_and_context_without_refs_or_a_new_claim() {
+    let (state, host, room, sid) = worker_host().await;
+    set_active_turn(&state, &host, &room, &sid, "turn_1").await;
+    owner_call(&state, &host, "owner_dm", json!({
+        "room_id":room, "session_id":sid, "text":"still pending",
+    })).await.unwrap();
+    let mut stored = encode(&runtime(&state, &host, &room, &sid).await).unwrap();
+    let unverified = json!({"id":"legacy", "name":"shot.png", "mime_type":"image/png", "size_bytes":1});
+    stored["pre_model_cache"] = json!({"turn_id":1, "step":3, "append":[
+        {"content":"old context", "visible":false, "continuation":"context_only", "attachments":[unverified]},
+        {"content":"already claimed", "expire_on_compact":true, "attachments":[unverified]}
+    ]});
+    store::put_kv(&host, store::NS_SESS, &store::sess_key(&sid), &stored).await.unwrap();
+    let out = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 3, Vec::new()))
+        .await.unwrap();
+    assert_eq!((out.turn_id, out.step), (1, 3));
+    assert_eq!(json!(out.messages), json!([
+        {"content":"old context", "visible":false, "continuation":"context_only"},
+        {"content":"already claimed", "visible":true, "expire_on_compact":true}
+    ]));
+    let after: Value = store::get_kv(&host, store::NS_SESS, &store::sess_key(&sid)).await.unwrap().unwrap();
+    assert_eq!(after, stored);
+}
+
+#[tokio::test]
 async fn local_new_step_with_unchanged_context_returns_nothing() {
     let (state, host, room_id, sid) = worker_host().await;
     let first = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))

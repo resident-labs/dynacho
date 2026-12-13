@@ -34,7 +34,7 @@ async fn deliver<H: Host + ?Sized>(
     if let Some(last) = &rt.value.pre_model_cache
         && last.answers(payload)
     {
-        return Ok(last.append.clone());
+        return Ok(last.replay());
     }
     let admitted = crate::handoff_state::read(host, &payload.session_id).await?;
     if let (Some(active), Some(turn)) = (&rt.value.active_turn, &admitted)
@@ -71,6 +71,7 @@ async fn deliver<H: Host + ?Sized>(
             turn_id: payload.turn_id,
             step: payload.step,
             append: append.clone(),
+            attachments_verified: true,
         });
     }
     if serde_json::to_value(&rt.value).ok() != before {

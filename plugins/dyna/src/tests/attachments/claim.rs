@@ -255,6 +255,7 @@ async fn mid_turn_claim_preserves_text_without_forwarding_or_retrying_invalid_re
             .unwrap();
         assert_eq!(msg.attachments, expected, "{body}");
     }
+    assert_eq!(f.pre_model(1).await, messages);
     assert!(f.pre_model(2).await.is_empty());
     f.assert_lookups();
 }
