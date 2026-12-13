@@ -43,6 +43,7 @@ pub struct DynaAgentCliNativePlugin {
     process_runtime: Arc<dyn ProcessRuntime>,
     sandbox_mcp_binding: Result<SocketAddr, String>,
     require_rooms_admission: bool,
+    defer_attachment_paths: bool,
     mounted: Mutex<Option<MountedState>>,
 }
 
@@ -59,12 +60,18 @@ impl DynaAgentCliNativePlugin {
             process_runtime,
             sandbox_mcp_binding,
             require_rooms_admission: false,
+            defer_attachment_paths: false,
             mounted: Mutex::new(None),
         }
     }
 
     pub fn with_required_rooms_admission(mut self) -> Self {
         self.require_rooms_admission = true;
+        self
+    }
+
+    pub fn with_deferred_attachment_paths(mut self, enabled: bool) -> Self {
+        self.defer_attachment_paths = enabled;
         self
     }
 
@@ -161,6 +168,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 Arc::clone(&self.process_runtime),
             );
             state.require_rooms_admission = self.require_rooms_admission;
+            state.defer_attachment_paths = self.defer_attachment_paths;
             state.mcp_addr = Some(sandbox_mcp_addr);
             let state = Arc::new(state);
             let emit_host = Arc::clone(&host);

@@ -44,6 +44,7 @@ pub struct AgentCliState {
     pub(crate) mcp_registry: Arc<McpRegistry>,
     pub(crate) mcp_addr: Option<SocketAddr>,
     pub(crate) require_rooms_admission: bool,
+    pub(crate) defer_attachment_paths: bool,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
     process_runtime: Arc<dyn ProcessRuntime>,
@@ -64,6 +65,7 @@ impl AgentCliState {
             mcp_registry: Arc::new(McpRegistry::default()),
             mcp_addr: None,
             require_rooms_admission: false,
+            defer_attachment_paths: false,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
             process_runtime,
@@ -184,7 +186,10 @@ pub(crate) async fn steer<H: Host + ?Sized>(
         host,
         &req.session_id,
         std::mem::take(&mut req.attachments),
-        managed.supports_vision.load(Ordering::SeqCst),
+        crate::attachments::InlineMode::for_steer(
+            managed.supports_vision.load(Ordering::SeqCst),
+            state.defer_attachment_paths,
+        ),
         req.images.len(),
     )
     .await;

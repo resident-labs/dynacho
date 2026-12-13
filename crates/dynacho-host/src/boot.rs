@@ -387,7 +387,7 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    let agent_cli = build_agent_cli(opts).await?;
+    let agent_cli = build_agent_cli(opts, compute.route.is_some()).await?;
     register(
         kernel,
         Arc::clone(&agent_cli.plugin) as Arc<dyn PluginInstance>,
@@ -702,7 +702,10 @@ async fn bind_sandbox_mcp_listener(
     Ok((listener, addr))
 }
 
-async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError> {
+async fn build_agent_cli(
+    opts: &BootOpts<'_>,
+    defer_attachment_paths: bool,
+) -> Result<AgentCliMount, BootError> {
     let cfg = &opts.plugins.agent_cli;
     let data_dir = cfg
         .data_dir
@@ -731,7 +734,8 @@ async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError
     let binding = bound.as_ref().map(|(_, addr)| *addr).map_err(Clone::clone);
     let plugin = Arc::new(
         DynaAgentCliNativePlugin::new(data_dir.clone(), vendors, process_runtime, binding)
-            .with_required_rooms_admission(),
+            .with_required_rooms_admission()
+            .with_deferred_attachment_paths(defer_attachment_paths),
     );
     let sandbox_mcp_shutdown = match bound {
         Ok((listener, _)) => {

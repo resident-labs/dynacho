@@ -425,7 +425,7 @@ async fn format_mid_turn_messages<H: Host + ?Sized>(
             host,
             sid,
             msg.attachments,
-            false,
+            crate::attachments::InlineMode::None,
             msg.images.len(),
         )
         .await;

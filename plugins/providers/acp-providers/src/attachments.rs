@@ -10,11 +10,28 @@ use crate::host::{Host, call_json};
 const MAX_INLINE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_INLINE_IMAGES: usize = 10;
 
+#[derive(Clone, Copy)]
+pub(crate) enum InlineMode {
+    None,
+    ResolveFirst,
+    MetadataFirst,
+}
+
+impl InlineMode {
+    pub(crate) fn for_steer(vision: bool, defer_paths: bool) -> Self {
+        match (vision, defer_paths) {
+            (false, _) => Self::None,
+            (true, false) => Self::ResolveFirst,
+            (true, true) => Self::MetadataFirst,
+        }
+    }
+}
+
 pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     attachments: Vec<AttachmentRef>,
-    supports_vision: bool,
+    inline_mode: InlineMode,
     existing_images: usize,
 ) -> (String, Vec<ImageAttachment>) {
     if attachments.is_empty() {
@@ -23,14 +40,10 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
     let mut entries = Vec::new();
     let mut images = Vec::new();
     for att in attachments {
-        if let Some(img) = try_inline_image(
-            host,
-            &att,
-            session_id,
-            supports_vision,
-            existing_images + images.len(),
-        )
-        .await
+        let inline = existing_images + images.len() < MAX_INLINE_IMAGES;
+        if inline
+            && matches!(inline_mode, InlineMode::MetadataFirst)
+            && let Some(img) = inline_before_offer(host, session_id, &att.id).await
         {
             images.push(img);
             continue;
@@ -39,6 +52,13 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
             entries.push(unreadable_entry(&att));
             continue;
         };
+        if inline
+            && matches!(inline_mode, InlineMode::ResolveFirst)
+            && let Some(img) = read_image(host, &att.id, &resolved, None).await
+        {
+            images.push(img);
+            continue;
+        }
         let Some(session_path) = resolved
             .session_path
             .as_deref()
@@ -73,43 +93,62 @@ pub(crate) fn append_suffix(prompt: &str, suffix: &str) -> String {
     format!("{prompt}\n\n{suffix}")
 }
 
-async fn try_inline_image<H: Host + ?Sized>(
+async fn inline_before_offer<H: Host + ?Sized>(
     host: &H,
-    att: &AttachmentRef,
     session_id: &str,
-    supports_vision: bool,
-    current_images: usize,
+    id: &str,
 ) -> Option<ImageAttachment> {
-    if !supports_vision || current_images >= MAX_INLINE_IMAGES || session_id.trim().is_empty() {
+    if session_id.trim().is_empty() {
         return None;
     }
-    let resolved: AttachmentMeta = call_json(
+    let meta: AttachmentMeta = call_json(
         host,
         services::FILE_STORE,
         "get_meta",
-        &GetMetaReq { id: att.id.clone() },
+        &GetMetaReq { id: id.to_owned() },
     )
     .await
     .ok()?;
-    if resolved.id != att.id
-        || !is_inline_image_mime(&resolved.mime_type)
+    if meta.id != id {
+        return None;
+    }
+    let resolved = ResolveForSessionRes {
+        session_path: None,
+        name: meta.name,
+        mime_type: meta.mime_type,
+        size_bytes: meta.size_bytes,
+    };
+    read_image(host, id, &resolved, Some(meta.size_bytes)).await
+}
+
+async fn read_image<H: Host + ?Sized>(
+    host: &H,
+    id: &str,
+    resolved: &ResolveForSessionRes,
+    exact_size: Option<u64>,
+) -> Option<ImageAttachment> {
+    if !is_inline_image_mime(&resolved.mime_type)
         || resolved.size_bytes == 0
         || resolved.size_bytes > MAX_INLINE_IMAGE_BYTES
     {
         return None;
     }
     let req = ReadBytesReq {
-        id: att.id.clone(),
-        max_bytes: resolved.size_bytes,
+        id: id.to_owned(),
+        max_bytes: exact_size.unwrap_or(MAX_INLINE_IMAGE_BYTES),
     };
     let data: ReadBytesRes = call_json(host, services::FILE_STORE, "read_bytes", &req)
         .await
         .ok()?;
-    if data.size_bytes != resolved.size_bytes || data.bytes_base64.is_empty() {
+    if data.size_bytes == 0
+        || data.size_bytes > MAX_INLINE_IMAGE_BYTES
+        || data.bytes_base64.is_empty()
+        || exact_size.is_some_and(|n| data.size_bytes != n)
+    {
         return None;
     }
     Some(ImageAttachment {
-        id: att.id.clone(),
+        id: id.to_owned(),
         name: resolved.name.clone(),
         mime_type: normalized_mime(&resolved.mime_type).to_owned(),
         size_bytes: data.size_bytes,
