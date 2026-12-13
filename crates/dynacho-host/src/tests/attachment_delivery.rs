@@ -209,15 +209,18 @@ async fn admission_failure_keeps_the_batch_and_import_failure_stops_only_this_di
     let result = format!("{:?}", read().await);
     assert!(result.contains("still pending"), "{result}");
     assert_eq!(f.worker.events(), ["capacity", "ensure"]);
-    f.worker
-        .admission_down
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *f.worker.ensure_error.lock().unwrap() = Some("private_unknown_error");
     let failure = format!("{:?}", read().await);
     assert!(failure.contains("still pending"));
     assert!(!failure.contains("private"));
-    f.worker
-        .admission_down
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *f.worker.ensure_error.lock().unwrap() = Some("workspace_lost_unexpectedly");
+    let loss = format!("{:?}", read().await);
+    assert!(
+        loss.contains("Uncommitted work in compute is gone"),
+        "{loss}"
+    );
+    assert!(!loss.contains("private"));
+    *f.worker.ensure_error.lock().unwrap() = None;
     *f.worker.ensure_patch.lock().unwrap() = Value::Null;
     f.worker
         .files
@@ -231,11 +234,44 @@ async fn admission_failure_keeps_the_batch_and_import_failure_stops_only_this_di
     );
     assert_eq!(
         f.worker.events(),
-        ["capacity", "ensure", "ensure", "ensure", "import"]
+        ["capacity", "ensure", "ensure", "ensure", "ensure", "import"]
     );
     assert_eq!(
         read().await.unwrap()["output"],
         STANDARD.encode(b"existing")
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn pending_attachment_preserves_jobs_workspace_loss_warning_until_next_tool() {
+    let f = Fixture::new(true).await;
+    f.register().await;
+    let path = f.offer().await;
+    *f.worker.ensure_error.lock().unwrap() = Some("workspace_lost_unexpectedly");
+    let res = f
+        .tool(
+            "run_command",
+            json!({"command":format!("base64 {path}"),"description":"check bytes"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], false, "{res}");
+    let warning = res["output"].as_str().unwrap();
+    assert!(
+        warning.contains("Uncommitted work in compute is gone"),
+        "{res}"
+    );
+    assert!(warning.contains("next call will re-hydrate"), "{res}");
+    assert!(!res.to_string().contains("private diagnostic"));
+    assert_eq!(f.worker.events(), ["capacity", "ensure"]);
+
+    *f.worker.ensure_error.lock().unwrap() = None;
+    let next = f.tool("read_file", json!({"path":path})).await.unwrap();
+    assert_eq!(next["output"], STANDARD.encode(BYTES));
+    assert_eq!(
+        f.worker.events(),
+        ["capacity", "ensure", "ensure", "import", "invoke_tool"]
     );
     f.finish().await;
 }

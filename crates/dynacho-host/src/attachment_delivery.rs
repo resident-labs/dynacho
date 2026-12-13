@@ -165,7 +165,15 @@ impl AttachmentCompute {
             .inner
             .invoke_service(&self.route.service, "ensure", Payload::json(&req)?)
             .await
-            .map_err(|_| admission_error())?;
+            .map_err(|err| match err {
+                KernelError::Plugin { code, .. } if code == "workspace_lost_unexpectedly" => {
+                    KernelError::plugin(
+                        code,
+                        "The compute workspace was lost. Uncommitted work in compute is gone. Attachments are still pending for the next tool call.",
+                    )
+                }
+                _ => admission_error(),
+            })?;
         let ensured = response.parse_json().map_err(|_| admission_error())?;
         let ready = admitted(&self.route, ensured, &req.session_id).ok_or_else(admission_error)?;
         rooms.stage_attachment_batch(batch, &ready).await?;

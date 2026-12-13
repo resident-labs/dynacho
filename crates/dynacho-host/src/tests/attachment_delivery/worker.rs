@@ -28,7 +28,7 @@ pub(super) struct Worker {
     pub files: Mutex<BTreeMap<String, Vec<u8>>>,
     events: Mutex<Vec<String>>,
     pub ensure_patch: Mutex<Value>,
-    pub admission_down: std::sync::atomic::AtomicBool,
+    pub ensure_error: Mutex<Option<&'static str>>,
     pub import_error: Mutex<Option<&'static str>>,
     pub ensured: Mutex<Vec<Value>>,
 }
@@ -61,15 +61,12 @@ async fn dispatch(
     Json(req): Json<Value>,
 ) -> Response {
     worker.record(&method);
-    if method == "ensure"
-        && worker
-            .admission_down
-            .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        return (StatusCode::SERVICE_UNAVAILABLE, "private diagnostic").into_response();
-    }
     Json(match method.as_str() {
         "ensure" => {
+            if let Some(code) = *worker.ensure_error.lock().unwrap() {
+                let body = Json(json!({"code":code,"error":"private diagnostic"}));
+                return (StatusCode::SERVICE_UNAVAILABLE, body).into_response();
+            }
             worker.ensured.lock().unwrap().push(req);
             let mut res = json!({"session_id":sid,"provider_id":"cloudflare","service":SERVICE,"tier":"container","generation":GEN,"workspace_id":WS,"capabilities":CAPS});
             if let Some(patch) = worker.ensure_patch.lock().unwrap().as_object() {
