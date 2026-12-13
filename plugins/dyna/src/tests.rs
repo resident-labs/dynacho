@@ -35,6 +35,7 @@ use crate::wake;
 mod acp_admission;
 mod activity;
 mod blank_reply;
+mod pending_pages;
 mod attachments;
 mod github_tools;
 mod handoff_boundary;
