@@ -232,7 +232,51 @@ pub(crate) async fn read_feed<H: Host + ?Sized>(
     Ok(entries)
 }
 
-const FEED_TAIL_PAGE: usize = 256;
+pub(crate) async fn scan_feed<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    after: u64,
+    through: u64,
+    mut visit: impl FnMut(FeedEntry),
+) -> Result<(), HostError> {
+    feed_any(host, room_id, after, through, |entry| {
+        visit(entry);
+        false
+    })
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn feed_any<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    mut after: u64,
+    through: u64,
+    mut matches: impl FnMut(FeedEntry) -> bool,
+) -> Result<bool, HostError> {
+    while after < through {
+        let limit = (through - after).min(FEED_PAGE as u64) as usize;
+        let page = read_feed(host, room_id, after, Some(limit)).await?;
+        if page.is_empty() {
+            break;
+        }
+        for entry in page {
+            if entry.seq <= after {
+                return Err(HostError::new("feed_cursor", "Room feed cursor did not advance"));
+            }
+            if entry.seq > through {
+                return Ok(false);
+            }
+            after = entry.seq;
+            if matches(entry) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+const FEED_PAGE: usize = 256;
 
 #[derive(Clone, Copy)]
 struct TailSpec {
@@ -262,7 +306,7 @@ pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
     let start = hint.saturating_sub(lookback);
     let mut scan = scan_tail(host, room_id, (start, None), TailSpec { limit, feed_only }).await?;
     let mut upper = start;
-    let mut step = FEED_TAIL_PAGE as u64;
+    let mut step = FEED_PAGE as u64;
     while upper > 0 && (scan.last_raw_seq.is_none() || scan.entries.len() < limit) {
         let lower = upper.saturating_sub(step);
         let spec = TailSpec {
@@ -274,7 +318,7 @@ pub(crate) async fn read_feed_tail<H: Host + ?Sized>(
         step = if chunk.last_raw_seq.is_none() {
             step.saturating_mul(2)
         } else {
-            FEED_TAIL_PAGE as u64
+            FEED_PAGE as u64
         };
         for entry in chunk.entries.into_iter().rev() {
             scan.entries.push_front(entry);
@@ -295,9 +339,9 @@ async fn scan_tail<H: Host + ?Sized>(
 ) -> Result<TailScan, HostError> {
     let (mut after, upper) = bounds;
     let mut last_raw_seq = None;
-    let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_TAIL_PAGE));
+    let mut entries = VecDeque::with_capacity(spec.limit.min(FEED_PAGE));
     loop {
-        let page = read_feed(host, room_id, after, Some(FEED_TAIL_PAGE)).await?;
+        let page = read_feed(host, room_id, after, Some(FEED_PAGE)).await?;
         let Some(last) = page.last() else {
             break;
         };

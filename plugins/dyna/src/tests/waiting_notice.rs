@@ -5,7 +5,7 @@ use nacho_contracts::agent::{LoopPhase, TurnRes};
 use super::*;
 use crate::wake::SettleRequest;
 
-fn queue_ok(host: &FakeHost, session_id: &str, turn_id: u64, answer: &str) {
+pub(super) fn queue_ok(host: &FakeHost, session_id: &str, turn_id: u64, answer: &str) {
     host.turn_results
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -20,7 +20,7 @@ fn queue_ok(host: &FakeHost, session_id: &str, turn_id: u64, answer: &str) {
         }));
 }
 
-async fn start_from(
+pub(super) async fn start_from(
     state: &RoomsState,
     host: &FakeHost,
     ids: (&str, &str),

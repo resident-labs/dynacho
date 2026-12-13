@@ -69,6 +69,8 @@ pub(crate) struct SessionRuntime {
     pub active_turn: Option<ActiveTurn>,
     #[serde(default)]
     pub replies_owed: Vec<ReplyChannel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_dm_notice_seq: Option<u64>,
     #[serde(default)]
     pub last_activity_ms: i64,
     #[serde(default)]

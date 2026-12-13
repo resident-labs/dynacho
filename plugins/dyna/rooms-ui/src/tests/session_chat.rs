@@ -902,3 +902,36 @@ async fn overlapping_renders_do_not_overwrite_newer_cached_snapshot() {
     assert_eq!(take_calls(&calls), vec![(1010, Some(1000))]);
     assert!(rendered3.contains("msg-1010"));
 }
+
+#[tokio::test]
+async fn blank_final_notice_is_visible_only_in_the_selected_private_chat() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room = &created.room.id;
+    let root = &created.root_session.id;
+    let worker = start_child(&host, room, "worker", root).await;
+    let sid = &worker.session.id;
+    let entry = json!({
+        "id":"turn_0", "seq":0, "from":{"kind":"engine"}, "surface":"engine",
+        "post":{"text":"No answer was returned.","home":{"kind":"dm","session":sid},"mentions":[{"kind":"owner"}]},
+        "notice_kind":{"kind":"blank_final_reply"}, "created_at_ms":100
+    });
+    let appended = host.kernel_call(services::STORAGE, "log_append",
+        json!({"stream":format!("dyna.room.{room}.feed"),"data":entry})).await.unwrap();
+    owner_call(&host, "owner_post", json!({"room_id":room,"text":"public marker"})).await.unwrap();
+    let key = format!("sess:{sid}");
+    let mut rt = host.rooms_kv_get(ROOMS_SESS_NS, &key).await.unwrap();
+    rt["owner_dm_notice_seq"] = appended["seq"].clone();
+    host.rooms_kv_put(ROOMS_SESS_NS, &key, rt).await;
+    host.set_selection(Some(room), Some(sid));
+    let selected = page(&host).await;
+    assert_eq!(selected.matches("Engine · No answer was returned.").count(), 1);
+    assert!(!selected.contains("Request failed"));
+    host.set_selection(Some(room), Some(root));
+    assert!(!page(&host).await.contains("No answer was returned."));
+    host.set_selection(Some(room), None);
+    let rows = super::feed_tail::feed_rows(&host).await;
+    let feed = serde_json::to_string(&rows).unwrap();
+    assert!(feed.contains("public marker"));
+    assert!(!feed.contains("No answer was returned."));
+}

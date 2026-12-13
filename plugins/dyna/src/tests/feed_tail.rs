@@ -74,12 +74,21 @@ async fn append_dms<H: Host>(host: &H, room_id: &str, session_id: &str, count: u
 }
 
 #[derive(Default)]
-struct SpyHost {
-    inner: FakeHost,
+pub(super) struct SpyHost {
+    pub(super) inner: FakeHost,
     storage_calls: Mutex<usize>,
     log_reads: Mutex<Vec<u64>>,
     max_page: Mutex<Option<usize>>,
     stalled_cursor: Mutex<bool>,
+}
+
+impl SpyHost {
+    pub(super) fn short_pages() -> Self {
+        Self {
+            max_page: Mutex::new(Some(1)),
+            ..Self::default()
+        }
+    }
 }
 
 impl Host for SpyHost {
@@ -309,4 +318,26 @@ async fn read_feed_tail_rejects_limit_above_max_before_scanning() {
     let zero = tail_call(&state, &host, room_id, 0, false).await.unwrap();
     assert_eq!(zero.head_seq, 4);
     assert!(zero.entries.is_empty());
+}
+
+#[tokio::test]
+async fn bounded_feed_scan_stops_at_last_needed_seq_and_rejects_stalled_pages() {
+    let host = SpyHost::short_pages();
+    append_visible(&host.inner, "room", 5, "p").await;
+    let mut found = Vec::new();
+    store::scan_feed(&host, "room", 1, 3, |entry| found.push(entry.seq)).await.unwrap();
+    assert_eq!(found, [2, 3]);
+    assert_eq!(*host.log_reads.lock().unwrap(), [1, 2]);
+
+    *host.stalled_cursor.lock().unwrap() = true;
+    let error = store::scan_feed(&host, "room", 1, 3, |_| unreachable!()).await.unwrap_err();
+    assert_eq!(error.code, "feed_cursor");
+}
+
+#[tokio::test]
+async fn feed_any_does_not_read_past_a_match_on_a_short_page() {
+    let host = SpyHost::short_pages();
+    append_visible(&host.inner, "room", 5, "p").await;
+    assert!(store::feed_any(&host, "room", 0, u64::MAX, |entry| entry.seq == 2).await.unwrap());
+    assert_eq!(*host.log_reads.lock().unwrap(), [0, 1]);
 }

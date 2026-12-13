@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use dyna_room::deliver::is_immediate;
 use dyna_room::route::{Endpoint, receiver};
+use dyna_room::settle::NoticeKind;
 use dyna_room::tree::Tree;
 use dyna_room::types::{
     Conversation, Delivery, DeliveryState, DeliveryTiming, EventId, FinalReply, PostCreated,
@@ -22,6 +23,7 @@ pub(crate) struct FinalReplyBatch<'a> {
     pub ended_posts: &'a [EventId],
     pub text: &'a str,
     pub waiting_notice: Option<&'a str>,
+    pub blank_notice: Option<&'a str>,
     pub reply_seed: &'a str,
     pub after_seq: u64,
 }
@@ -50,15 +52,14 @@ impl ReplyRouter {
         }
     }
 
-    fn entry(&self, target_id: &str, reply: ReplyChannel) -> (SessionId, EntryDelivery) {
+    fn entry(&self, target_id: &str, surface: Surface) -> EntryDelivery {
         let (to, meant_for, why) = self.route(target_id);
         let immediate = is_immediate(&self.tree, &self.from, &to, false);
-        let delivery = EntryDelivery {
+        EntryDelivery {
             meant_for,
             why,
-            ..EntryDelivery::wake_with_timing(&to, Surface::Session, reply, immediate)
-        };
-        (to, delivery)
+            ..EntryDelivery::wake_with_timing(&to, surface, ReplyChannel::none(), immediate)
+        }
     }
 
     fn waiting_entry(&self, target_id: &str, reply: ReplyChannel) -> (SessionId, EntryDelivery) {
@@ -75,14 +76,27 @@ impl ReplyRouter {
 pub(crate) async fn deliver_turn_replies<H: Host + ?Sized>(
     host: &H,
     batch: &FinalReplyBatch<'_>,
+    dm_notice_seq: &mut Option<u64>,
 ) -> Result<Vec<SessionId>, HostError> {
     if let Some(notice) = batch.waiting_notice {
         return deliver_waiting_notice(host, batch, notice).await;
     }
+    if batch
+        .replies
+        .iter()
+        .any(|r| is_owner_dm(&r.reply, batch.from_session))
+    {
+        *dm_notice_seq = None;
+    }
     if !batch.ended_posts.is_empty() {
         return Ok(Vec::new());
     }
-    deliver_final_replies(host, batch).await
+    deliver_final_replies(host, batch, dm_notice_seq).await
+}
+
+fn is_owner_dm(reply: &ReplyChannel, session_id: &str) -> bool {
+    reply.target == Some(Principal::Owner)
+        && matches!(&reply.home, Conversation::Dm { session } if session == session_id)
 }
 
 fn end_post_delivery(
@@ -122,8 +136,14 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         return Ok(Vec::new());
     }
     let router = ReplyRouter::new(batch);
-    let feed = store::read_feed(host, batch.room_id, batch.after_seq, None).await?;
-    let by_id: HashMap<&str, &FeedEntry> = feed.iter().map(|e| (e.id.as_str(), e)).collect();
+    let ended: HashSet<_> = batch.ended_posts.iter().collect();
+    let mut by_id = HashMap::new();
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |entry| {
+        if ended.contains(&entry.id) {
+            by_id.insert(entry.id.clone(), entry);
+        }
+    })
+    .await?;
     let mut targets = Vec::new();
     for reply in batch.replies {
         let Some(target_id) = reply.reply.target.as_ref().and_then(Principal::session_id) else {
@@ -132,7 +152,7 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         let routed = router.route(target_id);
         let delivered_id = routed.0.as_str();
         let Some(entry) = (target_id != batch.from_session && delivered_id != batch.from_session)
-            .then(|| by_id.get(reply.posted.as_str()).copied())
+            .then(|| by_id.get(&reply.posted))
             .flatten()
         else {
             continue;
@@ -201,12 +221,12 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
         deliveries.push(delivery);
     }
     let id = format!("{}_wait", batch.reply_seed);
-    let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-    if !written.contains(&id) {
+    let mut written = false;
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |e| {
+        written |= e.id == id;
+    })
+    .await?;
+    if !written {
         let entry = FeedEntry {
             id,
             seq: 0,
@@ -233,60 +253,91 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
     Ok(targets)
 }
 
+fn reply_entry(
+    batch: &FinalReplyBatch<'_>,
+    reply: &FinalReply,
+    router: &ReplyRouter,
+    idx: usize,
+    now_ms: i64,
+) -> Option<FeedEntry> {
+    let target = reply.reply.target.as_ref()?;
+    let notice = batch.blank_notice.filter(|_| {
+        matches!(target, Principal::Owner | Principal::Session { .. })
+            && !matches!(reply.reply.home, Conversation::Discord { .. })
+    });
+    let (text, from, surface, notice_kind) = match notice {
+        Some(_) if !reply.posted.is_empty() => return None,
+        Some(text) => (
+            text,
+            Principal::Engine,
+            Surface::Engine,
+            Some(NoticeKind::BlankFinalReply),
+        ),
+        None if batch.text.is_empty() => return None,
+        None => (
+            batch.text,
+            Principal::session(batch.from_session),
+            Surface::Session,
+            None,
+        ),
+    };
+    let deliveries = target.session_id().map(|id| router.entry(id, surface));
+    Some(FeedEntry {
+        id: format!("{}_{idx}", batch.reply_seed),
+        seq: 0,
+        from,
+        surface,
+        post: PostCreated {
+            text: text.to_owned(),
+            home: reply.reply.home.clone(),
+            mentions: vec![target.clone()],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: now_ms,
+        deliveries: deliveries.into_iter().collect(),
+        end_turn: false,
+        notice_kind,
+        attachments: Vec::new(),
+    })
+}
+
 async fn deliver_final_replies<H: Host + ?Sized>(
     host: &H,
     batch: &FinalReplyBatch<'_>,
+    dm_notice_seq: &mut Option<u64>,
 ) -> Result<Vec<SessionId>, HostError> {
     let mut targets = Vec::new();
-    if batch.text.is_empty() {
+    if batch.replies.is_empty() || (batch.text.is_empty() && batch.blank_notice.is_none()) {
         return Ok(targets);
     }
     let router = ReplyRouter::new(batch);
-    let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
+    let mut written = HashMap::new();
+    let prefix = format!("{}_", batch.reply_seed);
+    store::scan_feed(host, batch.room_id, batch.after_seq, u64::MAX, |entry| {
+        if entry.id.starts_with(&prefix) {
+            written.insert(entry.id, entry.seq);
+        }
+    })
+    .await?;
     for (idx, reply) in batch.replies.iter().enumerate() {
-        let Some(target) = reply.reply.target.as_ref() else {
+        let Some(entry) = reply_entry(batch, reply, &router, idx, host.now_ms()) else {
             continue;
         };
-        let routed = target
-            .session_id()
-            .map(|id| router.entry(id, ReplyChannel::none()));
-        let (wake_id, deliveries) = match routed {
-            Some((to, delivery)) => (Some(to), vec![delivery]),
-            None => (None, Vec::new()),
+        let seq = match written.get(&entry.id) {
+            Some(seq) => *seq,
+            None => store::append_post(host, batch.room_id, &entry).await?,
         };
-        let id = format!("{}_{idx}", batch.reply_seed);
-        let entry = FeedEntry {
-            id,
-            seq: 0,
-            from: Principal::session(batch.from_session),
-            surface: Surface::Session,
-            post: PostCreated {
-                text: batch.text.to_owned(),
-                home: reply.reply.home.clone(),
-                mentions: vec![target.clone()],
-                context: String::new(),
-                spoken: false,
-                source: None,
-                hook: String::new(),
-                attachments: Vec::new(),
-            },
-            created_at_ms: host.now_ms(),
-            deliveries,
-            end_turn: false,
-            notice_kind: None,
-            attachments: Vec::new(),
-        };
-        if !written.contains(&entry.id) {
-            store::append_post(host, batch.room_id, &entry).await?;
+        if entry.notice_kind.is_some() && is_owner_dm(&reply.reply, batch.from_session) {
+            *dm_notice_seq = Some(seq);
         }
-        if let Some(wake_id) = wake_id
-            && !targets.iter().any(|s| s == &wake_id)
-        {
-            targets.push(wake_id);
+        for id in entry.deliveries.iter().filter_map(|d| d.to.session_id()) {
+            if !targets.iter().any(|s| s == id) {
+                targets.push(id.to_owned());
+            }
         }
     }
     Ok(targets)

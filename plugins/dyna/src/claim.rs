@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use dyna_room::input_provenance::InputOrigin;
 use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
@@ -67,11 +67,16 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     let mut items = if claim.take_queued { std::mem::take(&mut rt.queued_steers) } else { Vec::new() };
     let (mut posts, mut jobs) = (Vec::new(), Vec::new());
     let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
-    let Some(min_seq) = rt.open_deliveries.iter().filter(|d| claimable(d)).map(|d| d.seq).min() else {
+    let seqs: BTreeSet<_> = rt.open_deliveries.iter().filter(|d| claimable(d)).map(|d| d.seq).collect();
+    let (Some(first), Some(last)) = (seqs.first(), seqs.last()) else {
         return Ok(ClaimedInputs { items, posts, jobs });
     };
-    let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;
-    let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
+    let mut by_seq = HashMap::new();
+    store::scan_feed(host, claim.room_id, first.saturating_sub(1), *last, |entry| {
+        if seqs.contains(&entry.seq) {
+            by_seq.insert(entry.seq, entry);
+        }
+    }).await?;
     let kinds: HashMap<u64, NoticeKind> = by_seq
         .iter()
         .filter_map(|(&seq, e)| e.notice_kind.clone().map(|k| (seq, k)))

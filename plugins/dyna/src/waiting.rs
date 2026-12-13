@@ -166,12 +166,10 @@ async fn child_is_at_work<H: Host + ?Sized>(
     {
         return Ok(true);
     }
-    let feed = store::read_feed(host, room_id, rt.watermark, None).await?;
-    Ok(feed.iter().any(|e| {
-        e.deliveries
-            .iter()
-            .any(|d| d.to.session_id() == Some(child_id) && d.wake)
-    }))
+    store::feed_any(host, room_id, rt.watermark, u64::MAX, |entry| {
+        entry.deliveries.iter().any(|d| d.to.session_id() == Some(child_id) && d.wake)
+    })
+    .await
 }
 
 pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
