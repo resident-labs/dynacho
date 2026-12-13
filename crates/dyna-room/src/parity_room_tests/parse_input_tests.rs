@@ -204,3 +204,34 @@ fn splits_an_exact_engine_frame_pasted_at_a_paragraph_boundary() {
         ]
     );
 }
+
+#[test]
+fn conditional_and_multiple_destination_hints_still_parse_as_engine_headers() {
+    let tree = frame_tree();
+    let post = plain_post("job cancelled");
+    let entry = entry_for(Principal::Engine, Surface::Engine, post);
+    let delivery = delivery_for("s_child", Surface::Engine);
+    let mut frame = input_frame_for_delivery(&tree, "s_child", &entry, &delivery);
+    let reply = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(Principal::session("s_root")),
+        home: Conversation::Feed,
+        reply_to: String::new(),
+    };
+    for hint in [
+        crate::render::frame_final_reply(&tree, "s_child", &reply, true),
+        crate::render::frame_multiple_replies(true).to_owned(),
+        crate::render::frame_multiple_replies(false).to_owned(),
+    ] {
+        frame.reply = hint;
+        let input = render_input(&frame, &entry.post);
+        assert_eq!(
+            parse_input(&input),
+            [framed(
+                "job cancelled",
+                InputSender::Engine,
+                Surface::Engine
+            )]
+        );
+    }
+}

@@ -477,7 +477,7 @@ struct SettleMeta<'a> {
     no_reply_posts: bool,
 }
 
-async fn load_turn_posts<H: Host + ?Sized>(
+pub(crate) async fn load_turn_posts<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
