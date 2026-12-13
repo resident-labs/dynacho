@@ -46,6 +46,17 @@ impl Host for StubFileHost {
                     .cloned()
                     .ok_or_else(|| HostError::new("not_found", "missing"))
             }
+            (services::FILE_STORE, "get_meta") => self
+                .resolved
+                .get(&id)
+                .cloned()
+                .map(|mut meta| {
+                    meta["id"] = json!(id);
+                    meta["scope_id"] = json!("room");
+                    meta["created_at_ms"] = json!(0);
+                    meta
+                })
+                .ok_or_else(|| HostError::new("not_found", "missing")),
             (services::FILE_STORE, "read_bytes") => {
                 self.read_calls.lock().unwrap().push(id.clone());
                 self.bytes
@@ -113,6 +124,7 @@ async fn resolves_inline_images_paths_and_unreadable_entries() {
     let (suffix, images) = resolve_attachments(&host, "sess_1", refs.clone(), true, 0).await;
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].id, "att_img");
+    assert_eq!(images[0].mime_type, "image/png");
     assert_eq!(images[0].data_base64, STANDARD.encode(b"png!"));
     assert_eq!(
         suffix,
@@ -155,14 +167,15 @@ async fn inlines_images_without_session_path_and_falls_back_cleanly() {
     );
 
     let refs = vec![
-        make_att("att_img", "remote.png", "image/png", 4),
+        make_att("att_img", "not-a-photo.txt", "text/plain", 4000),
         make_att("att_doc", "spec.md", "text/markdown", 1500),
         make_att("att_denied", "denied.png", "image/png", 4),
     ];
 
-    let (suffix, images) = resolve_attachments(&host, "sess_steer", refs, true, 0).await;
+    let (suffix, images) = resolve_attachments(&host, "sess_steer", refs.clone(), true, 0).await;
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].id, "att_img");
+    assert_eq!(images[0].mime_type, "image/png");
     assert_eq!(images[0].data_base64, STANDARD.encode(b"png!"));
     assert_eq!(
         suffix,
@@ -171,10 +184,58 @@ async fn inlines_images_without_session_path_and_falls_back_cleanly() {
     assert_eq!(
         *host.resolve_calls.lock().unwrap(),
         vec![
-            ("sess_steer".to_owned(), "att_img".to_owned()),
             ("sess_steer".to_owned(), "att_doc".to_owned()),
             ("sess_steer".to_owned(), "att_denied".to_owned()),
         ]
     );
     assert_eq!(*host.read_calls.lock().unwrap(), vec!["att_img"]);
+    assert_eq!(images[0].name, "remote.png");
+    host.resolve_calls.lock().unwrap().clear();
+    host.resolved.get_mut("att_doc").unwrap()["session_path"] =
+        json!(".attachments/att_doc/spec.md");
+    verify_direct_steer(&host, refs).await;
+}
+
+async fn verify_direct_steer(host: &StubFileHost, refs: Vec<AttachmentRef>) {
+    use super::{FakeAcpLog, FakeHost, FakeVendor, seed_account, test_state};
+    use std::sync::{Arc, atomic::Ordering};
+
+    let boot = FakeHost::new();
+    seed_account(&boot, "account", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state(
+        "attach-steer",
+        vec![FakeVendor::arc("fake-agy", true)],
+        log.clone(),
+    );
+    let turn = json!({"session_id":"sess_steer","turn_id":1,"prompt":"hi","model_config":{"provider":"fake-agy","model":"m"}});
+    crate::api::dispatch(&state, &boot, "run_external_turn", turn)
+        .await
+        .unwrap();
+    let session = state.supervisor.get("sess_steer").unwrap();
+    session.supports_vision.store(true, Ordering::SeqCst);
+    let _guard = session.enter_prompt();
+    let req = json!({"session_id":"sess_steer","content":"files","attachments":refs});
+    assert_eq!(
+        crate::api::dispatch(&state, host, "steer", req)
+            .await
+            .unwrap()["queued"],
+        1
+    );
+    let calls = log.params_for("session/prompt");
+    assert_eq!(calls[1]["prompt"][1]["type"], "image");
+    assert!(
+        calls[1]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(".attachments/att_doc/spec.md")
+    );
+    assert!(
+        !host
+            .resolve_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, id)| id == "att_img")
+    );
 }

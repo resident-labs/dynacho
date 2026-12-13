@@ -40,6 +40,7 @@ dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features
 dyna-rooms = { path = "../../plugins/dyna" }
 dyna-runtime-boat = { path = "../../plugins/machines/runtime-boat", features = ["native"] }
 dyna-runtime-incus = { path = "../../plugins/machines/runtime-incus", features = ["native"] }
+dyna-session-contracts = { workspace = true }
 dyna-skills = { path = "../../plugins/dyna/skills" }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
@@ -70,7 +71,6 @@ wreq = { workspace = true }
 dyna-machines-contracts = { workspace = true }
 dyna-rooms-ui = { path = "../../plugins/dyna/rooms-ui", features = ["native"] }
 dyna-session-adapter = { path = "../../plugins/dyna/session-adapter" }
-dyna-session-contracts = { workspace = true }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
 p256 = "0.13"

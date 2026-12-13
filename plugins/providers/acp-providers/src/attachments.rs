@@ -1,5 +1,6 @@
 use nacho_contracts::file_store::{
-    AttachmentRef, ReadBytesReq, ReadBytesRes, ResolveForSessionReq, ResolveForSessionRes,
+    AttachmentMeta, AttachmentRef, GetMetaReq, ReadBytesReq, ReadBytesRes, ResolveForSessionReq,
+    ResolveForSessionRes,
 };
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
@@ -22,14 +23,10 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
     let mut entries = Vec::new();
     let mut images = Vec::new();
     for att in attachments {
-        let Some(resolved) = resolve_one(host, session_id, &att.id).await else {
-            entries.push(unreadable_entry(&att));
-            continue;
-        };
         if let Some(img) = try_inline_image(
             host,
             &att,
-            &resolved,
+            session_id,
             supports_vision,
             existing_images + images.len(),
         )
@@ -38,6 +35,10 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
             images.push(img);
             continue;
         }
+        let Some(resolved) = resolve_one(host, session_id, &att.id).await else {
+            entries.push(unreadable_entry(&att));
+            continue;
+        };
         let Some(session_path) = resolved
             .session_path
             .as_deref()
@@ -75,12 +76,22 @@ pub(crate) fn append_suffix(prompt: &str, suffix: &str) -> String {
 async fn try_inline_image<H: Host + ?Sized>(
     host: &H,
     att: &AttachmentRef,
-    resolved: &ResolveForSessionRes,
+    session_id: &str,
     supports_vision: bool,
     current_images: usize,
 ) -> Option<ImageAttachment> {
-    if !supports_vision
-        || current_images >= MAX_INLINE_IMAGES
+    if !supports_vision || current_images >= MAX_INLINE_IMAGES || session_id.trim().is_empty() {
+        return None;
+    }
+    let resolved: AttachmentMeta = call_json(
+        host,
+        services::FILE_STORE,
+        "get_meta",
+        &GetMetaReq { id: att.id.clone() },
+    )
+    .await
+    .ok()?;
+    if resolved.id != att.id
         || !is_inline_image_mime(&resolved.mime_type)
         || resolved.size_bytes == 0
         || resolved.size_bytes > MAX_INLINE_IMAGE_BYTES
@@ -89,15 +100,12 @@ async fn try_inline_image<H: Host + ?Sized>(
     }
     let req = ReadBytesReq {
         id: att.id.clone(),
-        max_bytes: MAX_INLINE_IMAGE_BYTES,
+        max_bytes: resolved.size_bytes,
     };
     let data: ReadBytesRes = call_json(host, services::FILE_STORE, "read_bytes", &req)
         .await
         .ok()?;
-    if data.size_bytes == 0
-        || data.size_bytes > MAX_INLINE_IMAGE_BYTES
-        || data.bytes_base64.is_empty()
-    {
+    if data.size_bytes != resolved.size_bytes || data.bytes_base64.is_empty() {
         return None;
     }
     Some(ImageAttachment {

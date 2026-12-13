@@ -15,6 +15,7 @@ struct DrainingHost {
     inner: FakeHost,
     pending: Mutex<Vec<PreModelMessage>>,
     pre_model_steps: Mutex<Vec<(u64, u32)>>,
+    attachment_order: Mutex<Vec<String>>,
     hold_path: Option<String>,
     entered: Notify,
     release: Notify,
@@ -30,6 +31,7 @@ impl DrainingHost {
             inner: FakeHost::new(),
             pending: Mutex::new(Vec::new()),
             pre_model_steps: Mutex::new(Vec::new()),
+            attachment_order: Mutex::default(),
             hold_path: hold_path.map(str::to_owned),
             entered: Notify::new(),
             release: Notify::new(),
@@ -55,6 +57,14 @@ impl Host for DrainingHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == nacho_contracts::services::FILE_STORE && method == "resolve_for_session" {
+            assert_eq!(input, json!({"id":"att_doc","session_id":"s_v1"}));
+            self.attachment_order.lock().unwrap().push("resolve".into());
+            return Box::pin(async { Ok(json!({"name":"doc.txt","mime_type":"text/plain","size_bytes":7,"session_path":".attachments/att_doc/doc.txt"})) });
+        }
+        if service == TOOLS_SERVICE && method == "invoke" {
+            self.attachment_order.lock().unwrap().push(input["arguments"]["path"].as_str().unwrap().into());
+        }
         if service == TOOLS_SERVICE
             && method == "invoke"
             && self
@@ -183,7 +193,12 @@ async fn mcp_tool_call_drains_mid_turn_once_without_polluting_telemetry() {
     let _guard = registry.begin_turn("s_v1", 9, &cancel).unwrap();
     host.push_message("[Dyna] From the owner.\n\nfirst mid-turn");
 
+    host.pending.lock().unwrap()[0].attachments.push(nacho_contracts::file_store::AttachmentRef {
+        id: "att_doc".into(), name: "doc.txt".into(), mime_type: "text/plain".into(), size_bytes: 7,
+    });
     let first_text = call_read(&url, 1, "a.rs").await;
+    let path = ".attachments/att_doc/doc.txt";
+    assert!(first_text.contains(path));
     assert!(first_text.contains("[New Dyna messages received while this tool ran]"));
     assert!(first_text.contains("first mid-turn"));
     let telemetry = registry
@@ -199,7 +214,8 @@ async fn mcp_tool_call_drains_mid_turn_once_without_polluting_telemetry() {
         .unwrap();
     assert!(!telemetry.output.unwrap().contains("first mid-turn"));
 
-    let second_text = call_read(&url, 2, "b.rs").await;
+    let second_text = call_read(&url, 2, path).await;
+    assert_eq!(*host.attachment_order.lock().unwrap(), ["a.rs", "resolve", path]);
     assert!(!second_text.contains("first mid-turn"));
     assert_eq!(*host.pre_model_steps.lock().unwrap(), vec![(9, 1), (9, 2)]);
 }
