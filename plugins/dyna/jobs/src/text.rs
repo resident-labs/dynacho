@@ -1,3 +1,5 @@
+use crate::store::{Job, JobState};
+
 pub(crate) fn tail_lossy(bytes: &[u8], n: usize) -> (String, bool) {
     let start = bytes.len().saturating_sub(n);
     (
@@ -53,5 +55,19 @@ pub(crate) fn format_duration(ms: i64) -> String {
         format!("{}m {}s", secs / 60, secs % 60)
     } else {
         format!("{}h {}m", secs / 3600, secs % 3600 / 60)
+    }
+}
+
+pub(crate) fn job_status(job: &Job, lasted: &str) -> String {
+    match (job.state, job.exit_code) {
+        (JobState::Running, _) => format!("running for {lasted}"),
+        (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
+        (JobState::Failed, None) if job.cause.as_deref() == Some("timeout") => {
+            format!("timed out after {lasted}")
+        }
+        (JobState::Cancelled, None) if job.stop_note.is_some() => {
+            format!("cancellation requested, {lasted} elapsed")
+        }
+        (state, None) => format!("{}, {lasted}", state.name()),
     }
 }
