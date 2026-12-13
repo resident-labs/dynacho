@@ -170,6 +170,8 @@ pub struct CheckinState {
     #[serde(default)]
     pub last_escalated_ms: i64,
     #[serde(default)]
+    pub escalation_delivered: bool,
+    #[serde(default)]
     pub last_progress_seen_ms: i64,
 }
 

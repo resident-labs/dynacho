@@ -165,14 +165,14 @@ fn evaluate_stalled(
                 told_count: 1,
                 last_checkin_ms: now_ms,
                 last_escalated_ms: s.state.last_escalated_ms,
+                escalation_delivered: false,
                 last_progress_seen_ms: latest,
             },
         );
         return;
     }
-    if s.state.last_escalated_ms > 0
-        || now_ms.saturating_sub(s.state.last_checkin_ms) < cfg.escalate_ms
-    {
+    let last_notice_ms = s.state.last_checkin_ms.max(s.state.last_escalated_ms);
+    if s.state.escalation_delivered || now_ms.saturating_sub(last_notice_ms) < cfg.escalate_ms {
         return;
     }
     let target = match &s.parent {
@@ -188,6 +188,7 @@ fn evaluate_stalled(
             told_count: s.state.told_count.saturating_add(1),
             last_checkin_ms: s.state.last_checkin_ms,
             last_escalated_ms: now_ms,
+            escalation_delivered: true,
             last_progress_seen_ms: latest,
         },
     });

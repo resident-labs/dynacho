@@ -233,6 +233,7 @@ fn pure_recovery_resets_state_on_progress_or_cleared_holds() {
         told_count: 2,
         last_checkin_ms: now - 100_000,
         last_escalated_ms: now - 50_000,
+        escalation_delivered: true,
         last_progress_seen_ms: now - cfg.stall_ms - 100_000,
     };
     let mut cleared = snap("worker", Some("root"), false, None);
@@ -419,4 +420,35 @@ fn tick_retries_grouped_parent_escalation_after_inbox_failures() {
     assert!(delivered[2].wake);
     assert!(delivered[2].text.contains("- a:"));
     assert!(delivered[2].text.contains("- b:"));
+}
+
+#[test]
+fn tick_confirms_a_legacy_escalation_once_after_its_retry_interval() {
+    let cfg = CheckinsConfig::default();
+    let host = FakeHost::default();
+    *host.nodes.lock().unwrap() = Some(vec![tree_node("worker", "room")]);
+    host.seed_hold("worker", "task", 1);
+    let checkin = cfg.stall_ms + 1;
+    let attempted = checkin + cfg.escalate_ms;
+    host.kv.lock().unwrap().insert(
+        (
+            crate::store::NS_CHECKINS_SESS.to_owned(),
+            "sess:worker".to_owned(),
+        ),
+        json!({
+            "told_count": 2,
+            "last_checkin_ms": checkin,
+            "last_escalated_ms": attempted,
+            "last_progress_seen_ms": 1,
+        }),
+    );
+    let tick = |now| {
+        host.now.store(now, Ordering::SeqCst);
+        decode::<CheckinTickRes>(dispatch_tick(&cfg, &host, json!({})).unwrap()).unwrap()
+    };
+    let due = attempted + cfg.escalate_ms;
+    assert_eq!(tick(due - 1).escalations_sent, 0);
+    assert_eq!(tick(due).escalations_sent, 1);
+    assert_eq!(tick(due + 50 * cfg.escalate_ms).escalations_sent, 0);
+    assert_eq!(host.deliveries.lock().unwrap().len(), 1);
 }
