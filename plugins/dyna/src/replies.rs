@@ -246,6 +246,7 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
             deliveries,
             end_turn: false,
             notice_kind: None,
+            host_exported_paths: false,
             attachments: Vec::new(),
         };
         store::append_post(host, batch.room_id, &entry).await?;
@@ -301,6 +302,7 @@ fn reply_entry(
         deliveries: deliveries.into_iter().collect(),
         end_turn: false,
         notice_kind,
+        host_exported_paths: false,
         attachments: Vec::new(),
     })
 }

@@ -298,7 +298,7 @@ async fn post_message_inner<H: Host + ?Sized>(
     let (paused, entry, seq, routed) = {
         let _room = state.gate(&room_key(&input.room_id)).hold_owned().await;
         let prepared = prepare_post_entry(host, &input, &event_id, &options).await;
-        let (meta, room_tree, entry) = match prepared {
+        let (meta, room_tree, mut entry) = match prepared {
             Ok(parts) => parts,
             Err(err) => {
                 drop(_room);
@@ -306,6 +306,7 @@ async fn post_message_inner<H: Host + ?Sized>(
                 return Err(err);
             }
         };
+        entry.host_exported_paths = !created_ids.is_empty();
         let seq = store::append_post(host, &input.room_id, &entry).await?;
         let routed = route_deliveries(host, &room_tree, &entry, seq).await?;
         (meta.paused, entry, seq, routed)

@@ -36,6 +36,7 @@ pub(super) fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> Fee
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     }
 }

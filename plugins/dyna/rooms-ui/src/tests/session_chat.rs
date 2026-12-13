@@ -164,6 +164,7 @@ async fn append_dm_turn_failure(host: &FakeHost, room_id: &str, session_id: &str
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     let req = json!({

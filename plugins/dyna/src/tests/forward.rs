@@ -107,6 +107,7 @@ async fn a_post_from_another_room_names_its_room_and_is_outside_text() {
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     let seq = store::append_post(&host, &room_id, &entry).await.unwrap();

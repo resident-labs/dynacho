@@ -190,6 +190,7 @@ pub(crate) fn post_entry(
         deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
         end_turn: input.req.end_turn,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: input.attachments.clone(),
     }
 }

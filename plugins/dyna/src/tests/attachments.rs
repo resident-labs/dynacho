@@ -1,3 +1,5 @@
+mod claim;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -61,6 +63,9 @@ struct AttachmentHost {
     projects_calls: AtomicUsize,
     puts: Mutex<Vec<PutFileReq>>,
     stored_bytes: Mutex<BTreeMap<String, Vec<u8>>>,
+    metadata: Mutex<BTreeMap<String, Value>>,
+    lookups: Mutex<Vec<String>>,
+    compute_calls: AtomicUsize,
     deleted_ids: Mutex<Vec<String>>,
     next_file_id: AtomicUsize,
     fail_log_append: Mutex<bool>,
@@ -85,6 +90,9 @@ impl Default for AttachmentHost {
             projects_calls: AtomicUsize::new(0),
             puts: Mutex::new(Vec::new()),
             stored_bytes: Mutex::new(BTreeMap::new()),
+            metadata: Mutex::default(),
+            lookups: Mutex::default(),
+            compute_calls: AtomicUsize::default(),
             deleted_ids: Mutex::new(Vec::new()),
             next_file_id: AtomicUsize::new(1),
             fail_log_append: Mutex::new(false),
@@ -95,6 +103,7 @@ impl Default for AttachmentHost {
 
 impl AttachmentHost {
     fn handle_compute(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        self.compute_calls.fetch_add(1, Ordering::SeqCst);
         if *self.compute_absent.lock().unwrap() {
             return Err(HostError::new("service_not_found", "service.compute not mounted"));
         }
@@ -144,8 +153,18 @@ impl AttachmentHost {
                     mime_type: req.mime_type.clone(),
                     size_bytes: raw.len() as u64,
                 };
+                let mut meta = encode(&att)?;
+                meta["scope_id"] = json!(req.scope_id);
+                meta["created_at_ms"] = json!(0);
+                self.metadata.lock().unwrap().insert(att.id.clone(), meta);
                 self.puts.lock().unwrap().push(req);
                 encode(&att)
+            }
+            "get_meta" => {
+                let id = input["id"].as_str().unwrap();
+                self.lookups.lock().unwrap().push(id.to_owned());
+                self.metadata.lock().unwrap().get(id).cloned()
+                    .ok_or_else(|| HostError::new("not_found", "missing file"))
             }
             "delete" => {
                 let req: DeleteFileReq = decode(input)?;
@@ -174,7 +193,7 @@ impl Host for AttachmentHost {
                     self.projects_calls.fetch_add(1, Ordering::SeqCst);
                     Err(HostError::new("forbidden", "projects must never be called"))
                 }
-                (services::COMPUTE, "get_session_compute" | "status" | "ensure") => {
+                (services::COMPUTE, _) => {
                     self.handle_compute(method, input)
                 }
                 (services::FILE_STORE, _) => self.handle_file_store(method, input),

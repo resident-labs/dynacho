@@ -41,6 +41,7 @@ async fn append_non_waking_owner_post(
         }],
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await.unwrap()

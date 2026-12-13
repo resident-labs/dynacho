@@ -12,7 +12,8 @@ use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::models::FeedEntry;
+mod claim;
+pub(crate) use claim::claimed_refs;
 
 pub(crate) const MAX_PATHS_PER_POST: usize = 10;
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
@@ -366,14 +367,6 @@ fn compute_unavailable_error() -> HostError {
         "compute_unavailable",
         "the session's bound compute sandbox is not awake with a live identity",
     )
-}
-
-pub(crate) fn entry_attachments(entry: &FeedEntry) -> &[AttachmentRef] {
-    if !entry.attachments.is_empty() {
-        &entry.attachments
-    } else {
-        &entry.post.attachments
-    }
 }
 
 pub(crate) fn validate_paths(paths: &[String]) -> Result<Vec<WorkspaceRelPath>, HostError> {
