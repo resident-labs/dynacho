@@ -3,6 +3,7 @@ use nacho_kernel::{InterceptOutcome, KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::api::RoomsState;
 use crate::github_tools::{
     CommentIssueArgs, CreateIssueArgs, CreatePrArgs, MergePrArgs, OP_COMMENT_ISSUE,
     OP_CREATE_ISSUE, OP_CREATE_PR, OP_MERGE_PR, canonical_repo, require_root_session,
@@ -12,7 +13,10 @@ use crate::host::{Host, HostError, decode};
 use crate::ops::{self, CloseSessionReq, MoveSessionReq};
 use crate::ops_sessions;
 use crate::profile::{self, SetProfileReq};
-use crate::push::require_room_repo;
+use crate::push::{
+    PUSH_OP_KIND, PushToolReq, count_entries, prepare_push, require_room_repo,
+    resolve_commit_message, summarize_paths, validate_exported_entries,
+};
 use crate::tools::{self, SessionToolArgs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +40,7 @@ struct GateSpec {
 }
 
 pub(crate) async fn classify<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     data: Payload,
 ) -> Result<InterceptOutcome, KernelError> {
@@ -55,6 +60,10 @@ pub(crate) async fn classify<H: Host + ?Sized>(
         },
         "github_merge_pr" => match classify_merge_pr(host, &payload).await {
             Ok(spec) => halt_gate(payload, spec),
+            Err(err) => halt_refuse(payload, &err.code, err.message),
+        },
+        dyna_room::tools::PUSH_TOOL => match classify_push(state, host, &payload).await {
+            Ok(decision) => halt_decision(payload, decision),
             Err(err) => halt_refuse(payload, &err.code, err.message),
         },
         "session" => match classify_session(host, &payload).await {
@@ -345,7 +354,75 @@ async fn classify_merge_pr<H: Host + ?Sized>(
     })
 }
 
-fn halt_gate(mut payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOutcome, KernelError> {
+async fn classify_push<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    payload: &ClassifyPayload,
+) -> Result<Value, HostError> {
+    let req: PushToolReq = decode(payload.arguments.clone())?;
+    let prepared = prepare_push(state, host, &payload.room_id, &payload.session_id, &req).await?;
+    if prepared.exported.entries.is_empty() {
+        let output = prepared.nothing_to_push(&req.branch);
+        return Ok(json!({ "complete": tools::ok_tool("nothing to push", output.to_string()) }));
+    }
+    validate_exported_entries(&prepared.exported.entries)?;
+    let (file_count, delete_count) = count_entries(&prepared.exported.entries);
+    let path_summary = summarize_paths(&prepared.exported.entries);
+    let short_tree = &prepared.exported.snapshot_tree_sha[..12];
+    let commit_message =
+        resolve_commit_message(req.message.as_deref(), &prepared.exported.commit_subjects);
+    let mut body = format!("{file_count} file(s), {delete_count} deletion(s), tree {short_tree}");
+    if path_summary.omitted > 0 {
+        body.push_str(&format!(", +{} more omitted", path_summary.omitted));
+    }
+    body.push_str(". To use this approval, retry with the snapshot shown here.");
+    let mut details = json!({
+        "repo": prepared.ready.binding.repo,
+        "branch": req.branch,
+        "create_branch": prepared.base.create_branch,
+        "parent_sha": prepared.base.parent_sha,
+        "snapshot_tree_sha": prepared.exported.snapshot_tree_sha,
+        "paths": path_summary.paths,
+        "message": commit_message,
+    });
+    if !path_summary.deleted.is_empty()
+        && let Some(map) = details.as_object_mut()
+    {
+        map.insert("deleted".to_owned(), json!(path_summary.deleted));
+    }
+    let snapshot = prepared.checked_snapshot(&req, &commit_message)?;
+    let mut gate = gate_json(GateSpec {
+        kind: PUSH_OP_KIND,
+        summary: format!(
+            "push {short_tree} ({file_count} file(s), {delete_count} deletion(s)) to {}:{}",
+            prepared.ready.binding.repo, req.branch
+        ),
+        card_title: format!("Push to {} ({})", prepared.ready.binding.repo, req.branch),
+        card_body: body,
+        card_details: details,
+        snapshot: Some(snapshot.clone()),
+    });
+    if req.expected_snapshot.is_none() {
+        gate["approval_precondition"] = snapshot_retry(&payload.arguments, snapshot);
+    }
+    Ok(json!({ "gate": gate }))
+}
+
+fn snapshot_retry(arguments: &Value, snapshot: String) -> Value {
+    let mut retry = arguments.clone();
+    retry["expected_snapshot"] = json!(snapshot);
+    let output = json!({ "status": "snapshot_required", "retry_arguments": retry });
+    json!(tools::ok_tool(
+        "retry push with the supplied snapshot to request approval",
+        output.to_string(),
+    ))
+}
+
+fn halt_gate(payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOutcome, KernelError> {
+    halt_decision(payload, json!({ "gate": gate_json(spec) }))
+}
+
+fn gate_json(spec: GateSpec) -> Value {
     let mut gate = json!({
         "kind": spec.kind,
         "class": "delegated",
@@ -361,20 +438,23 @@ fn halt_gate(mut payload: ClassifyPayload, spec: GateSpec) -> Result<InterceptOu
     {
         map.insert("snapshot".to_owned(), json!(snapshot));
     }
-    payload.decision = Some(json!({ "gate": gate }));
+    gate
+}
+
+fn halt_decision(mut payload: ClassifyPayload, decision: Value) -> Result<InterceptOutcome, KernelError> {
+    payload.decision = Some(decision);
     Ok(InterceptOutcome::Halt(Payload::json(&payload)?))
 }
 
 fn halt_refuse(
-    mut payload: ClassifyPayload,
+    payload: ClassifyPayload,
     code: &str,
     message: String,
 ) -> Result<InterceptOutcome, KernelError> {
-    payload.decision = Some(json!({
+    halt_decision(payload, json!({
         "refuse": {
             "code": code,
             "message": message,
         }
-    }));
-    Ok(InterceptOutcome::Halt(Payload::json(&payload)?))
+    }))
 }

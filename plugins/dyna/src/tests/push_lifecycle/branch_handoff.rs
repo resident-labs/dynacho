@@ -43,7 +43,7 @@ fn binding(h: &ChildOpsHarness, sid: &str, repo: &str) -> Option<CheckoutBinding
 
 async fn push_edit(h: &ChildOpsHarness, sid: &str) {
     h.transfer.identity.lock().unwrap().workspace_id = FRESH.to_owned();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut export = make_export(
             SHA_TREE_1,
             SHA_TREE_2,
@@ -55,6 +55,7 @@ async fn push_edit(h: &ChildOpsHarness, sid: &str) {
         h.transfer.queue_export(export);
     }
     let args = json!({ "repo": REPO, "branch": "worker" });
+    let args = snapshot_args(h, sid, args).await;
     let pending = invoke_tool_on(h, sid, "push", args.clone()).await;
     let body: Value = serde_json::from_str(&pending.output).unwrap();
     assert_eq!(body["status"], "requested");

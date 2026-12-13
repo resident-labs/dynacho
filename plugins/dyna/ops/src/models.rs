@@ -1,5 +1,5 @@
-pub use dyna_session_contracts::ops::{ClassifyGateSpec, OpCard, OpClass};
 use dyna_room::types::Principal;
+use nacho_contracts::tools::InvokeToolRes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -8,6 +8,15 @@ pub const QUESTION_TEXT_LIMIT: usize = 4000;
 pub const QUESTION_ANSWERED_LIST_LIMIT: usize = 20;
 pub const CLIENT_ID_LIMIT: usize = 64;
 pub const HOLD_LABEL_LIMIT: usize = 80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpClass {
+    Auto,
+    #[default]
+    Owner,
+    Delegated,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +54,15 @@ pub enum QuestionState {
     Pending,
     Answered,
     Withdrawn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpCard {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub details: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,14 +384,30 @@ pub struct ClassifyRefuse {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClassifyGateSpec {
+    pub kind: String,
+    #[serde(default)]
+    pub class: OpClass,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<OpCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_precondition: Option<Box<InvokeToolRes>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassifyDecision {
+    Complete(Box<InvokeToolRes>),
     Refuse(ClassifyRefuse),
     Gate(ClassifyGateSpec),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassifyPayload {
     pub room_id: String,
     pub session_id: String,

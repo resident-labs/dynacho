@@ -1,5 +1,4 @@
 use dyna_room::types::Principal;
-use dyna_session_contracts::ops::{PreparedToolGate, ToolGateOutcome};
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::tools::{InvokeToolRes, PreInvokePayload};
 use serde_json::json;
@@ -54,14 +53,12 @@ pub(crate) async fn handle_pre_invoke<H: Host + ?Sized>(
     let classified: ClassifyPayload = decode(raw)?;
     match classified.decision {
         None => Ok(None),
+        Some(ClassifyDecision::Complete(result)) => Ok(Some(halt_payload(payload, *result))),
         Some(ClassifyDecision::Refuse(refuse)) => {
             Ok(Some(halt_payload(payload, tool_err(&refuse.code, refuse.message))))
         }
         Some(ClassifyDecision::Gate(spec)) => {
-            match handle_gate(host, gate, &payload, &room_id, spec).await? {
-                ToolGateOutcome::Allow => Ok(None),
-                ToolGateOutcome::Halt(res) => Ok(Some(halt_payload(payload, res))),
-            }
+            handle_gate(host, gate, payload, &room_id, spec).await
         }
     }
 }
@@ -95,39 +92,18 @@ async fn lookup_active_room<H: Host + ?Sized>(
     Ok(Some(node.scope_id))
 }
 
-pub(crate) async fn gate_prepared<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    request: PreparedToolGate,
-) -> Result<ToolGateOutcome, HostError> {
-    let scope = lookup_active_room(host, &request.session_id).await?;
-    if scope.as_deref() != Some(request.room_id.as_str()) {
-        return Err(HostError::new(
-            "session_not_found",
-            "no active session in this room",
-        ));
-    }
-    let payload = PreInvokePayload {
-        session_id: request.session_id,
-        tool_name: request.tool_name,
-        arguments: request.arguments,
-        result: None,
-    };
-    handle_gate(host, gate, &payload, &request.room_id, request.gate).await
-}
-
 async fn handle_gate<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    payload: &PreInvokePayload,
+    payload: PreInvokePayload,
     room_id: &str,
     spec: ClassifyGateSpec,
-) -> Result<ToolGateOutcome, HostError> {
+) -> Result<Option<PreInvokePayload>, HostError> {
     let actor = Principal::session(&payload.session_id);
     let view = load_room_view(host, room_id).await?;
     let ctx = GateContext {
         room_id,
-        payload,
+        payload: &payload,
         actor,
         spec,
         args_sha256: canonical_json_sha256(&payload.arguments),
@@ -137,12 +113,15 @@ async fn handle_gate<H: Host + ?Sized>(
         for consumed in consume_matching_approved_locked(host, gate, &ctx).await? {
             emit_consumed(host, &consumed).await;
         }
-        return Ok(ToolGateOutcome::Allow);
+        return Ok(None);
+    }
+    if let Some(result) = ctx.spec.approval_precondition {
+        return Ok(Some(halt_payload(payload, *result)));
     }
     match consume_or_request_locked(host, gate, ctx).await? {
         GateOutcome::Consumed(consumed) => {
             emit_consumed(host, &consumed).await;
-            Ok(ToolGateOutcome::Allow)
+            Ok(None)
         }
         GateOutcome::Pending { op, deduplicated } => {
             let decider = if deduplicated {
@@ -157,7 +136,7 @@ async fn handle_gate<H: Host + ?Sized>(
             };
             let waiting_on = describe(view.snap.as_ref(), &decider);
             let res = requested_res(&op, &waiting_on);
-            Ok(ToolGateOutcome::Halt(res))
+            Ok(Some(halt_payload(payload, res)))
         }
     }
 }

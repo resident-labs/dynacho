@@ -14,6 +14,7 @@ fn set_push_classifier(host: &FakeHost, summary: &str) {
         assert_eq!(topic, TOPIC_OPS_CLASSIFY);
         let mut payload: ClassifyPayload = decode(data)?;
         payload.decision = Some(ClassifyDecision::Gate(ClassifyGateSpec {
+            approval_precondition: None,
             kind: "github.push".to_owned(),
             class: OpClass::Delegated,
             summary: summary.clone(),

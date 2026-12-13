@@ -22,14 +22,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 fn push_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PUSH_TOOL,
-        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; the current owner or an authorized ancestor can push a recorded branch directly when the bound checkout passes the tip and base checks; reusing a session name does not transfer ownership); optionally pass message. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists.",
+        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; the current owner or an authorized ancestor can push a recorded branch directly when the bound checkout passes the tip and base checks; reusing a session name does not transfer ownership); optionally pass message. If a snapshot is required, retry with the returned expected_snapshot. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists.",
         parameters: json!({
             "type": "object",
             "additionalProperties": false,
             "properties": {
                 "repo": { "type": "string" },
                 "branch": { "type": "string" },
-                "message": { "type": "string" }
+                "message": { "type": "string" },
+                "expected_snapshot": { "type": "string", "description": "Publish only the matching push snapshot." }
             },
             "required": ["repo", "branch"]
         }),
