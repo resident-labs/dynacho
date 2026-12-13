@@ -5,6 +5,8 @@ use dyna_room::settle::NoticeKind;
 use dyna_room::types::ReplyChannel;
 
 const DM: &str = "Your final response goes to the owner in your DM.";
+const MIXED_FEED: &str = "A nonblank final response can go to multiple destinations, including the room feed. Keep private details out of it.";
+const POSTED_DM: &str = "You have already posted to this destination. You may leave the final response blank; any nonblank final response goes to the owner in your DM.";
 const NONE: &str = "This input has no automatic reply.";
 
 struct Rig {
@@ -35,14 +37,21 @@ impl Rig {
         owner_dm(&self.state, &self.host, self.ids(), "private question").await;
     }
 
-    async fn claim(&self) -> String {
+    async fn claim_prompt(&self) -> (String, String) {
         let action = claim_turn(&self.state, &self.host, &self.room, &self.sid)
             .await
             .unwrap();
-        let Some(ClaimedWake::Run(WakeAction::Start { turn_id, .. })) = action else {
+        let Some(ClaimedWake::Run(WakeAction::Start {
+            turn_id, prompt, ..
+        })) = action
+        else {
             panic!("expected a fresh turn");
         };
-        turn_id
+        (turn_id, prompt)
+    }
+
+    async fn claim(&self) -> String {
+        self.claim_prompt().await.0
     }
 
     async fn notice(&self, id: &str) {
@@ -136,7 +145,47 @@ async fn notice_preserves_a_private_reply_carried_from_a_waiting_turn() {
 }
 
 #[tokio::test]
-async fn notice_does_not_revive_an_answered_private_reply() {
+async fn matching_post_allows_blank_but_nonblank_still_reaches_the_private_destination() {
+    for final_text in ["", "final detail"] {
+        let rig = Rig::new().await;
+        rig.dm().await;
+        let turn = rig.claim().await;
+        let post = PostInput {
+            room_id: rig.room.clone(),
+            from: Principal::session(&rig.sid),
+            surface: Surface::Dm,
+            req: decode(json!({"text":"progress"})).unwrap(),
+        };
+        ops::post_message(&rig.state, &rig.host, post)
+            .await
+            .unwrap();
+        let frame = rig.injected_frame().await;
+        assert!(frame.contains(POSTED_DM), "{frame}");
+        rig.settle(&turn, final_text).await;
+        let feed = store::read_feed(&rig.host, &rig.room, 0, None)
+            .await
+            .unwrap();
+        assert!(
+            !feed
+                .iter()
+                .any(|e| e.notice_kind == Some(NoticeKind::BlankFinalReply))
+        );
+        let replies = session_replies(&rig.host, rig.ids()).await;
+        assert_eq!(replies.len(), if final_text.is_empty() { 1 } else { 2 });
+        assert_eq!(replies[0].post.text, "progress");
+        if !final_text.is_empty() {
+            assert_eq!(replies[1].post.text, final_text);
+            assert_eq!(replies[1].post.mentions, [Principal::Owner]);
+        }
+        assert!(replies.iter().all(|e| e.post.home
+            == (Conversation::Dm {
+                session: rig.sid.clone()
+            })));
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_end_post_still_silences_a_later_final() {
     let rig = Rig::new().await;
     rig.dm().await;
     let turn = rig.claim().await;
@@ -144,22 +193,16 @@ async fn notice_does_not_revive_an_answered_private_reply() {
         room_id: rig.room.clone(),
         from: Principal::session(&rig.sid),
         surface: Surface::Dm,
-        req: decode(json!({"text":"already answered"})).unwrap(),
+        req: decode(json!({"text":"finished", "end_turn":true})).unwrap(),
     };
     ops::post_message(&rig.state, &rig.host, post)
         .await
         .unwrap();
     assert!(rig.injected_frame().await.contains(NONE));
-    rig.settle(&turn, "").await;
-    let feed = store::read_feed(&rig.host, &rig.room, 0, None)
-        .await
-        .unwrap();
-    assert!(
-        !feed
-            .iter()
-            .any(|e| e.notice_kind == Some(NoticeKind::BlankFinalReply))
-    );
-    assert_eq!(session_replies(&rig.host, rig.ids()).await.len(), 1);
+    rig.settle(&turn, "not routed").await;
+    let replies = session_replies(&rig.host, rig.ids()).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].post.text, "finished");
 }
 
 #[tokio::test]
@@ -189,10 +232,47 @@ async fn notice_does_not_promise_privacy_for_a_mixed_destination_batch() {
     .await
     .unwrap();
     let frame = rig.injected_frame().await;
-    assert!(!frame.contains("Your final response goes to"), "{frame}");
+    assert!(frame.contains(MIXED_FEED), "{frame}");
     rig.settle(&turn, "shared answer").await;
     let replies = session_replies(&rig.host, rig.ids()).await;
     assert_eq!(replies.len(), 2);
+    assert!(replies.iter().any(|e| e.is_room_feed()));
+    assert!(replies.iter().any(|e| e.post.home
+        == (Conversation::Dm {
+            session: rig.sid.clone()
+        })));
+}
+
+#[tokio::test]
+async fn a_notice_only_turn_warns_of_both_carried_destinations() {
+    let rig = Rig::new().await;
+    rig.dm().await;
+    owner_call(
+        &rig.state,
+        &rig.host,
+        "owner_post",
+        json!({"room_id":rig.room,"text":"public question"}),
+    )
+    .await
+    .unwrap();
+    let turn = rig.claim().await;
+    register_wait(&rig.state, &rig.host, &rig.sid, "a").await;
+    rig.settle(&turn, "intermediate private text").await;
+    assert!(session_replies(&rig.host, rig.ids()).await.is_empty());
+    rig.notice("a").await;
+    let (next, prompt) = rig.claim_prompt().await;
+    assert_eq!(
+        prompt,
+        format!("[Dyna] From the Dyna engine, as a system notice. {MIXED_FEED}\n\njob a cancelled")
+    );
+    rig.settle(&next, "shared result").await;
+    let replies = session_replies(&rig.host, rig.ids()).await;
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies
+            .iter()
+            .all(|e| e.post.text == "shared result" && e.post.mentions == [Principal::Owner])
+    );
     assert!(replies.iter().any(|e| e.is_room_feed()));
     assert!(replies.iter().any(|e| e.post.home
         == (Conversation::Dm {

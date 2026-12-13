@@ -14,6 +14,9 @@ const REROUTE_PREFIX: &str = "For ";
 const REROUTE_REASON: &str = ", which can't receive (";
 const REROUTE_END: &str = ").";
 const FINAL_REPLY_PREFIX: &str = "Your final response goes to ";
+const POSTED_REPLY_PREFIX: &str = "You have already posted to this destination. You may leave the final response blank; any nonblank final response goes to ";
+const MULTIPLE_REPLIES: &str = "A nonblank final response can go to multiple destinations. Keep private details out of it.";
+const MULTIPLE_REPLIES_WITH_FEED: &str = "A nonblank final response can go to multiple destinations, including the room feed. Keep private details out of it.";
 const REPLY_FEED: &str = "in the feed";
 const REPLY_DM: &str = "in your DM";
 const REPLY_DISCORD: &str = "in Discord";
@@ -215,21 +218,41 @@ pub fn frame_principal(tree: &RoomTree, viewer: &str, principal: &Principal) -> 
     }
 }
 
+pub fn frame_multiple_replies(includes_feed: bool) -> &'static str {
+    if includes_feed {
+        MULTIPLE_REPLIES_WITH_FEED
+    } else {
+        MULTIPLE_REPLIES
+    }
+}
+
+pub fn frame_final_reply(
+    tree: &RoomTree,
+    viewer: &str,
+    reply: &ReplyChannel,
+    already_posted: bool,
+) -> String {
+    let prefix = if already_posted {
+        POSTED_REPLY_PREFIX
+    } else {
+        FINAL_REPLY_PREFIX
+    };
+    let target_label = reply
+        .target
+        .as_ref()
+        .map(|p| frame_principal(tree, viewer, p))
+        .unwrap_or_else(|| "the owner".to_owned());
+    let place = match &reply.home {
+        Conversation::Feed => REPLY_FEED,
+        Conversation::Dm { .. } => REPLY_DM,
+        Conversation::Discord { .. } => REPLY_DISCORD,
+    };
+    format!("{prefix}{target_label} {place}.")
+}
+
 pub fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> String {
     match reply.kind {
-        ReplyKind::Final => {
-            let target_label = reply
-                .target
-                .as_ref()
-                .map(|p| frame_principal(tree, viewer, p))
-                .unwrap_or_else(|| "the owner".to_owned());
-            let place = match &reply.home {
-                Conversation::Feed => REPLY_FEED,
-                Conversation::Dm { .. } => REPLY_DM,
-                Conversation::Discord { .. } => REPLY_DISCORD,
-            };
-            format!("{FINAL_REPLY_PREFIX}{target_label} {place}.")
-        }
+        ReplyKind::Final => frame_final_reply(tree, viewer, reply, false),
         ReplyKind::None | ReplyKind::Post => NO_AUTO_REPLY.to_owned(),
     }
 }

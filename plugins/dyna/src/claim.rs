@@ -2,10 +2,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use dyna_room::deliver::last_reply_post;
 use dyna_room::input_provenance::InputOrigin;
-use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
+use dyna_room::render::{
+    frame_final_reply, frame_multiple_replies, input_frame_for_delivery, render_input_with_body_span,
+};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
 use dyna_room::types::{
-    Delivery, DeliveryState, Principal, ReplyChannel, ReplyKind, SessionState, Surface,
+    Conversation, Delivery, DeliveryState, Principal, ReplyKind, SessionState, Surface,
 };
 
 use crate::activity::ClaimedPost;
@@ -72,7 +74,7 @@ async fn inherited_reply<H: Host + ?Sized>(
     rt: &SessionRuntime,
     claim: &Claim<'_>,
     carried: bool,
-) -> Result<Option<ReplyChannel>, HostError> {
+) -> Result<Option<String>, HostError> {
     if !rt
         .open_deliveries
         .iter()
@@ -94,19 +96,29 @@ async fn inherited_reply<H: Host + ?Sized>(
     let Some(route) = routes.clone().find(|r| r.kind == ReplyKind::Final) else {
         return Ok(None);
     };
-    if routes.any(|r| r.home != route.home || r.target != route.target) {
-        return Ok(None);
-    }
     let active = rt
         .active_turn
         .as_ref()
         .filter(|a| a.turn_id == claim.turn_id);
     let (posts, ended) =
         crate::wake::load_turn_posts(host, claim.room_id, claim.viewer, active).await?;
-    Ok(
-        (ended.is_empty() && last_reply_post(route, &posts, claim.viewer).is_none())
-            .then(|| route.clone()),
-    )
+    if !ended.is_empty() {
+        return Ok(None);
+    }
+    if routes
+        .clone()
+        .any(|r| r.home != route.home || r.target != route.target)
+    {
+        let includes_feed = routes.any(|r| r.home == Conversation::Feed);
+        return Ok(Some(frame_multiple_replies(includes_feed).to_owned()));
+    }
+    let posted = last_reply_post(route, &posts, claim.viewer).is_some();
+    Ok(Some(frame_final_reply(
+        claim.tree,
+        claim.viewer,
+        route,
+        posted,
+    )))
 }
 
 pub(crate) struct ClaimedInputs {
@@ -152,9 +164,9 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             record_job_release(&mut rt.pending_job_releases, &mut jobs, entry);
             let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
             if claim.may_inherit(delivery, carried)
-                && let Some(owed) = &inherited
+                && let Some(reply) = &inherited
             {
-                frame.reply = frame_reply(claim.tree, claim.viewer, owed);
+                frame.reply.clone_from(reply);
             }
             let (prompt, body_start, body_end) = render_input_with_body_span(&frame, &entry.post);
             items.push(SteerItem {

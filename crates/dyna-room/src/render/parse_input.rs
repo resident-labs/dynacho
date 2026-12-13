@@ -1,6 +1,7 @@
 use super::{
-    ENGINE_SENDER, FINAL_REPLY_PREFIX, INPUT_PREFIX, INPUT_SEPARATOR, NO_AUTO_REPLY, REPLY_DISCORD,
-    REPLY_DM, REPLY_FEED, REROUTE_END, REROUTE_PREFIX, REROUTE_REASON, surface_label,
+    ENGINE_SENDER, FINAL_REPLY_PREFIX, INPUT_PREFIX, INPUT_SEPARATOR, MULTIPLE_REPLIES,
+    MULTIPLE_REPLIES_WITH_FEED, NO_AUTO_REPLY, POSTED_REPLY_PREFIX, REPLY_DISCORD, REPLY_DM,
+    REPLY_FEED, REROUTE_END, REROUTE_PREFIX, REROUTE_REASON, surface_label,
 };
 use crate::types::Surface;
 
@@ -132,10 +133,13 @@ fn valid_reply(tail: &str) -> bool {
     matches!(
         reply,
         NO_AUTO_REPLY
+            | MULTIPLE_REPLIES
+            | MULTIPLE_REPLIES_WITH_FEED
             | "No reply is delivered."
             | "No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for."
     ) || reply
         .strip_prefix(FINAL_REPLY_PREFIX)
+        .or_else(|| reply.strip_prefix(POSTED_REPLY_PREFIX))
         .and_then(|reply| reply.strip_suffix('.'))
         .is_some_and(|reply| {
             [REPLY_FEED, REPLY_DM, REPLY_DISCORD].iter().any(|&place| {
