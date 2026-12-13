@@ -22,7 +22,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 fn push_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PUSH_TOOL,
-        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; the current owner or an authorized ancestor can push a recorded branch directly when the bound checkout passes the tip and base checks; reusing a session name does not transfer ownership); optionally pass message. If a snapshot is required, retry with the returned expected_snapshot. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists.",
+        description: "Push committed and working-tree changes from your bound remote checkout to a room-authorized GitHub repository branch through the host. Provide repo (owner/name) and branch (either your session branch `<session>` or a topic branch `<session>-<topic>`; the current owner or an authorized ancestor can push a recorded branch directly when the bound checkout passes the tip and base checks; reusing a session name does not transfer ownership); optionally pass message. For a handoff, target the handed-off remote branch, not the local branch name. If a snapshot is required, retry with the returned expected_snapshot. Verify the published parent and tree against the expected remote head and intended snapshot tree. The host determines whether to create or update the remote branch. Fails closed if the repo is not registered in the room, the sandbox is not awake, or no host checkout binding exists.",
         parameters: json!({
             "type": "object",
             "additionalProperties": false,
@@ -80,7 +80,7 @@ fn post_tool_spec() -> ToolSpec {
 fn session_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "session",
-        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). To continue a room-owned branch from its tip, pass branch; include repo (owner/name) if approval is required or the room has several repositories. Omit parent to start it under yourself. Omit host to use the configured compute pool. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
+        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. To start a child, give its name and profile, a goal, done_when (how to verify completion), and a brief (the context and scope for the child). To continue a room-owned branch from its tip, pass branch (naming it only in the brief does not bind it); include repo (owner/name) if approval is required or the room has several repositories. Omit parent to start it under yourself. Omit host to use the configured compute pool. set_profile takes session and profile and changes which profile that session runs on; you may change your own session's or one you manage. The new profile applies from that session's next model step, and its context window and vision follow from its next turn.",
         parameters: json!({
             "type": "object",
             "properties": {
@@ -88,7 +88,7 @@ fn session_tool_spec() -> ToolSpec {
                 "name": { "type": "string" },
                 "parent": { "type": "string" },
                 "session": { "type": "string" },
-                "branch": { "type": "string" },
+                "branch": { "type": "string", "description": "On start, hand off this recorded room-owned branch. For a pinned handoff, put the expected GitHub head and its tree SHA in the brief. Archive checkouts may have a synthetic commit on a session-named branch; verify a clean git status and compare git rev-parse HEAD^{tree} to the expected tree before editing. Stop on a tree mismatch." },
                 "repo": { "type": "string" },
                 "new_parent": { "type": "string" },
                 "goal": { "type": "string" },

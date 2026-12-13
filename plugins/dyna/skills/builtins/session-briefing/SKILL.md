@@ -25,7 +25,11 @@ Sessions form a tree under root, and a new child sees only its brief, `AGENTS.md
 
 ## Handing off
 
-A branch is named `<your-session-name>` or `<your-session-name>-<topic>`. A post mentions the next holder with `owner/repo`, branch and commit SHA. You can only mention your parent, siblings, or descendants; anything outside your subtree goes through your parent.
+To continue an existing room-owned topic, its owner or an authorized ancestor passes `branch` to `session` start. Pass `repo` (`owner/name`) if approval is required or the room has several repositories. Naming the branch in a brief or post does not bind the checkout. For a pinned handoff, include the expected GitHub head SHA **and that commit's tree SHA** in the brief.
+
+Before editing, check that `git status --porcelain` is empty and compare `git rev-parse 'HEAD^{tree}'` with the expected GitHub tree. An archive checkout may have a synthetic commit on a session-named branch: neither the local HEAD SHA nor the branch name proves a mismatch. Stop on a tree mismatch; do not reset. A matching tree verifies contents, not approval for a particular commit; if approval is head-specific, check the remote head against the pin.
+
+When reporting the handoff, mention the next holder with the repo, branch, published head and tree. You can only mention your parent, siblings, or descendants; anything outside your subtree goes through your parent.
 
 ## Closing
 
