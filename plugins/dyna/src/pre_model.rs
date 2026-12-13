@@ -1,4 +1,4 @@
-use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
+use nacho_contracts::agent::{PreModelContinuation, PreModelMessage, PreModelPayload};
 
 use crate::api::RoomsState;
 use crate::claim::{Claim, claim_pending_steers};
@@ -101,6 +101,7 @@ fn steer_take_queued(
 
 fn steer_message(item: crate::models::SteerItem) -> PreModelMessage {
     PreModelMessage {
+        continuation: Default::default(),
         content: item.prompt,
         images: item.images,
         attachments: item.attachments,
@@ -126,6 +127,7 @@ async fn diff_live_context<H: Host + ?Sized>(
     }
     rt.last_context = live.clone();
     Ok(Some(PreModelMessage {
+        continuation: PreModelContinuation::ContextOnly,
         content: live,
         images: Vec::new(),
         attachments: Vec::new(),

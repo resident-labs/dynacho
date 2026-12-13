@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dyna_session_contracts::TOPIC_PROMPT_UPDATED;
 use nacho_contracts::agent::{
-    PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
+    PreModelContinuation, PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
@@ -198,6 +198,7 @@ fn changed_section_appends_a_compact_hidden_diff_and_updates_the_baseline() {
     assert_eq!(messages.len(), 1);
     assert!(!messages[0].visible);
     assert!(messages[0].expire_on_compact);
+    assert_eq!(messages[0].continuation, PreModelContinuation::FollowUp);
     assert_eq!(
         messages[0].content,
         format!("{HEADER}\n@@ -1,1 +1,1 @@\n-branch: main\n+branch: dev")
@@ -339,6 +340,7 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
         turn_id: 7,
         step: 0,
         messages: vec![PreModelMessage {
+            continuation: Default::default(),
             content: "earlier".to_owned(),
             images: Vec::new(),
             attachments: Vec::new(),

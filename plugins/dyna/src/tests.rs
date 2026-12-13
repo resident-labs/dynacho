@@ -1481,6 +1481,7 @@ async fn pre_model_appends_only_the_new_delivery_once_per_step_and_keeps_earlier
     let room_id = &created.room.id;
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
     let prior = PreModelMessage {
+        continuation: Default::default(),
         content: "from earlier interceptor".to_owned(),
         images: Vec::new(),
         attachments: Vec::new(),

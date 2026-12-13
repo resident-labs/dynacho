@@ -38,6 +38,7 @@ impl DrainingHost {
 
     fn push_message(&self, text: &str) {
         self.pending.lock().unwrap().push(PreModelMessage {
+            continuation: Default::default(),
             content: text.to_owned(),
             images: Vec::new(),
             attachments: Vec::new(),
