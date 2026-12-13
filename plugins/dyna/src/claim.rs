@@ -168,7 +168,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             record_job_release(&mut rt.pending_job_releases, &mut jobs, entry);
             let reply = inherited.as_deref().filter(|_| claim.may_inherit(delivery, carried));
             let (item, post) = delivery_item(host, claim, entry, delivery, reply).await;
-            if retain_files && !item.attachments.is_empty() {
+            if retain_files && !item.attachments.is_empty() && delivery.attachment_claimed.claim_once() {
                 file_posts.push((delivery.seq, items.len()));
             }
             items.push(item);

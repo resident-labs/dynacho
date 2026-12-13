@@ -66,15 +66,12 @@ fn count_limit_counts_distinct_ids_and_rejects_entire_overflowing_posts() {
 }
 
 #[test]
-fn consumed_deliveries_do_not_accumulate_replay_history() {
+fn overlapping_complete_posts_are_never_split_to_fit_a_newer_post() {
+    const MIB: u64 = 1024 * 1024;
     let mut state = DeliveryFiles::default();
-    for seq in 0..1000 {
-        claims(&mut state, seq, &[item("reposted", 1)]);
-        assert_eq!(state.claimed.len(), 1);
-        state.finish_turn(&[]);
-        assert!(state.claimed.is_empty());
-        assert_eq!(state.files.len(), 1);
-    }
-    assert_eq!(state.files[0].seq, 999);
-    assert!(serde_json::to_vec(&state).unwrap().len() < 200);
+    claims(&mut state, 1, &[item("A", 5 * MIB), item("B", 5 * MIB)]);
+    claims(&mut state, 2, &[item("A", 5 * MIB), item("C", 5 * MIB)]);
+    assert_eq!(ids(&state), ["A", "C", "B"]);
+    claims(&mut state, 3, &[item("D", 8 * MIB)]);
+    assert_eq!(ids(&state), ["D"]);
 }

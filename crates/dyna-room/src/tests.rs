@@ -50,6 +50,7 @@ fn mk_delivery(seq: u64, to: &str, reply: ReplyChannel) -> Delivery {
         meant_for: None,
         why: String::new(),
         steered: false,
+        attachment_claimed: Default::default(),
     }
 }
 

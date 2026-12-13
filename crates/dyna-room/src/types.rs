@@ -145,6 +145,20 @@ impl DeliveryTiming {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AttachmentClaim(bool);
+
+impl AttachmentClaim {
+    pub fn is_unclaimed(&self) -> bool {
+        !self.0
+    }
+
+    pub fn claim_once(&mut self) -> bool {
+        !std::mem::replace(&mut self.0, true)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub seq: u64,
@@ -164,6 +178,8 @@ pub struct Delivery {
     pub why: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
+    #[serde(default, skip_serializing_if = "AttachmentClaim::is_unclaimed")]
+    pub attachment_claimed: AttachmentClaim,
 }
 
 impl Delivery {

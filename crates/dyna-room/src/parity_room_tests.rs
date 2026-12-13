@@ -74,7 +74,7 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
     let mk_in = |target: Principal, home: Conversation| Delivery {
         seq: 1, to: root.clone(), surface: Surface::Feed,
         reply: ReplyChannel { kind: ReplyKind::Final, target: Some(target), home, reply_to: String::new() },
-        wake: true, timing: DeliveryTiming::Immediate, state: DeliveryState::Read, turn: None, meant_for: None, why: String::new(), steered: false,
+        wake: true, timing: DeliveryTiming::Immediate, state: DeliveryState::Read, turn: None, meant_for: None, why: String::new(), steered: false, attachment_claimed: Default::default(),
     };
     let inputs = vec![mk_in(owner.clone(), feed.clone())];
     let to_lead = PostEvent {
@@ -199,6 +199,7 @@ fn delivery_for(to: &str, surface: Surface) -> Delivery {
         meant_for: None,
         why: String::new(),
         steered: false,
+        attachment_claimed: Default::default(),
     }
 }
 

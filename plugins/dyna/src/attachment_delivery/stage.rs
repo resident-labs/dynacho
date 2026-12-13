@@ -109,6 +109,10 @@ pub(crate) async fn snapshot<H: Host + ?Sized>(
     }))
 }
 
+pub(crate) fn stage_key(session: &str) -> String {
+    format!("attachment-stage:{session}")
+}
+
 pub(crate) async fn stage<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -133,6 +137,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let Some(transfer) = &state.attachment_transfer else {
         return Ok(());
     };
+    let _stage = state.gate(&stage_key(&batch.session_id)).hold_owned().await;
     let Some(rt) = runtime(state, host, &batch.session_id).await? else {
         return Ok(());
     };
@@ -145,10 +150,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     }
     let failure = import_batch(host, transfer.as_ref(), admitted, &batch.files).await;
     if let Some(mut rt) = runtime(state, host, &batch.session_id).await? {
-        rt.value
-            .delivery_files
-            .files
-            .retain(|f| !batch.files.contains(f));
+        rt.value.delivery_files.retire(&batch.files);
         rt.save(host).await?;
     }
     failure.map_or(Ok(()), Err)

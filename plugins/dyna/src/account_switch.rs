@@ -243,7 +243,6 @@ async fn commit_switch<H: Host + ?Sized>(
         && requeue_unsent(&mut rt.value, req, active.settlement.take());
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     crate::wake::requeue_external_steers(host, &mut rt.value, &active, &req.session_id).await?;
-    rt.value.delivery_files.finish_turn(&rt.value.open_deliveries);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
     rt.value.continuation = Some(reason);

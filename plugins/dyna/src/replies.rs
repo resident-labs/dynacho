@@ -124,6 +124,7 @@ fn end_post_delivery(
         meant_for,
         why,
         steered: false,
+        attachment_claimed: Default::default(),
     }
 }
 

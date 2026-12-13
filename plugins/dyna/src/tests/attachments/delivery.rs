@@ -423,3 +423,68 @@ async fn older_deferred_delivery_remains_eligible_after_newer_steer_is_claimed()
     drop(rt);
     assert!(f.path("deferred").await.is_some());
 }
+
+#[tokio::test]
+async fn overlapping_admissions_recheck_after_the_first_commits() {
+    let f = Fixture::new(true).await;
+    f.post(&["x"]).await;
+    f.claim(1).await;
+    let path = f.path("x").await.unwrap();
+    let first = f.pending().await.unwrap();
+    let second = f.pending().await.unwrap();
+    let b = Arc::new(Barrier::default());
+    *f.transfer.barrier.lock().unwrap() = Some(b.clone());
+    let owner = async {
+        f.stage(first).await.unwrap();
+        assert!(f.transfer.files.lock().unwrap().remove(&path).is_some());
+    };
+    let waiter = async {
+        b.entered.notified().await;
+        let mut second = std::pin::pin!(f.stage(second));
+        tokio::select! {
+            biased;
+            result = &mut second => panic!("overlapping stage did not wait: {result:?}"),
+            () = std::future::ready(()) => (),
+        };
+        b.release.notify_one();
+        second.await.unwrap();
+    };
+    tokio::join!(owner, waiter);
+    assert_eq!(f.host.reads.lock().unwrap().len(), 1);
+    assert_eq!(f.transfer.calls.lock().unwrap().len(), 1);
+    assert!(f.transfer.files.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn repeated_same_file_claims_in_one_turn_do_not_grow_attachment_history() {
+    let f = Fixture::new(true).await;
+    for _ in 0..128 {
+        f.post(&["shared"]).await;
+    }
+    let messages = f.claim(1).await;
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| !m.attachments.is_empty())
+            .count(),
+        128
+    );
+    let rt = load_session(&f.state, &f.host, &f.room, &f.sid)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        rt.open_deliveries
+            .iter()
+            .filter(|d| !d.attachment_claimed.is_unclaimed())
+            .count(),
+        128
+    );
+    let policy = json!(rt.delivery_files);
+    assert_eq!(policy["files"].as_array().unwrap().len(), 1);
+    assert_eq!(policy["groups"].as_object().unwrap().len(), 1);
+    assert!(serde_json::to_vec(&policy).unwrap().len() < 220);
+    assert!(f.path("shared").await.is_some());
+    f.stage(f.pending().await.unwrap()).await.unwrap();
+    assert_eq!(f.transfer.calls.lock().unwrap().len(), 1);
+}

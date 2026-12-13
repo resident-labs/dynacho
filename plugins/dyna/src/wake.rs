@@ -366,7 +366,6 @@ async fn requeue_on_settle<H: Host + ?Sized>(
     if req.outcome != TurnOutcome::Completed {
         requeue_external_steers(host, rt, active, &req.session_id).await?;
     }
-    rt.delivery_files.finish_turn(&rt.open_deliveries);
     Ok(())
 }
 
@@ -730,7 +729,6 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
             turn_inputs.push(d.clone());
         }
     }
-    rt.value.delivery_files.finish_turn(&rt.value.open_deliveries);
     reconcile_posted_owed(
         &mut rt.value.replies_owed,
         &turn_inputs,

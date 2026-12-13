@@ -1,13 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use dyna_room::types::{AttachmentRef, Delivery, DeliveryState};
+use dyna_room::types::AttachmentRef;
 use serde::{Deserialize, Serialize};
 
 use crate::attachments::{MAX_BATCH_RAW_BYTES, MAX_FILE_RAW_BYTES};
 
 mod stage;
 pub use stage::{AttachmentBatch, AttachmentImport, AttachmentImportResult, AttachmentTransfer};
-pub(crate) use stage::{offer, snapshot, stage};
+pub(crate) use stage::{offer, snapshot, stage, stage_key};
 
 const MAX_FILES: usize = 20;
 
@@ -61,56 +61,62 @@ impl File {
 pub(crate) struct DeliveryFiles {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<File>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    claimed: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    groups: BTreeMap<u64, Vec<String>>,
 }
 
 impl DeliveryFiles {
     pub(crate) fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.claimed.is_empty()
-    }
-
-    pub(crate) fn finish_turn(&mut self, deliveries: &[Delivery]) {
-        if !self.claimed.is_empty() {
-            self.claimed = deliveries
-                .iter()
-                .filter(|d| d.state == DeliveryState::Pending && self.claimed.contains(&d.seq))
-                .map(|d| d.seq)
-                .collect();
-        }
+        self.files.is_empty()
     }
 
     pub(crate) fn retain_claims<'a>(
         &mut self,
         claims: impl Iterator<Item = (u64, &'a [AttachmentRef])>,
     ) {
-        let mut posts = BTreeMap::new();
-        for (seq, refs) in claims {
-            if !refs.is_empty()
-                && !self.claimed.contains(&seq)
-                && let Some(files) = distinct_files(seq, refs)
-            {
-                posts.insert(seq, files);
-            }
-        }
-        self.claimed.extend(posts.keys().copied());
+        let mut posts: BTreeMap<_, _> = claims
+            .filter_map(|(seq, refs)| distinct_files(seq, refs).map(|files| (seq, files)))
+            .collect();
         if posts.is_empty() {
             return;
         }
-        let (mut keep, others): (Vec<_>, _) = self.files.drain(..).partition(|f| f.pending);
-        for file in others {
-            posts.entry(file.seq).or_default().push(file);
+        for (seq, ids) in std::mem::take(&mut self.groups) {
+            let files = ids
+                .iter()
+                .filter_map(|id| self.files.iter().find(|f| &f.id == id).cloned())
+                .collect();
+            posts.insert(seq, files);
         }
-        for mut post in posts.into_values().rev() {
-            post.retain(|f| !keep.iter().any(|kept| kept.id == f.id));
-            if keep.len() + post.len() <= MAX_FILES
-                && keep.iter().chain(&post).map(|f| f.size).sum::<u64>()
-                    <= MAX_BATCH_RAW_BYTES as u64
-            {
-                keep.extend(post);
-            }
+        self.files.retain(|f| f.pending);
+        for (seq, post) in posts.into_iter().rev() {
+            self.select_post(seq, post);
         }
-        self.files = keep;
+    }
+
+    fn select_post(&mut self, seq: u64, post: Vec<File>) {
+        let missing: Vec<_> = post
+            .iter()
+            .filter(|f| !self.files.iter().any(|kept| kept.id == f.id))
+            .collect();
+        if missing.is_empty() || self.files.len() + missing.len() > MAX_FILES {
+            return;
+        }
+        let size = self.files.iter().map(|f| f.size).sum::<u64>()
+            + missing.iter().map(|f| f.size).sum::<u64>();
+        if size <= MAX_BATCH_RAW_BYTES as u64 {
+            self.files
+                .extend(missing.into_iter().map(|f| File { seq, ..f.clone() }));
+            self.groups
+                .insert(seq, post.into_iter().map(|f| f.id).collect());
+        }
+    }
+
+    fn retire(&mut self, staged: &[File]) {
+        self.files.retain(|f| !staged.contains(f));
+        self.groups.retain(|_, ids| {
+            ids.retain(|id| self.files.iter().any(|f| &f.id == id));
+            !ids.is_empty()
+        });
     }
 }
 
