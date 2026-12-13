@@ -271,7 +271,11 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 }
 
 pub(crate) async fn cancel_foreground(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
-    for job in session_jobs(host, session_id).await? {
+    let jobs = {
+        let _hold = host.gate().hold().await;
+        session_jobs(host, session_id).await?
+    };
+    for job in jobs {
         if job.state.in_flight() {
             request_stop(host, &job.id, true, "cancelled").await?;
         }
@@ -288,9 +292,15 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
     let event: Closed = decode(payload)?;
     for sid in &event.closed {
         crate::boxed_tools::revoke_session(host, sid);
-        host.pending_ensures().cancel_session(sid);
     }
-    for job in list_jobs(host).await? {
+    let jobs = {
+        let _hold = host.gate().hold().await;
+        for sid in &event.closed {
+            host.pending_ensures().cancel_session(sid);
+        }
+        list_jobs(host).await?
+    };
+    for job in jobs {
         if !event.closed.contains(&job.session_id) {
             continue;
         }

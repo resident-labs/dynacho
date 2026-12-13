@@ -233,7 +233,11 @@ pub(crate) async fn put_job(host: &dyn Host, job: &Job) -> Result<(), HostError>
 
 pub(crate) async fn insert_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let _hold = host.gate().hold().await;
-    put_job(host, job).await
+    put_job(host, job).await?;
+    if job.kind == JobKind::Workspace && job.can_launch(false) {
+        host.pending_ensures().start(host, &job.id, &job.session_id);
+    }
+    Ok(())
 }
 
 pub(crate) async fn update<R>(

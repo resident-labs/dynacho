@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use serde_json::{Value, json};
@@ -101,6 +102,117 @@ async fn readiness_that_finishes_after_the_handoff_runs_the_command_once() {
     tokio::task::yield_now().await;
     assert!(host.started().is_empty());
     assert_runs_to_completion(&host, &id).await;
+}
+
+async fn assert_early_handoff(during_prune: bool) {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let insert = host.pause_next("kv_put");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo ready" }),
+    );
+    let interrupt = async {
+        insert.entered.notified().await;
+        if during_prune {
+            let prune = host.pause_next("kv_list");
+            insert.resume.notify_one();
+            prune.entered.notified().await;
+            host.set_interrupt("Your parent root");
+        } else {
+            host.set_interrupt("Your parent root");
+            insert.resume.notify_one();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(run, interrupt)
+    })
+    .await
+    .unwrap();
+    assert!(result.ok);
+    assert!(
+        result
+            .output
+            .contains("Your parent root sent you a message; launching in the background")
+    );
+    assert!(host.started().is_empty());
+    let id = only_job(&host).await;
+    assert_runs_to_completion(&host, &id).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn message_before_first_launch_poll_preserves_admission() {
+    assert_early_handoff(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn message_while_launch_is_pruning_preserves_admission() {
+    assert_early_handoff(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn prune_failure_after_handoff_removes_pending_admission() {
+    use crate::host::Host;
+
+    let (state, host) = rig();
+    let (id, pause) =
+        handed_off_at_the_deadline_paused(&state, &host, json!({ "command": "echo must-not-run" }))
+            .await;
+    let mut finished = host.row(&id);
+    finished["state"] = json!("done");
+    finished["background"] = json!(false);
+    for i in 0..crate::manifest::KEEP_FINISHED {
+        let key = format!("finished{i}");
+        finished["id"] = json!(key);
+        host.put_row(&key, finished.clone());
+    }
+    host.fail_kv_delete(Some("prune failed"));
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["error"], "prune failed");
+    assert!(host.pending_ensures().get(&id).is_none());
+    pause.resume.notify_one();
+    tokio::task::yield_now().await;
+    assert_eq!(host.compute_ensure_calls(), 0);
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_during_insert_cleans_up_admission_without_launching() {
+    use crate::host::Host;
+
+    for (topic, payload) in [
+        (AGENT_CANCEL_REQUESTED, json!({ "session_id": "s1" })),
+        (TOPIC_SESSION_CLOSED, json!({ "closed": ["s1"] })),
+    ] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        let insert = host.pause_next("kv_put");
+        let run = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "echo must-not-run" }),
+        );
+        let cancel = async {
+            insert.entered.notified().await;
+            host.pause_next("ensure");
+            tokio::join!(biased; on_event(host.as_ref(), topic, payload), async {
+                insert.resume.notify_one();
+            });
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(run, cancel) })
+                .await
+                .unwrap();
+        assert_eq!(result.output, "Command cancelled.");
+        let id = only_job(&host).await;
+        assert!(host.pending_ensures().get(&id).is_none());
+        assert_eq!(host.compute_ensure_calls(), 0);
+        assert!(host.started().is_empty());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -460,6 +572,82 @@ async fn handoff_while_claim_launch_waits_for_gate_preserves_healthy_ensure() {
     let id = only_job(&host).await;
     assert_eq!(host.compute_ensure_calls(), 1);
     assert_runs_to_completion(&host, &id).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+async fn handoff_during_claim(method: &'static str) -> (Arc<MockHost>, String) {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let ensure = host.pause_ensure_response();
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo ready" }),
+    );
+    let interrupt = async {
+        ensure.entered.notified().await;
+        let claim = host.pause_next(method);
+        ensure.resume.notify_one();
+        claim.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(run, interrupt)
+    })
+    .await
+    .unwrap();
+    assert!(result.output.contains("launching in the background"));
+    assert!(host.started().is_empty());
+    let id = only_job(&host).await;
+    (host, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_during_claim_read_preserves_confirmed_admission() {
+    let (host, id) = handoff_during_claim("kv_get").await;
+    assert_runs_to_completion(&host, &id).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_during_claim_write_does_not_retry_an_indeterminate_claim() {
+    let (host, id) = handoff_during_claim("kv_put").await;
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert!(host.started().is_empty());
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_resumers_cannot_replay_an_interrupted_claim_write() {
+    let (state, host) = rig();
+    let (id, ensure) =
+        handed_off_at_the_deadline_paused(&state, &host, json!({ "command": "echo must-not-run" }))
+            .await;
+    let write = host.pause_next("kv_put");
+    let mut first = Box::pin(poll(&host, &id));
+    let mut second = Box::pin(poll(&host, &id));
+    tokio::select! {
+        biased;
+        () = &mut first => panic!("first poll returned before readiness"),
+        () = &mut second => panic!("second poll returned before readiness"),
+        () = std::future::ready(()) => {}
+    }
+    ensure.resume.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = &mut first => panic!("first poll returned before the claim write"),
+            () = write.entered.notified() => {}
+        }
+    })
+    .await
+    .unwrap();
+    drop(first);
+    second.await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert!(host.started().is_empty());
     assert_eq!(host.compute_ensure_calls(), 1);
 }
 
