@@ -59,8 +59,8 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, input).await.unwrap();
     let post = post_ref(&host, &room_id, "the build is green").await;

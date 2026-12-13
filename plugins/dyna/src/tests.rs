@@ -1825,8 +1825,8 @@ async fn reconcile_startup_posted_orphan_marks_read_and_does_not_rewake() {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1869,8 +1869,8 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();

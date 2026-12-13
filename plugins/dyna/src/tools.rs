@@ -168,7 +168,7 @@ async fn run_post_tool<H: Host + ?Sized>(
             Ok(quoted) => req.text = quoted,
             Err(err) => return Ok(err_tool(&err.code, &err.message)),
         }
-    } else if req.text.trim().is_empty() && req.attachments.is_empty() && req.paths.is_empty() {
+    } else if req.text.trim().is_empty() && req.paths.is_empty() {
         return Ok(err_tool(
             "invalid_argument",
             "post text, paths, or a forward is required",
@@ -179,6 +179,7 @@ async fn run_post_tool<H: Host + ?Sized>(
         from: Principal::session(session_id),
         surface: Surface::Feed,
         req,
+        attachments: Vec::new(),
     };
     match ops::post_message(state, host, input).await {
         Ok(res) => Ok(ok_tool("post sent", serde_json::to_string(&res).unwrap_or_default())),

@@ -95,8 +95,8 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, feed_in).await.unwrap();
     host.set_now_ms(1_700_000_060_000);

@@ -24,8 +24,8 @@ async fn post_feed(
                 forward: None,
                 client_id: Some(cid.to_owned()),
                 paths: Vec::new(),
-                attachments: Vec::new(),
             },
+            attachments: Vec::new(),
         },
     )
     .await

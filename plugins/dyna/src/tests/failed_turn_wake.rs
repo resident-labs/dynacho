@@ -226,8 +226,8 @@ async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
 

@@ -29,7 +29,6 @@ fn plain_post_req(text: &str, mentions: Vec<String>) -> PostReq {
         forward: None,
         client_id: None,
         paths: Vec::new(),
-        attachments: Vec::new(),
     }
 }
 
@@ -133,6 +132,7 @@ async fn seed_batch_wake(
             from: Principal::session(&lead.session.id),
             surface: Surface::Feed,
             req: plain_post_req(quoted_body, vec!["worker".to_owned()]),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -145,6 +145,7 @@ async fn seed_batch_wake(
             from: Principal::Owner,
             surface: Surface::Dm,
             req: plain_post_req("second real delivery", vec!["worker".to_owned()]),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -304,6 +305,7 @@ async fn missing_activity_receipt_skips_attribution_without_failing_turn() {
             from: Principal::Owner,
             surface: Surface::Dm,
             req: plain_post_req("still runs", vec!["root".to_owned()]),
+            attachments: Vec::new(),
         },
     )
     .await

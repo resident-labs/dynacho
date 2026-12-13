@@ -15,8 +15,8 @@ fn session_post(room_id: &str, from: &str, text: &str) -> PostInput {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     }
 }
 

@@ -189,6 +189,7 @@ async fn blank_final_matches_carried_post_by_target_and_home_without_silencing_o
         from: Principal::session(&child),
         surface: Surface::Feed,
         req: decode(json!({"text":"owner feed answer"})).unwrap(),
+        attachments: Vec::new(),
     };
     ops::post_message(&state, host, post).await.unwrap();
     wake::settle_active_turn(&state, &paged, completed(room, &child, "t", " \t"))
@@ -233,6 +234,7 @@ async fn blank_final_does_not_duplicate_an_addressed_parent_post() {
             from: Principal::session(&child),
             surface: Surface::Feed,
             req: decode(json!({"text":"update","mentions":["@root"]})).unwrap(),
+            attachments: Vec::new(),
         },
     )
     .await
@@ -300,6 +302,7 @@ async fn blank_final_delivers_later_page_end_post_instead_of_waking_with_a_notic
             from: Principal::session(&child),
             surface: Surface::Feed,
             req: decode(json!({"text":"late end post","end_turn":true})).unwrap(),
+            attachments: Vec::new(),
         },
     )
     .await

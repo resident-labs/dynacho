@@ -209,7 +209,7 @@ async fn post_with_attachments<H: Host + ?Sized>(
             &paths,
         )
         .await?;
-        input.req.attachments.extend(attached);
+        input.attachments = attached;
         created_ids
     };
     post_message_inner(state, host, input, options, (event_id, &created_ids)).await
@@ -531,8 +531,8 @@ pub(crate) async fn post_notice_with_wake<H: Host + ?Sized>(
             forward: None,
             client_id: req.client_id,
             paths: Vec::new(),
-            attachments: req.attachments,
         },
+        attachments: req.attachments,
     };
     let options = PostOptions {
         notice_kind: req.notice_kind,

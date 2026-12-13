@@ -133,8 +133,8 @@ async fn waiting_notice_skips_parent_already_posted_to_in_turn() {
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, mid).await.unwrap();
     host.wakes.lock().unwrap().clear();
@@ -201,8 +201,8 @@ async fn waiting_notice_skips_owner_and_keeps_replies_owed_until_non_waiting_tur
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, done_in).await.unwrap();
     host.set_now_ms(1_700_000_060_000);
@@ -246,8 +246,8 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(&state, &host, mid).await.unwrap();
     host.wakes.lock().unwrap().clear();
@@ -274,8 +274,8 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     let end_res = ops::post_message(&state, &host, end_post).await.unwrap();
     host.wakes.lock().unwrap().clear();
