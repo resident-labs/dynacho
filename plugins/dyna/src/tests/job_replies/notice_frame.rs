@@ -155,6 +155,7 @@ async fn matching_post_allows_blank_but_nonblank_still_reaches_the_private_desti
             from: Principal::session(&rig.sid),
             surface: Surface::Dm,
             req: decode(json!({"text":"progress"})).unwrap(),
+            attachments: Vec::new(),
         };
         ops::post_message(&rig.state, &rig.host, post)
             .await
@@ -194,6 +195,7 @@ async fn an_explicit_end_post_still_silences_a_later_final() {
         from: Principal::session(&rig.sid),
         surface: Surface::Dm,
         req: decode(json!({"text":"finished", "end_turn":true})).unwrap(),
+        attachments: Vec::new(),
     };
     ops::post_message(&rig.state, &rig.host, post)
         .await

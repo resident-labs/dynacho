@@ -94,8 +94,8 @@ async fn post_from_session(
             forward: None,
             client_id: None,
             paths: Vec::new(),
-            attachments: Vec::new(),
         },
+        attachments: Vec::new(),
     };
     ops::post_message(state, host, input).await.unwrap();
 }

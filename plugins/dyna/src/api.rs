@@ -191,8 +191,8 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
             forward: None,
             client_id: req.client_id,
             paths: Vec::new(),
-            attachments: req.attachments,
         },
+        attachments: req.attachments,
     };
     ops::post_message(state, host, post_input).await
 }

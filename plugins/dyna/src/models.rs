@@ -154,8 +154,6 @@ pub(crate) struct PostReq {
     pub client_id: Option<String>,
     #[serde(default)]
     pub paths: Vec<String>,
-    #[serde(default)]
-    pub attachments: Vec<AttachmentRef>,
 }
 
 pub(crate) struct PostInput {
@@ -163,6 +161,7 @@ pub(crate) struct PostInput {
     pub from: Principal,
     pub surface: Surface,
     pub req: PostReq,
+    pub attachments: Vec<AttachmentRef>,
 }
 
 pub(crate) fn post_entry(
@@ -185,13 +184,13 @@ pub(crate) fn post_entry(
             spoken: false,
             source: None,
             hook: String::new(),
-            attachments: input.req.attachments.clone(),
+            attachments: input.attachments.clone(),
         },
         created_at_ms,
         deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
         end_turn: input.req.end_turn,
         notice_kind: None,
-        attachments: input.req.attachments.clone(),
+        attachments: input.attachments.clone(),
     }
 }
 

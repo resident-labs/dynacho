@@ -233,6 +233,66 @@ async fn invoke_post(
     .unwrap()
 }
 
+fn sample_file() -> AttachmentRef {
+    AttachmentRef {
+        id: "test-file".to_owned(),
+        name: "sample.txt".to_owned(),
+        mime_type: "text/plain".to_owned(),
+        size_bytes: 7,
+    }
+}
+
+#[tokio::test]
+async fn session_post_ignores_undeclared_attachments() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let sid = &created.root_session.id;
+    let file = sample_file();
+    let empty = tool_call(&state, &host, sid, "post", json!({ "attachments": [file] })).await;
+    assert!(!empty.ok);
+    assert!(empty.summary.contains("invalid_argument"));
+
+    let args = json!({ "text": "hello", "attachments": [file] });
+    let sent = tool_call(&state, &host, sid, "post", args).await;
+    assert!(sent.ok);
+    let post: PostRes = serde_json::from_str(&sent.output).unwrap();
+    assert!(post.attachments.is_empty());
+    let feed = store::read_feed(&host, &created.room.id, 0, None).await.unwrap();
+    assert_eq!(feed.len(), 1);
+    assert_eq!(feed[0].post.text, "hello");
+    assert!(feed[0].attachments.is_empty());
+    assert!(feed[0].post.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn owner_uploads_and_engine_notices_retain_typed_attachments() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room = &created.room.id;
+    let sid = &created.root_session.id;
+    let file = sample_file();
+    let upload = json!({ "room_id": room, "attachments": [file] });
+    let dm = json!({ "room_id": room, "session_id": sid, "attachments": [file] });
+    let notice = json!({ "room_id": room, "text": "done", "attachments": [file] });
+    let results = [
+        (owner_call(&state, &host, "owner_post", upload).await, Principal::Owner, Surface::Feed),
+        (owner_call(&state, &host, "owner_dm", dm).await, Principal::Owner, Surface::Dm),
+        (link_call(&state, &host, "post_notice", notice).await, Principal::Engine, Surface::Engine),
+    ];
+    let feed = store::read_feed(&host, room, 0, None).await.unwrap();
+    for (result, from, surface) in results {
+        let post: PostRes = decode(result.unwrap()).unwrap();
+        assert_eq!(post.attachments.as_slice(), std::slice::from_ref(&file));
+        let entry = feed.iter().find(|entry| entry.id == post.event_id).unwrap();
+        assert_eq!(entry.from, from);
+        assert_eq!(entry.surface, surface);
+        assert_eq!(entry.attachments, post.attachments);
+        assert_eq!(entry.post.attachments, post.attachments);
+    }
+}
+
 #[tokio::test]
 async fn workspace_rel_path_rejects_invalid_paths_before_touching_services() {
     let (state, transfer) = state_with_export();
@@ -396,7 +456,11 @@ async fn post_paths_attaches_binary_fidelity_and_passive_magic_byte_mime() {
         &host,
         &created.room.id,
         &created.root_session.id,
-        json!({ "text": "artifacts", "paths": ["dir/shot.txt", "fake.png", "raw.bin"] }),
+        json!({
+            "text": "artifacts",
+            "paths": ["dir/shot.txt", "fake.png", "raw.bin"],
+            "attachments": [sample_file()]
+        }),
     )
     .await;
     assert!(res.ok, "unexpected error: {} {}", res.summary, res.output);
