@@ -33,7 +33,6 @@ use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
 use nacho_contracts::runtime::SetDefaultRuntimeReq;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
-use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use nacho_media_viewer::MediaViewerNativePlugin;
 use nacho_runtime_cloudflare::RuntimeCloudflareNativePlugin;
@@ -597,7 +596,7 @@ async fn mount_attachments_stack(
     };
     register(
         kernel,
-        Arc::new(FileStoreLocalNativePlugin::new(root_dir, staging_dir)),
+        Arc::new(crate::file_store::DynachoFileStore::new(root_dir, staging_dir)),
         Payload::empty(),
         mounted,
     )
