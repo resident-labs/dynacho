@@ -575,6 +575,82 @@ async fn handoff_while_claim_launch_waits_for_gate_preserves_healthy_ensure() {
     assert_eq!(host.compute_ensure_calls(), 1);
 }
 
+async fn handoff_during_claim(method: &'static str) -> (Arc<MockHost>, String) {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let ensure = host.pause_ensure_response();
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "echo ready" }),
+    );
+    let interrupt = async {
+        ensure.entered.notified().await;
+        let claim = host.pause_next(method);
+        ensure.resume.notify_one();
+        claim.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(run, interrupt)
+    })
+    .await
+    .unwrap();
+    assert!(result.output.contains("launching in the background"));
+    assert!(host.started().is_empty());
+    let id = only_job(&host).await;
+    (host, id)
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_during_claim_read_preserves_confirmed_admission() {
+    let (host, id) = handoff_during_claim("kv_get").await;
+    assert_runs_to_completion(&host, &id).await;
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn handoff_during_claim_write_does_not_retry_an_indeterminate_claim() {
+    let (host, id) = handoff_during_claim("kv_put").await;
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert!(host.started().is_empty());
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_resumers_cannot_replay_an_interrupted_claim_write() {
+    let (state, host) = rig();
+    let (id, ensure) =
+        handed_off_at_the_deadline_paused(&state, &host, json!({ "command": "echo must-not-run" }))
+            .await;
+    let write = host.pause_next("kv_put");
+    let mut first = Box::pin(poll(&host, &id));
+    let mut second = Box::pin(poll(&host, &id));
+    tokio::select! {
+        biased;
+        () = &mut first => panic!("first poll returned before readiness"),
+        () = &mut second => panic!("second poll returned before readiness"),
+        () = std::future::ready(()) => {}
+    }
+    ensure.resume.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = &mut first => panic!("first poll returned before the claim write"),
+            () = write.entered.notified() => {}
+        }
+    })
+    .await
+    .unwrap();
+    drop(first);
+    second.await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert!(host.started().is_empty());
+    assert_eq!(host.compute_ensure_calls(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn resumed_launch_without_pending_ensure_fails_closed() {
     use crate::host::Host;

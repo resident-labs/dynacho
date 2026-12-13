@@ -206,7 +206,9 @@ pub(crate) async fn launch(
 ) -> Result<Launch, HostError> {
     prune_finished(host, &job.session_id)
         .await
-        .inspect_err(|_| host.pending_ensures().remove(&job.id))?;
+        .inspect_err(|_| {
+            host.pending_ensures().remove(&job.id);
+        })?;
     if !prepare_sandbox(host, job, resumed).await? {
         return Ok(Launch::TimedOut);
     }
@@ -259,16 +261,20 @@ async fn submit_launch(
     .map_or(Launch::Cancelled, |()| Launch::Running(dir)))
 }
 
+fn admission_unknown() -> HostError {
+    HostError::new(
+        "compute_admission_unknown",
+        "compute admission was interrupted before confirmation; retry the command",
+    )
+}
+
 async fn prepare_sandbox(
     host: &dyn Host,
     job: &mut Job,
     resumed: bool,
 ) -> Result<bool, HostError> {
     let Some(mut rx) = host.pending_ensures().get(&job.id) else {
-        return Err(HostError::new(
-            "compute_admission_unknown",
-            "compute admission was interrupted before confirmation; retry the command",
-        ));
+        return Err(admission_unknown());
     };
     let ready = crate::sandbox::wait_ensure(&mut rx);
     let ensured = if let (true, Some(limit)) = (resumed, job.timeout_ms) {
@@ -315,8 +321,12 @@ async fn claim_launch(
     resumed: bool,
 ) -> Result<Claim, HostError> {
     let _hold = host.gate().hold().await;
-    host.pending_ensures().remove(&job.id);
-    let Some(mut row) = get_job(host, &job.id).await? else {
+    let row = get_job(host, &job.id).await;
+    if matches!(&row, Ok(Some(row)) if row.can_launch(!resumed)) {
+        return Ok(Claim::Lost);
+    }
+    let admitted = host.pending_ensures().remove(&job.id);
+    let Some(mut row) = row? else {
         return Ok(Claim::Lost);
     };
     if !row.can_launch(resumed) {
@@ -325,6 +335,9 @@ async fn claim_launch(
     let claimed_ms = host.now_ms();
     if resumed && row.timed_out(claimed_ms) {
         return Ok(Claim::TimedOut);
+    }
+    if !admitted {
+        return Err(admission_unknown());
     }
     row.dir = Some(dir.to_owned());
     row.launch = None;

@@ -66,11 +66,12 @@ impl PendingEnsures {
             .map(|entry| entry.rx.clone())
     }
 
-    pub(crate) fn remove(&self, job_id: &str) {
+    pub(crate) fn remove(&self, job_id: &str) -> bool {
         self.0
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .remove(job_id);
+            .remove(job_id)
+            .is_some()
     }
 
     pub(crate) fn cancel_session(&self, session_id: &str) {
