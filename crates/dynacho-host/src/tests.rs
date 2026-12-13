@@ -82,6 +82,9 @@ fn sample_full_toml() -> &'static str {
 bind = "127.0.0.1:7421"
 data_dir = "/tmp/dynacho-test"
 
+[plugins.rooms]
+deliver_workspace_attachments = true
+
 [plugins.checkins]
 stall_ms = 600000
 checkin_interval_ms = 1800000
@@ -105,6 +108,7 @@ db_path = "/tmp/dynacho-test/custom-pool.sqlite"
 fn empty_toml_sets_no_plugin_values() {
     let cfg = HostFileConfig::from_toml_str("").unwrap();
     assert!(cfg.plugins.rooms.remote_runtime.is_none());
+    assert!(!cfg.plugins.rooms.deliver_workspace_attachments);
     assert!(cfg.host.bind.is_none());
     assert!(cfg.host.data_dir.is_none());
 }
@@ -114,6 +118,8 @@ fn full_toml_parses_all_plugin_sections() {
     let cfg = HostFileConfig::from_toml_str(sample_full_toml()).unwrap();
     assert_eq!(cfg.host.bind.as_deref(), Some("127.0.0.1:7421"));
     assert_eq!(cfg.plugins.rooms.remote_runtime.as_deref(), None);
+    assert!(cfg.plugins.rooms.deliver_workspace_attachments);
+    assert!(json!(cfg.plugins.rooms.to_mount_payload(0)).get("deliver_workspace_attachments").is_none());
     assert_eq!(cfg.plugins.checkins.stall_ms, 600_000);
     assert_eq!(cfg.plugins.context.owner_utc_offset_minutes, -360);
     assert_eq!(cfg.plugins.context.max_depth, 3);
@@ -932,6 +938,7 @@ mod codemode_pr1_profiles;
 mod codemode_pr2_mounted;
 mod codemode_pr3_mounted;
 mod codemode_tools_callback;
+mod attachment_delivery;
 mod compute_pr2_mounted;
 mod connect_page;
 mod details_panel_requests;

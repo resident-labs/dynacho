@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod attachment_delivery;
 pub mod boot;
 mod compute_adapters;
 pub mod config;

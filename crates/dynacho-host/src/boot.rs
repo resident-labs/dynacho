@@ -42,6 +42,7 @@ use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
 
+use crate::attachment_delivery::{AttachmentCompute, CloudflareAttachmentTransfer, NativeRoute};
 use crate::compute_adapters::{
     CloudflareBoxedTransport, CloudflareComputeExport, CloudflareComputeHydrate,
 };
@@ -234,8 +235,50 @@ struct MountedCore {
 
 struct Stage3Infra {
     ephemeral_files_dir: Option<PathBuf>,
-    cf_runtime: Arc<RuntimeCloudflareNativePlugin>,
+    compute: RoomsCompute,
     sandbox_mcp_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+struct RoomsCompute {
+    cf: Arc<RuntimeCloudflareNativePlugin>,
+    rooms: Arc<DynaRoomsNativePlugin>,
+    route: Option<NativeRoute>,
+}
+
+impl RoomsCompute {
+    fn new(delivery: bool) -> Self {
+        let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
+        let mut rooms = DynaRoomsNativePlugin::new()
+            .with_compute_export(Arc::new(CloudflareComputeExport::new(cf.clone())))
+            .with_compute_hydrate(Arc::new(CloudflareComputeHydrate::new(cf.clone())))
+            .with_github_tool_defs(nacho_github::tool_defs());
+        let route = if delivery {
+            NativeRoute::from_manifest(cf.describe())
+        } else {
+            None
+        };
+        if route.is_some() {
+            rooms = rooms
+                .with_attachment_transfer(Arc::new(CloudflareAttachmentTransfer(cf.clone())));
+        }
+        Self {
+            cf,
+            rooms: Arc::new(rooms),
+            route,
+        }
+    }
+
+    fn provider(&self) -> Arc<dyn PluginInstance> {
+        if let Some(route) = &self.route {
+            Arc::new(AttachmentCompute::new(
+                self.cf.clone(),
+                Arc::downgrade(&self.rooms),
+                route.clone(),
+            ))
+        } else {
+            self.cf.clone()
+        }
+    }
 }
 
 struct AgentCliMount {
@@ -259,7 +302,7 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    mount_stage_4_coordination(kernel, plugins, stage3.cf_runtime, mounted_ids).await?;
+    mount_stage_4_coordination(kernel, plugins, stage3.compute, mounted_ids).await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
     register(
@@ -333,8 +376,10 @@ async fn mount_stage_3_infra(
     opts: &BootOpts<'_>,
     mounted: &mut Vec<String>,
 ) -> Result<Stage3Infra, BootError> {
-    let cf_runtime = mount_runtimes(kernel, mounted).await?;
-    let ephemeral_files_dir = mount_attachments_stack(kernel, opts.nacho_db, mounted).await?;
+    let compute = RoomsCompute::new(opts.plugins.rooms.deliver_workspace_attachments);
+    mount_runtimes(kernel, compute.provider(), mounted).await?;
+    let ephemeral_files_dir =
+        mount_attachments_stack(kernel, opts.nacho_db, &compute, mounted).await?;
     register(
         kernel,
         Arc::new(DynaOfficePreviewNativePlugin::new()),
@@ -342,7 +387,7 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    let agent_cli = build_agent_cli(opts).await?;
+    let agent_cli = build_agent_cli(opts, compute.route.is_some()).await?;
     register(
         kernel,
         Arc::clone(&agent_cli.plugin) as Arc<dyn PluginInstance>,
@@ -366,28 +411,22 @@ async fn mount_stage_3_infra(
     .await?;
     Ok(Stage3Infra {
         ephemeral_files_dir,
-        cf_runtime,
+        compute,
         sandbox_mcp_shutdown: agent_cli.sandbox_mcp_shutdown,
     })
 }
 
 async fn mount_runtimes(
     kernel: &Kernel,
+    provider: Arc<dyn PluginInstance>,
     mounted: &mut Vec<String>,
-) -> Result<Arc<RuntimeCloudflareNativePlugin>, BootError> {
+) -> Result<(), BootError> {
     let local_id = LOCAL_RUNTIME_PLUGIN_ID
         .rsplit('.')
         .next()
         .unwrap_or_default();
     install_local_only_runtime_registry(kernel, local_id).await?;
-    let cf = Arc::new(RuntimeCloudflareNativePlugin::new());
-    register(
-        kernel,
-        Arc::clone(&cf) as Arc<dyn PluginInstance>,
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
+    register(kernel, provider, Payload::empty(), mounted).await?;
     register(
         kernel,
         Arc::new(RuntimeBoatNativePlugin::new()),
@@ -403,7 +442,7 @@ async fn mount_runtimes(
     )
     .await?;
     migrate_runtime_storage_to_local(kernel, local_id).await?;
-    Ok(cf)
+    Ok(())
 }
 
 async fn install_local_only_runtime_registry(
@@ -577,6 +616,7 @@ async fn migrate_room_trees_runtime_to_local(
 async fn mount_attachments_stack(
     kernel: &Kernel,
     nacho_db: Option<&Path>,
+    compute: &RoomsCompute,
     mounted: &mut Vec<String>,
 ) -> Result<Option<PathBuf>, BootError> {
     let staging_dir = nacho_host_local::default_file_staging_dir();
@@ -596,7 +636,14 @@ async fn mount_attachments_stack(
     };
     register(
         kernel,
-        Arc::new(crate::file_store::DynachoFileStore::new(root_dir, staging_dir)),
+        Arc::new(crate::file_store::DynachoFileStore::new(
+            root_dir,
+            staging_dir,
+            compute
+                .route
+                .clone()
+                .map(|route| (route, Arc::downgrade(&compute.rooms))),
+        )),
         Payload::empty(),
         mounted,
     )
@@ -655,7 +702,10 @@ async fn bind_sandbox_mcp_listener(
     Ok((listener, addr))
 }
 
-async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError> {
+async fn build_agent_cli(
+    opts: &BootOpts<'_>,
+    defer_attachment_paths: bool,
+) -> Result<AgentCliMount, BootError> {
     let cfg = &opts.plugins.agent_cli;
     let data_dir = cfg
         .data_dir
@@ -684,7 +734,8 @@ async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError
     let binding = bound.as_ref().map(|(_, addr)| *addr).map_err(Clone::clone);
     let plugin = Arc::new(
         DynaAgentCliNativePlugin::new(data_dir.clone(), vendors, process_runtime, binding)
-            .with_required_rooms_admission(),
+            .with_required_rooms_admission()
+            .with_deferred_attachment_paths(defer_attachment_paths),
     );
     let sandbox_mcp_shutdown = match bound {
         Ok((listener, _)) => {
@@ -714,18 +765,12 @@ async fn build_agent_cli(opts: &BootOpts<'_>) -> Result<AgentCliMount, BootError
 async fn mount_stage_4_coordination(
     kernel: &Kernel,
     plugins: &PluginsConfig,
-    cf_runtime: Arc<RuntimeCloudflareNativePlugin>,
+    compute: RoomsCompute,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
-    let export_adapter = Arc::new(CloudflareComputeExport::new(Arc::clone(&cf_runtime)));
-    let hydrate_adapter = Arc::new(CloudflareComputeHydrate::new(Arc::clone(&cf_runtime)));
-    let rooms = DynaRoomsNativePlugin::new()
-        .with_compute_export(export_adapter)
-        .with_compute_hydrate(hydrate_adapter)
-        .with_github_tool_defs(nacho_github::tool_defs());
     register(
         kernel,
-        Arc::new(rooms),
+        compute.rooms,
         json_payload(
             &plugins
                 .rooms
@@ -734,7 +779,7 @@ async fn mount_stage_4_coordination(
         mounted,
     )
     .await?;
-    let boxed_transport = Arc::new(CloudflareBoxedTransport::new(cf_runtime));
+    let boxed_transport = Arc::new(CloudflareBoxedTransport::new(compute.cf));
     for plugin in [
         Arc::new(DynaJobsNativePlugin::with_boxed_transport(boxed_transport))
             as Arc<dyn PluginInstance>,

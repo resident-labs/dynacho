@@ -77,6 +77,8 @@ pub struct RoomsMountPayload {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoomsHostConfig {
     #[serde(default)]
+    pub deliver_workspace_attachments: bool,
+    #[serde(default)]
     pub remote_runtime: Option<String>,
 }
 

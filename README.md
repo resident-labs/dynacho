@@ -65,6 +65,17 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 Dynacho uses its rooms UI and `session` tool rather than Nacho's stock conversation, sidebar, workbench, orchestration, and swarm plugins. There is no stock conversation fallback. Dynacho also unloads `nacho.compute.local` (keeping `nacho.compute.registry` so all session compute fails closed without a remote compute provider), the stock plugin repositories, browser-auth plugin, and plugin-devtools. Local WASM loading does not require the stock plugin repository.
 
+To deliver Rooms attachments to a recipient’s compute workspace, opt in on the native host:
+
+```toml
+[plugins.rooms]
+deliver_workspace_attachments = true
+```
+
+By default, inline images and attachment metadata are available, but attachment paths are not. With delivery enabled, a claimed file on an unambiguous Cloudflare container route can be shown as `.attachments/<id>/<safe-name>`. Posting, receiving and listing tools do not start compute. The next admitted workspace tool imports the offered files before it runs. This path is relative to the compute workspace, not the CLI’s local directory; a message drained after a tool call applies to the **next** call, never to a script already running. Unsupported or ambiguous routes keep the metadata fallback. Owner downloads are unchanged.
+
+Import is one-time, not a sync: identical files are accepted, different files are preserved, and later edits, deletions or workspace resets do not trigger another copy. A failed import stops the dispatch and reports what to repost. Failure to admit a container leaves the batch pending.
+
 Configure model accounts and profiles in Dyna's Settings > Accounts and Settings > Profiles; the stock Models page stays unmounted. Dynacho unloads Nacho's provider registry and all eight stock provider adapters, including OpenCode Go. `dyna.model-pool` handles OpenCode Go completions and model listing directly.
 
 ```bash
