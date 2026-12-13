@@ -153,7 +153,7 @@ pub fn posts_for_replies(
         .collect()
 }
 
-pub(crate) fn last_reply_post<'a>(
+pub fn last_reply_post<'a>(
     channel: &ReplyChannel,
     events: &'a [PostEvent],
     session: &str,

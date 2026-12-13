@@ -1,3 +1,5 @@
+mod notice_frame;
+
 use dyna_room::types::{Conversation, TurnCause, TurnOutcome};
 use dyna_session_contracts::{
     DeliverRes, JobCompletionStatus, JobWait, JobWaitTransition, METHOD_DELIVER,

@@ -1,9 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 
+use dyna_room::deliver::last_reply_post;
 use dyna_room::input_provenance::InputOrigin;
 use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input_with_body_span};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
-use dyna_room::types::{Delivery, DeliveryState, Principal, ReplyKind, SessionState};
+use dyna_room::types::{
+    Delivery, DeliveryState, Principal, ReplyChannel, ReplyKind, SessionState, Surface,
+};
 
 use crate::activity::ClaimedPost;
 use crate::api::RoomsState;
@@ -53,6 +56,59 @@ pub(crate) struct Claim<'a> {
     pub take_queued: bool,
 }
 
+impl Claim<'_> {
+    fn takes(&self, delivery: &Delivery) -> bool {
+        delivery.state == DeliveryState::Pending && (!self.steered || delivery.wake)
+    }
+
+    fn may_inherit(&self, delivery: &Delivery, carried: bool) -> bool {
+        delivery.reply.kind == ReplyKind::None
+            && (carried || (self.steered && delivery.surface == Surface::Engine))
+    }
+}
+
+async fn inherited_reply<H: Host + ?Sized>(
+    host: &H,
+    rt: &SessionRuntime,
+    claim: &Claim<'_>,
+    carried: bool,
+) -> Result<Option<ReplyChannel>, HostError> {
+    if !rt
+        .open_deliveries
+        .iter()
+        .any(|d| claim.takes(d) && claim.may_inherit(d, carried))
+    {
+        return Ok(None);
+    }
+    let inputs = rt.open_deliveries.iter().filter(|d| {
+        d.to.session_id() == Some(claim.viewer)
+            && (claim.takes(d)
+                || (d.state == DeliveryState::Taken && d.turn.as_deref() == Some(claim.turn_id)))
+            && d.reply.kind == ReplyKind::Final
+    });
+    let mut routes = rt
+        .replies_owed
+        .iter()
+        .chain(inputs.map(|d| &d.reply))
+        .filter(|r| r.target.is_some());
+    let Some(route) = routes.clone().find(|r| r.kind == ReplyKind::Final) else {
+        return Ok(None);
+    };
+    if routes.any(|r| r.home != route.home || r.target != route.target) {
+        return Ok(None);
+    }
+    let active = rt
+        .active_turn
+        .as_ref()
+        .filter(|a| a.turn_id == claim.turn_id);
+    let (posts, ended) =
+        crate::wake::load_turn_posts(host, claim.room_id, claim.viewer, active).await?;
+    Ok(
+        (ended.is_empty() && last_reply_post(route, &posts, claim.viewer).is_none())
+            .then(|| route.clone()),
+    )
+}
+
 pub(crate) struct ClaimedInputs {
     pub items: Vec<SteerItem>,
     pub posts: Vec<ClaimedPost>,
@@ -66,8 +122,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
 ) -> Result<ClaimedInputs, HostError> {
     let mut items = if claim.take_queued { std::mem::take(&mut rt.queued_steers) } else { Vec::new() };
     let (mut posts, mut jobs) = (Vec::new(), Vec::new());
-    let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
-    let seqs: BTreeSet<_> = rt.open_deliveries.iter().filter(|d| claimable(d)).map(|d| d.seq).collect();
+    let seqs: BTreeSet<_> = rt.open_deliveries.iter().filter(|d| claim.takes(d)).map(|d| d.seq).collect();
     let (Some(first), Some(last)) = (seqs.first(), seqs.last()) else {
         return Ok(ClaimedInputs { items, posts, jobs });
     };
@@ -84,8 +139,10 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     if !kinds.is_empty() {
         mark_superseded_notices(&mut rt.open_deliveries, claim.viewer, &kinds);
     }
+    let carried = rt.replies_owed.iter().any(|r| r.kind == ReplyKind::Final);
+    let inherited = inherited_reply(host, rt, claim, carried).await?;
     for delivery in &mut rt.open_deliveries {
-        if !claimable(delivery) {
+        if !claim.takes(delivery) {
             continue;
         }
         delivery.state = DeliveryState::Taken;
@@ -94,8 +151,8 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         if let Some(entry) = by_seq.get(&delivery.seq) {
             record_job_release(&mut rt.pending_job_releases, &mut jobs, entry);
             let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
-            if delivery.reply.kind == ReplyKind::None
-                && let Some(owed) = rt.replies_owed.iter().find(|r| r.kind == ReplyKind::Final)
+            if claim.may_inherit(delivery, carried)
+                && let Some(owed) = &inherited
             {
                 frame.reply = frame_reply(claim.tree, claim.viewer, owed);
             }
