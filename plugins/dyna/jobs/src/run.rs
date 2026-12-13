@@ -204,7 +204,9 @@ pub(crate) async fn launch(
     spec: &LaunchSpec,
     resumed: bool,
 ) -> Result<Launch, HostError> {
-    prune_finished(host, &job.session_id).await?;
+    prune_finished(host, &job.session_id)
+        .await
+        .inspect_err(|_| host.pending_ensures().remove(&job.id))?;
     if !prepare_sandbox(host, job, resumed).await? {
         return Ok(Launch::TimedOut);
     }
@@ -262,21 +264,11 @@ async fn prepare_sandbox(
     job: &mut Job,
     resumed: bool,
 ) -> Result<bool, HostError> {
-    let mut rx = if resumed {
-        let Some(rx) = host.pending_ensures().get(&job.id) else {
-            return Err(HostError::new(
-                "compute_admission_unknown",
-                "compute admission was interrupted before confirmation; retry the command",
-            ));
-        };
-        rx
-    } else {
-        host.pending_ensures().start(
-            host,
-            &job.id,
-            &job.session_id,
-            job.kind == JobKind::BoxedScript,
-        )
+    let Some(mut rx) = host.pending_ensures().get(&job.id) else {
+        return Err(HostError::new(
+            "compute_admission_unknown",
+            "compute admission was interrupted before confirmation; retry the command",
+        ));
     };
     let ready = crate::sandbox::wait_ensure(&mut rx);
     let ensured = if let (true, Some(limit)) = (resumed, job.timeout_ms) {
@@ -470,7 +462,10 @@ async fn step_aside(
     reason: WaitEnd,
 ) -> Result<InvokeToolRes, HostError> {
     match reason {
-        WaitEnd::Stopped => Ok(cancelled_result()),
+        WaitEnd::Stopped => {
+            host.pending_ensures().remove(&job.id);
+            Ok(cancelled_result())
+        }
         WaitEnd::Message(sender) => background(host, job, Some(&sender)).await,
         WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
             timed_out(host, job).await

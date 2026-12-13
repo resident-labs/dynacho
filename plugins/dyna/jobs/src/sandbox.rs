@@ -36,33 +36,26 @@ impl Drop for PendingEnsure {
 pub(crate) struct PendingEnsures(Mutex<HashMap<String, PendingEnsure>>);
 
 impl PendingEnsures {
-    pub(crate) fn start(
-        &self,
-        host: &dyn Host,
-        job_id: &str,
-        session_id: &str,
-        require_box: bool,
-    ) -> watch::Receiver<EnsureOutcome> {
+    pub(crate) fn start(&self, host: &dyn Host, job_id: &str, session_id: &str) {
         let mut map = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(existing) = map.get(job_id) {
-            return existing.rx.clone();
+        if map.contains_key(job_id) {
+            return;
         }
         let (tx, rx) = watch::channel(None);
         let owner_host = host.clone_host();
         let sid = session_id.to_owned();
         let handle = tokio::spawn(async move {
-            let outcome = ensure(owner_host.as_ref(), &sid, require_box).await;
+            let outcome = ensure(owner_host.as_ref(), &sid, false).await;
             tx.send_replace(Some(outcome));
         });
         map.insert(
             job_id.to_owned(),
             PendingEnsure {
                 session_id: session_id.to_owned(),
-                rx: rx.clone(),
+                rx,
                 abort: handle.abort_handle(),
             },
         );
-        rx
     }
 
     pub(crate) fn get(&self, job_id: &str) -> Option<watch::Receiver<EnsureOutcome>> {
