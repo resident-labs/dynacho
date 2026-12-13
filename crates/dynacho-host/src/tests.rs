@@ -247,30 +247,45 @@ async fn boot_mounts_nacho_file_store_local_and_roundtrips_files() {
             .iter()
             .any(|id| id == "nacho.file-store-local")
     );
-    let put_req = Payload::json(&json!({
-        "scope_id": "room_test_1",
-        "name": "note.txt",
-        "mime_type": "text/plain",
-        "bytes_base64": "aGVsbG8=",
-    }))
-    .unwrap();
-    let stored: Value = host
-        .kernel
-        .call_service(nacho_contracts::services::FILE_STORE, "put", put_req)
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let call = async |method: &str, body: Value| -> Value {
+        host.kernel
+            .call_service(
+                nacho_contracts::services::FILE_STORE,
+                method,
+                Payload::json(&body).unwrap(),
+            )
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap()
+    };
+    let stored = call(
+        "put",
+        json!({
+            "scope_id": "room_test_1",
+            "name": "note.txt",
+            "mime_type": "text/plain",
+            "bytes_base64": "aGVsbG8=",
+        }),
+    )
+    .await;
     let id = stored["id"].as_str().unwrap();
-    let read_req = Payload::json(&json!({ "id": id, "max_bytes": 1024 })).unwrap();
-    let read: Value = host
-        .kernel
-        .call_service(nacho_contracts::services::FILE_STORE, "read_bytes", read_req)
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let read = call("read_bytes", json!({"id": id, "max_bytes": 1024})).await;
     assert_eq!(read["bytes_base64"], "aGVsbG8=");
+    let local = call("resolve_local", json!({"id": id})).await;
+    assert_eq!(
+        std::fs::read(local["host_path"].as_str().unwrap()).unwrap(),
+        b"hello"
+    );
+    let session = call(
+        "resolve_for_session",
+        json!({"id": id, "session_id": "session_test_1"}),
+    )
+    .await;
+    assert_eq!(
+        session,
+        json!({"name": "note.txt", "mime_type": "text/plain", "size_bytes": 5})
+    );
     host.shutdown().await;
 }
 

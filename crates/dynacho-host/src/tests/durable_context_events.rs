@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dyna_prompt_diff::DynaPromptDiffNativePlugin;
-use nacho_contracts::agent::{ClearRes, LoopPhase, SystemPromptPayload, TurnRes};
+use nacho_contracts::agent::{ClearRes, LoopPhase, SteerRes, SystemPromptPayload, TurnRes};
+use nacho_contracts::compute::SessionComputeRes;
+use nacho_contracts::file_store::{AttachmentRef, ResolveLocalRes};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::session::{GetEventsRes, SessionEvent, SessionMeta};
 use nacho_contracts::{services, topics};
@@ -378,4 +380,128 @@ fn assert_resumed_context(log: &[SessionEvent], provider: &MockPromptProvider) {
             .unwrap()
             .contains(ACTIVITY_SENTINEL)
     );
+}
+
+const INLINE_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+
+async fn put_attachment(
+    kernel: &Kernel,
+    name: &str,
+    mime_type: &str,
+    bytes_base64: &str,
+) -> AttachmentRef {
+    call(
+        kernel,
+        services::FILE_STORE,
+        "put",
+        json!({
+            "scope_id": SESSION, "name": name, "mime_type": mime_type, "bytes_base64": bytes_base64,
+        }),
+    )
+    .await
+}
+
+fn assert_attachment_message(
+    request: &CompleteReq,
+    prompt: &str,
+    files: &[AttachmentRef; 2],
+    local: &ResolveLocalRes,
+) {
+    assert!(
+        !serde_json::to_string(request)
+            .unwrap()
+            .contains(&local.host_path)
+    );
+    let message = request
+        .messages
+        .iter()
+        .find(|msg| msg.role == "user" && msg.content.starts_with(prompt))
+        .unwrap();
+    let [note, png] = files;
+    for field in [
+        &note.name,
+        &note.id,
+        &note.mime_type,
+        &format!("{} B", note.size_bytes),
+    ] {
+        assert!(message.content.contains(field));
+    }
+    let [inline] = message.images.as_slice() else {
+        panic!("expected one inline image")
+    };
+    assert_eq!(inline.id, png.id);
+    assert_eq!(inline.name, png.name);
+    assert_eq!(inline.mime_type, png.mime_type);
+    assert_eq!(inline.size_bytes, png.size_bytes);
+    assert_eq!(inline.data_base64, INLINE_PNG);
+}
+
+async fn run_turn_and_steer_attachments(kernel: &Kernel, files: &[AttachmentRef; 2]) {
+    let first: TurnRes = call(
+        kernel,
+        services::LOOP,
+        "run_turn",
+        json!({
+            "session_id": SESSION, "prompt": "first attachments", "attachments": files,
+            "model_config": {"provider": PROVIDER, "model": "mock"},
+        }),
+    )
+    .await;
+    assert!(matches!(first.phase, LoopPhase::Completed { .. }));
+    let pending = run_turn(kernel, "wait for attachments", Some(0)).await;
+    assert_eq!(pending.phase, LoopPhase::PendingModel);
+    let steered: SteerRes = call(
+        kernel,
+        services::LOOP,
+        "steer",
+        json!({
+            "session_id": SESSION, "content": "steered attachments", "attachments": files,
+        }),
+    )
+    .await;
+    assert_eq!(steered.queued, 1);
+    let resumed = resume(kernel).await;
+    assert!(matches!(resumed.phase, LoopPhase::Completed { .. }));
+}
+
+#[tokio::test]
+async fn initial_and_steered_attachments_reach_model_without_host_paths() {
+    let host = crate::DynachoHost::boot_in_memory(&crate::PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let kernel = &host.kernel;
+    let provider = Arc::new(MockPromptProvider::default());
+    kernel
+        .register_plugin(provider.clone(), Payload::empty())
+        .await
+        .unwrap();
+    create_session(kernel).await;
+    let files = [
+        put_attachment(kernel, "note.txt", "text/plain", "aGVsbG8=").await,
+        put_attachment(kernel, "pixel.png", "image/png", INLINE_PNG).await,
+    ];
+    let local: ResolveLocalRes = call(
+        kernel,
+        services::FILE_STORE,
+        "resolve_local",
+        json!({"id": files[0].id}),
+    )
+    .await;
+    run_turn_and_steer_attachments(kernel, &files).await;
+    {
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_attachment_message(&requests[0], "first attachments", &files, &local);
+        assert_attachment_message(&requests[1], "steered attachments", &files, &local);
+    }
+    let compute: SessionComputeRes = call(
+        kernel,
+        services::COMPUTE,
+        "get_session_compute",
+        json!({"session_id": SESSION}),
+    )
+    .await;
+    assert!(compute.pin.is_none());
+    host.shutdown().await;
 }
