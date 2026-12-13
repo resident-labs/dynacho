@@ -61,6 +61,8 @@ pub(crate) struct ActiveTurn {
 pub(crate) struct SessionRuntime {
     #[serde(default)]
     pub watermark: u64,
+    #[serde(default, skip_serializing_if = "crate::attachment_delivery::DeliveryFiles::is_empty")]
+    pub delivery_files: crate::attachment_delivery::DeliveryFiles,
     #[serde(default)]
     pub last_log_seq: u64,
     #[serde(default)]

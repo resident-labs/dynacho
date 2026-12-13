@@ -366,6 +366,7 @@ async fn requeue_on_settle<H: Host + ?Sized>(
     if req.outcome != TurnOutcome::Completed {
         requeue_external_steers(host, rt, active, &req.session_id).await?;
     }
+    rt.delivery_files.finish_turn(&rt.open_deliveries);
     Ok(())
 }
 
@@ -630,9 +631,11 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     if let Some(mut rt) = found
         && (rt.active_turn.is_some()
             || !rt.open_deliveries.is_empty()
-            || !rt.replies_owed.is_empty())
+            || !rt.replies_owed.is_empty()
+            || !rt.delivery_files.is_empty())
     {
         rt.active_turn = None;
+        rt.delivery_files = Default::default();
         rt.open_deliveries.clear();
         rt.replies_owed.clear();
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
@@ -727,6 +730,7 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
             turn_inputs.push(d.clone());
         }
     }
+    rt.value.delivery_files.finish_turn(&rt.value.open_deliveries);
     reconcile_posted_owed(
         &mut rt.value.replies_owed,
         &turn_inputs,

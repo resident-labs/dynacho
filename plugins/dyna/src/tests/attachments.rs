@@ -1,4 +1,5 @@
 mod claim;
+mod delivery;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,11 +66,13 @@ struct AttachmentHost {
     stored_bytes: Mutex<BTreeMap<String, Vec<u8>>>,
     metadata: Mutex<BTreeMap<String, Value>>,
     lookups: Mutex<Vec<String>>,
+    reads: Mutex<Vec<(String, u64)>>,
     compute_calls: AtomicUsize,
     deleted_ids: Mutex<Vec<String>>,
     next_file_id: AtomicUsize,
     fail_log_append: Mutex<bool>,
     fail_client_post_put: Mutex<bool>,
+    fail_runtime_save: Mutex<bool>,
 }
 
 impl Default for AttachmentHost {
@@ -92,11 +95,13 @@ impl Default for AttachmentHost {
             stored_bytes: Mutex::new(BTreeMap::new()),
             metadata: Mutex::default(),
             lookups: Mutex::default(),
+            reads: Mutex::default(),
             compute_calls: AtomicUsize::default(),
             deleted_ids: Mutex::new(Vec::new()),
             next_file_id: AtomicUsize::new(1),
             fail_log_append: Mutex::new(false),
             fail_client_post_put: Mutex::new(false),
+            fail_runtime_save: Mutex::default(),
         }
     }
 }
@@ -166,6 +171,13 @@ impl AttachmentHost {
                 self.metadata.lock().unwrap().get(id).cloned()
                     .ok_or_else(|| HostError::new("not_found", "missing file"))
             }
+            "read_bytes" => {
+                let req: nacho_contracts::file_store::ReadBytesReq = decode(input)?;
+                self.reads.lock().unwrap().push((req.id.clone(), req.max_bytes));
+                let stored = self.stored_bytes.lock().unwrap();
+                let bytes = stored.get(&req.id).ok_or_else(|| HostError::new("not_found", "missing"))?;
+                encode(&nacho_contracts::file_store::ReadBytesRes { size_bytes: bytes.len() as u64, bytes_base64: STANDARD.encode(bytes) })
+            }
             "delete" => {
                 let req: DeleteFileReq = decode(input)?;
                 self.deleted_ids.lock().unwrap().push(req.id);
@@ -199,6 +211,9 @@ impl Host for AttachmentHost {
                 (services::FILE_STORE, _) => self.handle_file_store(method, input),
                 (services::STORAGE, "log_append") if *self.fail_log_append.lock().unwrap() => {
                     Err(HostError::new("storage_error", "append failed after attempt"))
+                }
+                (services::STORAGE, "kv_put") if *self.fail_runtime_save.lock().unwrap() && input["namespace"] == store::NS_SESS => {
+                    Err(HostError::new("storage_error", "runtime commit failed"))
                 }
                 (services::STORAGE, "kv_put")
                     if *self.fail_client_post_put.lock().unwrap()
