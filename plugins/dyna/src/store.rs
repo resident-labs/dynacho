@@ -235,10 +235,25 @@ pub(crate) async fn read_feed<H: Host + ?Sized>(
 pub(crate) async fn scan_feed<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    mut after: u64,
+    after: u64,
     through: u64,
     mut visit: impl FnMut(FeedEntry),
 ) -> Result<(), HostError> {
+    feed_any(host, room_id, after, through, |entry| {
+        visit(entry);
+        false
+    })
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn feed_any<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    mut after: u64,
+    through: u64,
+    mut matches: impl FnMut(FeedEntry) -> bool,
+) -> Result<bool, HostError> {
     while after < through {
         let limit = (through - after).min(FEED_PAGE as u64) as usize;
         let page = read_feed(host, room_id, after, Some(limit)).await?;
@@ -250,13 +265,15 @@ pub(crate) async fn scan_feed<H: Host + ?Sized>(
                 return Err(HostError::new("feed_cursor", "Room feed cursor did not advance"));
             }
             if entry.seq > through {
-                return Ok(());
+                return Ok(false);
             }
             after = entry.seq;
-            visit(entry);
+            if matches(entry) {
+                return Ok(true);
+            }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 const FEED_PAGE: usize = 256;

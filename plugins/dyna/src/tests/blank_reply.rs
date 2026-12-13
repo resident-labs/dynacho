@@ -319,3 +319,59 @@ async fn blank_final_delivers_later_page_end_post_instead_of_waking_with_a_notic
             .any(|d| d.seq == post.seq && d.wake)
     );
 }
+
+#[tokio::test]
+async fn blank_final_keeps_owner_debt_for_unfolded_child_wake_on_later_page() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let paged = SpyHost::short_pages();
+    let host = &paged.inner;
+    let created = setup_room(&state, host).await;
+    let (room, root) = (&created.room.id, &created.root_session.id);
+    let child = start_from(&state, host, (room, root), "child", "").await;
+    owner_call(
+        &state,
+        host,
+        "owner_post",
+        json!({"room_id":room,"text":"status?"}),
+    )
+    .await
+    .unwrap();
+    claim_pending_as_orphan(&state, host, room, root, "t").await;
+    link_call(
+        &state,
+        host,
+        "post_notice",
+        json!({"room_id":room,"target_session_id":child,"text":"child work"}),
+    )
+    .await
+    .unwrap();
+    let rt = store::get_kv::<_, crate::models::SessionRuntime>(
+        host,
+        store::NS_SESS,
+        &store::sess_key(&child),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!crate::waiting::has_pending_wake(&rt));
+    let backlog = store::read_feed(host, room, rt.watermark, None)
+        .await
+        .unwrap();
+    let first_wake = backlog
+        .iter()
+        .position(|e| {
+            e.deliveries
+                .iter()
+                .any(|d| d.to == Principal::session(&child) && d.wake)
+        })
+        .unwrap();
+    assert!(first_wake > 0);
+    let result = wake::settle_active_turn(&state, &paged, completed(room, root, "t", " \t"))
+        .await
+        .unwrap();
+    assert!(notices(host, room).await.is_empty());
+    assert!(result.waiting_notice.is_some());
+    let parent = load_session(&state, host, room, root).await.unwrap();
+    assert_eq!(parent.value.replies_owed.len(), 1);
+    assert_eq!(parent.value.replies_owed[0].target, Some(Principal::Owner));
+}

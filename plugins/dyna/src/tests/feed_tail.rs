@@ -333,3 +333,11 @@ async fn bounded_feed_scan_stops_at_last_needed_seq_and_rejects_stalled_pages() 
     let error = store::scan_feed(&host, "room", 1, 3, |_| unreachable!()).await.unwrap_err();
     assert_eq!(error.code, "feed_cursor");
 }
+
+#[tokio::test]
+async fn feed_any_does_not_read_past_a_match_on_a_short_page() {
+    let host = SpyHost::short_pages();
+    append_visible(&host.inner, "room", 5, "p").await;
+    assert!(store::feed_any(&host, "room", 0, u64::MAX, |entry| entry.seq == 2).await.unwrap());
+    assert_eq!(*host.log_reads.lock().unwrap(), [0, 1]);
+}
