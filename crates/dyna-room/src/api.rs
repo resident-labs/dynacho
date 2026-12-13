@@ -151,6 +151,8 @@ pub struct FeedEntry {
     pub end_turn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_kind: Option<NoticeKind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_exported_paths: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }

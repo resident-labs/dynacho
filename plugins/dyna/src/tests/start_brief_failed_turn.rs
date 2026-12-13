@@ -82,6 +82,7 @@ async fn append_session_result(host: &FakeHost, room_id: &str, to: &str, from: &
         )],
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await.unwrap();

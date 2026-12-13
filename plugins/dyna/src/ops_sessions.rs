@@ -424,6 +424,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         deliveries: vec![EntryDelivery::wake(brief.session_id, Surface::Session, reply)],
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await
@@ -736,6 +737,7 @@ fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEn
         )],
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     }
 }

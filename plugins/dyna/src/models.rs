@@ -100,9 +100,21 @@ pub(crate) struct PreModelDelivery {
     pub turn_id: u64,
     pub step: u32,
     pub append: Vec<PreModelMessage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attachments_verified: bool,
 }
 
 impl PreModelDelivery {
+    pub(crate) fn replay(&self) -> Vec<PreModelMessage> {
+        let mut messages = self.append.clone();
+        if !self.attachments_verified {
+            for message in &mut messages {
+                message.attachments.clear();
+            }
+        }
+        messages
+    }
+
     pub(crate) fn answers(&self, payload: &PreModelPayload) -> bool {
         self.turn_id == payload.turn_id && self.step == payload.step
     }
@@ -190,6 +202,7 @@ pub(crate) fn post_entry(
         deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
         end_turn: input.req.end_turn,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: input.attachments.clone(),
     }
 }

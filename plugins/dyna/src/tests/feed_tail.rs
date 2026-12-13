@@ -42,6 +42,7 @@ fn raw_entry(id: &str, text: &str, surface: Surface, home: Conversation) -> Feed
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     }
 }

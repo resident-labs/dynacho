@@ -241,6 +241,7 @@ fn completion_entry<H: Host + ?Sized>(
         )],
         end_turn: false,
         notice_kind: Some(NoticeKind::JobCompletion(pending.job.clone())),
+        host_exported_paths: false,
         attachments: Vec::new(),
     })
 }

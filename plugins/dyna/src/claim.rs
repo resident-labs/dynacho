@@ -60,7 +60,9 @@ pub(crate) struct Claim<'a> {
 
 impl Claim<'_> {
     fn takes(&self, delivery: &Delivery) -> bool {
-        delivery.state == DeliveryState::Pending && (!self.steered || delivery.wake)
+        delivery.to.session_id() == Some(self.viewer)
+            && delivery.state == DeliveryState::Pending
+            && (!self.steered || delivery.wake)
     }
 
     fn may_inherit(&self, delivery: &Delivery, carried: bool) -> bool {
@@ -172,7 +174,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             items.push(SteerItem {
                 prompt,
                 images: Vec::new(),
-                attachments: crate::attachments::entry_attachments(entry).to_vec(),
+                attachments: crate::attachments::claimed_refs(host, claim.room_id, claim.viewer, entry).await,
                 origin: Some(ClaimedOrigin {
                     origin: entry_origin(claim.tree, entry),
                     surface: delivery.surface,

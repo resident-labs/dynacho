@@ -821,6 +821,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
         )],
         end_turn: false,
         notice_kind: Some(NoticeKind::EngineRestarted),
+        host_exported_paths: false,
         attachments: Vec::new(),
     };
     store::append_post(host, orphan.room_id, &entry).await?;

@@ -181,6 +181,7 @@ fn entry_for(from: Principal, surface: Surface, post: PostCreated) -> FeedEntry 
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        host_exported_paths: false,
         attachments: Vec::new(),
     }
 }
