@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use dyna_room::api::OwnerPendingReq;
-use dyna_room::types::{DeliveryState, Principal};
+use dyna_room::settle::NoticeKind;
+use dyna_room::types::{Conversation, DeliveryState, Principal, Surface};
 
 use crate::host::{Host, HostError};
 use crate::models::{FeedEntry, SessionRuntime};
@@ -46,4 +47,25 @@ pub(crate) async fn owner_pending<H: Host + ?Sized>(
     let mut entries = pending_entries(host, &req.room_id, &req.session_id, false).await?;
     entries.retain(|e| e.from == Principal::Owner);
     Ok(entries)
+}
+
+pub(crate) async fn owner_dm_notice<H: Host + ?Sized>(
+    host: &H,
+    req: OwnerPendingReq,
+) -> Result<Option<FeedEntry>, HostError> {
+    let Some(seq) = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(&req.session_id))
+        .await?
+        .and_then(|rt| rt.owner_dm_notice_seq)
+    else {
+        return Ok(None);
+    };
+    let entry = store::read_feed(host, &req.room_id, seq.saturating_sub(1), Some(1)).await?;
+    Ok(entry.into_iter().find(|e| {
+        e.seq == seq
+            && e.notice_kind == Some(NoticeKind::BlankFinalReply)
+            && e.from == Principal::Engine
+            && e.surface == Surface::Engine
+            && e.post.mentions == [Principal::Owner]
+            && matches!(&e.post.home, Conversation::Dm { session } if session == &req.session_id)
+    }))
 }

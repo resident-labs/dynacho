@@ -139,33 +139,35 @@ pub fn posts_for_replies(
     events: &[PostEvent],
     session: &str,
 ) -> HashMap<Destination, EventId> {
-    let mut posts = HashMap::new();
-    for event in events {
-        if event.from.session_id() != Some(session) {
-            continue;
-        }
-        for input in inputs {
+    inputs
+        .iter()
+        .filter_map(|input| {
             let channel = &input.reply;
-            if channel.kind != ReplyKind::Final || channel.home != event.post.home {
-                continue;
-            }
-            let Some(target) = &channel.target else {
-                continue;
+            let event = last_reply_post(channel, events, session)?;
+            let destination = Destination {
+                target: channel.target.clone()?,
+                home: channel.home.clone(),
             };
-            let matched = (*target == Principal::Owner && event.post.mentions.is_empty())
-                || event.post.mentions.contains(target);
-            if matched {
-                posts.insert(
-                    Destination {
-                        target: target.clone(),
-                        home: channel.home.clone(),
-                    },
-                    event.id.clone(),
-                );
-            }
-        }
+            Some((destination, event.id.clone()))
+        })
+        .collect()
+}
+
+pub(crate) fn last_reply_post<'a>(
+    channel: &ReplyChannel,
+    events: &'a [PostEvent],
+    session: &str,
+) -> Option<&'a PostEvent> {
+    if channel.kind != ReplyKind::Final {
+        return None;
     }
-    posts
+    let target = channel.target.as_ref()?;
+    events.iter().rev().find(|event| {
+        event.from.session_id() == Some(session)
+            && channel.home == event.post.home
+            && ((*target == Principal::Owner && event.post.mentions.is_empty())
+                || event.post.mentions.contains(target))
+    })
 }
 
 pub fn final_replies(

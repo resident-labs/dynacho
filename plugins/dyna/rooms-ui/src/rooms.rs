@@ -67,6 +67,18 @@ pub(crate) async fn owner_pending<H: Host + ?Sized>(
     call_json(host, ROOMS_SERVICE, "owner_pending", &req).await
 }
 
+pub(crate) async fn owner_dm_notice<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<FeedEntry>, HostError> {
+    let req = OwnerPendingReq {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+    };
+    call_json(host, ROOMS_SERVICE, "owner_dm_notice", &req).await
+}
+
 pub(crate) async fn owner_post<H: Host + ?Sized>(
     host: &H,
     req: &OwnerPostReq,

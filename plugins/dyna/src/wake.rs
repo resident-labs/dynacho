@@ -262,6 +262,7 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
             return Ok(SettleOutput {
                 replies: Vec::new(),
                 next_owed: Vec::new(),
+                blank_reply_notice: None,
                 waiting_notice: None,
                 wait: None,
             });
@@ -329,10 +330,11 @@ async fn commit_settle<H: Host + ?Sized>(
         ended_posts: &settle_in.ended_posts,
         text: &reply_text,
         waiting_notice: out.waiting_notice.as_deref(),
+        blank_notice: out.blank_reply_notice.as_deref(),
         reply_seed: &req.turn_id,
         after_seq: active.start_feed_seq,
     };
-    let mut targets = deliver_turn_replies(host, &batch).await?;
+    let mut targets = deliver_turn_replies(host, &batch, &mut rt.value.owner_dm_notice_seq).await?;
     if !rt.value.paused && has_pending_wake(&rt.value) {
         targets.push(req.session_id.clone());
     }
@@ -343,10 +345,7 @@ async fn commit_settle<H: Host + ?Sized>(
             .await;
     }
     let targets = finish_reply_targets(state, host, &batch, targets).await?;
-    let parent = tree
-        .sessions
-        .get(&req.session_id)
-        .and_then(|s| s.parent.clone());
+    let parent = tree.sessions.get(&req.session_id).and_then(|s| s.parent.clone());
     Ok(Some(SettleCommit {
         out,
         paused: meta.paused,

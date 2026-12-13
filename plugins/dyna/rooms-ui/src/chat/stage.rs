@@ -53,6 +53,9 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     )
     .await;
     let mut transcript = history.nodes;
+    if let Ok(Some(entry)) = crate::rooms::owner_dm_notice(host, &session.room_id, session_id).await {
+        transcript.push(super::notice::session_engine_notice(entry.id, &entry.post.text));
+    }
     transcript.extend(queued);
     let bottom_left = stage_bottom_left(host, session, input.room_runtime).await;
     let composer = ComposerData {

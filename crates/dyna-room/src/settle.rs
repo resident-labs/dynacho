@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::deliver::{final_replies, posts_for_replies};
+use crate::deliver::{final_replies, last_reply_post, posts_for_replies};
 use crate::types::{
     Conversation, Delivery, DeliveryState, EventId, FinalReply, PostEvent, Principal, ReplyChannel,
     SessionId, SessionWaiting, TurnCause, TurnId, TurnOutcome, WaitKind,
@@ -11,6 +11,7 @@ use crate::types::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoticeKind {
+    BlankFinalReply,
     EngineRestarted,
     HostDiskLow { host: String },
     JobCompletion(dyna_session_contracts::JobCompletion),
@@ -44,6 +45,7 @@ pub struct SettleInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettleOutput {
     pub replies: Vec<FinalReply>,
+    pub blank_reply_notice: Option<String>,
     pub waiting_notice: Option<String>,
     pub wait: Option<SessionWaiting>,
     pub next_owed: Vec<ReplyChannel>,
@@ -67,6 +69,7 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
         }
         return SettleOutput {
             replies: Vec::new(),
+            blank_reply_notice: None,
             waiting_notice: None,
             wait: None,
             next_owed,
@@ -86,14 +89,32 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
                 wait.label()
             )
         });
-    let next_owed = settle_replies_owed(waiting, &mut replies, input);
+    let blank_reply_notice = blank_reply_notice(input, waiting);
+    let next_owed = settle_replies_owed(waiting, &mut replies, input, blank_reply_notice.is_some());
 
     SettleOutput {
         replies,
+        blank_reply_notice,
         waiting_notice,
         wait,
         next_owed,
     }
+}
+
+fn blank_reply_notice(input: &SettleInput, waiting: bool) -> Option<String> {
+    (!waiting
+        && input.current_wait.is_none()
+        && input.outcome == TurnOutcome::Completed
+        && input.cause == TurnCause::None
+        && !input.no_reply_posts
+        && input.ended_posts.is_empty()
+        && input.final_text.trim().is_empty())
+    .then(|| {
+        format!(
+            "{}'s turn ended without returning an answer.",
+            input.session_name
+        )
+    })
 }
 
 fn consume_turn_inputs(deliveries: &mut [Delivery], input: &SettleInput) -> Vec<Delivery> {
@@ -149,6 +170,7 @@ fn settle_replies_owed(
     waiting: bool,
     replies: &mut Vec<FinalReply>,
     input: &SettleInput,
+    blank_final: bool,
 ) -> Vec<ReplyChannel> {
     let mut later = input.previous_owed.clone();
     if waiting {
@@ -165,7 +187,12 @@ fn settle_replies_owed(
                 .iter()
                 .any(|r| r.reply.target == to.target && r.reply.home == to.home);
             if !already {
-                let posted = input.ended_posts.last().cloned().unwrap_or_default();
+                let posted = if blank_final && !matches!(to.home, Conversation::Discord { .. }) {
+                    last_reply_post(&to, &input.turn_posts, &input.session).map(|p| p.id.clone())
+                } else {
+                    input.ended_posts.last().cloned()
+                }
+                .unwrap_or_default();
                 replies.push(FinalReply { reply: to, posted });
             }
         }

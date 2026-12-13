@@ -136,6 +136,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_move_session"
         | "owner_dm"
         | "owner_pending"
+        | "owner_dm_notice"
         | "owner_set_paused"
         | "owner_set_profile"
         | "owner_set_session_runtime"
@@ -267,6 +268,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         | "set_repo_pr_events"
         | "unregister_repo" => dispatch_owner_settings(state, host, method, input).await,
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "owner_dm_notice" => encode(&pending::owner_dm_notice(host, decode(input)?).await?),
         "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
         "read_feed" => {
             let req: ReadFeedReq = decode(input)?;
